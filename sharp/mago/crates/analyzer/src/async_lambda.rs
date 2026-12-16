@@ -4,6 +4,7 @@
 //! lambda that isn't `async` gives.
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeKind;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -217,6 +218,16 @@ fn refuses_function_argument(
         let Some((class, method, position)) = enclosing_parameter(context, expression.span(), local.value) else {
             return false;
         };
+        if keeps_parameters(context, class, method) {
+            let declared = context.codebase.get_method(class, method).map_or(method, |method| method.original_name);
+            let owner = short(&display_class_like_name(context, class).as_str_lossy(), '.');
+            let issue = Issue::error(format!(
+                "`{name}` takes a lambda that gives `{wanted}`, and the parameter `{written}` of the library's `{owner}.{declared}` gives `{value}`, so it can't wait. Move the awaits into an `async` method and pass its call."
+            ))
+            .with_annotation(Annotation::primary(expression.span()).with_message("This parameter's lambda isn't async."));
+            context.collector.report_with_code(IssueCode::InvalidArgument, issue);
+            return true;
+        }
         let issue = Issue::error(format!(
             "`{name}` takes a lambda that gives `{wanted}`, and the parameter `{written}` gives `{value}`. `sharp format` makes its type `Function<{wanted}(…)>`."
         ))
@@ -280,6 +291,18 @@ fn async_function_hint(hint: &str) -> Option<String> {
 
 /// The method of the analyzed file whose body holds `at` and that has a parameter named `name`, with the parameter's
 /// position.
+/// Whether the project's method `class::method` keeps its parameters' types: a public or protected member of a library
+/// package, which other projects call and override.
+fn keeps_parameters(context: &Context<'_, '_>, class: Word, method: Word) -> bool {
+    context.settings.library_package
+        && context
+            .codebase
+            .get_method(class, method)
+            .filter(|method| !method.flags.contains(MetadataFlags::INTERNAL_REACH))
+            .and_then(|method| method.method_metadata.as_ref())
+            .is_some_and(|method| !method.visibility.is_private())
+}
+
 fn enclosing_parameter(context: &Context<'_, '_>, at: Span, name: &[u8]) -> Option<(Word, Word, usize)> {
     let variable = [b"$".as_slice(), name].concat();
     context.codebase.function_likes.iter().find_map(|((class, method), metadata)| {
@@ -367,7 +390,8 @@ fn outside_name(context: &Context<'_, '_>, target: &InvocationTarget<'_>, callee
 }
 
 /// Where the parameter of the project method `target` calls comes from when its family's topmost declaration keeps
-/// it: a `.php` file's or a PHP# library's method, whose callers are outside the project.
+/// it: a `.php` file's or a PHP# library's method, or a public or protected one of a library package, whose callers
+/// are outside the project.
 fn kept_family_top(context: &Context<'_, '_>, target: &InvocationTarget<'_>) -> Option<String> {
     let Some(FunctionLikeIdentifier::Method(class, method)) = target.get_function_like_identifier() else {
         return None;
@@ -385,7 +409,7 @@ fn kept_family_top(context: &Context<'_, '_>, target: &InvocationTarget<'_>) -> 
         class = parent.get_class_name();
     }
     let top = context.codebase.get_class_like(class)?;
-    if top.flags.is_user_defined() && top.flags.is_sharp() {
+    if top.flags.is_user_defined() && top.flags.is_sharp() && !keeps_parameters(context, class, method) {
         return None;
     }
     let declared = context.codebase.get_method(class, method).map_or(method, |method| method.original_name);

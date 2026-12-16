@@ -6559,6 +6559,40 @@ fn format_rewrites_a_lambda_parameter_family_and_every_caller_once_an_async_lamb
     compile_succeeds(root);
 }
 
+/// In a package other projects install, `composer.json`'s `type` of `library`, `sharp format` keeps the parameter of a
+/// public method, which those projects call and override, and the compile refuses the `async` lambda that reaches it.
+#[test]
+fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
+    let picker = "namespace App;\n\npublic class Picker\n{\n    public int count(Function<bool(int)> check) => check(1) ? 1 : 0;\n}\n";
+    let files = [
+        ("app/Picker.sharp", picker),
+        (
+            "app/Checks.sharp",
+            "namespace App;\n\ninternal class Checks\n{\n    public Checks(private Picker picker) {}\n\n    internal async int awaited() => this.picker.count(async (int id) => (await this.valid(id)) && id < 10);\n\n    private async bool valid(int id) => id > 0;\n}\n",
+        ),
+    ];
+    let directory = library_project(&files);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let kept = std::fs::read_to_string(root.join("app/Picker.sharp")).unwrap();
+    assert_eq!(kept, picker, "{}", printed(&formatted));
+    let compiled = compile(root);
+    assert!(
+        printed(&compiled).contains("its parameter comes from the library's `Picker.count`, so it can't wait."),
+        "{}",
+        printed(&compiled)
+    );
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
