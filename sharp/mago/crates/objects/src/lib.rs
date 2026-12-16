@@ -4,7 +4,11 @@
 //! root tree, and [`Objects::collect`] deletes each loose object no root reaches, as `git prune` does, and packs the
 //! objects the roots reach into one file once the loose ones or the packs are many, as `git gc --auto` does, so a reader
 //! opens one pack in place of a file for each object. A [`Batch`] writes every object it adds as one pack, as Git's
-//! object-database transaction writes every object of one `git add`, so a writer of many objects makes two files.
+//! object-database transaction writes every object of one `git add`, so a writer of many objects makes two files, and
+//! writes a batch of fewer objects than Git's `transfer.unpackLimit` loose, as `git fetch` unpacks a small fetch, so a
+//! store that takes a few objects at a time gains no pack each time. A blob larger than [`CHUNK`] is stored as the
+//! chunks of its bytes, as IPFS stores a file, so a blob written again with one change in place adds the chunk that
+//! holds it.
 
 // A pack and its index are files of fixed byte order, as a compiled file is.
 #![allow(clippy::big_endian_bytes, clippy::little_endian_bytes)]
@@ -58,10 +62,16 @@ impl ObjectId {
     }
 
     /// The ID of the blob of `bytes`, which a store gives it when it writes them, so a value's stored copy is named
-    /// before any store holds it.
+    /// before any store holds it: the hash of the bytes, or of the list of their chunks' IDs when they are more than
+    /// [`CHUNK`].
     #[must_use]
     pub fn of_blob(bytes: &[u8]) -> Self {
-        object_id(&header(Kind::Blob, bytes.len()), bytes)
+        if bytes.len() > CHUNK {
+            let (_, list) = chunk_list(bytes);
+            return object_id(&header(Stored::Chunks, list.len()), &list);
+        }
+
+        object_id(&header(Stored::Blob, bytes.len()), bytes)
     }
 
     /// The ID whose 32 bytes are `bytes`, as [`Self::as_bytes`] gives them.
@@ -108,14 +118,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The word an object's header names its kind by, as Git's does.
-    fn word(self) -> &'static [u8] {
-        match self {
-            Kind::Blob => b"blob",
-            Kind::Tree => b"tree",
-        }
-    }
-
     /// The mode a tree's entry names an object of this kind by, as Git's trees do.
     fn mode(self) -> &'static [u8] {
         match self {
@@ -124,6 +126,94 @@ impl Kind {
         }
     }
 }
+
+/// How the store holds an object: as a blob or a tree of its own bytes, or as the chunks of a blob's bytes, whose
+/// content is the ID of each chunk, a blob, in order, under the ID of the whole blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stored {
+    Blob,
+    Tree,
+    Chunks,
+}
+
+impl From<Kind> for Stored {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Blob => Stored::Blob,
+            Kind::Tree => Stored::Tree,
+        }
+    }
+}
+
+impl Stored {
+    /// The word an object's header names how it is stored by, as Git's names its kind.
+    fn word(self) -> &'static [u8] {
+        match self {
+            Stored::Blob => b"blob",
+            Stored::Tree => b"tree",
+            Stored::Chunks => b"chunks",
+        }
+    }
+
+    /// The type a pack's entry names it by, as Git's pack names a tree 2 and a blob 3.
+    fn number(self) -> u8 {
+        match self {
+            Stored::Tree => 2,
+            Stored::Blob => 3,
+            Stored::Chunks => 4,
+        }
+    }
+
+    /// The way of storing whose [`Self::number`] is `number`.
+    fn of_number(number: u8) -> Option<Self> {
+        [Stored::Tree, Stored::Blob, Stored::Chunks].into_iter().find(|stored| stored.number() == number)
+    }
+
+    /// The way of storing whose [`Self::word`] is `word`.
+    fn of_word(word: &[u8]) -> Option<Self> {
+        [Stored::Tree, Stored::Blob, Stored::Chunks].into_iter().find(|stored| stored.word() == word)
+    }
+}
+
+/// The size past which a blob is stored as chunks of this size, the last one shorter, as IPFS's fixed-size chunker
+/// cuts a file.
+const CHUNK: usize = 64 * 1024;
+
+/// The ID of each [`CHUNK`] of `bytes`, a blob stored as chunks, and the content of the object that lists them.
+fn chunk_list(bytes: &[u8]) -> (Vec<ObjectId>, Vec<u8>) {
+    let ids: Vec<ObjectId> = bytes.chunks(CHUNK).map(ObjectId::of_blob).collect();
+    let list = ids.iter().flat_map(|id| id.0).collect();
+
+    (ids, list)
+}
+
+/// Stores `bytes` through `put`, which writes an object unless the store holds it, and gives the blob's ID: one blob of
+/// them, or, when they are more than [`CHUNK`], a blob of each chunk and the list of them, whose ID names the blob, as
+/// the root of an IPFS file's chunks names the file. `holds` says whether the store holds an object already.
+fn put_blob(
+    bytes: &[u8],
+    holds: impl Fn(ObjectId) -> io::Result<bool>,
+    mut put: impl FnMut(Stored, ObjectId, &[u8]) -> io::Result<()>,
+) -> io::Result<ObjectId> {
+    if bytes.len() <= CHUNK {
+        let id = ObjectId::of_blob(bytes);
+        put(Stored::Blob, id, bytes)?;
+        return Ok(id);
+    }
+    let (ids, list) = chunk_list(bytes);
+    let id = object_id(&header(Stored::Chunks, list.len()), &list);
+    if !holds(id)? {
+        for (chunk, chunk_id) in bytes.chunks(CHUNK).zip(ids) {
+            put(Stored::Blob, chunk_id, chunk)?;
+        }
+        put(Stored::Chunks, id, &list)?;
+    }
+
+    Ok(id)
+}
+
+/// How many objects a batch holds at least to be written as a pack, as Git's `transfer.unpackLimit` sets it.
+const UNPACK_LIMIT: usize = 100;
 
 /// A tree: the kind and ID of the object each name names, in name order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -273,7 +363,7 @@ impl Pack {
     }
 
     /// The kind and content of the object `id`, when the pack holds it.
-    fn read(&self, id: ObjectId) -> io::Result<Option<(Kind, Vec<u8>)>> {
+    fn read(&self, id: ObjectId) -> io::Result<Option<(Stored, Vec<u8>)>> {
         let Ok(found) = self.entries.binary_search_by_key(&id, |(entry, _)| *entry) else {
             return Ok(None);
         };
@@ -285,6 +375,14 @@ impl Pack {
         let content = entry.get(header_length..header_length + size).ok_or_else(invalid)?;
 
         Ok(Some((kind, content.to_vec())))
+    }
+
+    /// How the pack stores the object `id`, when it holds it.
+    fn stored(&self, id: ObjectId) -> Option<Stored> {
+        let found = self.entries.binary_search_by_key(&id, |(entry, _)| *entry).ok()?;
+        let entry = self.map.get(usize::try_from(self.entries[found].1).ok()?..)?;
+
+        Some(parse_entry_header(entry)?.0)
     }
 }
 
@@ -300,11 +398,8 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// The header of a pack's entry, as Git writes it: the kind's number, 2 for a tree and 3 for a blob, and the content's
 /// size in groups of 7 bits, the first group of 4, each byte but the last with its high bit set.
-fn entry_header(kind: Kind, size: usize) -> Vec<u8> {
-    let number: u8 = match kind {
-        Kind::Tree => 2,
-        Kind::Blob => 3,
-    };
+fn entry_header(stored: Stored, size: usize) -> Vec<u8> {
+    let number = stored.number();
     let mut size = to_u64(size);
     let mut byte = (number << 4) | u8::try_from(size & 0x0f).unwrap_or_default();
     size >>= 4;
@@ -320,13 +415,9 @@ fn entry_header(kind: Kind, size: usize) -> Vec<u8> {
 }
 
 /// The kind, the content's size and the header's length of the entry whose header `bytes` start with.
-fn parse_entry_header(bytes: &[u8]) -> Option<(Kind, u64, usize)> {
+fn parse_entry_header(bytes: &[u8]) -> Option<(Stored, u64, usize)> {
     let first = *bytes.first()?;
-    let kind = match (first >> 4) & 0x07 {
-        2 => Kind::Tree,
-        3 => Kind::Blob,
-        _ => return None,
-    };
+    let kind = Stored::of_number((first >> 4) & 0x07)?;
     let mut size = u64::from(first & 0x0f);
     let mut shift = 4;
     let mut length = 1;
@@ -371,7 +462,7 @@ impl Objects {
     ///
     /// Returns the error of writing the object's file.
     pub fn write_blob(&self, bytes: &[u8]) -> io::Result<ObjectId> {
-        self.write(Kind::Blob, bytes)
+        put_blob(bytes, |id| self.holds(id), |stored, id, content| self.write(stored, id, content))
     }
 
     /// Writes `tree`, unless the store holds that tree already, and gives its ID.
@@ -380,7 +471,11 @@ impl Objects {
     ///
     /// Returns the error of writing the object's file.
     pub fn write_tree(&self, tree: &Tree) -> io::Result<ObjectId> {
-        self.write(Kind::Tree, &tree.encode())
+        let content = tree.encode();
+        let id = object_id(&header(Stored::Tree, content.len()), &content);
+        self.write(Stored::Tree, id, &content)?;
+
+        Ok(id)
     }
 
     /// The bytes of the blob `id`.
@@ -432,15 +527,14 @@ impl Objects {
         Ok(loaded)
     }
 
-    /// Writes `content` as an object of `kind`, unless the store holds it, and gives its ID: its header, the kind's
-    /// word, a space, the content's length and a NUL byte, then the content, written into a file of its own that is then
-    /// renamed to the object's name, so a reader finds the whole object or none.
-    fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
-        let header = header(kind, content.len());
-        let id = object_id(&header, content);
+    /// Writes `content` as the object `id`, stored as `stored`, unless the store holds it: its header, the word of how
+    /// it is stored, a space, the content's length and a NUL byte, then the content, written into a file of its own that
+    /// is then renamed to the object's name, so a reader finds the whole object or none.
+    fn write(&self, stored: Stored, id: ObjectId, content: &[u8]) -> io::Result<()> {
         if self.holds(id)? {
-            return Ok(id);
+            return Ok(());
         }
+        let header = header(stored, content.len());
         let path = self.path(id);
         fs::create_dir_all(path.parent().unwrap_or(&self.folder))?;
         let temporary = self.temporary();
@@ -450,7 +544,7 @@ impl Objects {
         drop(file);
         fs::rename(&temporary, &path)?;
 
-        Ok(id)
+        Ok(())
     }
 
     /// Whether a pack of the store or a loose file holds the object `id`.
@@ -465,33 +559,50 @@ impl Objects {
     }
 
     /// The content of the object `id`, of `kind`, from a pack that holds it, as Git looks in its packs first, or else
-    /// from its loose file.
+    /// from its loose file, a blob stored as chunks joined from them.
     fn read(&self, kind: Kind, id: ObjectId) -> io::Result<Vec<u8>> {
-        let no_kind = || io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is no {kind:?}"));
-        for pack in self.packs()?.iter() {
-            if let Some((found, content)) = pack.read(id)? {
-                return if found == kind { Ok(content) } else { Err(no_kind()) };
-            }
-        }
-        let mut bytes = fs::read(self.path(id))?;
-        let end = bytes.iter().position(|byte| *byte == 0);
-        match end {
-            Some(end) if bytes[..end] == header(kind, bytes.len() - end - 1)[..end] => {
-                bytes.drain(..=end);
+        let (stored, content) = self.read_any(id)?;
+        match (kind, stored) {
+            (Kind::Blob, Stored::Blob) | (Kind::Tree, Stored::Tree) => Ok(content),
+            (Kind::Blob, Stored::Chunks) => {
+                let mut joined = Vec::new();
+                for chunk in content.as_chunks::<32>().0 {
+                    joined.extend(self.read(Kind::Blob, ObjectId(*chunk))?);
+                }
 
-                Ok(bytes)
+                Ok(joined)
             }
-            _ => Err(no_kind()),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is no {kind:?}"))),
         }
     }
 
-    /// The kind and content of the object `id`, a blob or a tree.
-    fn read_any(&self, id: ObjectId) -> io::Result<(Kind, Vec<u8>)> {
-        match self.read(Kind::Blob, id) {
-            Ok(content) => Ok((Kind::Blob, content)),
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok((Kind::Tree, self.read(Kind::Tree, id)?)),
-            Err(error) => Err(error),
+    /// How the store holds the object `id`, and its content as stored.
+    fn read_any(&self, id: ObjectId) -> io::Result<(Stored, Vec<u8>)> {
+        for pack in self.packs()?.iter() {
+            if let Some(found) = pack.read(id)? {
+                return Ok(found);
+            }
         }
+        let mut bytes = fs::read(self.path(id))?;
+        let (stored, start) = loose_header(&bytes).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is damaged"))
+        })?;
+        bytes.drain(..start);
+
+        Ok((stored, bytes))
+    }
+
+    /// How the store holds the object `id`, read from its pack entry's or its loose file's header alone.
+    fn stored(&self, id: ObjectId) -> io::Result<Stored> {
+        if let Some(stored) = self.packs()?.iter().find_map(|pack| pack.stored(id)) {
+            return Ok(stored);
+        }
+        let mut start = [0; 24];
+        let read = io::Read::read(&mut fs::File::open(self.path(id))?, &mut start)?;
+
+        loose_header(&start[..read])
+            .map(|(stored, _)| stored)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("object {id} of the store is damaged")))
     }
 
     /// The file of the object `id`.
@@ -555,14 +666,22 @@ impl Objects {
         Ok(sampled > GC_AUTO.div_ceil(256) || self.packs()?.len() > GC_AUTO_PACK_LIMIT)
     }
 
-    /// Each object the trees `roots` reach, themselves included.
+    /// Each object the trees `roots` reach, themselves included, with the chunks of each blob stored as chunks.
     fn reached(&self, roots: &[ObjectId]) -> io::Result<HashSet<ObjectId>> {
         let mut reached: HashSet<ObjectId> = roots.iter().copied().collect();
         let mut trees = roots.to_vec();
         while let Some(tree) = trees.pop() {
             for (_, kind, id) in self.read_tree(tree)?.iter() {
-                if reached.insert(id) && kind == Kind::Tree {
-                    trees.push(id);
+                if !reached.insert(id) {
+                    continue;
+                }
+                match kind {
+                    Kind::Tree => trees.push(id),
+                    Kind::Blob if self.stored(id)? == Stored::Chunks => {
+                        let (_, list) = self.read_any(id)?;
+                        reached.extend(list.as_chunks::<32>().0.iter().map(|chunk| ObjectId(*chunk)));
+                    }
+                    Kind::Blob => {}
                 }
             }
         }
@@ -635,7 +754,7 @@ impl Objects {
     fn write_pack(
         &self,
         ids: &[ObjectId],
-        mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
+        mut object: impl FnMut(ObjectId) -> io::Result<(Stored, Vec<u8>)>,
     ) -> io::Result<(PathBuf, PathBuf)> {
         let written = self.temporary();
         let mut pack = PackWriter::new(fs::File::create(&written)?);
@@ -755,7 +874,7 @@ impl Batch<'_> {
     ///
     /// Returns the error of reading the store's packs or writing the pack's file.
     pub fn write_blob(&self, bytes: &[u8]) -> io::Result<ObjectId> {
-        self.write(Kind::Blob, bytes)
+        put_blob(bytes, |id| self.holds(id), |stored, id, content| self.write(stored, id, content))
     }
 
     /// Writes `tree` into the batch's pack, unless the store or the batch holds that tree already, and gives its ID.
@@ -764,22 +883,36 @@ impl Batch<'_> {
     ///
     /// Returns the error of reading the store's packs or writing the pack's file.
     pub fn write_tree(&self, tree: &Tree) -> io::Result<ObjectId> {
-        self.write(Kind::Tree, &tree.encode())
+        let content = tree.encode();
+        let id = object_id(&header(Stored::Tree, content.len()), &content);
+        self.write(Stored::Tree, id, &content)?;
+
+        Ok(id)
     }
 
-    /// Writes `content` as an object of `kind` at the end of the batch's pack, unless the store or the batch holds it,
-    /// and gives its ID. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
-    fn write(&self, kind: Kind, content: &[u8]) -> io::Result<ObjectId> {
-        let id = object_id(&header(kind, content.len()), content);
+    /// Whether the store or the batch holds the object `id`.
+    fn holds(&self, id: ObjectId) -> io::Result<bool> {
+        Ok(self.objects.holds(id)?
+            || self
+                .pack
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|pack| pack.entries.contains_key(&id)))
+    }
+
+    /// Writes `content` as the object `id`, stored as `stored`, at the end of the batch's pack, unless the store or the
+    /// batch holds it. A write that fails ends the batch's pack, so [`Batch::finish`] fails too.
+    fn write(&self, stored: Stored, id: ObjectId, content: &[u8]) -> io::Result<()> {
         if self.objects.holds(id)? {
-            return Ok(id);
+            return Ok(());
         }
         let mut guard = self.pack.lock().unwrap_or_else(PoisonError::into_inner);
         let pack = guard.as_mut().ok_or_else(failed_batch)?;
         if pack.entries.contains_key(&id) {
-            return Ok(id);
+            return Ok(());
         }
-        let entry = entry_header(kind, content.len());
+        let entry = entry_header(stored, content.len());
         if let Err(error) = pack.file.write_all(&entry).and_then(|()| pack.file.write_all(content)) {
             *guard = None;
             return Err(error);
@@ -787,12 +920,13 @@ impl Batch<'_> {
         pack.entries.insert(id, pack.length);
         pack.length += to_u64(entry.len() + content.len());
 
-        Ok(id)
+        Ok(())
     }
 
     /// Writes the count of the pack's objects into its header and its trailer, the hash of every byte before it, at its
     /// end, as Git fixes a streamed pack's header up, and puts the pack and its index in the store, which every later
-    /// read of the store finds. A batch that wrote no object deletes its file and writes nothing.
+    /// read of the store finds. A batch of fewer objects than [`UNPACK_LIMIT`] writes each one loose instead, and a batch
+    /// that wrote no object deletes its file and writes nothing.
     ///
     /// # Errors
     ///
@@ -800,8 +934,16 @@ impl Batch<'_> {
     pub fn finish(self) -> io::Result<()> {
         let pack = self.pack.lock().unwrap_or_else(PoisonError::into_inner).take().ok_or_else(failed_batch)?;
         let mut file = pack.file.into_inner().map_err(io::IntoInnerError::into_error)?;
-        if pack.entries.is_empty() {
+        if pack.entries.len() < UNPACK_LIMIT {
             drop(file);
+            let written = fs::read(&self.path)?;
+            for (id, offset) in pack.entries {
+                let entry = written.get(usize::try_from(offset).unwrap_or(usize::MAX)..).ok_or_else(failed_batch)?;
+                let (stored, size, start) = parse_entry_header(entry).ok_or_else(failed_batch)?;
+                let content =
+                    entry.get(start..start + usize::try_from(size).unwrap_or(usize::MAX)).ok_or_else(failed_batch)?;
+                self.objects.write(stored, id, content)?;
+            }
             return fs::remove_file(&self.path);
         }
         file.seek(io::SeekFrom::Start(0))?;
@@ -874,13 +1016,21 @@ impl PackWriter {
 }
 
 /// An object's header: the word of its `kind`, a space, the `length` of its content and a NUL byte.
-fn header(kind: Kind, length: usize) -> Vec<u8> {
-    let mut header = kind.word().to_vec();
+fn header(stored: Stored, length: usize) -> Vec<u8> {
+    let mut header = stored.word().to_vec();
     header.push(b' ');
     header.extend_from_slice(length.to_string().as_bytes());
     header.push(0);
 
     header
+}
+
+/// How a loose object whose file starts with `bytes` is stored, and where its content starts after its header.
+fn loose_header(bytes: &[u8]) -> Option<(Stored, usize)> {
+    let space = bytes.iter().position(|byte| *byte == b' ')?;
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+
+    Some((Stored::of_word(&bytes[..space])?, end + 1))
 }
 
 /// The object the ref file at `path` names, as a file of `.git/refs` names a commit, or none when the file is missing
@@ -1001,8 +1151,9 @@ mod tests {
         let objects = Objects::at(folder.path().join("objects"));
         let batch = objects.batch().unwrap();
         let mut tree = Tree::new();
-        for name in ["one", "two", "three"] {
-            tree.insert(name, Kind::Blob, batch.write_blob(name.as_bytes()).unwrap());
+        for number in 0..UNPACK_LIMIT {
+            let name = format!("file {number}");
+            tree.insert(name.clone(), Kind::Blob, batch.write_blob(name.as_bytes()).unwrap());
         }
         let root = batch.write_tree(&tree).unwrap();
 
@@ -1049,12 +1200,16 @@ mod tests {
         batch.write_blob(b"held").unwrap();
         let new = batch.write_blob(b"new").unwrap();
         assert_eq!(batch.write_blob(b"new").unwrap(), new);
+        let mut fresh: Vec<ObjectId> =
+            (0..UNPACK_LIMIT).map(|number| batch.write_blob(format!("fresh {number}").as_bytes()).unwrap()).collect();
         batch.finish().unwrap();
 
+        fresh.push(new);
+        fresh.sort_unstable();
         let packs = Objects::at(objects.folder()).packs().unwrap();
         let packed: Vec<Vec<ObjectId>> =
             packs.iter().map(|pack| pack.entries.iter().map(|(id, _)| *id).collect()).collect();
-        assert_eq!(packed, [vec![new]]);
+        assert_eq!(packed, [fresh]);
         assert_eq!(objects.read_blob(held).unwrap(), b"held");
         assert_eq!(objects.read_blob(new).unwrap(), b"new");
     }
@@ -1068,7 +1223,7 @@ mod tests {
         let objects = Objects::at(folder.path().join("objects"));
         for size in 1..=4 {
             let batch = objects.batch().unwrap();
-            for number in 0..size {
+            for number in 0..UNPACK_LIMIT + size {
                 batch.write_blob(format!("{size} {number}").as_bytes()).unwrap();
             }
             batch.finish().unwrap();
@@ -1082,14 +1237,15 @@ mod tests {
 
         for newest_is_largest in [false, true] {
             for (size, path) in &indexes {
-                let age = if newest_is_largest { *size } else { 5 - *size };
+                let size = *size - UNPACK_LIMIT;
+                let age = if newest_is_largest { size } else { 5 - size };
                 let file = fs::OpenOptions::new().write(true).open(path).unwrap();
                 file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 * age as u64)).unwrap();
             }
 
             let listed = Objects::at(objects.folder()).packs().unwrap();
 
-            let sizes: Vec<usize> = listed.iter().map(|pack| pack.entries.len()).collect();
+            let sizes: Vec<usize> = listed.iter().map(|pack| pack.entries.len() - UNPACK_LIMIT).collect();
             assert_eq!(sizes, [4, 3, 2, 1]);
         }
     }
@@ -1102,6 +1258,9 @@ mod tests {
             let batch = objects.batch().unwrap();
             let mut tree = Tree::new();
             tree.insert("number", Kind::Blob, batch.write_blob(number.to_string().as_bytes()).unwrap());
+            for filler in 0..UNPACK_LIMIT {
+                batch.write_blob(format!("{number} {filler}").as_bytes()).unwrap();
+            }
             let root = batch.write_tree(&tree).unwrap();
             batch.finish().unwrap();
 
@@ -1121,6 +1280,95 @@ mod tests {
         let (_, id) = reopened.read_tree(last).unwrap().get(b"number").unwrap();
         assert_eq!(reopened.read_blob(id).unwrap(), GC_AUTO_PACK_LIMIT.to_string().as_bytes());
         reopened.read_tree(roots[0]).unwrap_err();
+    }
+
+    /// `length` bytes that repeat no run of 64, so no two chunks of them are one blob.
+    fn varied(length: usize) -> Vec<u8> {
+        std::iter::successors(Some(1u64), |state| {
+            Some(state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407))
+        })
+        .skip(1)
+        .take(length)
+        .map(|state| (state >> 56) as u8)
+        .collect()
+    }
+
+    /// The bytes of every file under `folder`.
+    fn bytes_under(folder: &Path) -> u64 {
+        fs::read_dir(folder).map_or(0, |entries| {
+            entries
+                .map(|entry| entry.unwrap())
+                .map(|entry| {
+                    if entry.file_type().unwrap().is_dir() {
+                        bytes_under(&entry.path())
+                    } else {
+                        entry.metadata().unwrap().len()
+                    }
+                })
+                .sum()
+        })
+    }
+
+    #[test]
+    fn a_batch_of_fewer_objects_than_git_s_unpack_limit_writes_them_loose() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let batch = objects.batch().unwrap();
+        let blob = batch.write_blob(b"one file").unwrap();
+        let mut tree = Tree::new();
+        tree.insert("file", Kind::Blob, blob);
+        let root = batch.write_tree(&tree).unwrap();
+
+        batch.finish().unwrap();
+
+        assert!(!objects.folder().join(PACK_FOLDER).exists());
+        let reopened = Objects::at(objects.folder());
+        assert_eq!(reopened.read_tree(root).unwrap(), tree);
+        assert_eq!(reopened.read_blob(blob).unwrap(), b"one file");
+    }
+
+    #[test]
+    fn a_large_blob_written_again_with_one_change_adds_about_the_chunk_that_holds_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let first = varied(1 << 20);
+        let mut second = first.clone();
+        second[600_000..600_008].copy_from_slice(b"changed!");
+        let first_id = objects.write_blob(&first).unwrap();
+        let before = bytes_under(objects.folder());
+
+        let batch = objects.batch().unwrap();
+        let second_id = batch.write_blob(&second).unwrap();
+        batch.finish().unwrap();
+
+        let added = bytes_under(objects.folder()) - before;
+        assert!(added < 2 * CHUNK as u64, "a one-place change added {added} bytes");
+        assert_eq!(second_id, ObjectId::of_blob(&second));
+        let reopened = Objects::at(objects.folder());
+        assert_eq!(reopened.read_blob(first_id).unwrap(), first);
+        assert_eq!(reopened.read_blob(second_id).unwrap(), second);
+        reopened.read_tree(second_id).unwrap_err();
+    }
+
+    #[test]
+    fn a_collection_keeps_the_chunks_of_each_large_blob_a_root_reaches_and_deletes_the_others() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        let kept = varied(300_000);
+        let gone: Vec<u8> = kept.iter().rev().copied().collect();
+        let mut tree = Tree::new();
+        tree.insert("kept", Kind::Blob, objects.write_blob(&kept).unwrap());
+        let root = objects.write_tree(&tree).unwrap();
+        objects.write_blob(&gone).unwrap();
+        let both = bytes_under(objects.folder());
+
+        objects.keep_only(&[root]).unwrap();
+
+        assert!(bytes_under(objects.folder()) < both * 2 / 3);
+        let reopened = Objects::at(objects.folder());
+        let (_, id) = reopened.read_tree(root).unwrap().get(b"kept").unwrap();
+        assert_eq!(reopened.read_blob(id).unwrap(), kept);
+        reopened.read_blob(ObjectId::of_blob(&gone)).unwrap_err();
     }
 
     #[test]
