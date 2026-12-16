@@ -294,16 +294,36 @@ jobs:
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
 
+      # A Linux archive ships the sharp the staging run tested, with the standard library's code it wrote, which the
+      # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
+      # "build once" asks (#2825). MAGO_CHECKS uploads the x86_64 one and LIBRARY_CODE the aarch64 one. The Mac has no
+      # staging build, so it builds its own.
       - name: build
+        if: runner.os == 'macOS'
         shell: bash
         run: cargo build --locked --release --target=${{ matrix.job.target }}
+
+      - name: Download the sharp the staging run tested for this platform
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ runner.arch == 'ARM64' && 'sharp-linux-aarch64' || 'sharp-Linux' }}
+          path: ${{ runner.temp }}/tested
+          run-id: ${{ inputs.staging }}
+          github-token: ${{ github.token }}
 
       - name: set binary name
         id: bin
         shell: bash
         run: |
           BIN_NAME="${{ needs.crate_metadata.outputs.bin-name }}"
-          BIN_PATH="$CARGO_TARGET_DIR/${{ matrix.job.target }}/release/${BIN_NAME}"
+          if [[ $RUNNER_OS == Linux ]]; then
+            BIN_PATH="$RUNNER_TEMP/tested/${BIN_NAME}"
+            chmod 755 "$BIN_PATH"
+          else
+            BIN_PATH="$CARGO_TARGET_DIR/${{ matrix.job.target }}/release/${BIN_NAME}"
+          fi
 
           echo "BIN_PATH=${BIN_PATH}" >> "$GITHUB_OUTPUT"
           echo "BIN_NAME=${BIN_NAME}" >> "$GITHUB_OUTPUT"
@@ -360,6 +380,7 @@ jobs:
       # and MAC_TESTS write it, beside the mago it builds, and the release's binary reads it from beside itself, so the
       # step copies it there. The engine is the one the step above built, whose build id is the release binary's.
       - name: Write the standard library's code for this build's engine
+        if: runner.os == 'macOS'
         shell: bash
         working-directory: ${{ github.workspace }}
         env:
@@ -897,6 +918,23 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      # The archive and the image ship one sharp, the one the staging run tested, so a release whose two differ stops
+      # here, before PUBLISH makes it public (#2825).
+      - name: The archive's sharp is the image's
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.archive }}
+          IMAGE: ${{ steps.archive.outputs.image }}
+        run: |
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir -p "$unpacked"
+          tar -xzf "$ARCHIVE" -C "$unpacked"
+          archived=$(sha256sum "$unpacked"/*/bin/sharp | cut -d ' ' -f 1)
+          imaged=$(docker run --rm --entrypoint sha256sum "$IMAGE" /usr/local/bin/sharp | cut -d ' ' -f 1)
+          if [[ $archived != "$imaged" ]]; then
+            echo "::error::The archive's sharp has the sha256 $archived and the image's has $imaged: a release ships one sharp."
+            exit 1
+          fi
+          echo "The archive's and the image's sharp are one binary, $archived."
       - name: Build an app image on the staging image with the release's archive, request its page and stop it
         uses: ./.github/actions/boot-image
         with:

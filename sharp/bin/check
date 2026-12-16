@@ -676,6 +676,48 @@ release_failure_deletes_only_its_own_draft() {
     fi
   done
 }
+# release.yml's BOOT stops a release whose archive's sharp and runtime image's sharp differ, before PUBLISH makes it
+# public (#2825). The step runs on an archive and a docker that reports the image's file: one binary passes, and two
+# binaries fail naming both sha256s.
+release_ships_one_sharp() {
+  local folder="$TMPDIR/release-one-sharp" image archived
+  mkdir -p "$folder/bin" "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/bin"
+  awk '
+    /^      - name: The archive.s sharp is the image.s$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      - / { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "release.yml's BOOT has no step that compares the archive's sharp with the image's." >&2
+    return 1
+  fi
+  printf 'the tested sharp\n' > "$folder/package/sharp-1.2.3-x86_64-unknown-linux-gnu/bin/sharp"
+  tar -czf "$folder/archive.tar.gz" -C "$folder/package" sharp-1.2.3-x86_64-unknown-linux-gnu
+  # docker run --rm --entrypoint sha256sum <image> <file> prints the sha256 of $IMAGE_SHARP, the image's sharp.
+  printf '#!/bin/sh\nsha256sum "$IMAGE_SHARP" | sed "s|  .*|  /usr/local/bin/sharp|"\n' > "$folder/bin/docker"
+  chmod 755 "$folder/bin/docker"
+  for image in 'the tested sharp' 'a second build'; do
+    printf '%s\n' "$image" > "$folder/image-sharp"
+    rm -rf "$folder/temp" && mkdir -p "$folder/temp"
+    if (PATH="$folder/bin:$PATH" RUNNER_TEMP="$folder/temp" ARCHIVE="$folder/archive.tar.gz" IMAGE=image \
+      IMAGE_SHARP="$folder/image-sharp" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+      archived=passed
+    else
+      archived=failed
+    fi
+    if [[ $image == 'the tested sharp' && $archived != passed ]]; then
+      echo "release.yml's BOOT refused an archive and an image that hold one sharp, and printed:" >&2
+      tail -n 5 "$folder/step.log" >&2
+      return 1
+    fi
+    if [[ $image == 'a second build' && ( $archived != failed || $(< "$folder/step.log") != *"::error::The archive's sharp has the sha256"* ) ]]; then
+      echo "release.yml's BOOT passed an archive and an image whose sharp differ, and printed:" >&2
+      tail -n 5 "$folder/step.log" >&2
+      return 1
+    fi
+  done
+}
 # LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
 # master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
 # whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
@@ -1432,6 +1474,7 @@ gate_workflows() {
   step release_takes_its_staging_run_as_input
   step closing_cancels_only_runs_created_before_the_close
   step release_failure_deletes_only_its_own_draft
+  step release_ships_one_sharp
   step land_master
   step next_version
   step network_retries
