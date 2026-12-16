@@ -2401,35 +2401,6 @@ front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within [server]
 shutdown-timeout, 30 s by default, then exits 0, or 1 when it cut one.";
 
-#[cfg(target_os = "linux")]
-fn release_unread_file_pages() {
-    let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else {
-        return;
-    };
-    let mut mapping: Option<(usize, usize)> = None;
-    let mut clean = false;
-    for line in smaps.lines().chain(std::iter::once("0-0 r--p 0 0:0 0 /")) {
-        let mut fields = line.split_whitespace();
-        let first = fields.next().unwrap_or("");
-        if first.contains('-') {
-            if let (Some((start, end)), true) = (mapping.take(), clean) {
-                // SAFETY: a mapping of a file with no page written to takes its pages from the file again.
-                unsafe { libc::madvise(start as *mut c_void, end - start, libc::MADV_DONTNEED) };
-            }
-            let range = first.split_once('-').and_then(|(start, end)| {
-                Some((usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?))
-            });
-            clean = fields.nth(4).is_some_and(|path| path.starts_with('/'));
-            mapping = range;
-        } else if matches!(first, "Private_Dirty:" | "Shared_Dirty:" | "Anonymous:") {
-            clean &= fields.next() == Some("0");
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn release_unread_file_pages() {}
-
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
     let usage = USAGE.lines().next().unwrap_or(USAGE);
@@ -2495,7 +2466,6 @@ fn main() -> ExitCode {
         }
         http_engine_init(settings.heap_hard_limit.unwrap_or(0));
     }
-    release_unread_file_pages();
     if let Some((_, build)) = &running {
         take_build(build);
     }
