@@ -3,8 +3,8 @@ A PHP# class filters, maps and sorts a List with lambdas, passes lambdas to plai
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Ledger.inc';
-require __DIR__ . '/harness/Probe.inc';
+require __DIR__ . '/harness/Ledger.php';
+require __DIR__ . '/harness/Probe.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // Each receipt runs twice, so the JIT variants compile the methods and closures before the second run.

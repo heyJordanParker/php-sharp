@@ -11,7 +11,7 @@ try {
         'src/Shop/Order.sharp' => $class('Src.Shop', 'Order'),
         'lib/Money.sharp' => $class('Lib', 'Money'),
         'app/Broken.sharp' => "namespace App;\n\npublic class Broken\n{\n    public int value() => \"text\";\n}\n",
-        'mago.toml' => "[source]\npaths = [\"app\", \"src\", \"lib\"]\nincludes = [\"vendor\"]\n",
+        'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}, "classmap": ["src/", "lib/"]}}',
     ]);
     echo "compiled\n";
 } catch (RuntimeException $e) {

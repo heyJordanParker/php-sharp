@@ -38,28 +38,11 @@ pub struct SourceConfiguration {
     #[serde(default)]
     pub includes: Vec<String>,
 
-    /// Paths or glob patterns for patch files that override type information for vendored code.
-    ///
-    /// Patches are plain PHP files that redefine vendor (or built-in) classes, interfaces,
-    /// functions, or constants with corrected PHPDoc / type declarations. Like `includes`,
-    /// patches are not analyzed, linted, or formatted themselves, but their metadata takes
-    /// precedence over both vendored and built-in definitions during analysis.
-    ///
-    /// Defaults to `[]`.
-    #[serde(default)]
-    pub patches: Vec<String>,
-
     /// Patterns to exclude from the scan.
     ///
     /// Defaults to `[]`.
     #[serde(default)]
     pub excludes: Vec<String>,
-
-    /// File extensions to filter by.
-    ///
-    /// Defaults to `["php", "sharp", "sharphtml"]`.
-    #[serde(default = "default_extensions")]
-    pub extensions: Vec<String>,
 
     /// Settings for glob pattern matching behavior.
     #[serde(default)]
@@ -133,15 +116,7 @@ impl SourceConfiguration {
     ///
     /// A new `SourceConfiguration` with the given workspace directory.
     pub fn from_workspace(workspace: PathBuf) -> Self {
-        Self {
-            workspace,
-            paths: vec![],
-            includes: vec![],
-            patches: vec![],
-            excludes: vec![],
-            extensions: default_extensions(),
-            glob: GlobConfiguration::default(),
-        }
+        Self { workspace, paths: vec![], includes: vec![], excludes: vec![], glob: GlobConfiguration::default() }
     }
 }
 
@@ -157,6 +132,5 @@ impl SourceConfiguration {
     }
 }
 
-fn default_extensions() -> Vec<String> {
-    vec![PHP_EXTENSION.to_string(), SHARP_EXTENSION.to_string(), MARKUP_EXTENSION.to_string()]
-}
+/// The extensions of the files PHP# reads: plain PHP, PHP#, and PHP# markup.
+pub const EXTENSIONS: [&str; 3] = [PHP_EXTENSION, SHARP_EXTENSION, MARKUP_EXTENSION];

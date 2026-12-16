@@ -3,7 +3,7 @@ PHP# `a ?? return`, `a ?? continue` and `a ?? break` leave from the middle of an
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Shapes.inc';
+require __DIR__ . '/harness/Shapes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 for ($round = 0; $round < 100; $round++) {

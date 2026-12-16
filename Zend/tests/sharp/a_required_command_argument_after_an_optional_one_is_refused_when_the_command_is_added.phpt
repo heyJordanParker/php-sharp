@@ -6,7 +6,6 @@ require __DIR__ . '/program.inc';
 
 $root = program_project('console-argument-order', 'vendor', [
     'composer.json' => '{"type": "project", "autoload": {"psr-4": {"Demo\\\\": "app/", "App\\\\Console\\\\": "app/Console/"}}}' . "\n",
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'app/DesignCommands.sharp' => <<<'SHARP'
 namespace Demo;
 

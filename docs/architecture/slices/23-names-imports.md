@@ -154,7 +154,7 @@ The parser's import reader in `crates/syntax/src/parser/internal/use.rs` reads `
 ### What doesn't change
 
 - **Bridge:** imports are dropped and names written in full (`Lowering::file_statement`), which is the meaning of `use … as`. Only the collection classes' new namespace and G1's predicate change.
-- **Engine:** no change. The new engine test pins N7, N11, N16, N18 and K3 at runtime. Its plain PHP library is `harness/Names.inc`, where `mago compile` reads plain PHP. PHP's preloading keeps no constant, so the preload test defines the library's constant in the request, as a Composer `files` entry would.
+- **Engine:** no change. The new engine test pins N7, N11, N16, N18 and K3 at runtime. Its plain PHP library is `harness/Names.php`, where `mago compile` reads plain PHP. PHP's preloading keeps no constant, so the preload test defines the library's constant in the request, as a Composer `files` entry would.
 - **Composer plugin:** `autoload.php` and `Plugin::declaredClasses` found `App\Return`, `App\Shop\Money` and `App\Probe` through PSR-4 and through the optimized class map. No change.
 - **`sharp/bin/spec` and the harness:** no change.
 - **Plain PHP:** every change runs only in a `.sharp` file, except G7's PHP# side, which reads a plain PHP class and reports on the PHP# file.
@@ -214,7 +214,7 @@ sharp/mago/
 Zend/tests/sharp/
 ├── NamesImports.sharp                                 new: renamed imports, shadowed defaults, keyword-named classes,
 │                                                      a library's function and constant
-├── harness/Names.inc                                  new: the plain PHP library
+├── harness/Names.php                                  new: the plain PHP library
 ├── names_imports.inc                                  new: the driver both tests run
 ├── names_imports.phpt                                 new: runs in every mode sharp/bin/test runs
 └── names_imports_preload.phpt                         new: the same under opcache.preload
@@ -226,7 +226,7 @@ Zend/tests/sharp/
    - `UsesOnImportInSharp`: what is written where, as `QualifiedNameInSharp` is. Recommended.
    - `ImportUsesInSharp`: the same, shorter, but reads as "imports uses".
    - `ImportEffectInSharp`: names the meaning, but the line never names an effect class unless it does.
-2. **The four engine test files** under `Zend/tests/sharp/`, and the plain PHP library `harness/Names.inc`.
+2. **The four engine test files** under `Zend/tests/sharp/`, and the plain PHP library `harness/Names.php`.
 3. **The generated default names** (G5, Q2): `scripts/regen-sharp-classes.php`, `crates/names/src/sharp_classes.rs`, the Justfile recipe, and `mago_names::NAMED_EFFECTS`, which replaces the analyzer's own constant.
 
 Everything else changes function bodies and `pub(crate)` items.

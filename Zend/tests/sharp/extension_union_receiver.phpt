@@ -3,7 +3,7 @@ PHP# runs an extension member on the parts of a union receiver that declare no m
 --FILE--
 <?php
 require __DIR__ . '/vendor/autoload.php';
-require __DIR__ . '/harness/UnionLabels.inc';
+require __DIR__ . '/harness/UnionLabels.php';
 
 use Demo\Labels\Card;
 use Demo\Labels\Note;

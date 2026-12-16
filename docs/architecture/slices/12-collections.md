@@ -346,7 +346,7 @@ Zend/
     │                                        entering a tuple; a Map entering an Iterable as its entries
     ├── Collections.sharp, Collections.inc, collections.phpt, opcodes.phpt
     │                                     <- a tuple's named read, unpack and loop, with their PHP twin
-    ├── ControlFlow.sharp, ControlFlow.inc, Members.sharp, Members.inc, for_of.phpt, harness/Prices.inc
+    ├── ControlFlow.sharp, ControlFlow.inc, Members.sharp, Members.inc, for_of.phpt, harness/Prices.php
     │                                     <- a loop over a Map reads its key and value; a value-only loop
     │                                        reads a List
     ├── StructKeys.sharp, struct_keys.phpt

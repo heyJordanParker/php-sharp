@@ -2,8 +2,8 @@
 A method's result and parameter types keep their type arguments, spec section 25: `Method.type` and `Parameter.type` of a PHP# generic class and of a plain PHP one give their definition and each type argument, as `typeof(Box<Order>)` does
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
-require __DIR__ . '/harness/Crate.inc';
+require __DIR__ . '/harness/Attributes.php';
+require __DIR__ . '/harness/Crate.php';
 require __DIR__ . '/vendor/autoload.php';
 
 foreach (App\Shop\Shelf::describe() as $line) {

@@ -6,6 +6,7 @@ use std::path::Path;
 use clap::ColorChoice;
 use diffy::PatchFormatter;
 
+use mago_analyzer::settings::Settings as AnalyzerSettings;
 use mago_database::change::ChangeLog;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
@@ -19,6 +20,7 @@ use mago_orchestrator::OrchestratorConfiguration;
 use mago_reporting::ColorChoice as ReportingColorChoice;
 
 use crate::config::Configuration;
+use crate::config::source::EXTENSIONS;
 use crate::consts::MARKUP_EXTENSION;
 use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
@@ -105,22 +107,24 @@ pub(crate) fn create_orchestrator<'a>(
     let orchestrator_config = OrchestratorConfiguration {
         php_version: configuration.php_version,
         parser_settings: configuration.parser.to_settings(),
-        analyzer_settings: mago_analyzer::settings::Settings {
+        analyzer_settings: AnalyzerSettings {
+            use_colors: should_use_colors(color_choice),
+            diff: enable_diff,
             library_package: is_library_package(&configuration.source.workspace),
-            ..configuration.analyzer.to_settings(configuration.php_version, color_choice, enable_diff)
+            ..AnalyzerSettings::new(configuration.php_version)
         },
         linter_settings,
         guard_settings: GuardSettings::default(),
         formatter_settings: FormatSettings::default(),
-        disable_default_analyzer_plugins: configuration.analyzer.disable_default_plugins,
-        analyzer_plugins: configuration.analyzer.plugins.clone(),
+        disable_default_analyzer_plugins: false,
+        analyzer_plugins: vec![],
         use_progress_bars,
         use_colors: should_use_colors(color_choice),
         paths: configuration.source.paths.clone(),
         excludes: configuration.source.excludes.iter().map(|p| p.as_ref()).collect(),
-        extensions: configuration.source.extensions.iter().map(|e| e.as_ref()).collect(),
+        extensions: EXTENSIONS.to_vec(),
         includes: configuration.source.includes.clone(),
-        patches: configuration.source.patches.clone(),
+        patches: Vec::new(),
         glob,
     };
 

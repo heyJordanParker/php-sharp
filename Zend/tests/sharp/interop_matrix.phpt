@@ -113,7 +113,7 @@ foreach (ini_get_all(null, false) as $name => $value) {
         $options .= ' -d ' . escapeshellarg("$name=$value");
     }
 }
-$prelude = 'require ' . var_export(__DIR__ . '/harness/Interop.inc', true) . '; require '
+$prelude = 'require ' . var_export(__DIR__ . '/harness/Interop.php', true) . '; require '
     . var_export(__DIR__ . '/vendor/autoload.php', true) . '; ' . REACH;
 
 foreach ($rows as $row => [$declarations, $object, $methods]) {

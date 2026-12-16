@@ -16,7 +16,7 @@ namespace {
             echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
         }
     }
-    require __DIR__ . '/harness/Standing.inc';
+    require __DIR__ . '/harness/Standing.php';
     require __DIR__ . '/vendor/autoload.php';
 
     for ($round = 0; $round < 100; $round++) {

@@ -2,7 +2,7 @@
 PHP# renumbers plain PHP's int-keyed array where it arrives as a List, and a Map place keeps its keys
 --FILE--
 <?php
-require __DIR__ . '/harness/Users.inc';
+require __DIR__ . '/harness/Users.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $users = new Lib\Users();

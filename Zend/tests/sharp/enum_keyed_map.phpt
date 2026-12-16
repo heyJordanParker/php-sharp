@@ -2,8 +2,8 @@
 A PHP# Map keyed by a backed enum reads and deletes by case, and filters, maps and sorts with lambdas
 --FILE--
 <?php
-require __DIR__ . '/harness/Probe.inc';
-require __DIR__ . '/harness/Standing.inc';
+require __DIR__ . '/harness/Probe.php';
+require __DIR__ . '/harness/Standing.php';
 require __DIR__ . '/vendor/autoload.php';
 
 // Each report runs twice, so the JIT variants compile the method and its lambdas before the second run.

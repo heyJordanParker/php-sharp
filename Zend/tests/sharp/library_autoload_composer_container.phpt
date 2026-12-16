@@ -12,7 +12,6 @@ require __DIR__ . '/project.inc';
 
 $package = dirname(__DIR__, 3) . '/sharp/composer';
 $files = [
-    'mago.toml' => "[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
     'vendor/heyjordanparker/php-sharp-composer/autoload.php' => file_get_contents("$package/autoload.php"),
     'vendor/heyjordanparker/php-sharp-composer/native.php' => file_get_contents("$package/native.php"),

@@ -2,7 +2,7 @@
 PHP# attributes on an interface, its methods with or without a default body and its property, an event, a constant and a lambda read through Reflection
 --FILE--
 <?php
-require __DIR__ . '/harness/Attributes.inc';
+require __DIR__ . '/harness/Attributes.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $limits = new AttributePlaces\Limits();

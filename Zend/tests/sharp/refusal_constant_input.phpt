@@ -19,7 +19,6 @@ function clean_compile(string $root): void
 }
 
 $root = compile_project('constant-input', [
-    'mago.toml' => "[source]\npaths = [\".\"]\nextensions = [\"sharp\", \"php\"]\n",
     'Pdf.php' => PDF,
     'version.php' => VERSION,
     // The folder's root constant `APP_VERSION` takes the namespace `Vendor.Pdf`, spec section 23.

@@ -2,7 +2,7 @@
 A PHP# named argument fills a plain PHP static method's, method's, constructor's, function's and attribute's ... parameter under its name, and plain PHP that passes names to a PHP# ... parameter throws
 --FILE--
 <?php
-require __DIR__ . '/harness/Markup.inc';
+require __DIR__ . '/harness/Markup.php';
 require __DIR__ . '/vendor/autoload.php';
 
 echo NamedVariadics\Page::tagged(), "\n";

@@ -603,6 +603,12 @@ FROZEN_BUILD = re.compile(r"\b(?:compil|build)\w*\b[^.\n]{0,40}\bfrozen project\
                           r"\b(?:compil|build)\w*\b", re.IGNORECASE)
 
 
+# Files no build of the frozen project reads: the test runners, the docs, the loop and the benchmarks. A head that
+# changes only these builds the same sharp as its base, so its frozen run would repeat the base's: on 12-16 PR #2983
+# changed only sharp/bin/spec's project template, and this gate asked for a frozen run of it.
+UNBUILT = ("sharp/bin/spec", "sharp/bin/test", "docs/", ".claude/", "benchmark/", "proposals/")
+
+
 def require_frozen_build(head: str) -> None:
     """Refuses REVIEW of a head whose brief asks for a build of the frozen project until the diff box naming that head
     quotes the run: on 12-15 S2 (#2703, PR #2734) passed REVIEW at 23:13Z and 01:02Z with "The frozen project compiles"
@@ -612,6 +618,10 @@ def require_frozen_build(head: str) -> None:
                             capture_output=True, text=True, timeout=30).stdout.strip()
     built = re.fullmatch(r"(?:issue|blocking)/(\d+)", branch)
     if not built:
+        return
+    files = subprocess.run(["gh", "pr", "view", branch, "--repo", "heyJordanParker/php-sharp", "--json", "files", "--jq",
+                            ".files[].path"], capture_output=True, text=True, timeout=30).stdout.split()
+    if files and all(path.startswith(UNBUILT) for path in files):
         return
     comments = issue_of(built.group(1))["comments"]
     last = max((at for at, comment in enumerate(comments) if "## Agent Brief" in comment["body"]), default=0)

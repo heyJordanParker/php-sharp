@@ -6,7 +6,6 @@ use mago_database::process;
 
 fn run(file: &str, arguments: &[&str]) -> Output {
     let workspace = tempfile::tempdir().unwrap();
-    std::fs::write(workspace.path().join("mago.toml"), "").unwrap();
 
     process::output(
         Command::new(env!("CARGO_BIN_EXE_mago"))

@@ -2,7 +2,7 @@
 Plain PHP's array keyed by int alone arrives as a List wherever it sits: an int-keyed shape, a list shape, and a shape's field, renumbered, a rest pattern reads such a shape and a tuple, and a value that may be a list or a map keeps its string keys
 --FILE--
 <?php
-require __DIR__ . '/harness/Pivot.inc';
+require __DIR__ . '/harness/Pivot.php';
 require __DIR__ . '/vendor/autoload.php';
 
 echo implode("\n", Demo\ShapedLists::read('b', 'a', 'kept', 'attached')), "\n";

@@ -3,7 +3,7 @@ A class keys each method a trait gives it by its own rule, never the trait's: a 
 --FILE--
 <?php
 
-require __DIR__ . '/harness/TraitKeys.inc';
+require __DIR__ . '/harness/TraitKeys.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $names = static fn (object $object): array => array_map(

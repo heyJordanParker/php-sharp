@@ -3,7 +3,7 @@ PHP# class constants and static members are PHP class constants and static prope
 --FILE--
 <?php
 
-require __DIR__ . '/harness/Registry.inc';
+require __DIR__ . '/harness/Registry.php';
 require __DIR__ . '/vendor/autoload.php';
 
 $class = new ReflectionClass(Demo\Members::class);

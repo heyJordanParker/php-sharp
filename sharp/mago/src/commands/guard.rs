@@ -15,7 +15,7 @@
 //!
 //! # Guard Rules
 //!
-//! Rules are defined in `mago.toml` under the `[guard]` section and specify:
+//! Guard rules specify:
 //!
 //! - Which namespaces/layers exist
 //! - What dependencies are allowed between them
@@ -51,6 +51,7 @@ use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_guard::settings::GuardMode;
 use mago_prelude::Prelude;
+use mago_reporting::Level;
 use mago_reporting::baseline::BaselineVariant;
 
 use crate::commands::args::baseline_reporting::BaselineReportingArgs;
@@ -77,14 +78,12 @@ use crate::utils::skip_sharp_files;
 /// • Allowed symbol types for specific dependencies
 /// • Namespace isolation and architectural constraints
 ///
-/// You can define rules in your `mago.toml` file to specify which namespaces can
-/// depend on others and what types of symbols are allowed.
 #[derive(Parser, Debug, Default)]
 #[command(name = "guard")]
 pub struct GuardCommand {
     /// Specific files or directories to check instead of using configuration.
     ///
-    /// When provided, these paths override the source configuration in mago.toml.
+    /// When provided, these paths override the sources composer.json names.
     /// The guard will focus only on the specified files or directories.
     ///
     /// This is useful for targeted checking, testing changes, or integrating
@@ -197,7 +196,7 @@ impl GuardCommand {
         let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
-        orchestrator.add_exclude_patterns(configuration.guard.excludes.iter());
+        orchestrator.add_exclude_patterns(configuration.host_files.iter());
         if let Some(mode) = cli_mode {
             orchestrator.config.guard_settings.mode = mode;
         }
@@ -252,7 +251,7 @@ impl GuardCommand {
             baseline,
             baseline_variant,
             editor_url,
-            configuration.guard.minimum_fail_level,
+            Level::Error,
             !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );

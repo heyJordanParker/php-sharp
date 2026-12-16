@@ -12,8 +12,8 @@ namespace {
             echo get_class($e), ': ', $e->getMessage(), ' in ', basename($e->getFile()), ' on line ', $e->getLine(), "\n";
         }
     }
-    require __DIR__ . '/harness/Probe.inc'; require_once __DIR__ . '/harness/Reach.inc';
-    require __DIR__ . '/harness/Standing.inc';
+    require __DIR__ . '/harness/Probe.php'; require_once __DIR__ . '/harness/Reach.php';
+    require __DIR__ . '/harness/Standing.php';
     require __DIR__ . '/vendor/autoload.php';
 
     // Each round runs every method, so the JIT variants compile them before the last round, whose output is printed.
