@@ -333,7 +333,7 @@ jobs:
           cd "$project"
           # A folder without a composer.json is a project, whose strict rules refuse a class nothing uses, so the one
           # class here compiles as a library's.
-          echo '{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}' > composer.json
+          printf '%s\n' '{"type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}' > composer.json
           cat > src/App/Counter.sharp <<'SHARP'
           namespace App;
 
