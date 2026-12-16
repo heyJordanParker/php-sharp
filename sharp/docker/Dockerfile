@@ -22,7 +22,8 @@ RUN test -n "$LEAN_IMPORTS" \
 FROM ${BASE_IMAGE} AS base
 
 # What every job runs: the test jobs, the build jobs and SPEED. Composer runs on Debian's php-cli, so php-bcmath and
-# php-zip give it the ext-bcmath and ext-zip heyjordanparker/php-sharp-composer requires. The engine's shared libraries
+# php-zip give it the ext-bcmath and ext-zip heyjordanparker/php-sharp-composer requires, and php-curl the ext-curl the
+# lock of the frozen project requires (#2931). The engine's shared libraries
 # are the runtime ones: libicu76, libsqlite3-0, libedit2, libsodium23, libssl3t64, libxml2, liblzma5 and zlib1g. procps
 # gives sharp/bin/build-mago's prune pgrep and ps, which find a process running from the build folder. valgrind counts
 # what SPEED measures. time is GNU time, which gives sharp/bin/record the peak memory the kernel counted of each command
@@ -49,6 +50,7 @@ RUN apt-get update \
       libxml2 \
       php-bcmath \
       php-cli \
+      php-curl \
       php-xml \
       php-zip \
       procps \
