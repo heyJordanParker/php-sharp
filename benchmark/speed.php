@@ -355,9 +355,16 @@ function bring_to_release(string $mago, string $project, array $environment): vo
     $command = [$mago, '--no-version-check', '--colors', 'never', 'build'];
     do {
         [, $refusals] = output($command, $project, $environment + (array) getenv());
-        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+)\.$/m', $refusals,
+        preg_match_all('/^error\[project-shape\]: `([^`]+)` is outside app\/ and tests\/\. Move it to (\S+?)'
+            . '(?:, and change `[^`]+` to `[^`]+` in composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
             $matches, PREG_SET_ORDER);
-        foreach ($matches as [, $from, $to]) {
+        foreach ($matches as $match) {
+            [, $from, $to] = $match;
+            if (isset($match[4])) {
+                $entries = &$required[$match[3]][$match[4]];
+                $entries = array_map(static fn (string $entry): string => $entry === $from ? $to : $entry, $entries);
+                unset($entries);
+            }
             if (!is_dir(dirname("{$project}/{$to}"))) {
                 mkdir(dirname("{$project}/{$to}"), recursive: true);
             }

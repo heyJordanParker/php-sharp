@@ -6294,6 +6294,39 @@ fn a_mago_toml_listing_source_extensions_is_refused_naming_it() {
     );
 }
 
+/// A PHP# file outside the project's shape that `composer.json`'s autoload names by its path is refused with the
+/// change of that entry beside the move, so a project that makes both still runs `composer dump-autoload`, which fails
+/// on an entry naming a file that moved.
+#[test]
+fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_to_change() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    let manifest = std::fs::read_to_string(root.join("composer.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    manifest["type"] = serde_json::json!("project");
+    manifest["autoload"]["classmap"] = serde_json::json!(["app/", "public/Index.sharp"]);
+    write(root, "composer.json", &manifest.to_string());
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains(
+            "`public/Index.sharp` is outside app/ and tests/. Move it to app/Index.sharp, and change `public/Index.sharp` to `app/Index.sharp` in composer.json's autoload.classmap."
+        ),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// `sharp format` moves a project's `mago.toml` into its `composer.json` once: `php-version` to `require.php`, the source
 /// paths to `autoload`, and the extension hosts to `extra.sharp`, then deletes `mago.toml`, and prints a line for each
 /// setting it drops, `threads`, which is a flag, and the linter's, since every rule runs. The build after it reads the

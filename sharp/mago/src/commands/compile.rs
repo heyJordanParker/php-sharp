@@ -3827,16 +3827,31 @@ fn outside_the_shape<'a>(
             file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
         })
         .collect();
-    let app_namespace = std::fs::read(workspace.join("composer.json"))
+    let manifest = std::fs::read(workspace.join("composer.json"))
         .ok()
         .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
-        .and_then(|manifest| {
-            manifest.get("autoload")?.get("psr-4")?.as_object()?.iter().find_map(|(namespace, folder)| {
+        .unwrap_or_default();
+    let app_namespace =
+        manifest.get("autoload").and_then(|autoload| autoload.get("psr-4")?.as_object()).and_then(|folders| {
+            folders.iter().find_map(|(namespace, folder)| {
                 (folder.as_str()?.trim_end_matches('/') == "app")
                     .then(|| namespace.trim_end_matches('\\').replace('\\', "."))
             })
         });
-    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref());
+    let listed: Vec<(String, String)> = ["autoload", "autoload-dev"]
+        .into_iter()
+        .flat_map(|section| ["classmap", "files"].into_iter().map(move |list| (section, list)))
+        .flat_map(|(section, list)| {
+            manifest
+                .get(section)
+                .and_then(|autoload| autoload.get(list)?.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(move |path| (path.to_owned(), format!("{section}.{list}")))
+        })
+        .collect();
+    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &listed);
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),
