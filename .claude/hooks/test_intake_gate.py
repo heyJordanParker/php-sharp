@@ -474,6 +474,20 @@ class CmodDispatch(unittest.TestCase):
                              timeout=60).stdout
         self.assertIn("cmod sessions send", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_a_dispatch_stamped_by_a_shell_variable_is_refused_for_the_variable(self):
+        # 12-15 19:44Z, 20:29Z and 21:11Z: `/implement #2863@$t` was refused with "post the ruling as a Brief update"
+        # after the same command had posted it, and each dispatch went again (retro 22:47Z, finding 4).
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, "state.md").write_text("- engine: agent 54c8503a php-sharp-builder | now: #2863@21:11\n")
+            event = {"session_id": "s", "tool_name": "Bash",
+                     "tool_input": {"command": 'cmod sessions send 54c8503a "/implement #2863@$t"'}}
+            out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
+                                 timeout=60, env={**os.environ, "HOME": home, "SHARP_LOOP": home,
+                                                  "SHARP_HOST": "host", "SHARP_FROZEN": home}).stdout
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("`@$t` is a shell variable", reason)
+        self.assertNotIn("Post the ruling", reason)
+
 
 class OwnNumbers(unittest.TestCase):
     def test_a_research_brief_restating_a_builders_number_needs_a_run_of_mine_that_printed_it(self):
