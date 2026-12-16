@@ -6245,6 +6245,30 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
 }
 
+/// A `mago.toml` holding a key this release no longer reads refuses the build, naming the key, its line and what
+/// replaces it, so no project believes its `[analyzer] ignore` still silences a check.
+#[test]
+fn a_mago_toml_holding_a_deleted_key_is_refused_naming_it() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    write(root, "mago.toml", "[source]\npaths = [\"app\"]\n\n[analyzer]\nignore = [\"mixed-assignment\"]\n");
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built)
+            .contains("mago.toml line 5: [analyzer] ignore is no longer read. Delete it: fix the code it silenced."),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// `sharp format` moves a project's `mago.toml` into its `composer.json` once: `php-version` to `require.php`, the source
 /// paths to `autoload`, and the extension hosts to `extra.sharp`, then deletes `mago.toml`, and prints a line for each
 /// setting it drops, `threads`, which is a flag, and the linter's, since every rule runs. The build after it reads the

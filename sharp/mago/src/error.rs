@@ -188,6 +188,10 @@ pub enum Error {
     /// failures.
     ReadingComposerJson(std::io::Error),
 
+    /// The project's `mago.toml` holds a key this release no longer reads, and this line names it, its line and what
+    /// replaces it.
+    MagoTomlKeyDeleted(String),
+
     /// Failed to read the baseline file at `path`.
     ///
     /// This error occurs when loading an existing baseline file for incremental issue
@@ -323,6 +327,7 @@ impl std::fmt::Display for Error {
             Self::WritingConfiguration(error) => write!(f, "Failed to write the configuration file: {error}"),
             Self::Sdk(error) => write!(f, "Failed to write the extension SDK to mago's cache: {error}"),
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
+            Self::MagoTomlKeyDeleted(line) => write!(f, "{line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
             Self::ReadingBaselineFile { path, source } => {
                 write!(f, "Failed to read the baseline file `{}`: {source}", path.display())

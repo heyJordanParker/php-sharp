@@ -298,7 +298,10 @@ impl Configuration {
         let mut configuration = Configuration::from_workspace(workspace_dir.clone());
         let mut manifest = read_manifest(&workspace_dir)?;
         let mut source = None;
-        if let Some(table) = read_mago_toml(&workspace_dir)? {
+        if let Some((table, content)) = read_mago_toml(&workspace_dir)? {
+            if let Some(refusal) = deleted_key(&table, &content) {
+                return Err(Error::MagoTomlKeyDeleted(refusal));
+            }
             if let Some(require) = manifest.get_mut("require").and_then(Value::as_object_mut) {
                 require.remove("php");
             }
@@ -1008,14 +1011,71 @@ fn read_manifest(workspace: &Path) -> Result<Value, Error> {
     }
 }
 
-/// The settings of the project's `mago.toml` in `workspace`, or none when it has none.
-fn read_mago_toml(workspace: &Path) -> Result<Option<toml::Table>, Error> {
+/// The settings of the project's `mago.toml` in `workspace`, with its text, or none when it has none.
+fn read_mago_toml(workspace: &Path) -> Result<Option<(toml::Table, String)>, Error> {
     let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
     let Ok(content) = std::fs::read_to_string(&file) else {
         return Ok(None);
     };
 
-    content.parse().map(Some).map_err(|e| Error::ParseConfigFile { path: file, source: Box::new(e) })
+    content
+        .parse()
+        .map(|table| Some((table, content)))
+        .map_err(|e| Error::ParseConfigFile { path: file, source: Box::new(e) })
+}
+
+/// The refusal of the first key `table`, a `mago.toml` whose text is `content`, holds that this release no longer
+/// reads: the key, its line, and what replaces it. None when it holds none.
+fn deleted_key(table: &toml::Table, content: &str) -> Option<String> {
+    const TOOLS: [&str; 4] = ["analyzer", "linter", "formatter", "guard"];
+    let mut found: Option<(String, Option<&str>, &str)> = None;
+    for (name, value) in table {
+        let replaced = match name.as_str() {
+            "version" | "version-drift-fail-level" => Some("composer.lock pins the release"),
+            "extends" => Some("move its settings into this project's composer.json"),
+            _ => None,
+        };
+        if let Some(replaced) = replaced {
+            found = Some((name.clone(), None, replaced));
+            break;
+        }
+        let Some(section) = value.as_table() else {
+            continue;
+        };
+        for key in section.keys() {
+            let replaced = match (name.as_str(), key.as_str()) {
+                ("analyzer", "ignore") => Some("fix the code it silenced"),
+                ("analyzer", "plugins" | "disable-default-plugins") => Some("every plugin runs"),
+                ("analyzer", "minimum-fail-level") => Some("every error fails the build"),
+                (tool, "excludes") if TOOLS.contains(&tool) => {
+                    Some("list what the project leaves out in composer.json's autoload.exclude-from-classmap")
+                }
+                ("source", "patches") => Some("fix the package's types in the package"),
+                _ => None,
+            };
+            if let Some(replaced) = replaced {
+                found = Some((key.clone(), Some(name.as_str()), replaced));
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (key, section, replaced) = found?;
+    let mut current: Option<&str> = None;
+    let line = content.lines().enumerate().find_map(|(number, text)| {
+        let text = text.trim();
+        if let Some(header) = text.strip_prefix('[').and_then(|rest| rest.split(']').next()) {
+            current = Some(header.trim());
+            return None;
+        }
+        let written = text.split('=').next().unwrap_or_default().trim();
+        (written == key && current == section).then_some(number + 1)
+    })?;
+    let written = section.map_or_else(|| key.clone(), |section| format!("[{section}] {key}"));
+
+    Some(format!("mago.toml line {line}: {written} is no longer read. Delete it: {replaced}."))
 }
 
 /// Where the `mago.toml` setting `name`, whose value is `value`, moves, or why it has no place in `composer.json`.
@@ -1052,7 +1112,7 @@ fn setting_line(name: &str, value: &toml::Value) -> String {
 ///
 /// Returns the error of reading or parsing either file, of writing `composer.json`, or of deleting `mago.toml`.
 pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
-    let Some(table) = read_mago_toml(workspace)? else {
+    let Some((table, _)) = read_mago_toml(workspace)? else {
         return Ok(Vec::new());
     };
     let (manifest, dropped) = moved_manifest(workspace, &table, read_manifest(workspace)?)?;
