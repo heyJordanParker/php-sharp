@@ -20,7 +20,7 @@ public class Hears
         Hears.log.add("entity");
     }
 
-    public static Listening watchOrders() => Events.on<Saved<Order>>(e => Hears.log.add(`scoped ${e.entity.id}`));
+    public static Listening watchOrders() => Events.on<Saved<Order>>(async e => Hears.log.add(`scoped ${e.entity.id}`));
 
     public static Saved<Invoice> invoiceSaved(int id) => new Saved<Invoice>(new Invoice(id));
 }

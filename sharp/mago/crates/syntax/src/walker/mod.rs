@@ -2506,6 +2506,10 @@ generate_ast_walker! {
                 walker.walk_attribute_list(attribute_list, context);
             }
 
+            if let Some(keyword) = &closure.r#async {
+                walker.walk_keyword(keyword, context);
+            }
+
         if let Some(keyword) = &closure.r#static {
             walker.walk_keyword(keyword, context);
         }
@@ -2539,6 +2543,10 @@ generate_ast_walker! {
     'arena ArrowFunction as arrow_function => {
         for attribute_list in &arrow_function.attribute_lists {
             walker.walk_attribute_list(attribute_list, context);
+        }
+
+        if let Some(keyword) = &arrow_function.r#async {
+            walker.walk_keyword(keyword, context);
         }
 
         if let Some(keyword) = &arrow_function.r#static {

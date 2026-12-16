@@ -27,6 +27,8 @@ use crate::cst::sequence::Sequence;
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ArrowFunction<'arena> {
     pub attribute_lists: Sequence<'arena, AttributeList<'arena>>,
+    /// PHP#'s `async` before a lambda, spec section 34, whose call gives an `Async<T>`.
+    pub r#async: Option<Keyword<'arena>>,
     pub r#static: Option<Keyword<'arena>>,
     pub r#fn: Option<Keyword<'arena>>,
     pub ampersand: Option<Span>,
@@ -40,6 +42,10 @@ impl HasSpan for ArrowFunction<'_> {
     fn span(&self) -> Span {
         if let Some(attribute_list) = self.attribute_lists.first() {
             return attribute_list.span().join(self.expression.span());
+        }
+
+        if let Some(r#async) = &self.r#async {
+            return r#async.span().join(self.expression.span());
         }
 
         if let Some(r#static) = &self.r#static {

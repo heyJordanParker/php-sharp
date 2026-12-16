@@ -378,6 +378,10 @@ pub struct Settings {
     ///
     /// Defaults to `1`.
     pub loop_assignment_depth_threshold: u8,
+
+    /// The project is a package other projects install, as its `composer.json` `type` of `library` says, so the
+    /// parameters of its public and protected members keep their types, spec section 34. Defaults to `false`.
+    pub library_package: bool,
 }
 
 impl Default for Settings {
@@ -418,6 +422,7 @@ impl Settings {
             allow_implicit_pipe_callable_types: false,
             register_super_globals: true,
             diff: false,
+            library_package: false,
             trust_existence_checks: true,
             class_initializers: Vec::new(),
             check_property_initialization: false,

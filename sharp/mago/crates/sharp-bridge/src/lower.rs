@@ -981,7 +981,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     let parameter_line = binding.parameter_list.as_ref().map_or(line, |list| self.line(list));
                     let parameters = self.node(SHARP_AST_PARAM_LIST, 0, parameter_line, &parameters);
                     // A binding declares no type parameters, so its lambda captures no type arguments.
-                    let (body, _) = self.lambda_body(|lowering| lowering.expression(expression));
+                    let (body, _) = self.lambda_body(false, |lowering| lowering.expression(expression));
 
                     self.declaration(
                         SHARP_AST_ARROW_FUNC,
@@ -4195,7 +4195,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// argument out, as [`Self::computed`] makes it. A `Map` or `Set` literal of constants stays a constant expression
     /// with its type arguments, spec section 25, so reflection reads it and an invoker fills it.
     fn default_value(&mut self, value: &Expression) -> u32 {
-        let (lowered, _) = self.lambda_body(|lowering| lowering.default_expression(value, None));
+        let (lowered, _) = self.lambda_body(false, |lowering| lowering.default_expression(value, None));
         if self.is_constant_expression(lowered, true) {
             return lowered;
         }
@@ -5349,7 +5349,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             }
         };
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
-        let (value, captures_type_arguments) = self.lambda_body(compute);
+        let (value, captures_type_arguments) = self.lambda_body(false, compute);
         let compute = if captures_type_arguments {
             let uses = self.string(0, line, TYPE_ARGUMENTS);
             let uses = self.node(SHARP_AST_CLOSURE_USES, 0, line, &[uses]);
@@ -8460,7 +8460,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let (parameters, body, return_type, attributes) = match value.unparenthesized() {
             Expression::ArrowFunction(arrow_function) => {
                 let parameters = self.lambda_parameters(lambda, &arrow_function.parameter_list);
-                let ((mut statements, value, return_type), _) = self.lambda_body(|lowering| {
+                let ((mut statements, value, return_type), _) = self.lambda_body(false, |lowering| {
                     (
                         lowering.collection_parameters(&arrow_function.parameter_list.parameters),
                         lowering.expression(arrow_function.expression),
@@ -8474,7 +8474,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             }
             Expression::Closure(closure) => {
                 let parameters = self.lambda_parameters(lambda, &closure.parameter_list);
-                let ((body, return_type), _) = self.lambda_body(|lowering| {
+                let ((body, return_type), _) = self.lambda_body(false, |lowering| {
                     let statements = lowering.collection_parameters(&closure.parameter_list.parameters);
                     let body: Vec<&Statement> = closure.body.statements.iter().collect();
 
@@ -8514,21 +8514,24 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     fn arrow_function(&mut self, arrow_function: &ArrowFunction) -> u32 {
         let lambda = arrow_function.span();
         let parameters = self.lambda_parameters(lambda, &arrow_function.parameter_list);
-        let ((mut statements, value, return_type), captures_type_arguments) = self.lambda_body(|lowering| {
-            (
-                lowering.collection_parameters(&arrow_function.parameter_list.parameters),
-                lowering.expression(arrow_function.expression),
-                lowering.lambda_type(lambda),
-            )
-        });
+        let asynchronous = arrow_function.r#async.is_some();
+        let ((mut statements, value, return_type), captures_type_arguments) =
+            self.lambda_body(asynchronous, |lowering| {
+                (
+                    lowering.collection_parameters(&arrow_function.parameter_list.parameters),
+                    lowering.expression(arrow_function.expression),
+                    lowering.lambda_type(lambda),
+                )
+            });
         let attributes = self.attributes(&arrow_function.attribute_lists, None, &[]);
+        let flags = if asynchronous { ZEND_ACC_GENERATOR } else { 0 };
         if statements.is_empty()
             && !captures_type_arguments
             && !self.names.captures(&lambda).iter().any(|(_, local)| self.names.is_written(local))
         {
             return self.declaration(
                 SHARP_AST_ARROW_FUNC,
-                0,
+                flags,
                 lambda,
                 arrow_function.expression,
                 b"",
@@ -8541,7 +8544,14 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         statements.push(self.node(SHARP_AST_RETURN, 0, line, &[value]));
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
 
-        self.declaration(SHARP_AST_CLOSURE, 0, lambda, lambda, b"", &[parameters, uses, body, return_type, attributes])
+        self.declaration(
+            SHARP_AST_CLOSURE,
+            flags,
+            lambda,
+            lambda,
+            b"",
+            &[parameters, uses, body, return_type, attributes],
+        )
     }
 
     /// A lambda with a block body is a `CLOSURE`, as php-src's grammar builds `function () use (…) { … }`, which makes
@@ -8549,7 +8559,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     fn closure(&mut self, closure: &Closure) -> u32 {
         let lambda = closure.span();
         let parameters = self.lambda_parameters(lambda, &closure.parameter_list);
-        let ((body, return_type), captures_type_arguments) = self.lambda_body(|lowering| {
+        let asynchronous = closure.r#async.is_some();
+        let ((body, return_type), captures_type_arguments) = self.lambda_body(asynchronous, |lowering| {
             let statements = lowering.collection_parameters(&closure.parameter_list.parameters);
             let body: Vec<&Statement> = closure.body.statements.iter().collect();
 
@@ -8557,8 +8568,16 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         });
         let uses = self.closure_uses(lambda, captures_type_arguments);
         let attributes = self.attributes(&closure.attribute_lists, None, &[]);
+        let flags = if asynchronous { ZEND_ACC_GENERATOR } else { 0 };
 
-        self.declaration(SHARP_AST_CLOSURE, 0, lambda, lambda, b"", &[parameters, uses, body, return_type, attributes])
+        self.declaration(
+            SHARP_AST_CLOSURE,
+            flags,
+            lambda,
+            lambda,
+            b"",
+            &[parameters, uses, body, return_type, attributes],
+        )
     }
 
     /// The result type of the lambda at `lambda`, which has no PHP type, with its whole type, as
@@ -8567,8 +8586,13 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     fn lambda_type(&mut self, lambda: Span) -> u32 {
         let function_type = self.types.lambda_type(lambda);
         let crossing = self.types.lambda_result(lambda).is_some_and(|result| self.crosses_outward(result));
+        // Spec section 34: an `async` lambda's call gives the generator that runs its body, as an `async` method's does,
+        // so plain PHP's call of it runs it to its end.
+        let line = self.line(lambda);
+        let php_type =
+            if self.asynchronous { self.php_type(&PhpType::Classes(vec![word("Generator")]), line) } else { NULL };
 
-        self.function_type(NULL, function_type, if crossing { ZEND_SHARP_RESULT_CROSSES } else { 0 }, self.line(lambda))
+        self.function_type(php_type, function_type, if crossing { ZEND_SHARP_RESULT_CROSSES } else { 0 }, line)
     }
 
     /// The result type of a PHP# method or lambda declaration: a `SHARP_TYPE_ARGS` of `php_type` and `function_type`'s
@@ -8632,16 +8656,17 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
     /// Lowers a lambda's body, which runs in a frame of its own, outside any loop of the method around it. It also
     /// gives whether the body, or a lambda in it, wrote a type text that names the method's own type parameter as
-    /// `#i`, so the lambda captures the method's type arguments, as each lambda around it does.
-    fn lambda_body<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+    /// `#i`, so the lambda captures the method's type arguments, as each lambda around it does. An `asynchronous`
+    /// lambda's body waits, as an `async` method's does, spec section 34.
+    fn lambda_body<T>(&mut self, asynchronous: bool, lower: impl FnOnce(&mut Self) -> T) -> (T, bool) {
         let loops = std::mem::take(&mut self.loops);
         let returns = self.returns.take();
         let plain_result = self.plain_result.take();
         let will_set_returns = self.will_set_returns.take();
         let around = std::mem::take(&mut self.captures_type_arguments);
-        let asynchronous = std::mem::take(&mut self.asynchronous);
+        let around_asynchronous = std::mem::replace(&mut self.asynchronous, asynchronous);
         let body = lower(self);
-        self.asynchronous = asynchronous;
+        self.asynchronous = around_asynchronous;
         self.loops = loops;
         self.returns = returns;
         self.plain_result = plain_result;

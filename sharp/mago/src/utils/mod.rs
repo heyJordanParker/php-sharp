@@ -85,6 +85,14 @@ pub fn configure_colors(color_choice: ColorChoice) {
     colored::control::set_override(use_colors);
 }
 
+/// Whether the project in `workspace` is a package other projects install: its `composer.json` `type` is `library`.
+fn is_library_package(workspace: &Path) -> bool {
+    std::fs::read_to_string(workspace.join("composer.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|composer| composer.get("type").and_then(serde_json::Value::as_str) == Some("library"))
+}
+
 pub(crate) fn create_orchestrator<'a>(
     configuration: &'a Configuration,
     color_choice: ColorChoice,
@@ -97,7 +105,10 @@ pub(crate) fn create_orchestrator<'a>(
     let orchestrator_config = OrchestratorConfiguration {
         php_version: configuration.php_version,
         parser_settings: configuration.parser.to_settings(),
-        analyzer_settings: configuration.analyzer.to_settings(configuration.php_version, color_choice, enable_diff),
+        analyzer_settings: mago_analyzer::settings::Settings {
+            library_package: is_library_package(&configuration.source.workspace),
+            ..configuration.analyzer.to_settings(configuration.php_version, color_choice, enable_diff)
+        },
         linter_settings,
         guard_settings: GuardSettings::default(),
         formatter_settings: FormatSettings::default(),

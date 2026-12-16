@@ -6663,6 +6663,86 @@ fn format_makes_a_five_level_caller_chain_async_in_one_run() {
     );
 }
 
+/// One `sharp format` gives a project method's `Function<bool(int)>` parameter the type `Function<Async<bool>(int)>`
+/// across its family once an `async` lambda reaches it, and rewrites what every caller passes there: a lambda gets
+/// `async`, a local gets the new type and its lambda `async`, a parameter the caller forwards gets the same rewrite in
+/// the caller's family, and a method reference becomes an `async` lambda that calls it. The project then compiles.
+#[test]
+fn format_rewrites_a_lambda_parameter_family_and_every_caller_once_an_async_lambda_reaches_it() {
+    let files = [
+        (
+            "app/Picker.sharp",
+            "namespace App;\n\ninternal class Picker\n{\n    internal virtual int count(Function<bool(int)> check) => check(1) ? 1 : 0;\n}\n",
+        ),
+        (
+            "app/WidePicker.sharp",
+            "namespace App;\n\ninternal class WidePicker : Picker\n{\n    internal override int count(Function<bool(int)> check) => check(2) ? 2 : 0;\n}\n",
+        ),
+        (
+            "app/Checks.sharp",
+            "namespace App;\n\ninternal class Checks\n{\n    public Checks(private Picker picker) {}\n\n    internal async int awaited() => this.picker.count(async (int id) => (await this.valid(id)) && id < 10);\n\n    internal int plain() => this.picker.count((int id) => id > 0);\n\n    internal int local()\n    {\n        Function<bool(int)> small = (int id) => id < 5;\n\n        return this.picker.count(small);\n    }\n\n    internal int forwarded(Function<bool(int)> check) => this.picker.count(check);\n\n    internal int referenced() => this.picker.count(this.positive);\n\n    internal bool positive(int id) => id > 0;\n\n    private async bool valid(int id) => id > 0;\n}\n",
+        ),
+    ];
+    let directory = library_project(&files);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("MAGO_LOG", "info")
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let files = ["app/Picker.sharp", "app/WidePicker.sharp", "app/Checks.sharp"];
+    let shown = || format!("{}\n{}", files.map(read).join("\n"), printed(&formatted));
+    assert!(read("app/Picker.sharp").contains("count(Function<Async<bool>(int)> check)"), "{}", shown());
+    assert!(read("app/WidePicker.sharp").contains("count(Function<Async<bool>(int)> check)"), "{}", shown());
+    let checks = read("app/Checks.sharp");
+    assert!(checks.contains("this.picker.count(async (int id) => id > 0)"), "{}", shown());
+    assert!(checks.contains("Function<Async<bool>(int)> small = async (int id) => id < 5;"), "{}", shown());
+    assert!(checks.contains("forwarded(Function<Async<bool>(int)> check)"), "{}", shown());
+    assert!(checks.contains("this.picker.count(async (int i) => this.positive(i))"), "{}", shown());
+    compile_succeeds(root);
+}
+
+/// In a package other projects install, `composer.json`'s `type` of `library`, `sharp format` keeps the parameter of a
+/// public method, which those projects call and override, and the compile refuses the `async` lambda that reaches it.
+#[test]
+fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
+    let picker = "namespace App;\n\npublic class Picker\n{\n    public int count(Function<bool(int)> check) => check(1) ? 1 : 0;\n}\n";
+    let files = [
+        ("app/Picker.sharp", picker),
+        (
+            "app/Checks.sharp",
+            "namespace App;\n\ninternal class Checks\n{\n    public Checks(private Picker picker) {}\n\n    internal async int awaited() => this.picker.count(async (int id) => (await this.valid(id)) && id < 10);\n\n    private async bool valid(int id) => id > 0;\n}\n",
+        ),
+    ];
+    let directory = library_project(&files);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let kept = std::fs::read_to_string(root.join("app/Picker.sharp")).unwrap();
+    assert_eq!(kept, picker, "{}", printed(&formatted));
+    let compiled = compile(root);
+    assert!(
+        printed(&compiled).contains("its parameter comes from the library's `Picker.count`, so it can't wait."),
+        "{}",
+        printed(&compiled)
+    );
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is

@@ -409,6 +409,11 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for LocalDeclaration<'arena> {
     ) -> Result<(), AnalysisError> {
         let names = self.target.names();
         let variable_ids: Vec<Word> = names.iter().map(|name| php_variable_name(name.value)).collect();
+        if let (LocalTarget::Name(name), Some(hint)) = (&self.target, self.hint)
+            && matches!(self.value.unparenthesized(), Expression::ArrowFunction(_) | Expression::Closure(_))
+        {
+            context.lambda_locals.insert(word(name.value), (hint.span(), self.value.unparenthesized().span()));
+        }
         // A written type binds every value the local takes, and is its type after the declaration, as a `@var` tag
         // on the PHP assignment would make it. An unpack has none, and its locals start unbound.
         let local_type = match self.target {

@@ -27025,7 +27025,7 @@ fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
 /// A class whose `watch` starts a listener with `Events.on<TEvent>` for the type `listened`, and holds its handle.
 fn watching(listened: &str) -> (&'static str, &'static str) {
     let code = format!(
-        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Screen\n{{\n    public static List<int> seen {{ get; set; }} = [];\n\n    public Listening watch()\n    {{\n        return Events.on<{listened}>(e => Screen.seen.add(1));\n    }}\n}}\n"
+        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Screen\n{{\n    public static List<int> seen {{ get; set; }} = [];\n\n    public Listening watch()\n    {{\n        return Events.on<{listened}>(async e => Screen.seen.add(1));\n    }}\n}}\n"
     );
 
     ("app/Shop/Screen.sharp", Box::leak(code.into_boxed_str()) as &'static str)
@@ -27063,7 +27063,7 @@ fn events_on_takes_an_event_or_an_interface_an_event_implements() {
     assert_eq!(issues(watching("Missing"), &others), ["11:26 non-existent-class-like"]);
     let forwarding = (
         "app/Shop/Relay.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Relay\n{\n    public static Listening forward<TEvent>(Function<void(TEvent)> listener) => Events.on<TEvent>(listener);\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Relay\n{\n    public static Listening forward<TEvent>(Function<Async<void>(TEvent)> listener) => Events.on<TEvent>(listener);\n}\n",
     );
     assert_eq!(worded(forwarding, &others), Vec::<String>::new());
 }
@@ -27075,7 +27075,7 @@ fn events_on_with_no_type_is_reported_once() {
     let [order_event, order_paid] = ORDER_EVENTS;
     let untyped = (
         "app/Shop/Screen.sharp",
-        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Screen\n{\n    public Listening watch() => Events.on(e => { });\n}\n",
+        "namespace App.Shop;\n\nimport Sharp.Listening;\n\npublic class Screen\n{\n    public Listening watch() => Events.on(async e => { });\n}\n",
     );
 
     assert_eq!(issues(untyped, &[EVENTS, order_event, order_paid]), ["7:33 missing-template-parameter"]);
