@@ -1757,9 +1757,9 @@ fn a_host_that_finds_its_rules_by_scanning_a_folder_under_its_own_gets_every_rul
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first,second\n");
 }
 
-/// A rule a host asks as it loads, whose code isn't PHP#, so it doesn't lower, is refused in the hosts' folder by its
-/// language errors before the hosts start, spec section 27, so the first compile with an empty cache names the rule's
-/// errors, as every later compile does, and never says the rule isn't compiled yet.
+/// A rule a host asks as it loads, whose code isn't PHP#, is refused by its language errors before the hosts start,
+/// spec section 27, so the first compile with an empty cache names the rule's errors, as every later compile does, and
+/// never says the rule isn't compiled yet.
 #[test]
 fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an_empty_cache() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1774,8 +1774,13 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
     assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
-    assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
-    assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
+    for output in [&first, &second] {
+        assert!(
+            printed(output).contains("app/Rules/Naming.sharp:7:9: error[semantics]: `nope` can't be written to."),
+            "{}",
+            printed(output)
+        );
+    }
 }
 
 /// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
@@ -2031,6 +2036,65 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
     assert!(!printed(&compiled).contains("isn't compiled for the extension hosts yet"), "{}", printed(&compiled));
     assert!(compiled.status.success(), "{}", printed(&compiled));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
+}
+
+/// A host runs the code of each file it loads, so a host's PHP# file with an error stops `sharp build` with that file's
+/// own error before any host starts, on a cold build and on the warm one after it: `Naming` naming `Words.Words` with
+/// no import of `App.Words`, where the host failed on the `require` of a file no compile wrote, and `Naming` returning
+/// an `int` where it declares a `string`, where the host started.
+#[test]
+fn a_hosts_file_with_an_error_prints_its_error_before_the_host_starts() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let words =
+        "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
+    for (message, code) in
+        [("Words.Words.first()", "non-existent-class-like"), ("Words.first().length()", "invalid-return-statement")]
+    {
+        let naming = format!(
+            "namespace App.Mago;\n\nimport App.Words.Words;\n\npublic class Naming\n{{\n    public static string message() => {message};\n}}\n"
+        );
+        let naming =
+            if code == "non-existent-class-like" { naming.replace("import App.Words.Words;\n\n", "") } else { naming };
+        let directory = library_project(&[
+            ("app/Mago/Naming.sharp", &naming),
+            ("app/Mago/worker.php", &host),
+            ("app/Words/Words.sharp", words),
+        ]);
+        let root = directory.path();
+        write(
+            root,
+            "mago.toml",
+            "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+        );
+        write(
+            root,
+            "composer.json",
+            "{\n    \"type\": \"project\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    }\n}\n",
+        );
+        let cache = tempfile::tempdir().unwrap();
+        let build = || {
+            process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--colors", "never", "build"])
+                    .env("MAGO_REPORTING_FORMAT", "medium")
+                    .env("XDG_CACHE_HOME", cache.path())
+                    .current_dir(root),
+            )
+            .unwrap()
+        };
+
+        for built in [build(), build()] {
+            assert!(!built.status.success(), "{code}: {}", printed(&built));
+            assert!(printed(&built).contains(&format!("error[{code}]")), "{code}: {}", printed(&built));
+            assert!(printed(&built).contains("app/Mago/Naming.sharp"), "{code}: {}", printed(&built));
+            assert!(!printed(&built).contains("could not load"), "{code}: {}", printed(&built));
+        }
+        assert!(!root.join("host.log").exists(), "{code}");
+    }
 }
 
 /// An editor's `mago analyze` and a terminal's start together after an edit, and each compiles the project into the one
