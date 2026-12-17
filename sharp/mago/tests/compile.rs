@@ -3679,8 +3679,12 @@ fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
 fn a_generation_lists_each_input_a_standard_library_file_names() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["./"]}}"#);
     let library = "vendor/heyjordanparker/php-sharp-composer";
+    write(
+        root,
+        "composer.json",
+        &format!(r#"{{"type": "library", "autoload": {{"classmap": ["./", "{library}/library/"]}}}}"#),
+    );
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}");
     let words = format!("{library}/library/Sharp/Text/Words.sharp");
     write(
