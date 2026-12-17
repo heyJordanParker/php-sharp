@@ -6313,6 +6313,35 @@ fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_t
     }
 }
 
+/// One `sharp format` upgrades a project whose `mago.toml` sources name a PHP# file, as a user's upgrade does: it moves
+/// the `mago.toml` into `composer.json`, whose classmap then names that file, and its guard pass skips the file, as it
+/// skips every other PHP# file.
+#[test]
+fn format_moves_a_mago_toml_whose_sources_name_a_php_sharp_file() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "[source]\npaths = [\"app\", \"public/Index.sharp\"]\n\n[analyzer]\nminimum-fail-level = \"error\"\n",
+    );
+
+    let run = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "format"])
+            .current_dir(root),
+    )
+    .unwrap();
+    let formatted = printed(&run);
+
+    assert!(!formatted.contains("does not support PHP# files yet"), "{formatted}");
+    assert_eq!(run.status.code(), Some(0), "{formatted}");
+    assert!(!root.join("mago.toml").exists(), "{formatted}");
+}
+
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
 /// `.php`, `.sharp` and `.sharphtml` file of the sources.
 #[test]
