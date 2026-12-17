@@ -84,6 +84,8 @@ extern void *sharp_io_start(sharp_io_str payload, int *read_end);
 extern sharp_io_str sharp_io_finish(void *exchange, bool *ok);
 extern void sharp_io_cancel(void *exchange);
 extern void sharp_native_str_free(sharp_io_str string);
+extern bool sharp_io_configure_log_export(sharp_io_str endpoint, sharp_io_str headers, sharp_io_str service);
+extern void sharp_io_export_log(sharp_io_str record);
 
 /* A `timeout` a call runs under: the monotonic time it ends at, 0 for one that ends when a fake clock says so, and
  * whether it ended. The frames of a thread nest, the innermost last. */
@@ -225,6 +227,9 @@ struct sharp_task {
 	/* What ended the task: its value, or the exception its call threw. */
 	zval result;
 	zend_object *ended;
+	/* The scope its call chain builds scoped services in, which it holds: its parent's, or for a program's first call
+	 * the running fiber's, until a Scope.run in its chain opens a child of it. */
+	sharp_scope *scope;
 };
 
 typedef struct {
@@ -251,6 +256,8 @@ static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent
 	ZVAL_UNDEF(&task->results);
 	ZVAL_UNDEF(&task->result);
 	task->frames = frames;
+	task->scope = parent != NULL ? parent->scope : sharp_scope_current();
+	sharp_scope_retain(task->scope);
 	if (scheduler->count == scheduler->capacity) {
 		scheduler->capacity = scheduler->capacity == 0 ? 8 : scheduler->capacity * 2;
 		scheduler->tasks = erealloc(scheduler->tasks, scheduler->capacity * sizeof(sharp_task *));
@@ -284,7 +291,19 @@ static void sharp_task_free(sharp_task *task)
 	if (task->own != NULL) {
 		efree(task->own);
 	}
+	sharp_scope_release(task->scope);
 	efree(task);
+}
+
+void sharp_task_scope_replace(sharp_scope *from, sharp_scope *to)
+{
+	sharp_task *task = sharp_running_task;
+	if (task == NULL || task->scope != from) {
+		return;
+	}
+	sharp_scope_retain(to);
+	task->scope = to;
+	sharp_scope_release(from);
 }
 
 /* Resumes `task` with the exception `thrown`, which it takes over. */
@@ -774,8 +793,10 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 {
 	sharp_deadline *saved_frames = sharp_deadlines;
 	sharp_task *saved_task = sharp_running_task;
+	sharp_scope *saved_scope = sharp_scope_current();
 	sharp_deadlines = task->frames;
 	sharp_running_task = task;
+	sharp_scope_set_current(task->scope);
 	zval *async = &task->async;
 	zval next, valid, current;
 	ZVAL_UNDEF(&next);
@@ -813,6 +834,7 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	}
 	sharp_deadlines = saved_frames;
 	sharp_running_task = saved_task;
+	sharp_scope_set_current(saved_scope);
 	if (EG(exception)) {
 		zend_object *exception = EG(exception);
 		GC_ADDREF(exception);
@@ -1119,6 +1141,43 @@ ZEND_FUNCTION(Sharp_Internal_request)
 		RETURN_THROWS();
 	}
 	RETURN_STR(text);
+}
+
+/* `Sharp\Internal\configureLogExport(string $endpoint, string $headers, string $serviceName): void`: where the I/O
+ * thread exports the log records `exportLog` hands it over OTLP, the headers as `name: value` lines. */
+ZEND_FUNCTION(Sharp_Internal_configureLogExport)
+{
+	zend_string *endpoint;
+	zend_string *headers;
+	zend_string *service;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_STR(endpoint)
+		Z_PARAM_STR(headers)
+		Z_PARAM_STR(service)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_io_str endpoint_str = { ZSTR_VAL(endpoint), ZSTR_LEN(endpoint) };
+	sharp_io_str headers_str = { ZSTR_VAL(headers), ZSTR_LEN(headers) };
+	sharp_io_str service_str = { ZSTR_VAL(service), ZSTR_LEN(service) };
+	if (!sharp_io_configure_log_export(endpoint_str, headers_str, service_str)) {
+		zend_throw_exception(spl_ce_RuntimeException, "The I/O thread could not take the log export.", 0);
+		RETURN_THROWS();
+	}
+}
+
+/* `Sharp\Internal\exportLog(string $record): void`: hands one encoded OTLP `LogRecord` to the I/O thread's queue and
+ * returns at once. */
+ZEND_FUNCTION(Sharp_Internal_exportLog)
+{
+	zend_string *record;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(record)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_io_str record_str = { ZSTR_VAL(record), ZSTR_LEN(record) };
+	sharp_io_export_log(record_str);
 }
 
 /* `Sharp\Internal\drive(mixed $async): mixed`: the program's driver. It runs the Async a handler's call gave, and

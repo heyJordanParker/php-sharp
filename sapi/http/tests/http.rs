@@ -2294,6 +2294,341 @@ fn a_logger_that_throws_still_leaves_the_request_answered_and_the_worker_serving
     assert!(server.writes_to_stderr("the logger is down"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
 
+/// A local OTLP/HTTP receiver: it keeps the body of each POST it gets and answers each with `status`, `delay` after the
+/// body arrived.
+struct Receiver {
+    address: String,
+    bodies: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Receiver {
+    fn start(status: u16, delay: Duration) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the receiver listens");
+        let address = listener.local_addr().expect("the receiver's address").to_string();
+        let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let kept = Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let kept = Arc::clone(&kept);
+                std::thread::spawn(move || {
+                    let mut writer = stream.try_clone().expect("the connection's writer");
+                    let mut reader = BufReader::new(stream);
+                    while let Some(body) = read_post(&mut reader) {
+                        kept.lock().expect("the bodies").push(body);
+                        std::thread::sleep(delay);
+                        let answer = format!("HTTP/1.1 {status} Status\r\nContent-Length: 0\r\n\r\n");
+                        if writer.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Self { address, bodies }
+    }
+
+    fn endpoint(&self) -> String {
+        format!("http://{}/v1/logs", self.address)
+    }
+
+    /// Every record of the exports the receiver got, once it got at least `count`, polled each 10 ms for up to 15 s.
+    fn records(&self, count: usize) -> Vec<ExportedRecord> {
+        let ceiling = Instant::now() + Duration::from_secs(15);
+        loop {
+            let records: Vec<ExportedRecord> =
+                self.bodies.lock().expect("the bodies").iter().flat_map(|body| exported_records(body)).collect();
+            if records.len() >= count || Instant::now() >= ceiling {
+                return records;
+            }
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+    }
+}
+
+/// The body of the next POST on the connection, by its `Content-Length`, or none once the connection ends.
+fn read_post(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut length = 0;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().expect("a Content-Length");
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    Some(body)
+}
+
+/// A field of a protobuf message: a varint's value, or the bytes of a fixed64 or length-delimited field.
+enum Field {
+    Varint(u64),
+    Bytes(Vec<u8>),
+}
+
+fn read_varint(bytes: &mut &[u8]) -> u64 {
+    let mut value = 0;
+    let mut shift = 0;
+    loop {
+        let (byte, rest) = bytes.split_first().expect("a varint's byte");
+        *bytes = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return value;
+        }
+        shift += 7;
+    }
+}
+
+/// Each field of the protobuf message `bytes`, with its number, in order.
+fn protobuf_fields(mut bytes: &[u8]) -> Vec<(u64, Field)> {
+    let mut fields = Vec::new();
+    while !bytes.is_empty() {
+        let key = read_varint(&mut bytes);
+        let field = match key & 7 {
+            0 => Field::Varint(read_varint(&mut bytes)),
+            1 | 2 => {
+                let length = if key & 7 == 1 { 8 } else { usize::try_from(read_varint(&mut bytes)).expect("a length") };
+                let (value, rest) = bytes.split_at(length);
+                bytes = rest;
+                Field::Bytes(value.to_vec())
+            }
+            wire => panic!("a field of wire type {wire}"),
+        };
+        fields.push((key >> 3, field));
+    }
+    fields
+}
+
+/// The length-delimited fields numbered `number`.
+fn messages(fields: &[(u64, Field)], number: u64) -> Vec<&[u8]> {
+    fields
+        .iter()
+        .filter_map(|(field, value)| match value {
+            Field::Bytes(bytes) if *field == number => Some(bytes.as_slice()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `KeyValue`'s key, and its `AnyValue`'s string, or none for another kind of value.
+fn key_value(bytes: &[u8]) -> (String, Option<String>) {
+    let fields = protobuf_fields(bytes);
+    let key = String::from_utf8(messages(&fields, 1)[0].to_vec()).expect("a key");
+    let value = messages(&fields, 2)
+        .first()
+        .and_then(|value| messages(&protobuf_fields(value), 1).first().map(|text| String::from_utf8_lossy(text).into_owned()));
+    (key, value)
+}
+
+/// One `LogRecord` an export carried, with its resource's `service.name`.
+#[derive(Debug)]
+struct ExportedRecord {
+    service: Option<String>,
+    severity: u64,
+    body: String,
+    attributes: Vec<(String, Option<String>)>,
+}
+
+impl ExportedRecord {
+    fn attribute(&self, key: &str) -> Option<&str> {
+        self.attributes.iter().find(|(name, _)| name == key).and_then(|(_, value)| value.as_deref())
+    }
+}
+
+/// The records of OTLP's `ExportLogsServiceRequest` `body`.
+fn exported_records(body: &[u8]) -> Vec<ExportedRecord> {
+    let mut records = Vec::new();
+    for resource_logs in messages(&protobuf_fields(body), 1) {
+        let resource_logs = protobuf_fields(resource_logs);
+        let service = messages(&resource_logs, 1).first().and_then(|resource| {
+            messages(&protobuf_fields(resource), 1)
+                .into_iter()
+                .map(key_value)
+                .find(|(key, _)| key == "service.name")
+                .and_then(|(_, value)| value)
+        });
+        for scope_logs in messages(&resource_logs, 2) {
+            for record in messages(&protobuf_fields(scope_logs), 2) {
+                let fields = protobuf_fields(record);
+                let severity = fields
+                    .iter()
+                    .find_map(|(number, value)| match value {
+                        Field::Varint(severity) if *number == 2 => Some(*severity),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                let body = messages(&fields, 5)
+                    .first()
+                    .and_then(|body| messages(&protobuf_fields(body), 1).first().map(|text| String::from_utf8_lossy(text).into_owned()))
+                    .unwrap_or_default();
+                let attributes = messages(&fields, 6).into_iter().map(key_value).collect();
+                records.push(ExportedRecord { service: service.clone(), severity, body, attributes });
+            }
+        }
+    }
+    records
+}
+
+/// The OTLP variables that turn export on to `receiver`, for the service `shop`.
+fn exporting_to(receiver: &Receiver) -> Vec<(&'static str, String)> {
+    vec![
+        ("OTEL_LOGS_EXPORTER", "otlp".to_owned()),
+        ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", receiver.endpoint()),
+        ("OTEL_SERVICE_NAME", "shop".to_owned()),
+    ]
+}
+
+fn variables_of<'a>(variables: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    variables.iter().map(|(name, value)| (*name, value.as_str())).collect()
+}
+
+impl Server {
+    /// Sends SIGTERM and waits up to 30 s for php-http to exit: whether it did.
+    fn terminate(&mut self) -> bool {
+        Command::new("kill").args(["-TERM", &self.child.id().to_string()]).status().expect("kill runs");
+        let ceiling = Instant::now() + Duration::from_secs(30);
+        while self.child.try_wait().expect("php-http's status").is_none() && Instant::now() < ceiling {
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        self.child.try_wait().expect("php-http's status").is_some()
+    }
+}
+
+#[test]
+fn the_library_logger_exports_a_throwing_requests_record_over_otlp_and_none_for_a_request_that_succeeds() {
+    let receiver = Receiver::start(200, Duration::ZERO);
+    let project = throwing_project("otlp-export", &[]);
+    let variables = exporting_to(&receiver);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
+
+    let fine = server.get("/", &[]);
+    let thrown = server.get("/throw", &[]);
+
+    assert_eq!((fine.status, thrown.status), (200, 500));
+    let records = receiver.records(1);
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(records.len(), 1, "{records:?}\n{stderr}");
+    let record = &records[0];
+    assert_eq!(record.service.as_deref(), Some("shop"));
+    assert_eq!(record.severity, 17, "SEVERITY_NUMBER_ERROR");
+    assert_eq!(record.body, "An unhandled exception has occurred while executing the request.");
+    assert_eq!(record.attribute("method"), Some("GET"));
+    assert_eq!(record.attribute("path"), Some("/throw"));
+    assert_eq!(record.attribute("exception.type"), Some("ValueError"));
+    assert!(stderr.contains(r#""message":"An unhandled exception has occurred while executing the request.""#), "{stderr}");
+}
+
+#[test]
+fn php_http_starts_only_with_an_otlp_log_exporter_it_knows_and_an_endpoint_it_can_send_to() {
+    let project = throwing_project("otlp-variables", &[]);
+    let front = project.root.join("app/Web.sharp");
+    let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318");
+
+    for exporter in ["none", "console"] {
+        let server = Server::serving(&front, &[("OTEL_LOGS_EXPORTER", exporter), endpoint]);
+        assert_eq!(server.get("/", &[]).status, 200, "OTEL_LOGS_EXPORTER={exporter}");
+    }
+    let unset = stops_before_listening(&front, &[endpoint]);
+    assert!(
+        unset.contains("OTEL_EXPORTER_OTLP_ENDPOINT is set but log export is off: add OTEL_LOGS_EXPORTER=otlp to export, or OTEL_LOGS_EXPORTER=none to keep it off"),
+        "{unset}"
+    );
+    let unknown = stops_before_listening(&front, &[("OTEL_LOGS_EXPORTER", "zipkin")]);
+    assert!(unknown.contains(r#"OTEL_LOGS_EXPORTER is "zipkin", which is not one of otlp, console and none"#), "{unknown}");
+    let relative = stops_before_listening(
+        &front,
+        &[("OTEL_LOGS_EXPORTER", "otlp"), ("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "otlp.example.com/v1/logs")],
+    );
+    assert!(
+        relative.contains(r#"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT is "otlp.example.com/v1/logs", which is no absolute http or https URL: write one such as https://otlp.example.com/v1/logs"#),
+        "{relative}"
+    );
+}
+
+/// An app whose `/flood` request logs 3,000 `information` records.
+const FLOODING_WEB: &str = r#"namespace App;
+
+import Sharp.Logging.Logger;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Logger logger) {}
+
+    public void main(HttpContext context)
+    {
+        for (int index = 0; index < 3000; index += 1) {
+            this.logger.information("flood", ["index": index]);
+        }
+        context.response.write("logged");
+    }
+}
+"#;
+
+#[test]
+fn a_full_export_queue_drops_records_and_says_how_many_in_the_loggers_shape() {
+    let receiver = Receiver::start(200, Duration::from_secs(2));
+    let project = Project::new("otlp-flood", &[("app/Web.sharp", FLOODING_WEB)]);
+    let variables = exporting_to(&receiver);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
+
+    assert_eq!(server.get("/flood", &[]).status, 200);
+
+    let warning = r#""level":"Warning","message":"OTLP log export dropped records: the queue was full","fields":{"dropped":"#;
+    let ceiling = Instant::now() + Duration::from_secs(20);
+    while !server.stderr.lock().expect("the stderr buffer").contains(warning) && Instant::now() < ceiling {
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    let line = stderr.lines().find(|line| line.contains(warning)).unwrap_or_else(|| panic!("no warning:\n{}", &stderr[stderr.len().saturating_sub(2000)..]));
+    assert!(line.starts_with(r#"{"timestamp":""#) && line.ends_with(r#"},"exception":null}"#), "{line}");
+}
+
+#[test]
+fn an_export_the_endpoint_refuses_writes_its_failure_in_the_loggers_shape() {
+    let receiver = Receiver::start(400, Duration::ZERO);
+    let project = throwing_project("otlp-refused", &[]);
+    let variables = exporting_to(&receiver);
+    let mut server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
+
+    assert_eq!(server.get("/throw", &[]).status, 500);
+    assert!(server.terminate(), "php-http stops");
+
+    let stderr = server.stderr.lock().expect("the stderr buffer").clone();
+    assert!(
+        stderr.lines().any(|line| line.starts_with(r#"{"timestamp":""#)
+            && line.ends_with(r#""level":"Error","message":"OTLP log export failed","fields":{"records":1,"status":400},"exception":null}"#)),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_stopped_server_sends_the_records_still_queued_before_it_exits() {
+    let receiver = Receiver::start(200, Duration::ZERO);
+    let project = throwing_project("otlp-stop", &[]);
+    let variables = exporting_to(&receiver);
+    let mut server = Server::serving(&project.root.join("app/Web.sharp"), &variables_of(&variables));
+
+    assert_eq!(server.get("/throw", &[]).status, 500);
+    assert!(server.terminate(), "php-http stops");
+
+    // php-http waited for the receiver's answer before it exited, so the record is there already.
+    let records = receiver.records(0);
+    assert_eq!(records.iter().map(|record| record.body.as_str()).collect::<Vec<_>>(), [
+        "An unhandled exception has occurred while executing the request."
+    ]);
+}
+
 #[test]
 fn a_scoped_service_takes_the_requests_http_context() {
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \

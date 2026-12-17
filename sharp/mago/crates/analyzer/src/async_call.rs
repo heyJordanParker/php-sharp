@@ -906,39 +906,99 @@ fn is_mismatch(issue: &Issue) -> bool {
 /// The never-awaited error for the statement `expression`, an `Async<T>` its statement drops.
 pub(crate) fn report_dropped<'arena>(
     context: &mut Context<'_, 'arena>,
+    block_context: &BlockContext<'_>,
     artifacts: &crate::artifacts::AnalysisArtifacts,
     expression: &mago_syntax::cst::Expression<'arena>,
 ) {
-    let Some(value) =
-        artifacts.get_expression_type(expression).and_then(|dropped| async_value(context.codebase, dropped))
-    else {
+    let dropped = |expression: &mago_syntax::cst::Expression<'arena>| {
+        artifacts.get_expression_type(expression).and_then(|value| dropped_async_value(context.codebase, value))
+    };
+    let expression = expression.unparenthesized();
+    let Some(value) = dropped(expression) else {
         return;
     };
-    // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
-    let expression = match expression.unparenthesized() {
-        mago_syntax::cst::Expression::Assignment(assignment)
-            if artifacts
-                .get_expression_type(assignment.rhs)
-                .and_then(|stored| async_value(context.codebase, stored))
-                .is_some() =>
-        {
-            assignment.rhs
+    match expression {
+        // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
+        mago_syntax::cst::Expression::Assignment(assignment) if dropped(assignment.rhs).is_some() => {
+            return report_dropped(context, block_context, artifacts, assignment.rhs);
         }
-        _ => expression,
-    };
-    let call = text(context, expression.span());
+        // A `??` falls back from its left side, so the `await` goes on that call and the fallback still runs.
+        mago_syntax::cst::Expression::Binary(binary)
+            if binary.operator.is_null_coalesce() && dropped(binary.lhs).is_some() =>
+        {
+            return report_dropped(context, block_context, artifacts, binary.lhs);
+        }
+        // Each `match` arm gives its own value, so each arm that drops an `Async` awaits its own call.
+        mago_syntax::cst::Expression::Match(r#match) => {
+            for arm in r#match.arms.iter() {
+                report_dropped(context, block_context, artifacts, arm.expression());
+            }
+
+            return;
+        }
+        _ => {}
+    }
+    // `await` takes only an `Async`, so a value that may be `null` or another value instead gets no `await`: a nullsafe
+    // call is awaited after a check of its receiver for null.
+    let partial = artifacts
+        .get_expression_type(expression)
+        .is_some_and(|dropped| async_value(context.codebase, dropped).is_none());
+    if partial {
+        let call = text(context, expression.span());
+        let message = match expression {
+            mago_syntax::cst::Expression::Call(mago_syntax::cst::Call::NullSafeMethod(nullsafe)) => {
+                let receiver = text(context, nullsafe.object.span());
+                let rest = text(context, Span::between(nullsafe.method.span(), expression.span()));
+                format!(
+                    "`{call}` gives an Async that nothing awaits, and it never runs. Check `{receiver}` for null, then await the call: `if ({receiver} != null) {{ await {receiver}.{rest}; }}`."
+                )
+            }
+            _ => format!("`{call}` gives an Async that nothing awaits, and it never runs. Await the Async it gives."),
+        };
+        context.collector.report_with_code(
+            IssueCode::AsyncNotAwaited,
+            Issue::error(message)
+                .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs.")),
+        );
+
+        return;
+    }
+    // A local holds the `Async` its call made, so the `await` goes on that call, once, and not on each read of the local,
+    // which a loop would run again.
+    let origin = get_direct_variable_id(expression, context.resolved_names)
+        .and_then(|variable| block_context.async_origins.get(&variable).copied());
+    let span = origin.unwrap_or_else(|| expression.span());
+    let call = text(context, span);
     let value = display_type(context, &value);
-    let compound = is_compound(expression);
+    let compound =
+        origin.map_or_else(|| is_compound(expression), |origin| context.compound_async_origins.contains(&origin));
     let awaited = awaited_text(&call, compound);
     let issue = Issue::error(format!(
         "`{call}` is an Async<{value}> that is never awaited, so it never runs. Write `{awaited}`."
     ))
     .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs."));
-    let span = expression.span();
 
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
         edits.extend(await_edits(span, compound, false));
     });
+}
+
+/// The value of each `Async` a dropped value of type `dropped` may hold, as a nullsafe call or a `??` gives one beside
+/// `null` or a fallback, and `None` when it holds no `Async`.
+fn dropped_async_value(codebase: &CodebaseMetadata, dropped: &TUnion) -> Option<TUnion> {
+    let asyncs: Vec<TAtomic> = dropped
+        .types
+        .iter()
+        .filter(|atomic| {
+            matches!(atomic, TAtomic::Object(TObject::Named(named)) if named.get_name().as_bytes().eq_ignore_ascii_case(ASYNC.as_bytes()))
+        })
+        .cloned()
+        .collect();
+    if asyncs.is_empty() {
+        return None;
+    }
+
+    async_value(codebase, &TUnion::from_vec(asyncs))
 }
 
 /// The error for the receiver `object`, an `Async<T>` that `selector` reads a member of, and the receiver typed as its

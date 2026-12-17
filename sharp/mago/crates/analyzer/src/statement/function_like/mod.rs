@@ -681,6 +681,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
             }
             FunctionLikeBody::ExpressionStatement(value) => {
                 value.analyze(context, block_context, &mut artifacts)?;
+                crate::async_call::report_dropped(context, block_context, &artifacts, value);
             }
             // The claim, and the body after it, read the parameters where the `when` condition holds.
             FunctionLikeBody::Law(law) => {
@@ -782,7 +783,7 @@ fn analyze_returned_expression<'ctx, 'arena>(
 /// accessor the body belongs to, or else the result of the function type a lambda goes into. The value is used where
 /// the body returns one, so a `void` call there gives none, spec section 14.1. A lambda's result is its callee's, and a
 /// result that holds a type parameter or is `Any?` takes a lambda that gives nothing too, as Kotlin's `() -> Any?`
-/// takes a `Unit` lambda, so `Scope.run(() => job.handle())` compiles.
+/// takes a `Unit` lambda, so `await Scope.run(async () => job.handle())` compiles.
 pub(crate) fn analyze_returned_value<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
