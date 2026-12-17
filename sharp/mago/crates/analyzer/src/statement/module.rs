@@ -133,6 +133,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
         if binding_metadata.binds_dispatcher(context.codebase) {
             check_app_dispatcher(context, metadata, binding_metadata);
         }
+        check_tenant_binding(context, metadata, binding_metadata);
 
         if let (Some(target), Some(written_target)) = (binding_metadata.target, &binding.target)
             && !context.codebase.get_class_like(target).is_some_and(|class| class.kind.is_class())
@@ -933,6 +934,119 @@ fn check_app_dispatcher(context: &mut Context<'_, '_>, module: &ModuleMetadata, 
         issue = issue.with_annotation(Annotation::secondary(span).with_message("The app's dispatcher is bound here."));
     }
     context.collector.report_with_code(IssueCode::InvalidBinding, issue.with_help(help));
+}
+
+const TENANT_STORE: &[u8] = b"Sharp\\Net\\TenantStore<";
+const NO_TENANT: &[u8] = b"Sharp\\Net\\NoTenant";
+
+/// The tenant type's service id a `TenantStore<T>` binding serves, `T`'s, or `None` for another binding.
+fn served_tenant(binding: &BindingMetadata) -> Option<&[u8]> {
+    binding.service_id.as_bytes().strip_prefix(TENANT_STORE)?.strip_suffix(b">")
+}
+
+/// Whether `binding` is the one the compiler makes from a `TenantStore<T>` binding, which serves `T`.
+fn is_made_tenant(module: &ModuleMetadata, binding: &BindingMetadata) -> bool {
+    binding.span == module.span
+        && matches!(&binding.value, BindingValueMetadata::Class(class, _) if class.as_bytes() == NO_TENANT)
+}
+
+/// Spec section 32: one `TenantStore<T>` binding serves an app's tenant type `T`, as Finbuckle.MultiTenant's one
+/// `AddMultiTenant<TTenantInfo>()` does. Refuses a module's binding of `T`, a store of another tenant type, and a second
+/// store in one module or in two base modules. An environment or test module's store of the same `T` serves over the
+/// base one, by the container's order.
+fn check_tenant_binding(context: &mut Context<'_, '_>, module: &ModuleMetadata, binding: &BindingMetadata) {
+    if context.source_file.is_standard_library || module.file.as_bytes().starts_with(b"vendor/") {
+        return;
+    }
+
+    let codebase = context.codebase;
+    let stores: Vec<(&ModuleMetadata, &BindingMetadata)> = codebase
+        .modules
+        .iter()
+        .filter(|other| !other.file.as_bytes().starts_with(b"vendor/"))
+        .flat_map(|other| other.bindings.iter().map(move |bound| (other, bound)))
+        .filter(|(other, bound)| !is_made_tenant(other, bound) && served_tenant(bound).is_some())
+        .collect();
+    let service = display_sharp_type(context, &binding.service.type_union);
+
+    let Some(tenant) = served_tenant(binding) else {
+        if let Some((store_module, store)) =
+            stores.iter().find(|(_, store)| served_tenant(store) == Some(binding.service_id.as_bytes()))
+        {
+            let store_type = display_sharp_type(context, &store.service.type_union);
+            context.collector.report_with_code(
+                IssueCode::InvalidBinding,
+                Issue::error(format!(
+                    "`{store_type}` in `{}` serves `{service}`: php-http holds each request's tenant, and `Tenants.run` holds one outside a request. Delete this binding of `{service}`.",
+                    store_module.file
+                ))
+                .with_annotation(Annotation::primary(binding.span).with_message("Bound here."))
+                .with_annotation(Annotation::secondary(store.span).with_message("The store's binding serves it.")),
+            );
+        }
+
+        return;
+    };
+
+    if let Some((other_module, other)) = stores.iter().find(|(_, other)| served_tenant(other) != Some(tenant)) {
+        let other_type = display_sharp_type(context, &other.service.type_union);
+        context.collector.report_with_code(
+            IssueCode::InvalidBinding,
+            Issue::error(format!(
+                "This module binds `{service}`, and `{}` binds `{other_type}`: an app serves one tenant type, so every `TenantStore` binding serves the same one.",
+                other_module.file
+            ))
+            .with_annotation(Annotation::primary(binding.span).with_message("Bound here."))
+            .with_annotation(Annotation::secondary(other.span).with_message("Another tenant type.")),
+        );
+
+        return;
+    }
+
+    let twice = stores.iter().find(|(other_module, other)| {
+        other.span != binding.span
+            && (std::ptr::eq(*other_module, module)
+                || (module.kind == ModuleKind::Base && other_module.kind == ModuleKind::Base))
+    });
+    if let Some((other_module, other)) = twice {
+        context.collector.report_with_code(
+            IssueCode::InvalidBinding,
+            Issue::error(format!(
+                "This module and `{}` each bind `{service}`: an app binds its store once, in one base module.",
+                other_module.file
+            ))
+            .with_annotation(Annotation::primary(binding.span).with_message("Bound here."))
+            .with_annotation(Annotation::secondary(other.span).with_message("Bound here too."))
+            .with_help("Keep one. An environment or a test module binds its own store to replace it."),
+        );
+    }
+}
+
+/// Spec section 32: `Tenants.run<T>` holds its tenant in the row of `T` a `TenantStore<T>` binding makes, so a call whose
+/// `T` no module's store serves is refused, naming the binding that serves it.
+pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, span: Span) {
+    let Some(TAtomic::Object(TObject::Named(named))) = tenant.types.first() else {
+        return;
+    };
+    let served = context.codebase.modules.iter().any(|module| {
+        module.bindings.iter().any(|binding| {
+            !is_made_tenant(module, binding)
+                && served_tenant(binding).is_some_and(|served| served.eq_ignore_ascii_case(named.name.as_bytes()))
+        })
+    });
+    if served {
+        return;
+    }
+
+    let name = display_sharp_type(context, tenant);
+    context.collector.report_with_code(
+        IssueCode::InvalidBinding,
+        Issue::error(format!(
+            "No module binds `TenantStore<{name}>`, so no tenant row of `{name}` exists for `Tenants.run`."
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Runs for a tenant here."))
+        .with_help(format!("Bind the store in the app's module: `singleton TenantStore<{name}> = …;`.")),
+    );
 }
 
 /// Spec section 32: checks the `imports` line of `metadata`, a folder's module. Each namespace it lists is a namespace

@@ -93,7 +93,12 @@ def mods_off(session):
     cmod answers that no plugin of the session reaches it."""
     if not session:
         return ""
-    answer = subprocess.run(["cmod", "ui", "list", "widgets", session], capture_output=True, text=True, timeout=10)
+    # A cmod that answers nothing in 10 s leaves the mods' state unknown, and says so: on 12-17 at 19:37Z the timeout
+    # raised out of state() and took the whole tick down while the MacBook ran at load 200.
+    try:
+        answer = subprocess.run(["cmod", "ui", "list", "widgets", session], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return "FACT: cmod answered no `cmod ui list widgets` in 10 s, so whether this session's mods run is unknown.\n\n"
     if "reaches cmod serve" not in answer.stdout + answer.stderr:
         return ""
     # The language owner, 11-25: a session's mods being off is cmod's to hear, never his.

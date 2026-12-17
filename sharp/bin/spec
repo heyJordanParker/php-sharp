@@ -3,7 +3,7 @@
 // Checks every csharp, ts, sharphtml and php block of README.md, docs/spec.md and the decision records in docs/decisions/
 // against its annotations, as
 // docs/architecture/spec-examples.md describes, and fails when the examples that fail differ from sharp/baseline/spec.
-// sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's mago in TEST_MAGO_EXECUTABLE.
+// sharp/bin/test --spec runs it on the built engine, and it compiles with the debug sharp of that engine's build folder.
 // With --shard <i>/<n>, it checks only every n-th example from the i-th, and compares only their entries in the list,
 // so n jobs check every example once. The first shard also compares the entries that name no example.
 //
@@ -57,6 +57,37 @@ const TYPE_DECLARATION = '~^(?:\[.*\]\s*)*(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|str
 const CONTROL_STATEMENT = '~^\s*(?:\}\s*)?(?:if|else|while|for|foreach|do|try|catch|finally)\b~';
 const MEMBER = '~^(?:\[.*\]\s*)*(?:public|private|protected|internal|static)\b|^[\w<>?,|.\[\]]+\s+\w+\s*\([^)]*\)\s*(?:\{|=>)~';
 const PHP_DECLARATION = '~^(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum|function)\b|^(?:namespace|use)\b~';
+
+/**
+ * The run's function that starts a class's run method, with the services its constructor takes, as the container fills
+ * a bound class's constructor, and drives the Async an `async` run method gives to its end.
+ */
+const RUN_ENTRY = <<<'PHP'
+    /** @param class-string $class */
+    function run_entry(string $class): void
+    {
+        $reflection = new ReflectionClass($class);
+        $services = [];
+        foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $type = $parameter->getType();
+            if (!$type instanceof ReflectionNamedType) {
+                throw new LogicException("{$class}'s constructor takes a parameter of no one class.");
+            }
+            $services[] = (new \Sharp\Container())->get($type->getName());
+        }
+        $entry = $reflection->newInstance(...$services);
+        if (!method_exists($entry, 'run')) {
+            throw new LogicException("{$class} has no run method.");
+        }
+        // A run method gives nothing, or the Async of an `async` one, which the compiler lowers to a generator.
+        /** @var \Sharp\Async<mixed>|null $returned */
+        $returned = $entry->run();
+        if ($returned !== null) {
+            \Sharp\Internal\drive($returned);
+        }
+    }
+
+    PHP;
 
 // The repository holding this script, or the working directory's when CI runs a base commit's copy of it from
 // outside the pull request's checkout.
@@ -853,7 +884,8 @@ function run_line(array $block, array $line): bool
 }
 
 /**
- * @return list<string> the full name of every type a file declares at its top level, of the trait of each PHP#
+ * @return list<string> the full name of every type a file declares at its top level, a PHP file's in a braced
+ * `namespace X { … }` block too, of the trait of each PHP#
  * interface's default bodies, `HasDesign\Defaults`, which the interface's file declares (spec section 22), of each
  * case of an enum whose cases carry data, `Badge\Marked`, which the enum's file declares (spec section 20), and of each
  * case of a machine, `OrderStatus\Paid`, which the machine's file declares (spec section 20.2)
@@ -862,7 +894,7 @@ function declared_names(string $contents, string $language): array
 {
     $namespace = preg_match('~^namespace ([\w.\\\\]+)~m', $contents, $m) ? str_replace('.', '\\', $m[1]) : '';
     preg_match_all($language === 'php'
-        ? '~^(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+(\w+)~m'
+        ? '~^\s*(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+(\w+)~m'
         : '~^(?!extern\b)(?:[a-z]+\s+)*(?<!\bnew\s)(class|struct|enum|machine|interface|event|trait)\s+(\w+)~m', $contents, $found, PREG_SET_ORDER);
     preg_match_all('~^\s*(?:final\s+)?case\s+(\w+)\s*(\()?~m', $contents, $cases, PREG_SET_ORDER);
     $carries_data = array_filter($cases, static fn (array $case): bool => isset($case[2])) !== [];
@@ -974,13 +1006,14 @@ function run_all(array $commands, string $work): array
     return $results;
 }
 
-/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of a mago compile's JSON report, with lines counted from 0 as mago counts them, each with whether it carries the RULE_MARKER */
+/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of sharp build's JSON reports, one for each stage that ran, with lines counted from 0 as sharp counts them, each with whether it carries the RULE_MARKER */
 function compile_errors(string $stdout): array
 {
     $start = strpos($stdout, '{');
-    $report = $start === false ? ['issues' => []] : json_decode(substr($stdout, $start), true, 512, JSON_THROW_ON_ERROR);
+    $reports = $start === false ? [] : preg_split('/(?<=\})\s*(?=\{\s*"issues")/', substr($stdout, $start));
+    $issues = array_merge([], ...array_map(static fn (string $report): array => json_decode($report, true, 512, JSON_THROW_ON_ERROR)['issues'], $reports));
     $errors = [];
-    foreach ($report['issues'] as $issue) {
+    foreach ($issues as $issue) {
         if ($issue['level'] !== 'Error') {
             continue;
         }
@@ -1110,21 +1143,20 @@ function runner(string $folder, array $files, array $harness): string
         }
     }
 
+    // The run builds with the example's files, so it types each value it reads and calls nothing the analysis can't find.
     return "<?php\n"
-        . '$classes = ' . var_export($classes, true) . ";\n"
+        // The classes the files declare, as JSON, since a class map literal names classes a linter reads as secrets.
+        . "/** @var array<string, string> \$classes */\n"
+        . '$classes = json_decode(' . var_export(json_encode($classes, JSON_THROW_ON_ERROR), true) . ", true, 512, JSON_THROW_ON_ERROR);\n"
         // The class map the example's compile writes, which holds each module's class, comes first, then the classes
         // the files declare, as sharp/composer/autoload.php reads the compiler's map before Composer's.
+        . "/** @var array<string, string> \$compiled */\n"
         . '$compiled = is_file(__DIR__ . "/.sharp/classes.php") ? require __DIR__ . "/.sharp/classes.php" : [];' . "\n"
         . 'spl_autoload_register(static function (string $class) use ($compiled, $classes): void { if (isset($compiled[$class])) { require_once $compiled[$class]; } elseif (isset($classes[$class])) { require_once __DIR__ . "/" . $classes[$class]; } });' . "\n"
         // The standard library's module binds `Environment` and its other services, as its Composer autoload reads it.
-        . '\Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n"
-        . "function run_entry(string \$class): void\n{\n"
-        . "    \$reflection = new ReflectionClass(\$class);\n"
-        . "    \$parameters = \$reflection->getConstructor()?->getParameters() ?? [];\n"
-        . "    \$services = array_map(static fn (ReflectionParameter \$parameter): mixed => (new \\Sharp\\Container())->get(\$parameter->getType()->getName()), \$parameters);\n"
-        . "    \$returned = \$reflection->newInstanceArgs(\$services)->run();\n"
-        . "    if (\$returned instanceof Generator) {\n        \\Sharp\\Internal\\drive(\$returned);\n    }\n"
-        . "}\n"
+        . "if (function_exists('Sharp\\Internal\\readModule')) {\n"
+        . '    \Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n}\n"
+        . RUN_ENTRY
         . (is_file("$folder/app/functions.php") ? "require __DIR__ . '/app/functions.php';\n" : '')
         . "try {\n    " . implode("\n    ", $entries) . "\n} catch (\\Throwable \$e) {\n    \\App\\Outcome::threw(-1, \$e);\n}\n";
 }
@@ -1158,6 +1190,14 @@ function check_compile(array $example, array $reads, array $files, array $varian
     $problems = [];
     $by_name = array_change_key_case(array_column($files, null, 'path'));
     $claimed = [];
+    // The lines that hold a parse error: what else the checker reports on such a line is its recovery from that error.
+    $unparsed = [];
+    foreach ($errors as $error) {
+        $origin = $by_name[strtolower($error['name'])]['map'][$error['line']] ?? null;
+        if ($origin !== null && in_array($error['code'], UNREADABLE_CODES, true)) {
+            $unparsed["$origin[0]:$origin[1]"] = true;
+        }
+    }
     foreach ($errors as $error) {
         $file = $by_name[strtolower($error['name'])] ?? null;
         $origin = $file['map'][$error['line']] ?? null;
@@ -1191,7 +1231,7 @@ function check_compile(array $example, array $reads, array $files, array $varian
         $missing = str_contains($error['message'], REFUSAL) || preg_match(GENERIC_REFUSAL, $error['message']) === 1
             || $error['code'] === 'non-existent-class-like'
             && !($kind === 'error' && preg_match('~.*`(?:[^`]*[\\\\.])?(\w+)`~s', $error['message'], $m) && preg_match('~\b' . $m[1] . '\b~', $read[$i]['bare']));
-        if (($kind === 'error' && !$unreadable && !$missing) || ($kind === 'parse' && $parse)) {
+        if (($kind === 'error' && !$unreadable && !$missing) || ($kind === 'parse' && ($parse || isset($unparsed["$b:$i"])))) {
             $claimed["$b:$i"] = true;
         } elseif ($kind === 'error' || $kind === 'parse') {
             $problems[] = "$where expects a " . ($kind === 'parse' ? 'parse error' : 'compile error') . ", and the checker reports: $error[message]";
@@ -1461,9 +1501,9 @@ function build_folder(string $root): string
  */
 function measure(string $root, string $work, array $examples): array
 {
-    $mago = getenv('TEST_MAGO_EXECUTABLE');
-    if ($mago === false || !is_executable($mago)) {
-        fail('TEST_MAGO_EXECUTABLE names no mago. Run sharp/bin/test --spec, which provides it.');
+    $sharp = dirname(PHP_BINARY, 3) . '/mago/debug/sharp';
+    if (!is_executable($sharp)) {
+        fail("$sharp is missing. Run sharp/bin/build-mago, which builds it beside the engine PHP_BINARY runs on.");
     }
     // The process ID keeps two runs on one machine out of each other's projects, as compile_project's does: a second
     // run that shared the first's folder deleted its files, and six examples failed on "listeners.php is damaged". A
@@ -1482,7 +1522,7 @@ function measure(string $root, string $work, array $examples): array
         }
     }
     $harness = harness_files($root);
-    $compile = static fn (string $folder): array => [[$mago, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'compile'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
+    $compile = static fn (string $folder): array => [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'build'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
     $run = static function (string $project, string $folder): array {
         if (!is_dir($folder)) {
             mkdir($folder, 0777, true);
@@ -1547,28 +1587,25 @@ function measure(string $root, string $work, array $examples): array
                     || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
             }
         }
-        $sharp = array_filter($example['blocks'], static fn (array $block): bool => $block['language'] !== 'php') !== [];
         foreach (variants($example, $reads[$id]) as $v => $variant) {
             $files = variant_files($example, $reads[$id], $variant);
             $projects[$id][$v] = [$files, $variant];
-            if ($sharp) {
-                $checked = "$work/$id/$v";
-                $steps = [$checked => static fn (string $worker): array => $compile($worker)];
-                // A variant that already leaves out every error and parse line runs in the worker right after its
-                // checked compile, whose files a compile of the run would repeat: 143 of a staging run's 679 compiles
-                // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
-                if ($runs_here[$id] && $blank($example, $reads[$id], $variant) == $variant) {
-                    $steps["$work/$id/run$v/run"] = static function (string $worker, array $done) use ($checked, $files, $harness, $run, $work, $id, $v): ?array {
-                        if ($done[$checked][2] !== 0) {
-                            return null;
-                        }
-                        file_put_contents("$worker/run.php", runner($worker, $files, $harness));
+            $checked = "$work/$id/$v";
+            $steps = [$checked => static fn (string $worker): array => $compile($worker)];
+            // A variant that already leaves out every error and parse line runs in the worker right after its
+            // checked compile, whose files a compile of the run would repeat: 143 of a staging run's 679 compiles
+            // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
+            if ($runs_here[$id] && $blank($example, $reads[$id], $variant) == $variant) {
+                $steps["$work/$id/run$v/run"] = static function (string $worker, array $done) use ($checked, $files, $harness, $run, $work, $id, $v): ?array {
+                    if ($done[$checked][2] !== 0) {
+                        return null;
+                    }
+                    file_put_contents("$worker/run.php", runner($worker, $files, $harness));
 
-                        return $run($worker, "$work/$id/run$v");
-                    };
-                }
-                $items[$checked] = $item($files, $steps);
+                    return $run($worker, "$work/$id/run$v");
+                };
             }
+            $items[$checked] = $item($files, $steps);
             foreach ($files as $k => $file) {
                 if (str_ends_with($file['path'], '.php')) {
                     put("$work/$id/$v/$file[path]", $file['contents']);
@@ -1588,7 +1625,7 @@ function measure(string $root, string $work, array $examples): array
         foreach ($variants as $v => [$files, $variant]) {
             [$stdout, $stderr, $status] = $compiled["$work/$id/$v"] ?? ['', '', 0];
             if ($status > 1) {
-                $problems[] = "mago compile stopped with status $status: " . trim(substr($stderr, -600));
+                $problems[] = "sharp build stopped with status $status: " . trim(substr($stderr, -600));
                 continue;
             }
             array_push($problems, ...check_compile($example, $reads[$id], $files, $variant, compile_errors($stdout)));
@@ -1611,8 +1648,8 @@ function measure(string $root, string $work, array $examples): array
                 $runs[$id][] = [$folder, "$work/$id/$v"];
                 continue;
             }
-            // A variant that leaves out an error or parse line, or that compiles no PHP# block, runs as an item of its
-            // own, whose compile reads the run.php it runs, as a project of the run did.
+            // A variant that leaves out an error or parse line runs as an item of its own, whose compile reads the
+            // run.php it runs, as a project of the run did.
             $files = variant_files($example, $reads[$id], $blanked);
             $blanked_items[$folder] = $item($files, [
                 $folder => static function (string $worker) use ($files, $harness, $compile): array {

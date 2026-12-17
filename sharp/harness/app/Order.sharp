@@ -14,7 +14,7 @@ public class Order : DatabaseEntity
 
     public required Order(int id = 1) {}
 
-    public static OrderQuery query() => new OrderQuery();
+    public static OrderQuery query() => new OrderQuery(new Order());
 
     public void markPaid()
     {

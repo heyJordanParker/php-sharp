@@ -28962,6 +28962,122 @@ fn an_awaited_call_and_an_async_given_as_an_async_build() {
     assert_eq!(errors(shop, &[JOBS]), Vec::<String>::new());
 }
 
+const SHOP_TENANT: (&str, &str) = (
+    "src/Shop/Tenant.sharp",
+    "namespace Shop;\n\npublic class Tenant\n{\n    public Tenant(public string host { get; }) {}\n}\n",
+);
+
+const SHOP_STORE: (&str, &str) = (
+    "src/Shop/Stores.sharp",
+    "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\npublic effect class Stores : TenantStore<Tenant>\n{\n    public override async Tenant? find(string host) => new Tenant(host);\n}\n",
+);
+
+/// Spec section 32: a `TenantStore<T>` binding alone serves `T`, so a module's own binding of `T` is refused and names
+/// the line to delete.
+#[test]
+fn a_binding_of_the_tenant_type_beside_its_store_is_refused() {
+    let module = (
+        "src/Shop/Module.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n    scoped Tenant = new Tenant(\"a.test\");\n}\n",
+    );
+
+    assert_eq!(
+        messages(module, &[SHOP_TENANT, SHOP_STORE]),
+        [
+            "`TenantStore<Tenant>` in `src/Shop/Module.sharp` serves `Tenant`: php-http holds each request's tenant, and `Tenants.run` holds one outside a request. Delete this binding of `Tenant`."
+        ]
+    );
+}
+
+/// An app serves one tenant type, so a `TenantStore` of another tenant type is refused, and so is a second store in
+/// two base modules. A store of the same type in an environment module serves over the base one and builds.
+#[test]
+fn an_app_binds_one_tenant_store() {
+    let other = ("src/Shop/Other.sharp", "namespace Shop;\n\npublic class Other\n{\n}\n");
+    let others = (
+        "src/Shop/OtherStores.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\npublic effect class OtherStores : TenantStore<Other>\n{\n    public override async Other? find(string host) => null;\n}\n",
+    );
+    let base = (
+        "src/Shop/Module.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
+    );
+    let another_type = (
+        "src/Shop/Module.Production.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Other> = OtherStores;\n}\n",
+    );
+    let same_type = (
+        "src/Shop/Module.Production.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
+    );
+    let second_base = (
+        "src/Shop/Admin/Module.sharp",
+        "namespace Shop.Admin;\n\nimport Sharp.Net.TenantStore;\nimport Shop.Stores;\nimport Shop.Tenant;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
+    );
+
+    assert_eq!(
+        (
+            messages(another_type, &[base, SHOP_TENANT, SHOP_STORE, other, others]),
+            messages(second_base, &[base, SHOP_TENANT, SHOP_STORE]),
+            messages(same_type, &[base, SHOP_TENANT, SHOP_STORE]),
+        ),
+        (
+            vec![String::from(
+                "This module binds `TenantStore<Other>`, and `src/Shop/Module.sharp` binds `TenantStore<Tenant>`: an app serves one tenant type, so every `TenantStore` binding serves the same one."
+            )],
+            vec![String::from(
+                "This module and `src/Shop/Module.sharp` each bind `TenantStore<Tenant>`: an app binds its store once, in one base module."
+            )],
+            Vec::<String>::new(),
+        )
+    );
+}
+
+/// A tenant member that became async is refused where its value is read without `await`, and where its call is dropped.
+#[test]
+fn an_unawaited_call_of_an_async_auth_member_is_refused() {
+    let page = (
+        "src/Shop/Page.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.Authentication;\nimport Sharp.Net.Authorization;\nimport Sharp.Net.HttpContext;\n\ninternal class Page\n{\n    public Page(private Authentication authentication, private Authorization authorization) {}\n\n    public async bool open(HttpContext context)\n    {\n        this.authentication.user(context);\n        if (this.authorization.allows(context, (string user, int id) => id > 0, 1)) {\n            return true;\n        }\n\n        return false;\n    }\n}\n",
+    );
+
+    let found = errors(page, &[]);
+    assert!(
+        found.contains(&"13:9 async-not-awaited".to_string()) && found.contains(&"14:13 async-needs-await".to_string()),
+        "{found:?}"
+    );
+}
+
+/// `Tenants.run<T>` fills the row of `T` a `TenantStore<T>` binding makes, so a call whose `T` no store serves is
+/// refused and names the binding.
+#[test]
+fn tenants_run_of_a_type_no_store_serves_is_refused() {
+    let job = (
+        "src/Shop/Job.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.Tenants;\n\ninternal class Job\n{\n    public async int run(Tenant tenant) => await Tenants.run(tenant, async () => 1);\n}\n",
+    );
+
+    assert_eq!(
+        messages(job, &[SHOP_TENANT]),
+        ["No module binds `TenantStore<Tenant>`, so no tenant row of `Tenant` exists for `Tenants.run`."]
+    );
+}
+
+/// A test module's store of the same tenant type replaces the base one for its tests, and builds.
+#[test]
+fn a_test_modules_store_of_the_same_tenant_type_builds() {
+    let base = (
+        "src/Shop/Module.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
+    );
+    let test = (
+        "tests/Shop/StoresTest.sharp",
+        "namespace Shop;\n\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n\npublic class StoresTest : TestCase\n{\n}\n",
+    );
+
+    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, TEST_CASE]), Vec::<String>::new());
+}
+
 /// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.
 #[test]
 fn a_dropped_scope_run_in_a_sharp_file_is_refused() {

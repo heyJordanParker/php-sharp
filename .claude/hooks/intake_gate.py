@@ -458,7 +458,11 @@ def main(event: dict) -> None:
             require_work(issue)
             require_speed_lane(builder, f"#{issue}@")
         else:
-            if re.search(r"^Brief update:", body, re.MULTILINE) and (handed.get(thread) or wake_of(thread)) not in builders:
+            # A post that @mentions a session reaches it, and rulebook refuses a `wake` label beside it (12-17), so a
+            # builder named in the post is handed the update as one set by `wake` is.
+            mentioned = re.findall(r"@\[person\+([0-9a-f]{8})|@([0-9a-f]{8})\b", body)
+            reached = {handed.get(thread), wake_of(thread), *(a or b for a, b in mentioned)}
+            if re.search(r"^Brief update:", body, re.MULTILINE) and not reached & set(builders):
                 deny(BRIEF_UPDATE_WAKE.format(thread=thread))
             check(event, "comment", issue, body)
     for _, _, result in re.findall(r"\bcmod board tasks complete (\S+) ([\"'])(.*?)\2", command, re.DOTALL):
@@ -492,9 +496,8 @@ def main(event: dict) -> None:
 
 # A thread's posts reach only the session its `wake` names: on 12-16 two `Brief update:` posts in #2703's thread went
 # out while `wake` named the orchestrator, so the laws builder never read them and its push waited an hour.
-BRIEF_UPDATE_WAKE = ("Thread {thread}'s `wake` names no builder, so this Brief update reaches no one. Set it in the same "
-                     "command: `cmod board label {thread} wake=<builder session id>`, then the post, then "
-                     "`cmod board reply {thread} /implement`.")
+BRIEF_UPDATE_WAKE = ("Thread {thread}'s `wake` names no builder and the post @mentions none, so this Brief update "
+                     "reaches no one. End the post with `@[person+<builder session id>]`.")
 HAND_THREAD = ("Hand a builder its work in the work's Board thread: `cmod board label <thread> wake=<builder session id>`, "
                "then `cmod board reply <thread> /implement` (loop.md section 6). A ruling or correction is a "
                "`Brief update:` posted in the thread, which reaches the builder that holds its `wake`.")
@@ -590,7 +593,14 @@ def require_shippable(head: str) -> None:
                  "quoted>` box. Write it from the record, then REVIEW (loop.md section 5, new syntax reaches the spec only as "
                  "he approved it).")
     texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
-    if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
+    # Only a number this repository has given out closes anything here: a merge of php-src's tag carries upstream's own
+    # `Closes #25790` lines, which name php-src's pull requests (PR #3043, 12-17, 30 of them, the lowest #20031).
+    newest = subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/issues?state=all&per_page=1", "--jq",
+                             ".[0].number"], capture_output=True, text=True, timeout=30).stdout.strip()
+    ceiling = int(newest) if newest.isdigit() else 10**9
+    closed = {int(n) for text in texts
+              for n in re.findall(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)", text, re.IGNORECASE)}
+    if any(n <= ceiling for n in closed):
         deny(f"#{out} closes its issue on merge: its description or a commit says `Closes #N`. A lane writes `Refs #N` "
              "(/implement section 5); send it back with a Brief update before REVIEW.")
     if re.match(r"(feat|fix|perf)\b", pr.get("title", "")) and not re.search(r"^## Changelog", pr.get("body") or "", re.M):
@@ -628,12 +638,29 @@ def require_frozen_build(head: str) -> None:
     if not any(FROZEN_BUILD.search(comment["body"]) for comment in comments[last:]
                if "## Agent Brief" in comment["body"] or is_update(comment)):
         return
-    boxes = [line for line in (entry_for(built.group(1)) or "").splitlines() if head[:11] in line]
-    if not any(re.search(r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen", span)
-               for line in boxes for span in re.findall(r"`([^`]+)`", line)):
+    entry = (entry_for(built.group(1)) or "").splitlines()
+    runs = r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen"
+    ran = {sha for line in entry if any(re.search(runs, span) for span in re.findall(r"`([^`]+)`", line))
+           for sha in re.findall(r"\b[0-9a-f]{11}\b", line)}
+    if head[:11] not in ran and not any(only_unbuilt_since(sha, head) for sha in ran):
         deny(f"#{built.group(1)}'s brief asks for a build of the frozen project, and no intake line naming {head[:11]} "
-             "quotes that build's command on this head. Run it, or have the lane run it, and quote the command and what "
-             "it printed in the diff box before REVIEW (loop.md section 7).")
+             "quotes that build's command on this head or on an earlier one whose diff to it changes only tests, CI and "
+             "image files. Run it, or have the lane run it, and quote the command and what it printed in the diff box "
+             "before REVIEW (loop.md section 7).")
+
+
+# Files no sharp binary is built from, beside UNBUILT: tests, CI and the images. A frozen run on an earlier head stands
+# for a later one that changes only these: on 12-17 PR #3044's head moved by one test line after its frozen run, and
+# PR #3043's by its image's version source, and this gate asked for a fresh 5-minute run of each.
+NOT_IN_SHARP = UNBUILT + ("sharp/mago/tests/", "Zend/tests/", ".github/", "sharp/docker/")
+
+
+def only_unbuilt_since(earlier: str, head: str) -> bool:
+    """Whether every file `earlier..head` changes is one no sharp binary is built from."""
+    files = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/compare/{earlier}...{head}", "--jq",
+                            "if .status == \"ahead\" then .files[].filename else empty end"],
+                           capture_output=True, text=True, timeout=30).stdout.split()
+    return bool(files) and all(path.startswith(NOT_IN_SHARP) for path in files)
 
 
 def require_breaking_title(number: str, title: str) -> None:
@@ -1190,8 +1217,10 @@ def require_proposal_system(event: dict, path: str) -> None:
         # One system, no second witness: on 12-09 #2212's section cited .NET's line and Rust as more evidence (retro
         # 13:2xZ, finding 8). A second line of precedents.md quoted beside the issue's is refused. A precedent's bare
         # name can't be told from a fact about it, as "Kotlin's withTimeout" under Kotlin on the JVM, so names aren't.
+        # A section that says `system changed:` cites the new system in place of the issue's: on 12-17 #531's design
+        # moved from speed measurement to the type checker's and was refused for quoting Roslyn's line.
         others = [line for line in lines.values() if line not in cited and line.lower() in section.lower()]
-        if cited and others:
+        if cited and (len(others) > 1 if "system changed:" in section else others):
             deny(f"{Path(path).name}'s `## Precedent` quotes `{others[0][:80]}` beside #{issue}'s system. Cite its one "
                  "system and copy only it (precedents.md).")
 

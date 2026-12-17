@@ -1141,10 +1141,10 @@ function runFront(string $class, object $context): void {}
 function openScope(): int {}
 
 /**
- * Opens a scope as `openScope` does, which already holds `$value` as the scoped service its class's binding serves, so
- * each scoped service built in it takes `$value`. The standard library's `Tenants.run` opens it.
+ * Opens a scope as `openScope` does, which already holds `$value` as the scoped service the binding of the class `$type`
+ * names serves, so each scoped service built in it takes `$value`. The standard library's `Tenants.run` opens it.
  */
-function openScopeWith(object $value): int {}
+function openScopeWith(object $value, string $type): int {}
 
 /**
  * Ends the scope `openScope` or `openScopeWith` gave: the chain builds in the scope it built in before, and each

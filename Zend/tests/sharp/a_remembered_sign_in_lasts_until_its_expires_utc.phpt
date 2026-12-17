@@ -17,10 +17,10 @@ $root = sign_in_project('sign-in-expires-utc', <<<'SHARP'
         const cookie = Probe.pair(signedIn);
 
         clock.advance(Duration.ofDays(89));
-        this.console.writeLine(`89 days: ${authentication.user(Probe.context(new FakeHttpResponseFeature(), cookie)) ?? "none"}`);
+        this.console.writeLine(`89 days: ${await authentication.user(Probe.context(new FakeHttpResponseFeature(), cookie)) ?? "none"}`);
 
         clock.advance(Duration.ofDays(2));
-        this.console.writeLine(`91 days: ${authentication.user(Probe.context(new FakeHttpResponseFeature(), cookie)) ?? "none"}`);
+        this.console.writeLine(`91 days: ${await authentication.user(Probe.context(new FakeHttpResponseFeature(), cookie)) ?? "none"}`);
 SHARP);
 
 run_program($root, 'app/Console/Probe.sharp');

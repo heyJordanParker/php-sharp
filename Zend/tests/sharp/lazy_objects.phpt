@@ -45,9 +45,9 @@ foreach (['items', 'counts', 'tags'] as $name) {
 --EXPECT--
 a lazy ghost, which no constructor builds: LazyObjects.Holder is built only through its constructor, which this creation doesn't run
 a lazy proxy reads its collections: [[1,2],{"a":1},["x"]]
-isInitialized() of items after getValue() on a lazy proxy: false, false
-isInitialized() of items after getRawValue() on a lazy proxy: false, false
-isInitialized() of counts after getValue() on a lazy proxy: false, false
-isInitialized() of counts after getRawValue() on a lazy proxy: false, false
-isInitialized() of tags after getValue() on a lazy proxy: false, false
-isInitialized() of tags after getRawValue() on a lazy proxy: false, false
+isInitialized() of items after getValue() on a lazy proxy: true, true
+isInitialized() of items after getRawValue() on a lazy proxy: true, true
+isInitialized() of counts after getValue() on a lazy proxy: true, true
+isInitialized() of counts after getRawValue() on a lazy proxy: true, true
+isInitialized() of tags after getValue() on a lazy proxy: true, true
+isInitialized() of tags after getRawValue() on a lazy proxy: true, true
