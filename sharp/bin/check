@@ -2045,7 +2045,6 @@ JSON
   cat > mago.toml << 'TOML'
 [source]
 paths = ["src"]
-extensions = ["sharp"]
 TOML
   cat > src/App/Counter.sharp << 'SHARP'
 namespace App;
