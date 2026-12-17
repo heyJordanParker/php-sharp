@@ -24,7 +24,7 @@ public class Tally
 
     public static int started() => Tally.first;
 
-    public static int bumpInScope() => Scope.run(() => Tally.bump());
+    public static async int bumpInScope() => await Scope.run(async () => Tally.bump());
 
     private static int compute()
     {
