@@ -593,7 +593,14 @@ def require_shippable(head: str) -> None:
                  "quoted>` box. Write it from the record, then REVIEW (loop.md section 5, new syntax reaches the spec only as "
                  "he approved it).")
     texts = [pr.get("body") or ""] + [f"{c.get('messageHeadline', '')}\n{c.get('messageBody', '')}" for c in pr.get("commits", [])]
-    if any(re.search(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?) #\d+", text, re.IGNORECASE) for text in texts):
+    # Only a number this repository has given out closes anything here: a merge of php-src's tag carries upstream's own
+    # `Closes #25790` lines, which name php-src's pull requests (PR #3043, 12-17, 30 of them, the lowest #20031).
+    newest = subprocess.run(["gh", "api", "repos/heyJordanParker/php-sharp/issues?state=all&per_page=1", "--jq",
+                             ".[0].number"], capture_output=True, text=True, timeout=30).stdout.strip()
+    ceiling = int(newest) if newest.isdigit() else 10**9
+    closed = {int(n) for text in texts
+              for n in re.findall(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)", text, re.IGNORECASE)}
+    if any(n <= ceiling for n in closed):
         deny(f"#{out} closes its issue on merge: its description or a commit says `Closes #N`. A lane writes `Refs #N` "
              "(/implement section 5); send it back with a Brief update before REVIEW.")
     if re.match(r"(feat|fix|perf)\b", pr.get("title", "")) and not re.search(r"^## Changelog", pr.get("body") or "", re.M):
