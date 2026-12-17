@@ -3,7 +3,7 @@
 // Checks every csharp, ts, sharphtml and php block of README.md, docs/spec.md and the decision records in docs/decisions/
 // against its annotations, as
 // docs/architecture/spec-examples.md describes, and fails when the examples that fail differ from sharp/baseline/spec.
-// sharp/bin/test --spec runs it on the built engine, with sharp/bin/test's mago in TEST_MAGO_EXECUTABLE.
+// sharp/bin/test --spec runs it on the built engine, and it compiles with the debug sharp of that engine's build folder.
 // With --shard <i>/<n>, it checks only every n-th example from the i-th, and compares only their entries in the list,
 // so n jobs check every example once. The first shard also compares the entries that name no example.
 //
@@ -1461,9 +1461,9 @@ function build_folder(string $root): string
  */
 function measure(string $root, string $work, array $examples): array
 {
-    $mago = getenv('TEST_MAGO_EXECUTABLE');
-    if ($mago === false || !is_executable($mago)) {
-        fail('TEST_MAGO_EXECUTABLE names no mago. Run sharp/bin/test --spec, which provides it.');
+    $sharp = dirname(PHP_BINARY, 3) . '/mago/debug/sharp';
+    if (!is_executable($sharp)) {
+        fail("$sharp is missing. Run sharp/bin/build-mago, which builds it beside the engine PHP_BINARY runs on.");
     }
     // The process ID keeps two runs on one machine out of each other's projects, as compile_project's does: a second
     // run that shared the first's folder deleted its files, and six examples failed on "listeners.php is damaged". A
@@ -1482,7 +1482,7 @@ function measure(string $root, string $work, array $examples): array
         }
     }
     $harness = harness_files($root);
-    $compile = static fn (string $folder): array => [[$mago, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'compile'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
+    $compile = static fn (string $folder): array => [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'build'], ['MAGO_REPORTING_FORMAT' => 'json', 'MAGO_THREADS' => '1']];
     $run = static function (string $project, string $folder): array {
         if (!is_dir($folder)) {
             mkdir($folder, 0777, true);
@@ -1588,7 +1588,7 @@ function measure(string $root, string $work, array $examples): array
         foreach ($variants as $v => [$files, $variant]) {
             [$stdout, $stderr, $status] = $compiled["$work/$id/$v"] ?? ['', '', 0];
             if ($status > 1) {
-                $problems[] = "mago compile stopped with status $status: " . trim(substr($stderr, -600));
+                $problems[] = "sharp build stopped with status $status: " . trim(substr($stderr, -600));
                 continue;
             }
             array_push($problems, ...check_compile($example, $reads[$id], $files, $variant, compile_errors($stdout)));
