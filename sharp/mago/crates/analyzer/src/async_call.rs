@@ -32,13 +32,18 @@ const ASYNC: &str = "Sharp\\Async";
 
 /// The `Async<T>` a call of an `async` method that returns `value` gives.
 pub(crate) fn async_of(value: TUnion) -> TUnion {
+    // An `async` method that returns an `Async` runs it to its end, so its call gives that one `Async`, not an `Async`
+    // of it.
+    if let [TAtomic::Object(TObject::Named(named))] = value.types.as_ref()
+        && named.name.as_bytes().eq_ignore_ascii_case(ASYNC.as_bytes())
+    {
+        return value;
+    }
     let named = TNamedObject::new_with_type_parameters(word(ASYNC), Some(vec![value]));
 
     TUnion::from_atomic(TAtomic::Object(TObject::Named(named)))
 }
 
-/// The value `await` gives for `awaited`: the union of the `T` of each `Async<T>` it holds, and `None` when a part of it
-/// is no `Async`.
 /// Whether `parameter` takes any value, as `mixed` or an unbounded generic parameter does, so an `Async<T>` passed to it
 /// is taken where its value was meant.
 pub(crate) fn takes_any_value(parameter: &TUnion) -> bool {
@@ -49,6 +54,8 @@ pub(crate) fn takes_any_value(parameter: &TUnion) -> bool {
     })
 }
 
+/// The value `await` gives for `awaited`: the union of the `T` of each `Async<T>` it holds, and `None` when a part of it
+/// is no `Async`.
 pub(crate) fn async_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Option<TUnion> {
     let mut value: Option<TUnion> = None;
     for atomic in awaited.types.iter() {

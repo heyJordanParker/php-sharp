@@ -7257,6 +7257,36 @@ fn format_awaits_the_call_an_assignment_stores() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A generic method that turns `async` in the same `sharp format` as the lambda passed to it gets one `await` on its
+/// call, and the build refuses no `await` of a value.
+#[test]
+fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => Transactions.committing(this, () => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            if (!row.closes()) {\n                return null;\n            }\n\n            return row.number();\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal bool closes() => await this.load();\n\n    internal int number() => 1;\n\n    private async bool load() => true;\n\n    private void release(int closed) {}\n}\n";
+    let transactions = "namespace App;\n\ninternal class Transactions\n{\n    internal static async T committing<T>(Store store, Function<T()> work) => work();\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store), ("app/Transactions.sharp", transactions)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(!upgraded.contains("await (await"), "{upgraded}\n{}\n{shown}", printed(&formatted));
+    assert!(!shown.contains("await-of-value"), "{upgraded}\n{shown}");
+    assert!(
+        upgraded.contains("await this.withLock(async (Store row) => {"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
