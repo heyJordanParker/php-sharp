@@ -28827,3 +28827,51 @@ fn a_generic_attribute_read_through_two_helpers_stays_pure() {
 
     assert_eq!(effect_issues(&[forward, renders, marker, a, b, c, d, e, f, g]), Vec::<String>::new());
 }
+
+const JOBS: (&str, &str) =
+    ("src/Shop/Jobs.sharp", "namespace Shop;\n\npublic class Jobs\n{\n    public async int run() => 1;\n}\n");
+
+/// An `Async` that is never awaited never runs, so a nullsafe call that drops one, as a statement or a `match` arm, is
+/// refused as a plain dropped call is.
+#[test]
+fn a_dropped_nullsafe_async_call_is_refused() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\ninternal class Shop\n{\n    public Shop(private Jobs? jobs) {}\n\n    public void stop()\n    {\n        this.jobs?.run();\n    }\n\n    public void pick(bool flag)\n    {\n        match (flag) { true => this.jobs?.run(), default => null }\n    }\n}\n",
+    );
+
+    assert_eq!(errors(shop, &[JOBS]), ["9:9 async-not-awaited", "14:32 async-not-awaited"]);
+}
+
+/// A `void` method whose expression body is an async call drops the `Async` it gives, so it is refused.
+#[test]
+fn a_void_arrow_body_that_drops_an_async_is_refused() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\ninternal class Shop\n{\n    public Shop(private Jobs jobs) {}\n\n    public void close() => this.jobs.run();\n}\n",
+    );
+
+    assert_eq!(errors(shop, &[JOBS]), ["7:28 async-not-awaited"]);
+}
+
+/// An `Async` stored where any value goes, directly or through `??`, is never awaited, so it is refused.
+#[test]
+fn an_async_stored_where_any_value_goes_is_refused() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\ninternal class Shop\n{\n    public Shop(private Jobs jobs, private Jobs? spare) {}\n\n    public Map<string, Any?> record(string run, string spare)\n    {\n        Map<string, Any?> values = [:];\n        values[run] = this.jobs.run();\n        values[spare] = this.spare?.run() ?? 0;\n\n        return values;\n    }\n}\n",
+    );
+
+    assert_eq!(errors(shop, &[JOBS]), ["10:23 async-not-awaited", "11:25 async-not-awaited"]);
+}
+
+/// An awaited call, and an `Async` passed where an `Async` is taken, still build.
+#[test]
+fn an_awaited_call_and_an_async_given_as_an_async_build() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\ninternal class Shop\n{\n    public Shop(private Jobs jobs) {}\n\n    public async int close()\n    {\n        const int done = await this.jobs.run();\n\n        return done + await this.later(this.jobs.run());\n    }\n\n    private async int later(Async<int> pending) => await pending;\n}\n",
+    );
+
+    assert_eq!(errors(shop, &[JOBS]), Vec::<String>::new());
+}
