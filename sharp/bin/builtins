@@ -509,7 +509,7 @@ function stubs(string $root): string
     }
     $archive = "$folder.tar.gz";
     $url ='https://codeload.github.com/phpstan/php-8-stubs/tar.gz/refs/tags/' . STUBS_VERSION;
-    foreach ([['curl', '-sSfL', '-o', $archive, $url], ['tar', '-xzf', $archive, '-C', dirname($folder)]] as $command) {
+    foreach ([["$root/sharp/bin/network", 'curl', '-sSfL', '-o', $archive, $url], ['tar', '-xzf', $archive, '-C', dirname($folder)]] as $command) {
         if ($command[0] === 'tar' && hash_file('sha256', $archive) !== STUBS_SHA256) {
             fail("$url does not have the SHA-256 " . STUBS_SHA256 . '.');
         }

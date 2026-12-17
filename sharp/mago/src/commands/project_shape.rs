@@ -11,6 +11,8 @@ use mago_reporting::Issue;
 use mago_span::Position;
 use mago_span::Span;
 
+const WEB_ENTRY_FILE: &str = "app/Web.sharp";
+
 /// The `project-shape` error of each PHP# file of the project in `database` that is outside `app/` and `tests/`, in the
 /// order of their paths. A file under `vendor/` is a package's, never the project's, and one under `.sharp/` is the compiled
 /// folder's, which holds the program `sharp database update` generates for its run. `hosts` holds the file of each
@@ -33,6 +35,7 @@ pub(crate) fn files_outside_the_shape(
         .filter(|(name, _)| !["app/", "tests/", "vendor/", ".sharp/"].iter().any(|folder| name.starts_with(folder)))
         .collect();
     outside.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let has_web_entry_file = database.files().any(|file| file.name.as_ref() == WEB_ENTRY_FILE.as_bytes());
 
     outside
         .iter()
@@ -62,14 +65,34 @@ pub(crate) fn files_outside_the_shape(
                         }
                     }
                 }
-                None => {
-                    let moved = format!("app/{}", beside_app(name));
-                    let change = entry_change(autoload, name, &moved)
-                        .replacen(", change", ", and change", 1)
-                        .replacen(", delete", ", and delete", 1);
+                None => match web_entry_class(file.contents()) {
+                    Some(_) if has_web_entry_file => {
+                        let change = match autoload.listed.iter().find(|(path, _)| path == name) {
+                            Some((path, key)) => format!(", delete it, and delete `{path}` from composer.json's {key}"),
+                            None => ", and delete it".to_owned(),
+                        };
 
-                    format!("`{name}` is outside app/ and tests/. Move it to {moved}{change}.")
-                }
+                        format!(
+                            "`{name}` is a second web entry. The app has one, {WEB_ENTRY_FILE}. Move what its main does into {WEB_ENTRY_FILE}'s{change}."
+                        )
+                    }
+                    Some(class) => {
+                        let rename = if class == "Web" { String::new() } else { format!(", rename its class {class} to Web") };
+                        let change = entry_change(autoload, name, WEB_ENTRY_FILE)
+                            .replacen(", change", ", and change", 1)
+                            .replacen(", delete", ", and delete", 1);
+
+                        format!("`{name}` is the web entry, outside app/ and tests/. Move it to {WEB_ENTRY_FILE}{rename}{change}.")
+                    }
+                    None => {
+                        let moved = format!("app/{}", beside_app(name));
+                        let change = entry_change(autoload, name, &moved)
+                            .replacen(", change", ", and change", 1)
+                            .replacen(", delete", ", and delete", 1);
+
+                        format!("`{name}` is outside app/ and tests/. Move it to {moved}{change}.")
+                    }
+                },
             };
             let start = Position::new(0);
 
@@ -108,6 +131,50 @@ fn entry_change(autoload: &Autoload, from: &str, to: &str) -> String {
     } else {
         format!(", change `{path}` to `{to}` in composer.json's {key}")
     }
+}
+
+/// The `project-shape` error of a `tests/` folder in `workspace` that holds PHP# files when no entry of `autoload` names
+/// it: the build reads only the folders the autoload names, so it would skip the tests without a word.
+pub(crate) fn unlisted_tests(workspace: &std::path::Path, autoload: &Autoload) -> Option<Issue> {
+    let listed = autoload.listed.iter().map(|(path, _)| path).chain(&autoload.psr4_folders).any(|path| {
+        let path = path.trim_start_matches("./").trim_end_matches('/');
+        path == "tests" || path.starts_with("tests/")
+    });
+    if listed || !holds_sharp_files(&workspace.join("tests")) {
+        return None;
+    }
+
+    Some(Issue::error(
+        "`tests/` holds PHP# files that composer.json's autoload-dev doesn't list, so the build never reads them. Add \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}} to composer.json.",
+    )
+    .with_code(IssueCode::ProjectShape.as_str()))
+}
+
+/// Whether `folder` or a folder under it holds a `.sharp` or `.sharphtml` file.
+fn holds_sharp_files(folder: &std::path::Path) -> bool {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return holds_sharp_files(&path);
+        }
+
+        path.extension().is_some_and(|extension| extension == "sharp" || extension == "sharphtml")
+    })
+}
+
+/// The class a PHP# file's `contents` declare when it is a web entry, a class whose `main` takes the `HttpContext`, spec
+/// section 8's web front controller, read from its text since the check runs before the analysis.
+fn web_entry_class(contents: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(contents).ok()?;
+    let main = text.find(" main(")?;
+    let parameter = text[main + " main(".len()..].trim_start();
+    let parameter = parameter.split(|c: char| c.is_whitespace() || c == ')').next()?;
+    if parameter.rsplit('.').next()? != "HttpContext" {
+        return None;
+    }
+    let class = text[..main].rfind("class ")?;
+
+    text[class + "class ".len()..].split(|c: char| !(c.is_alphanumeric() || c == '_')).next()
 }
 
 /// The path under `app/` that `path` moves to: the path past its first folder.

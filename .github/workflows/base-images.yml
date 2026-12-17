@@ -149,7 +149,7 @@ jobs:
           git switch --create "$BRANCH"
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit --all --message 'chore: the runtime images take the base images base-images.yml copied today'
-          if git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
+          if sharp/bin/network git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null; then
             echo "$BRANCH already holds these digests."
           else
             git push origin "$BRANCH"
