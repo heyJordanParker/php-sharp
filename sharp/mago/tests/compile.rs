@@ -7070,6 +7070,31 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A generic method that turns `async` in the same `sharp format` as the lambda passed to it gets one `await` on its
+/// call, and the build refuses no `await` of a value.
+#[test]
+fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => this.committing(() => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            const counted = row.count();\n            if (counted == 0) {\n                return null;\n            }\n\n            return counted;\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal int count() => await this.load();\n\n    private async int load() => 1;\n\n    private async T committing<T>(Function<T()> work) => work();\n\n    private void release(int closed) {}\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(!upgraded.contains("await (await"), "{upgraded}\n{}\n{shown}", printed(&formatted));
+    assert!(!shown.contains("await-of-value"), "{upgraded}\n{shown}");
+    assert!(upgraded.contains("const int? closed = await this.withLock("), "{upgraded}\n{}\n{shown}", printed(&formatted));
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
