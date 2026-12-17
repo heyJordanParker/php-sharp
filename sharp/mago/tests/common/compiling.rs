@@ -51,12 +51,12 @@ pub fn sharp_settings(root: &Path, sharp: &str) {
     write(root, "composer.json", &manifest.to_string());
 }
 
-/// `mago compile` in `root`, which prints its issues in the medium format wherever it runs: mago would pick another
+/// `sharp build` in `root`, which prints its issues in the medium format wherever it runs: sharp would pick another
 /// one under GitHub Actions or GitLab CI.
 pub fn command(root: &Path, colors: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
-        .args(["--no-version-check", "--colors", colors, "compile"])
+        .args(["--no-version-check", "--colors", colors, "build"])
         .env("MAGO_LOG", "info")
         .env("MAGO_REPORTING_FORMAT", "medium")
         .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -302,12 +302,11 @@ pub fn issue_lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// `mago analyze` of `paths` in `root`, of the whole project when it names none, with every issue on one line.
-pub fn analyze(root: &Path, paths: &[&str]) -> Output {
+/// `sharp build` of the whole project in `root`, with every issue on one line.
+pub fn analyze(root: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
-            .args(paths)
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),

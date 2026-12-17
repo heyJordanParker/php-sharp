@@ -27,7 +27,7 @@ fn project(root: &Path, files: &[(&str, &str)]) {
 /// `mago convert --dry-run src` in `root`, with `environment` added to the environment.
 fn convert(root: &Path, environment: &[(&str, &str)]) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "convert", "--dry-run", "src"])
             .env("MAGO_LOG", "info")
             .envs(environment.iter().copied())

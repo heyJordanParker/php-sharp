@@ -2342,23 +2342,6 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     );
 }
 
-/// A law refusal is a result of analysis, and `mago analyze --scan-only` analyzes no method body, so it refuses no law,
-/// where it once refused each law that reaches a method for having no body it could read.
-#[test]
-fn analyze_scan_only_refuses_no_law() {
-    let directory = lawful_project(&[(
-        "app/Level.sharp",
-        "namespace App;\n\npublic final class Level\n{\n    public Level(public int rank { get; }) { }\n\n    public bool meets(Level other) => this.rank >= other.rank;\n\n    law meetsItself(Level a) => a.meets(a);\n}\n",
-    )]);
-
-    for arguments in [&["--scan-only"][..], &[]] {
-        let analyzed = analyze(directory.path(), arguments);
-
-        assert_eq!(analyzed.status.code(), Some(0), "{arguments:?}: {}", printed(&analyzed));
-        assert!(printed(&analyzed).contains("No issues found."), "{arguments:?}: {}", printed(&analyzed));
-    }
-}
-
 /// `mago analyze` translates each PHP# file a law reaches, a package's in `includes` too, as `mago compile` does, so a
 /// law that reaches the standard library is refused for nothing, where it once was refused for errors no file had.
 #[test]
@@ -2368,7 +2351,7 @@ fn analyze_proves_a_law_that_reaches_the_standard_library() {
         "namespace App;\n\nimport Sharp.Time.Instant;\n\npublic struct Stamp\n{\n    public Stamp(public Instant at { get; }) { }\n\n    law keepsTheInstant(Instant at) => new Stamp(at).at.epochSeconds == at.epochSeconds && new Stamp(at).at.nanosecond == at.nanosecond;\n}\n",
     )]);
 
-    let analyzed = analyze(directory.path(), &[]);
+    let analyzed = analyze(directory.path());
 
     assert_eq!(analyzed.status.code(), Some(0), "{}", printed(&analyzed));
     assert!(printed(&analyzed).contains("No issues found."), "{}", printed(&analyzed));
@@ -2387,7 +2370,7 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
         ),
     ]);
 
-    let analyzed = analyze(directory.path(), &[]);
+    let analyzed = analyze(directory.path());
 
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(
@@ -2399,11 +2382,10 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     );
 }
 
-/// `mago analyze` refuses a law that reaches a package's PHP# file with an error for that file's errors, as `mago
-/// compile` does. An analyze of the project's files reports no issue of the package's own, and an analyze of the whole
-/// project, which compiles it, reports the compile's refusal of the package's file once.
+/// `sharp build` refuses a law that reaches a package's PHP# file with an error for that file's errors, and reports the
+/// compile's refusal of the package's file once.
 #[test]
-fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors() {
+fn build_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors() {
     let money = LAWFUL_MONEY
         .replace("namespace App.Shared;", "namespace Acme;")
         .replace("    law addKeepsCurrency", "    public int broken() => \"text\";\n\n    law addKeepsCurrency");
@@ -2419,13 +2401,9 @@ fn analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors(
         ),
     ]);
 
-    let named = analyze(directory.path(), &["app"]);
-    let whole = analyze(directory.path(), &[]);
+    let whole = analyze(directory.path());
     let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/mago compile again.";
 
-    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
-    assert!(printed(&named).contains(refused), "{}", printed(&named));
-    assert!(!printed(&named).contains("Money.sharp"), "{}", printed(&named));
     assert_eq!(whole.status.code(), Some(1), "{}", printed(&whole));
     for issue in [
         refused,

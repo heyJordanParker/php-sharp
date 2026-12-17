@@ -8,8 +8,8 @@ fn run(file: &str, arguments: &[&str]) -> Output {
     let workspace = tempfile::tempdir().unwrap();
 
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "cst"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "debug", "cst"])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cst").join(file))
             .args(["--reporting-target", "stderr", "--reporting-format", "short"])
             .args(arguments)
