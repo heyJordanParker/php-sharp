@@ -129,6 +129,9 @@ typedef struct {
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable folder_roots;
 	HashTable request_stamps;
+	/* For the request: each scope openScope and openScopeWith opened and closeScope has not ended, by its address, so
+	 * closeScope ends only a scope they gave. */
+	HashTable open_scopes;
 	/* For the request: the generation it reads each project's compiled files from, with the name of the entry of the
 	 * generations folder it chose it by, by the project's root. See sharp_request_generation. */
 	HashTable request_generations;
@@ -15875,6 +15878,7 @@ static sharp_scope *sharp_scope_open_child(void)
 	scope->parent = parent;
 	sharp_scope_set_current(scope);
 	sharp_task_scope_replace(parent, scope);
+	zend_hash_index_add_empty_element(&SHARP_G(open_scopes), (zend_ulong) (uintptr_t) scope);
 
 	return scope;
 }
@@ -15883,6 +15887,7 @@ static sharp_scope *sharp_scope_open_child(void)
  * built disposes, newest first. A scope ended already ends nothing. */
 static void sharp_scope_shut(sharp_scope *scope)
 {
+	zend_hash_index_del(&SHARP_G(open_scopes), (zend_ulong) (uintptr_t) scope);
 	if (scope->ended) {
 		return;
 	}
@@ -15935,6 +15940,10 @@ ZEND_FUNCTION(Sharp_Internal_closeScope)
 		Z_PARAM_LONG(handle)
 	ZEND_PARSE_PARAMETERS_END();
 
+	if (!zend_hash_index_exists(&SHARP_G(open_scopes), (zend_ulong) handle)) {
+		zend_value_error("closeScope() takes a scope openScope() or openScopeWith() gave, which no closeScope() ended");
+		RETURN_THROWS();
+	}
 	sharp_scope_shut((sharp_scope *) (uintptr_t) handle);
 }
 
@@ -22664,6 +22673,7 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 static PHP_RINIT_FUNCTION(sharp)
 {
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
+	zend_hash_init(&SHARP_G(open_scopes), 8, NULL, NULL, false);
 	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(listener_tables), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(event_listeners), 0, NULL, ZVAL_PTR_DTOR, false);
@@ -22721,6 +22731,15 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	ZVAL_UNDEF(&SHARP_G(route_groups));
 	ZVAL_UNDEF(&SHARP_G(route_endpoint));
 	zend_hash_destroy(&SHARP_G(request_stamps));
+	zend_ulong open;
+	ZEND_HASH_FOREACH_NUM_KEY(&SHARP_G(open_scopes), open) {
+		sharp_scope *scope = (sharp_scope *) (uintptr_t) open;
+		if (!scope->ended) {
+			sharp_scope_end(scope, false);
+		}
+		sharp_scope_release(scope);
+	} ZEND_HASH_FOREACH_END();
+	zend_hash_destroy(&SHARP_G(open_scopes));
 	if (sharp_effect_report) {
 		sharp_write_effect_report();
 		zend_hash_destroy(&SHARP_G(effect_runs));
