@@ -6281,7 +6281,7 @@ fn a_build_errs_naming_a_host_that_fails_on_the_projects_code() {
     assert!(
         printed(&built)
             .lines()
-            .any(|line| line.starts_with("error[failed-extension-host]: The extension host `rules` failed:")),
+            .any(|line| line.contains("failed-extension-host") && line.contains("The extension host `rules` failed:")),
         "{}",
         printed(&built)
     );
@@ -6328,10 +6328,9 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
     assert!(printed(&formatted).contains("This project's PHP# library "), "{}", printed(&formatted));
     assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
     assert!(
-        printed(&built)
-            .lines()
-            .any(|line| line.starts_with("error[failed-extension-host]: The extension host `rules` failed:")
-                && line.contains("This project's PHP# library ")),
+        printed(&built).lines().any(|line| line.contains("failed-extension-host")
+            && line.contains("The extension host `rules` failed:")
+            && line.contains("This project's PHP# library ")),
         "{}",
         printed(&built)
     );

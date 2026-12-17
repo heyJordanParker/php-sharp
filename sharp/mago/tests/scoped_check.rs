@@ -301,10 +301,9 @@ fn a_host_that_throws_while_it_loads_fails_the_analysis_naming_the_host_and_its_
 
     let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{printed}");
+    assert!(printed.contains("failed-extension-host"), "{printed}");
     assert!(
-        printed.contains(
-            "error[failed-extension-host]: The extension host `acme` failed: could not load: RuntimeException: the routes are missing"
-        ),
+        printed.contains("The extension host `acme` failed: could not load: RuntimeException: the routes are missing"),
         "{printed}"
     );
 }

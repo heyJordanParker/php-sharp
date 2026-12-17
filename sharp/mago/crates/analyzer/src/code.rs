@@ -1211,7 +1211,6 @@ impl IssueCode {
             Self::YieldOutsideFunction,
         ]
     }
-
 }
 
 impl std::str::FromStr for IssueCode {
