@@ -1942,6 +1942,52 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
 
+/// One `sharp format` makes the change the refusal of host code outside the app's namespace names: it moves
+/// `tools/mago/` to `app/Mago/`, renames its lowercase folder, renames the namespace in its PHP# files and in the host's
+/// file, drops the classmap entry PSR-4 now covers and sets the host's `file`, and the build after it passes, the host
+/// loading its code.
+#[test]
+fn format_moves_a_hosts_code_outside_the_apps_namespace_into_the_app_and_the_host_starts() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "Acme\\Tools\\Rules\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'Acme\\\\Tools\\\\Rules\\\\' => '/'")
+        .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
+    let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
+    let directory = library_project(&[
+        ("tools/mago/Naming.sharp", naming),
+        ("tools/mago/words/Words.sharp", words),
+        ("tools/mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "composer.json",
+        r#"{"type": "project", "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["tools/mago/"]},
+            "extra": {"sharp": {"extension-hosts": {"rules": {"file": "tools/mago/worker.php"}}}}}"#,
+    );
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", tempfile::tempdir().unwrap().path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let moved = std::fs::read_to_string(root.join("app/Mago/Words/Words.sharp")).unwrap_or_default();
+    assert!(moved.contains("namespace App.Mago.Words;"), "{moved}\n{}", printed(&formatted));
+    assert!(built.status.success(), "{}\n{}", printed(&formatted), printed(&built));
+    let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
+    assert!(log.ends_with("first\n"), "{log}\n{}", printed(&built));
+}
+
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
 /// a rule a host asks as it loads that calls a Composer `files` helper an `extern` line declares compiles before the
 /// hosts start, and the first compile with the host passes.
@@ -6538,6 +6584,51 @@ fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
     let built = build();
     assert!(!built.contains("project-shape"), "{built}");
     assert!(built.contains("tests/Broken.sharp"), "{built}");
+}
+
+/// One `sharp format` brings a project to its shape, as the build's refusals name it: it moves the web entry outside
+/// `app/` to `app/Web.sharp` and renames its class, moves a file outside `app/` under it, drops the classmap entries
+/// that named them, and lists `tests/` in `autoload-dev`. The build after it prints no `project-shape` error.
+#[test]
+fn one_format_brings_a_project_to_its_shape_and_it_builds() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        (
+            "public/Index.sharp",
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    public void main(HttpContext context) { }\n}\n",
+        ),
+        ("src/Cart.sharp", "namespace App;\n\ninternal class Cart\n{\n}\n"),
+        ("tests/CartTest.sharp", "namespace Tests;\n\ninternal class CartTest\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    manifest["type"] = serde_json::json!("project");
+    manifest["autoload"]["classmap"] = serde_json::json!(["public/Index.sharp", "src/Cart.sharp"]);
+    write(root, "composer.json", &manifest.to_string());
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let web = std::fs::read_to_string(root.join("app/Web.sharp")).unwrap_or_default();
+    assert!(web.contains("public class Web"), "{web}\n{formatted}");
+    assert!(root.join("app/Cart.sharp").exists(), "{formatted}");
+    assert!(!root.join("public/Index.sharp").exists(), "{formatted}");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    assert_eq!(manifest["autoload"].get("classmap"), None, "{manifest}");
+    assert_eq!(manifest["autoload-dev"]["psr-4"]["Tests\\"], "tests/", "{manifest}");
+    assert!(!built.contains("project-shape"), "{built}");
 }
 
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
