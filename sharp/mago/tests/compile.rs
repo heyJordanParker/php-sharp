@@ -7074,8 +7074,9 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
 /// call, and the build refuses no `await` of a value.
 #[test]
 fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
-    let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => this.committing(() => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            const counted = row.count();\n            if (counted == 0) {\n                return null;\n            }\n\n            return counted;\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal int count() => await this.load();\n\n    private async int load() => 1;\n\n    private async T committing<T>(Function<T()> work) => work();\n\n    private void release(int closed) {}\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store)]);
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => Transactions.committing(this, () => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            if (!row.closes()) {\n                return null;\n            }\n\n            return row.number();\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal bool closes() => await this.load();\n\n    internal int number() => 1;\n\n    private async bool load() => true;\n\n    private void release(int closed) {}\n}\n";
+    let transactions = "namespace App;\n\ninternal class Transactions\n{\n    internal static async T committing<T>(Store store, Function<T()> work) => work();\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store), ("app/Transactions.sharp", transactions)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7092,7 +7093,11 @@ fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
     let shown = printed(&compiled);
     assert!(!upgraded.contains("await (await"), "{upgraded}\n{}\n{shown}", printed(&formatted));
     assert!(!shown.contains("await-of-value"), "{upgraded}\n{shown}");
-    assert!(upgraded.contains("const int? closed = await this.withLock("), "{upgraded}\n{}\n{shown}", printed(&formatted));
+    assert!(
+        upgraded.contains("await this.withLock(async (Store row) => {"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
 }
 
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
