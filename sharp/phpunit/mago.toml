@@ -1,6 +1,0 @@
-[source]
-paths = ["app", "tests", "vendor/heyjordanparker"]
-includes = ["vendor"]
-
-[extension-hosts.local]
-file = "extension-host.php"
