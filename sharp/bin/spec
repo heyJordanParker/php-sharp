@@ -1190,6 +1190,14 @@ function check_compile(array $example, array $reads, array $files, array $varian
     $problems = [];
     $by_name = array_change_key_case(array_column($files, null, 'path'));
     $claimed = [];
+    // The lines that hold a parse error: what else the checker reports on such a line is its recovery from that error.
+    $unparsed = [];
+    foreach ($errors as $error) {
+        $origin = $by_name[strtolower($error['name'])]['map'][$error['line']] ?? null;
+        if ($origin !== null && in_array($error['code'], UNREADABLE_CODES, true)) {
+            $unparsed["$origin[0]:$origin[1]"] = true;
+        }
+    }
     foreach ($errors as $error) {
         $file = $by_name[strtolower($error['name'])] ?? null;
         $origin = $file['map'][$error['line']] ?? null;
@@ -1223,7 +1231,7 @@ function check_compile(array $example, array $reads, array $files, array $varian
         $missing = str_contains($error['message'], REFUSAL) || preg_match(GENERIC_REFUSAL, $error['message']) === 1
             || $error['code'] === 'non-existent-class-like'
             && !($kind === 'error' && preg_match('~.*`(?:[^`]*[\\\\.])?(\w+)`~s', $error['message'], $m) && preg_match('~\b' . $m[1] . '\b~', $read[$i]['bare']));
-        if (($kind === 'error' && !$unreadable && !$missing) || ($kind === 'parse' && $parse)) {
+        if (($kind === 'error' && !$unreadable && !$missing) || ($kind === 'parse' && ($parse || isset($unparsed["$b:$i"])))) {
             $claimed["$b:$i"] = true;
         } elseif ($kind === 'error' || $kind === 'parse') {
             $problems[] = "$where expects a " . ($kind === 'parse' ? 'parse error' : 'compile error') . ", and the checker reports: $error[message]";
