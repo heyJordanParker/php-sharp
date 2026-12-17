@@ -1850,8 +1850,7 @@ workspace_hack() {
   rustup run "$rust" "$hakari" hakari generate --diff && rustup run "$rust" "$hakari" hakari manage-deps --dry-run
 }
 gate_mago_checks() {
-  local sharp
-  sharp="$root/sharp/build/$os-$(uname -m)/mago/debug/sharp"
+  local sharp="$target/release/sharp"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
   step misspellings
@@ -1875,8 +1874,8 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The debug sharp sharp/bin/build-mago's test build builds into the checkout's one build folder, and CI's MAGO_CHECKS
-  # downloads the one BUILD_LINUX built.
+  # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
+  # one BUILD_RELEASE built.
   if [[ -f $sharp ]]; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, builds with no issue. sharp
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
@@ -1891,7 +1890,7 @@ gate_mago_checks() {
     # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
     step bash -c 'cd "$1" && git ls-files -z "*.sharp" | xargs -0 "$2" --colors never format --verify-no-changes' _ "$root" "$sharp"
   else
-    echo "$sharp is missing. Run sharp/bin/build-mago first." >&2
+    echo "$sharp is missing. Run sharp/bin/check build-release first." >&2
     gate_passed=false
   fi
 }

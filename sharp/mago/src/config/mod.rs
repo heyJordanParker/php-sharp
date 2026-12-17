@@ -380,7 +380,8 @@ impl Configuration {
 
     /// Reads the project's settings from its `composer.json`, as Composer reads them: the PHP version `require.php`
     /// names, each folder and file of `autoload` and `autoload-dev` as the sources, `autoload.exclude-from-classmap` as
-    /// what the sources leave out, the vendor folder, when it exists and no source holds it, as code the sources call,
+    /// what the sources leave out, the vendor folder, when it exists, as code the sources call, even inside a source
+    /// folder, as Composer's class map leaves it out of a `./` folder,
     /// and `extra.sharp`'s `server` and `extension-hosts`. A project that names no source builds the project shape,
     /// `app` and `tests`. A named path that doesn't exist is no source, as Composer skips it.
     fn read_composer_json(&mut self, workspace: &Path, manifest: &Value) -> Result<(), Error> {
@@ -427,9 +428,7 @@ impl Configuration {
             .collect();
         self.source.paths = if found.is_empty() { vec!["app".to_owned()] } else { found };
         let vendor = manifest.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor");
-        let sourced = self.source.paths.iter().any(|path| path == "." || Path::new(vendor).starts_with(path));
-        self.source.includes =
-            if workspace.join(vendor).is_dir() && !sourced { vec![vendor.to_owned()] } else { Vec::new() };
+        self.source.includes = if workspace.join(vendor).is_dir() { vec![vendor.to_owned()] } else { Vec::new() };
         self.source.excludes = manifest
             .pointer("/autoload/exclude-from-classmap")
             .and_then(Value::as_array)
@@ -893,6 +892,19 @@ mod tests {
         assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php", "tests"]);
         assert_eq!(configuration.source.includes, ["vendor"]);
         assert_eq!(configuration.source.excludes, ["legacy/old/"]);
+    }
+
+    /// A class map of the project's own folder holds the vendor folder, which stays code the sources call, as Composer's
+    /// class map leaves it out.
+    #[test]
+    fn a_class_map_of_the_project_folder_calls_the_vendor_folder() {
+        let (_directory, directory) = folder();
+        fs::create_dir(directory.join("vendor")).unwrap();
+
+        let configuration = load_manifest(&directory, r#"{"autoload": {"classmap": ["./"]}}"#, false).unwrap();
+
+        assert_eq!(configuration.source.paths, ["."]);
+        assert_eq!(configuration.source.includes, ["vendor"]);
     }
 
     /// A project whose `composer.json` names no source builds the project shape: `app` and `tests`, with `vendor`.

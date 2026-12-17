@@ -652,7 +652,7 @@ jobs:
   # glibc 2.43, and SPEED failed on run 45139352435 with "version `GLIBC_2.43' not found". The workspace's tests run in
   # MAGO, on BUILD_LINUX's build, and on macOS in MAC_TESTS.
   MAGO_CHECKS:
-    needs: [CHANGES, BUILD_LINUX]
+    needs: [CHANGES, BUILD_RELEASE]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -706,28 +706,23 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
-      # BUILD_LINUX's debug sharp, which reads the source files these checks check as the release sharp does, and links
-      # no library the runner lacks. sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s
-      # and starts it again, at most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow
-      # one still moving (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads
-      # still moved, one 2.6 ms before its last byte. LINUX, SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
-      - &download-build-linux
-        name: Download BUILD_LINUX's engine and mago
+      # Into the target folder sharp/bin/check mago-checks reads the release sharp from, as PLAIN_PHP downloads it.
+      - name: Download the release sharp BUILD_RELEASE built
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
-      - name: Unpack BUILD_LINUX's engine and mago
-        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
+        run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/release"
+      # The artifact keeps no file mode.
+      - name: Make the binary executable
+        run: chmod +x "$RUNNER_TEMP/target/release/sharp"
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
       # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
-      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the debug sharp, which
-      # builds a copy of the standard library and checks each tracked .sharp file's format, with the issues as annotations.
-      # The debug sharp links the engine's shared libphp.so by a RUNPATH inside the sharp/docker container, so the step
-      # names the archive's own install/lib on the runner.
-      - name: Mago's checks, and the build and format check on the debug sharp
+      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the release sharp, which builds a
+      # copy of the standard library and of the PHP SDK and checks each tracked .sharp file's format, with the issues as
+      # annotations.
+      - name: Mago's checks, and the build and format check on the release sharp
         env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
           MAGO_REPORTING_FORMAT: github
-          LD_LIBRARY_PATH: ${{ github.workspace }}/sharp/build/linux-x86_64/install/lib
         run: sharp/bin/check mago-checks
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -982,7 +977,15 @@ jobs:
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the image base-images.yml builds from ghcr.io.
       - *log-in-to-ghcr
-      - *download-build-linux
+      # sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at
+      # most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still moving
+      # (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads still moved, one
+      # 2.6 ms before its last byte. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
+      - &download-build-linux
+        name: Download BUILD_LINUX's engine and mago
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # The suite compiles with BUILD_LINUX's sharp, which links the engine the suite runs on: a compiled file holds one
