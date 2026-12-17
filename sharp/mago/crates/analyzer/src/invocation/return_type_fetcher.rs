@@ -501,7 +501,8 @@ pub(crate) fn fetch_declared_invocation_return_type(
         resulting_type.set_by_reference(true);
     }
 
-    if function_like_metadata.is_some_and(|metadata| metadata.is_async) {
+    // Plain PHP's call of an `async` member runs it to its end and gives its value, spec section 34.
+    if function_like_metadata.is_some_and(|metadata| metadata.is_async) && context.dialect.is_sharp() {
         return async_of(resulting_type);
     }
 
