@@ -1849,6 +1849,12 @@ gate_mago_checks() {
   mago="$root/sharp/build/$os-$(uname -m)/mago/release/mago"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
+  # The release sharp builds while the checks below run, since they read none of it and its build is the gate's longest
+  # step: its log prints once the checks end, so the checks' output stays whole. sharp/bin/build-mago --release builds
+  # it into the checkout's one build folder.
+  local build_log="$TMPDIR/build-release.log" build
+  "$root/sharp/bin/build-mago" --release > "$build_log" 2>&1 &
+  build=$!
   step misspellings
   step advisories
   step workspace_hack
@@ -1871,8 +1877,9 @@ gate_mago_checks() {
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release binary, which every platform ships, where the dev sharp logs at DEBUG and reports a missing code that
-  # release never prints. sharp/bin/build-mago --release builds it into the checkout's one build folder.
-  if "$root/sharp/bin/build-mago" --release; then
+  # release never prints.
+  if wait "$build"; then
+    cat "$build_log"
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. sharp
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
@@ -1885,6 +1892,7 @@ gate_mago_checks() {
     step "$mago" lint
     step "$mago" analyze
   else
+    cat "$build_log"
     gate_passed=false
   fi
 }
