@@ -705,8 +705,15 @@ jobs:
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
       # BUILD_LINUX's debug sharp, which reads the source files these checks check as the release sharp does, and links
-      # no library the runner lacks.
-      - *download-build-linux
+      # no library the runner lacks. sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s
+      # and starts it again, at most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow
+      # one still moving (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads
+      # still moved, one 2.6 ms before its last byte. LINUX, SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
+      - &download-build-linux
+        name: Download BUILD_LINUX's engine and mago
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
@@ -970,15 +977,7 @@ jobs:
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the image base-images.yml builds from ghcr.io.
       - *log-in-to-ghcr
-      # sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at
-      # most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still moving
-      # (#1816). A step limit cut runs 47422268069 and 47372977073 at 2 minutes while their downloads still moved, one
-      # 2.6 ms before its last byte. SPEC and UPSTREAM_AND_HOSTS repeat this step by its anchor.
-      - &download-build-linux
-        name: Download BUILD_LINUX's engine and mago
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
+      - *download-build-linux
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # The suite compiles with BUILD_LINUX's sharp, which links the engine the suite runs on: a compiled file holds one
