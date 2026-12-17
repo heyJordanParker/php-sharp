@@ -1,5 +1,5 @@
 --TEST--
-A SystemLogger with OTLP export off writes its records and starts no sharp-io thread, while one with export on starts the engine's I/O thread that sends them
+A SystemLogger with OTLP export off writes its records and starts no sharp-io thread, while one with export on sends each record to the OTLP endpoint
 --SKIPIF--
 <?php
 if (PHP_OS_FAMILY !== 'Linux') die('skip it counts the threads /proc/self/task names');
@@ -25,10 +25,26 @@ function io_threads(): int
 $before = io_threads();
 (new SystemLogger(LogLevel::Information))->error('export off');
 echo 'export off starts no I/O thread: ', var_export(io_threads() === $before, true), "\n";
-(new SystemLogger(LogLevel::Information, new OtlpExport('http://127.0.0.1:9/v1/logs', [], 'shop')))->error('export on');
-echo 'export on runs one I/O thread: ', var_export(io_threads() === 1, true), "\n";
+
+// The collector: it takes the one OTLP request the I/O thread sends, and answers 200.
+$collector = stream_socket_server('tcp://127.0.0.1:0');
+$endpoint = 'http://' . stream_socket_get_name($collector, false) . '/v1/logs';
+(new SystemLogger(LogLevel::Information, new OtlpExport($endpoint, [], 'shop')))->error('export on');
+$request = stream_socket_accept($collector, 30);
+$head = '';
+while (($line = fgets($request)) !== "\r\n") {
+    $head .= $line;
+}
+preg_match('/^content-length: *(\d+)/mi', $head, $length);
+$body = '';
+while (strlen($body) < (int) $length[1]) {
+    $body .= fread($request, (int) $length[1] - strlen($body));
+}
+fwrite($request, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+echo strtok($head, "\r\n"), "\n";
+echo 'export on sends the record: ', var_export(str_contains($body, 'export on'), true), "\n";
 ?>
 --EXPECTF--
 %Aexport off starts no I/O thread: true
-%Aexport on runs one I/O thread: true
-%A
+%APOST /v1/logs HTTP/1.1
+export on sends the record: true

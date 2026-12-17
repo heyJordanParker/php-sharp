@@ -8,7 +8,9 @@ final class File
     public static function lines(string $path): iterable
     {
         foreach (new \SplFileObject($path) as $line) {
-            yield rtrim($line, "\n");
+            if (is_string($line)) {
+                yield rtrim($line, "\n");
+            }
         }
     }
 }
