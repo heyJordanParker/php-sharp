@@ -7456,6 +7456,7 @@ fn format_writes_the_php_sharp_exception_type_in_place_of_a_host_exception_name(
             &process::output(
                 Command::new(env!("CARGO_BIN_EXE_sharp"))
                     .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .env_remove("GITHUB_ACTIONS")
                     .current_dir(root),
             )
             .unwrap(),
