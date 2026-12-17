@@ -1590,6 +1590,13 @@ class ReflectionObject extends ReflectionClass
      * @param T $object
      */
     public function __construct(object $object) {}
+
+    /**
+     * The type arguments of an object of a generic PHP# class, one type text for each type parameter of its class.
+     *
+     * @return list<string>
+     */
+    public function getTypeArguments(): array {}
 }
 
 /**
