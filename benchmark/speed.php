@@ -315,14 +315,11 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
  * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
  * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
  * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
- * local build is counted as CI counts a release. `sharp format` runs once, as the upgrade notes tell a user to, which
- * moves the copy's `mago.toml` into its `composer.json` and drops each key the release no longer reads. Either way Composer updates the library with the old compiler, so a
- * lock that pins another library than the project requires never stops the update, and takes the old compiler out, each `.sharp` file
- * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
- * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
- * `composer.json`'s `extra.sharp.extension-hosts` and a PSR-4 entry of its namespace, a host's code whose namespace is outside the app's moves the same way
- * with the namespace renamed where its refusal says, and each PSR-4 folder of the copy's `composer.json` follows its files. It prints how many files and
- * folders moved.
+ * local build is counted as CI counts a release. Either way Composer updates the library with the old compiler, so a
+ * lock that pins another library than the project requires never stops the update, and takes the old compiler out.
+ * Then `sharp format` runs once, as the upgrade notes tell a user to: it moves the copy's `mago.toml` into its
+ * `composer.json`, drops each key the release no longer reads, and makes each change the project shape's refusals name.
+ * It prints how many files and folders format moved.
  */
 function bring_to_release(string $mago, string $project, array $environment): void
 {
@@ -345,150 +342,14 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
     }
 
-    output([$mago, '--no-version-check', '--colors', 'never', 'format'], $project, $environment + (array) getenv());
-    $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
-
-    $moved = 0;
-    $paths = [];
-    $command = [$mago, '--no-version-check', '--colors', 'never', 'build'];
-    do {
-        [, $refusals] = output($command, $project, $environment + (array) getenv());
-        preg_match_all('/^error\[project-shape\]: `([^`]+)` is (?:the web entry, )?outside app\/ and tests\/\. Move it to (\S+?)'
-            . '(?:, rename its class (\w+) to (\w+))?(?:, and (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?\.$/m', $refusals,
-            $matches, PREG_SET_ORDER);
-        foreach ($matches as $match) {
-            [, $from, $to] = $match;
-            change_entry($required, $match[5] ?? '', $match[7] ?? '', $match[8] ?? '', $match[6] ?? '', $to);
-            if (!is_dir(dirname("{$project}/{$to}"))) {
-                mkdir(dirname("{$project}/{$to}"), recursive: true);
-            }
-            rename("{$project}/{$from}", "{$project}/{$to}");
-            if (($match[3] ?? '') !== '') {
-                file_put_contents("{$project}/{$to}", preg_replace("/\\bclass {$match[3]}\\b/", "class {$match[4]}",
-                    file_get_contents("{$project}/{$to}"), 1));
-            }
-            $moved++;
-            foreach (['autoload', 'autoload-dev'] as $list) {
-                foreach ($required[$list]['psr-4'] ?? [] as $path) {
-                    $folder = rtrim($path, '/') . '/';
-                    $rest = substr($from, strlen($folder));
-                    if (str_starts_with($from, $folder) && str_ends_with($to, $rest)) {
-                        $paths[$folder] ??= substr($to, 0, strlen($to) - strlen($rest));
-                    }
-                }
-            }
-        }
-        preg_match_all('/^error\[project-shape\]: `[^`]+` is host code outside app\/ and tests\/\. Move `([^`]+)\/`, the host\'s'
-            . ' file with its code, to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?)(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?,'
-            . ' and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m', $refusals, $hosts, PREG_SET_ORDER);
-        foreach ($hosts as [, $from, $to, $folders, $action, $entry, $section, $list, $file]) {
-            change_entry($required, $action, $section, $list, $entry, "{$to}/");
-            if (!is_dir("{$project}/{$from}")) {
-                continue;
-            }
-            if (!is_dir(dirname("{$project}/{$to}"))) {
-                mkdir(dirname("{$project}/{$to}"), recursive: true);
-            }
-            rename("{$project}/{$from}", "{$project}/{$to}");
-            rename_folders($project, $to, $folders);
-            $moved++;
-            foreach (['autoload', 'autoload-dev'] as $list) {
-                foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
-                    $folder = rtrim($path, '/') . '/';
-                    if (str_starts_with("{$from}/", $folder)) {
-                        $inner = str_replace('/', '\\', substr("{$from}/", strlen($folder)));
-                        $required[$list]['psr-4'][$namespace . $inner] = "{$to}/";
-                    }
-                }
-            }
-            move_host_file($required, $manifest, $from . substr($file, strlen($to)), $file);
-        }
-        preg_match_all('/^error\[project-shape\]: `[^`]+` declares namespace `([^`]+)`, outside the app\'s `[^`]+`\. Move `([^`]+)\/`'
-            . ' to `([^`]+)\/`((?:, rename its folders? `[^`]+\/` to `[^`]+\/`(?:, `[^`]+\/` to `[^`]+\/`)*)?), rename namespace `[^`]+` to `([^`]+)` in its (?:file|\d+ files)(?: and in the plain PHP that names it'
-            . ' \(([^)]*)\))?(?:, (change|delete) `([^`]+)`(?: to `[^`]+`)? (?:in|from) composer\.json\'s (autoload(?:-dev)?)\.(classmap|files))?, and set `file = "([^"]+)"` in composer\.json\'s extra\.sharp\.extension-hosts\.$/m',
-            $refusals, $renames, PREG_SET_ORDER);
-        foreach ($renames as [, $namespace, $from, $to, $folders, $renamed, $naming, $action, $entry, $section, $list, $file]) {
-            change_entry($required, $action, $section, $list, $entry, "{$to}/");
-            if (!is_dir("{$project}/{$from}")) {
-                continue;
-            }
-            if (!is_dir(dirname("{$project}/{$to}"))) {
-                mkdir(dirname("{$project}/{$to}"), recursive: true);
-            }
-            rename("{$project}/{$from}", "{$project}/{$to}");
-            rename_folders($project, $to, $folders);
-            $moved++;
-            preg_match_all('/`([^`]+)`/', $naming, $named);
-            $files = array_map(static fn (string $path): string => str_starts_with($path, "{$from}/")
-                ? $to . substr($path, strlen($from)) : $path, $named[1]);
-            foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("{$project}/{$to}",
-                FilesystemIterator::SKIP_DOTS)) as $entry) {
-                if ($entry->getExtension() === 'sharp') {
-                    $files[] = substr($entry->getPathname(), strlen($project) + 1);
-                }
-            }
-            $forms = [$namespace => $renamed, str_replace('.', '\\', $namespace) => str_replace('.', '\\', $renamed),
-                str_replace('.', '\\\\', $namespace) => str_replace('.', '\\\\', $renamed)];
-            foreach (array_unique($files) as $path) {
-                file_put_contents("{$project}/{$path}", strtr(file_get_contents("{$project}/{$path}"), $forms));
-            }
-            move_host_file($required, $manifest, $from . substr($file, strlen($to)), $file);
-        }
-    } while ($matches !== [] || $hosts !== [] || $renames !== []);
-    foreach (['autoload', 'autoload-dev'] as $list) {
-        foreach ($required[$list]['psr-4'] ?? [] as $namespace => $path) {
-            $required[$list]['psr-4'][$namespace] = $paths[rtrim($path, '/') . '/'] ?? $path;
-        }
-    }
-    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    [, , $formatted] = output([$mago, '--no-version-check', '--colors', 'never', 'format'], $project,
+        $environment + (array) getenv());
+    $moved = preg_match_all('/^Moved /m', $formatted);
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
 }
 
-/**
- * Makes the edit a refusal named on the entry `$entry` of `$required`'s `$section.$list`, the copy's `composer.json`
- * autoload list: `delete` removes it, `change` points it at `$to`, and no action leaves the list as it is.
- */
-function change_entry(array &$required, string $action, string $section, string $list, string $entry, string $to): void
-{
-    if ($action === '') {
-        return;
-    }
-    $entries = $required[$section][$list] ?? [];
-    $required[$section][$list] = $action === 'delete'
-        ? array_values(array_filter($entries, static fn (string $held): bool => $held !== $entry))
-        : array_map(static fn (string $held): string => $held === $entry ? $to : $held, $entries);
-}
 
-/**
- * Points each extension host of `$required`, the copy's `composer.json` at `$manifest`, whose `file` is `$old` at `$new`,
- * and writes the manifest, so the next build loads the host from where it moved.
- */
-function move_host_file(array &$required, string $manifest, string $old, string $new): void
-{
-    foreach ($required['extra']['sharp']['extension-hosts'] ?? [] as $name => $host) {
-        if (($host['file'] ?? null) === $old) {
-            $required['extra']['sharp']['extension-hosts'][$name]['file'] = $new;
-        }
-    }
-    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-}
-
-/**
- * Renames each folder under `$to` in `$project` that `$renames`, a refusal's ", rename its folders `a/` to `A/`, …"
- * clause, names, deepest first as it lists them, through a name of its own, since a rename that only changes case is
- * no rename on a file system that ignores case.
- */
-function rename_folders(string $project, string $to, string $renames): void
-{
-    preg_match_all('/`([^`]+)\/` to `([^`]+)\/`/', $renames, $pairs, PREG_SET_ORDER);
-    foreach ($pairs as [, $from, $into]) {
-        $source = "{$project}/{$to}/{$from}";
-        $moving = dirname($source) . '/.moving';
-        rename($source, $moving);
-        rename($moving, dirname($source) . '/' . basename($into));
-    }
-}
 
 /**
  * The first working copy of `$folder` beside it, `<folder>-speed-<n>` from 1, whose `<copy>.lock` this run can lock,

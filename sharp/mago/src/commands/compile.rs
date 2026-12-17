@@ -3836,6 +3836,44 @@ fn outside_the_shape<'a>(
     workspace: &Path,
     hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
 ) -> Option<Outcome> {
+    let issues: Vec<Issue> = shape_refusals(database, workspace, hosts).into_iter().map(|(issue, _)| issue).collect();
+    let refused = match issues.len() {
+        0 => return None,
+        1 => "1 PHP# file was refused".to_string(),
+        count => format!("{count} PHP# files were refused"),
+    };
+    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+
+    Some(Outcome {
+        refused: true,
+        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
+    })
+}
+
+/// The fixes `sharp format` applies to bring the project of `configuration` to its shape, spec section 35: those of each
+/// `project-shape` error the build gives it, in the order of the errors.
+///
+/// # Errors
+///
+/// Returns the error of loading the project's files.
+pub(crate) fn project_shape_fixes(configuration: &Configuration) -> Result<Vec<project_shape::ShapeFix>, Error> {
+    let orchestrator = create_orchestrator(configuration, ColorChoice::Never, false, false);
+    let workspace = &configuration.source.workspace;
+    let (database, _) = project_database(&orchestrator, workspace)?;
+
+    Ok(shape_refusals(&database, workspace, configuration.extension_hosts.values())
+        .into_iter()
+        .flat_map(|(_, fixes)| fixes)
+        .collect())
+}
+
+/// The `project-shape` error of each part of the project in `database` outside its shape, with the fixes of each.
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+fn shape_refusals<'a>(
+    database: &impl DatabaseReader,
+    workspace: &Path,
+    hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
+) -> Vec<(Issue, Vec<project_shape::ShapeFix>)> {
     let hosts: Vec<String> = hosts
         .map(|host| {
             let file = workspace.join(&host.file);
@@ -3877,23 +3915,14 @@ fn outside_the_shape<'a>(
         .map(str::to_owned)
         .collect();
     let autoload = project_shape::Autoload { listed, psr4_folders };
-    let mut issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
+    let mut refusals = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
     // A library's tests/ may hold files of another kind of test, as a crate's fixtures, so only a project, the type
     // sharp new writes, has its tests/ checked.
     if manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
-        issues.extend(project_shape::unlisted_tests(workspace, &autoload));
+        refusals.extend(project_shape::unlisted_tests(workspace, &autoload));
     }
-    let refused = match issues.len() {
-        0 => return None,
-        1 => "1 PHP# file was refused".to_string(),
-        count => format!("{count} PHP# files were refused"),
-    };
-    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
 
-    Some(Outcome {
-        refused: true,
-        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
-    })
+    refusals
 }
 
 /// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
