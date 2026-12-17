@@ -467,8 +467,8 @@ fn lock_logs(runtime: &Runtime) -> std::sync::MutexGuard<'_, Logs> {
 }
 
 /// Sets where `SystemLogger`'s records go: the OTLP endpoint, the headers as `name: value` lines, and the service's
-/// name. Each worker thread's logger calls it with the same values, which change nothing. False when the I/O thread
-/// can't start.
+/// name. Each worker thread's logger calls it with the same values, which change nothing. An empty endpoint names no
+/// collector, so it exports nothing and starts no I/O thread. False when the I/O thread can't start.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_io_configure_log_export(
     endpoint: sharp_native_str,
@@ -482,6 +482,9 @@ pub unsafe extern "C" fn sharp_io_configure_log_export(
         headers: text(&headers),
         service: text(&service),
     };
+    if export.endpoint.is_empty() {
+        return true;
+    }
     let Ok(runtime) = runtime() else {
         return false;
     };
