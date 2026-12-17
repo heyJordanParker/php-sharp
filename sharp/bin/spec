@@ -1587,28 +1587,25 @@ function measure(string $root, string $work, array $examples): array
                     || (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$id][$b], $i));
             }
         }
-        $sharp = array_filter($example['blocks'], static fn (array $block): bool => $block['language'] !== 'php') !== [];
         foreach (variants($example, $reads[$id]) as $v => $variant) {
             $files = variant_files($example, $reads[$id], $variant);
             $projects[$id][$v] = [$files, $variant];
-            if ($sharp) {
-                $checked = "$work/$id/$v";
-                $steps = [$checked => static fn (string $worker): array => $compile($worker)];
-                // A variant that already leaves out every error and parse line runs in the worker right after its
-                // checked compile, whose files a compile of the run would repeat: 143 of a staging run's 679 compiles
-                // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
-                if ($runs_here[$id] && $blank($example, $reads[$id], $variant) == $variant) {
-                    $steps["$work/$id/run$v/run"] = static function (string $worker, array $done) use ($checked, $files, $harness, $run, $work, $id, $v): ?array {
-                        if ($done[$checked][2] !== 0) {
-                            return null;
-                        }
-                        file_put_contents("$worker/run.php", runner($worker, $files, $harness));
+            $checked = "$work/$id/$v";
+            $steps = [$checked => static fn (string $worker): array => $compile($worker)];
+            // A variant that already leaves out every error and parse line runs in the worker right after its
+            // checked compile, whose files a compile of the run would repeat: 143 of a staging run's 679 compiles
+            // compiled such second projects, 121.5 CPU-s (#1394). Its run keeps the key `<id>/run<variant>/run`.
+            if ($runs_here[$id] && $blank($example, $reads[$id], $variant) == $variant) {
+                $steps["$work/$id/run$v/run"] = static function (string $worker, array $done) use ($checked, $files, $harness, $run, $work, $id, $v): ?array {
+                    if ($done[$checked][2] !== 0) {
+                        return null;
+                    }
+                    file_put_contents("$worker/run.php", runner($worker, $files, $harness));
 
-                        return $run($worker, "$work/$id/run$v");
-                    };
-                }
-                $items[$checked] = $item($files, $steps);
+                    return $run($worker, "$work/$id/run$v");
+                };
             }
+            $items[$checked] = $item($files, $steps);
             foreach ($files as $k => $file) {
                 if (str_ends_with($file['path'], '.php')) {
                     put("$work/$id/$v/$file[path]", $file['contents']);
@@ -1651,8 +1648,8 @@ function measure(string $root, string $work, array $examples): array
                 $runs[$id][] = [$folder, "$work/$id/$v"];
                 continue;
             }
-            // A variant that leaves out an error or parse line, or that compiles no PHP# block, runs as an item of its
-            // own, whose compile reads the run.php it runs, as a project of the run did.
+            // A variant that leaves out an error or parse line runs as an item of its own, whose compile reads the
+            // run.php it runs, as a project of the run did.
             $files = variant_files($example, $reads[$id], $blanked);
             $blanked_items[$folder] = $item($files, [
                 $folder => static function (string $worker) use ($files, $harness, $compile): array {
