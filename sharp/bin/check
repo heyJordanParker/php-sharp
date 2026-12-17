@@ -5,7 +5,8 @@ set -euo pipefail
 # runs every job, fastest first, and prints each gate's time. Every build and test runs the jobs sharp/bin/jobs prints.
 # A gate CI runs in the sharp/docker image runs there, and one CI runs on the runner itself runs on this machine, so
 # each check meets the platform it meets in CI. CI's jobs run the gates no other script holds through this script:
-# BUILD_LINUX the generated files, WORKFLOWS the workflows, and MAGO_CHECKS and PLAIN_PHP theirs.
+# BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and MAGO_CHECKS and
+# PLAIN_PHP theirs.
 #
 # With --release, it prints what release.yml's VERSION job writes to $GITHUB_OUTPUT about the release the checked-out
 # commit publishes: the version; tagged, the commit when tag v<version> already names it, empty until PUBLISH creates
@@ -17,7 +18,7 @@ set -euo pipefail
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order]..." >&2
   echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
@@ -362,7 +363,7 @@ case "${1:-}" in
     ;;
 esac
 
-all=(seconds workflows spec-guard mago-checks linux upstream generated mago-tests plain-php speed)
+all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
   if [[ " ${all[*]} text-order " != *" $gate "* ]]; then
     usage
@@ -1871,8 +1872,9 @@ gate_mago_checks() {
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release binary, which every platform ships, where the dev sharp logs at DEBUG and reports a missing code that
-  # release never prints. sharp/bin/build-mago --release builds it into the checkout's one build folder.
-  if "$root/sharp/bin/build-mago" --release; then
+  # release never prints. The build-release gate builds it into the checkout's one build folder, and CI's MAGO_CHECKS
+  # downloads the one BUILD_RELEASE built.
+  if [[ -f $mago ]]; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. sharp
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
@@ -1885,8 +1887,14 @@ gate_mago_checks() {
     step "$mago" lint
     step "$mago" analyze
   else
+    echo "$mago is missing. Run sharp/bin/check build-release first." >&2
     gate_passed=false
   fi
+}
+# BUILD_RELEASE, on this machine's platform: the release sharp and mago, linking the engine MAGO_ENGINE names, and the
+# standard library's code written for it, which mago-checks, plain-php and speed run.
+gate_build_release() {
+  step "$root/sharp/bin/build-mago" --release
 }
 
 # The PHP# suite on the thread-safe engine, in the sharp/docker image, in the four modes, with the census, the
@@ -2017,14 +2025,14 @@ gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
 
-# PLAIN_PHP on this machine's own PHP, with the release sharp mago-checks built, or that CI's PLAIN_PHP downloads
+# PLAIN_PHP on this machine's own PHP, with the release sharp build-release built, or that CI's PLAIN_PHP downloads
 # there. It installs heyjordanparker/php-sharp-composer from sharp/composer, which autoloads only and installs no
 # binary, then runs the release sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
 # test file's source prints.
 composer_install() {
   local mago="$target/release/sharp" version project="$TMPDIR/project" output
   if [[ ! -f $mago ]]; then
-    echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
+    echo "$mago is missing. Run sharp/bin/check build-release first." >&2
     return 1
   fi
   php -v
@@ -2100,7 +2108,7 @@ gate_plain_php() {
 
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the release sharp that mago-checks builds, or that CI's SPEED downloads
+# benchmark/speed.php explains. It measures the release sharp that build-release builds, or that CI's SPEED downloads
 # from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
@@ -2110,7 +2118,7 @@ gate_plain_php() {
 speed() {
   local mago="$target/release/sharp" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
-    echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
+    echo "$mago is missing. Run sharp/bin/check build-release first." >&2
     return 1
   fi
   if [[ -r /proc/cpuinfo ]]; then
