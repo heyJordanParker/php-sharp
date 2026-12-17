@@ -2,5 +2,8 @@ namespace App;
 
 public interface HasDesign
 {
-    string designKey();
+    List<string> claims { get; }
+    string designColumn { get; }
+    string designKey() => `design:${this.designColumn}`;
+    string designLabel => `${this.designColumn} design`;
 }

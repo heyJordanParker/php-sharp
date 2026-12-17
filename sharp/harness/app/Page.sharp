@@ -2,5 +2,6 @@ namespace App;
 
 public class Page : DatabaseEntity, HasDesign
 {
-    public string designKey() => "design:design";
+    public List<string> claims { get; set; } = [];
+    public string designColumn => "design";
 }
