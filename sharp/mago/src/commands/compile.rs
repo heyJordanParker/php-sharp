@@ -42,6 +42,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use mago_allocator::LocalArena;
+use mago_analyzer::code::IssueCode;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -2738,13 +2739,27 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 ///
 /// Returns `failure` when the compile reported no error.
 fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
-    if !matches!(failure, Error::Orchestrator(_) | Error::Analysis(_)) || outcome.issues.is_empty() {
+    let host_failure = crate::commands::fix::host_failure(&failure);
+    if !matches!(failure, Error::Orchestrator(_) | Error::Analysis(_))
+        || (outcome.issues.is_empty() && host_failure.is_none())
+    {
         return Err(failure);
     }
-    tracing::error!("{failure}");
-    let failed_host = crate::commands::fix::failed_host(&failure);
+    let Some(host_failure) = host_failure else {
+        tracing::error!("{failure}");
+        let failed_host = crate::commands::fix::failed_host(&failure);
 
-    Ok(Outcome { failed: true, refused: true, failed_host, ..outcome })
+        return Ok(Outcome { failed: true, refused: true, failed_host, ..outcome });
+    };
+    let mut issues = outcome.issues;
+    issues.push(
+        Issue::error(format!("The extension host `{}` failed: {}", host_failure.host, host_failure.why))
+            .with_code(IssueCode::FailedExtensionHost.as_str()),
+    );
+    let (failed_host, refused_host) =
+        if host_failure.refused_by_engine { (None, Some(host_failure.host)) } else { (Some(host_failure.host), None) };
+
+    Ok(Outcome { issues, failed: true, refused: true, failed_host, refused_host, ..outcome })
 }
 
 /// The server that analyzes the project as a compile does, with the settings and the extension hosts of
@@ -3926,6 +3941,9 @@ pub(crate) struct Outcome {
     /// The extension host whose failure refused the run, which a fix pass leaves out to fix what made it fail.
     #[serde(skip)]
     failed_host: Option<String>,
+    /// The extension host the engine refused to load, which no fix in the project changes, so a fix pass stops.
+    #[serde(skip)]
+    refused_host: Option<String>,
 }
 
 impl Outcome {
@@ -3947,7 +3965,7 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None }
+        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None, refused_host: None }
     }
 
     /// Whether the compile refused the project before any analysis, which the run reports alone.
@@ -3958,6 +3976,11 @@ impl Outcome {
     /// The extension host whose failure refused the run, when a host's failure did.
     pub(crate) fn failed_host(&self) -> Option<&str> {
         self.failed_host.as_deref()
+    }
+
+    /// The extension host the engine refused to load, when it refused one.
+    pub(crate) fn refused_host(&self) -> Option<&str> {
+        self.refused_host.as_deref()
     }
 
     /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.

@@ -74,6 +74,7 @@ pub enum IssueCode {
     ExpressionIsTooComplex,
     ExtendFinalClass,
     ExternOnSharp,
+    FailedExtensionHost,
     FalsableReturnStatement,
     FalseArgument,
     FalseArrayAccess,
@@ -473,6 +474,7 @@ impl IssueCode {
             Self::ExpressionIsTooComplex => "expression-is-too-complex",
             Self::ExtendFinalClass => "extend-final-class",
             Self::ExternOnSharp => "extern-on-sharp",
+            Self::FailedExtensionHost => "failed-extension-host",
             Self::FalsableReturnStatement => "falsable-return-statement",
             Self::FalseArgument => "false-argument",
             Self::FalseArrayAccess => "false-array-access",
@@ -877,6 +879,7 @@ impl IssueCode {
             Self::ExpressionIsTooComplex,
             Self::ExtendFinalClass,
             Self::ExternOnSharp,
+            Self::FailedExtensionHost,
             Self::FalsableReturnStatement,
             Self::FalseArgument,
             Self::FalseArrayAccess,
@@ -1208,6 +1211,7 @@ impl IssueCode {
             Self::YieldOutsideFunction,
         ]
     }
+
 }
 
 impl std::str::FromStr for IssueCode {
@@ -1279,6 +1283,7 @@ impl std::str::FromStr for IssueCode {
             "expression-is-too-complex" => Ok(Self::ExpressionIsTooComplex),
             "extend-final-class" => Ok(Self::ExtendFinalClass),
             "extern-on-sharp" => Ok(Self::ExternOnSharp),
+            "failed-extension-host" => Ok(Self::FailedExtensionHost),
             "falsable-return-statement" => Ok(Self::FalsableReturnStatement),
             "false-argument" => Ok(Self::FalseArgument),
             "false-array-access" => Ok(Self::FalseArrayAccess),

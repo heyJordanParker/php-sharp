@@ -169,6 +169,9 @@ fn without_failed_hosts(
                 else {
                     return Err(error);
                 };
+                if host_failure(&error).is_some_and(|failure| failure.refused_by_engine) {
+                    return Err(error);
+                }
                 if !matches!(error, Error::FailedExtensionHost(_)) {
                     tracing::error!("{error}");
                 }
@@ -179,6 +182,45 @@ fn without_failed_hosts(
         }
     }
 }
+
+/// The failure of an extension host that `error` holds.
+pub(crate) struct HostFailure {
+    /// The host's name.
+    pub(crate) host: String,
+    /// Why it failed, as `could not load: …`.
+    pub(crate) why: String,
+    /// Whether the engine refused to load the host at all, as for a standard library built for other native bodies,
+    /// which no fix in the project changes.
+    pub(crate) refused_by_engine: bool,
+}
+
+/// The failure of the extension host that `error` holds, when it holds one.
+pub(crate) fn host_failure(error: &Error) -> Option<HostFailure> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = cause {
+        if let Some(
+            failure @ (WorkerError::Load { host, .. }
+            | WorkerError::Remote { host, .. }
+            | WorkerError::Failed { host, .. }
+            | WorkerError::Timeout { host, .. }),
+        ) = current.downcast_ref::<WorkerError>()
+        {
+            let refused_by_engine =
+                matches!(failure, WorkerError::Load { message, .. } if message.contains(ENGINE_REFUSAL));
+            let why = failure.to_string();
+            let why = why.strip_prefix(&format!("extension host `{host}` ")).unwrap_or(&why).to_owned();
+
+            return Some(HostFailure { host: host.clone(), why, refused_by_engine });
+        }
+        cause = current.source();
+    }
+
+    None
+}
+
+/// How the engine's refusal of a standard library built for other native bodies starts, `ext/sharp/sharp.c`'s
+/// `sharp_native_refusal`.
+const ENGINE_REFUSAL: &str = "This project's PHP# library ";
 
 /// The extension host whose failure `error` holds, when it holds one.
 pub(crate) fn failed_host(error: &Error) -> Option<String> {
