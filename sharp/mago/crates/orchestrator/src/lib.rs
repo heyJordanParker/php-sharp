@@ -585,9 +585,7 @@ impl<'cfg> Orchestrator<'cfg> {
     /// Returns [`OrchestratorError`] when a host fails to initialize or gives invalid initialization data.
     pub fn add_external_initialization_files(&self, database: &mut Database<'_>) -> Result<(), OrchestratorError> {
         if let Some(registry) = self.plugin_registry.get() {
-            let files = registry
-                .external_initialization_files()
-                .map_err(|error| OrchestratorError::General(error.to_string()))?;
+            let files = registry.external_initialization_files().map_err(OrchestratorError::from)?;
             database.reserve(files.len());
             for file in files {
                 database.add(file);

@@ -347,6 +347,13 @@ impl AnalyzeCommand {
             if let Some(host) = outcome.failed_host().filter(|_| self.baseline_reporting.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
             }
+            // A host the engine refuses to load stops a fix pass, since no fix in the project changes that.
+            if let Some(host) = outcome.refused_host().filter(|_| self.baseline_reporting.reporting.fix) {
+                let host = host.to_owned();
+                outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice)?;
+
+                return Err(Error::RefusedExtensionHost(host));
+            }
             if outcome.refused() {
                 return outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice);
             }

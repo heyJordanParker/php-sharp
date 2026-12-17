@@ -384,6 +384,7 @@ final class AnalyzerCodeModuleGenerator
         'async-not-awaited',
         'async-shared-state',
         'project-shape',
+        'failed-extension-host',
         'invalid-law',
         'interface-law-implementer',
         'law-checker-unavailable',

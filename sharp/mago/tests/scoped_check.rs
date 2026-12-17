@@ -291,18 +291,20 @@ fn analyze_within(workspace: &Path, deadline: Duration) -> Output {
 }
 
 /// The host's file throws before it registers its worker, while a pool thread waits for the hosts to start, so the
-/// analysis fails at once with the host's error and stops every interpreter without waiting for that thread.
+/// analysis fails at once with an error naming the host and what it threw, and stops every interpreter without waiting
+/// for that thread.
 #[test]
 fn a_host_that_throws_while_it_loads_fails_the_analysis_naming_the_host_and_its_error() {
     let workspace = host_workspace("throw new RuntimeException('the routes are missing');");
 
     let output = analyze_within(workspace.path(), Duration::from_secs(120));
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{printed}");
+    assert!(printed.contains("failed-extension-host"), "{printed}");
     assert!(
-        stderr.contains("extension host `acme` could not load: RuntimeException: the routes are missing"),
-        "{stderr}"
+        printed.contains("The extension host `acme` failed: could not load: RuntimeException: the routes are missing"),
+        "{printed}"
     );
 }
 

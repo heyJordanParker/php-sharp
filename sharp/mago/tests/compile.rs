@@ -6245,6 +6245,97 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
 }
 
+/// A host that fails on the project's own code, as one that loads a file the compile refuses, fails the build with an
+/// error naming the host and why, beside the refusal of that file.
+#[test]
+fn a_build_errs_naming_a_host_that_fails_on_the_projects_code() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
+                  internal void raise()\n    {\n        emit new Happened(1);\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built)
+            .lines()
+            .any(|line| line.contains("failed-extension-host") && line.contains("The extension host `rules` failed:")),
+        "{}",
+        printed(&built)
+    );
+}
+
+/// A host the engine refuses to load, as one whose project was compiled against a standard library built for other
+/// native bodies, stops `sharp format`, since no fix in the project changes that, and `sharp build` prints the refusal
+/// as the host's error.
+#[test]
+fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let naming =
+        "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
+    let directory =
+        library_project(&[("app/Rules/Naming.sharp", naming), ("tools/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/worker.php\"\n",
+    );
+    write(
+        root,
+        "vendor/heyjordanparker/php-sharp-composer/native.php",
+        "<?php return ['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => []];\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(!formatted.status.success(), "{}", printed(&formatted));
+    assert!(!printed(&formatted).contains("Fixing without the extension host"), "{}", printed(&formatted));
+    assert!(printed(&formatted).contains("This project's PHP# library "), "{}", printed(&formatted));
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).lines().any(|line| line.contains("failed-extension-host")
+            && line.contains("The extension host `rules` failed:")
+            && line.contains("This project's PHP# library ")),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// A `mago.toml` holding a key this release no longer reads refuses the build, naming the key, its line and what
 /// replaces it, so no project believes its `[analyzer] ignore` still silences a check.
 #[test]
