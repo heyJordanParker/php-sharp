@@ -18,15 +18,15 @@ SHARP, <<<'SHARP'
 
         clock.advance(Duration.ofMinutes(31));
         const same = new FakeHttpResponseFeature();
-        this.console.writeLine(`unchanged stamp: ${authentication.user(Probe.context(same, cookie)) ?? "none"}, rewritten ${Probe.line(same).length() > 0}`);
+        this.console.writeLine(`unchanged stamp: ${await authentication.user(Probe.context(same, cookie)) ?? "none"}, rewritten ${Probe.line(same).length() > 0}`);
 
         stamps.current = "s2";
         const early = new FakeHttpResponseFeature();
-        this.console.writeLine(`changed stamp before the interval: ${authentication.user(Probe.context(early, Probe.pair(same))) ?? "none"}`);
+        this.console.writeLine(`changed stamp before the interval: ${await authentication.user(Probe.context(early, Probe.pair(same))) ?? "none"}`);
 
         clock.advance(Duration.ofMinutes(31));
         const late = new FakeHttpResponseFeature();
-        this.console.writeLine(`changed stamp after the interval: ${authentication.user(Probe.context(late, Probe.pair(same))) ?? "none"}, ${Probe.pair(late)}`);
+        this.console.writeLine(`changed stamp after the interval: ${await authentication.user(Probe.context(late, Probe.pair(same))) ?? "none"}, ${Probe.pair(late)}`);
 
         try {
             new Authentication(clock).signIn(Probe.context(new FakeHttpResponseFeature()), "ada", stamp: "s1");

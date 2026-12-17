@@ -87,11 +87,11 @@ public class Routed
 
     public HttpResponse slug(HttpContext context, SlugRoute route) => HttpResponse.text(route.slug);
 
-    public HttpResponse account(HttpContext context, OrderRoute route) =>
-        HttpResponse.text(this.authentication.user(context) ?? "");
+    public async HttpResponse account(HttpContext context, OrderRoute route) =>
+        HttpResponse.text(await this.authentication.user(context) ?? "");
 
-    public HttpResponse invoice(HttpContext context, OrderRoute route) =>
-        this.authorization.allows(context, this.authorize.owns, route)
+    public async HttpResponse invoice(HttpContext context, OrderRoute route) =>
+        await this.authorization.allows(context, this.authorize.owns, route)
             ? HttpResponse.text("invoice")
             : HttpResponse.statusCode(403);
 

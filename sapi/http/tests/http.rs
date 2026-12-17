@@ -2666,7 +2666,8 @@ fn a_scoped_service_takes_the_requests_http_context() {
 }
 
 /// A front controller that counts hits in a tenant's database the way a job does, outside the request's tenant: it
-/// emits `Hit` inside `Tenants.run`, which gives the scope the listener is built in the tenant `job.test`, and answers
+/// emits `Hit` inside `Tenants.run<Tenant>`, which gives the scope the listener is built in the tenant `job.test`, a
+/// `JobTenant`, and answers
 /// with the count the listener wrote.
 const TENANT_JOB_WEB: &str = r#"namespace App;
 
@@ -2682,7 +2683,7 @@ public class Web
     public async void main(HttpContext context)
     {
         const folder = this.environment.variable("TENANTS") ?? ".";
-        await Tenants.run(new Tenant(`${folder}/job.test.sqlite`), this.hit);
+        await Tenants.run<Tenant, int>(new JobTenant(`${folder}/job.test.sqlite`), this.hit);
         context.response.write(`job hits: ${await this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
     }
 
@@ -2696,6 +2697,10 @@ public class Web
 "#;
 
 const HIT: &str = "namespace App;\n\ninternal event Hit(int count);\n";
+
+/// A subclass of the app's tenant type, which `Tenants.run<Tenant>` holds as the service of `Tenant`.
+const JOB_TENANT: &str =
+    "namespace App;\n\ninternal class JobTenant : Tenant\n{\n    public JobTenant(string file) : super(file) {}\n}\n";
 
 const HIT_COUNTER: &str = r#"namespace App;
 
@@ -2726,7 +2731,9 @@ fn tenants_run_gives_a_jobs_scope_the_tenants_database() {
             ("app/Hit.sharp", HIT),
             ("app/HitCounter.sharp", HIT_COUNTER),
             ("app/Tenant.sharp", TENANT),
+            ("app/JobTenant.sharp", JOB_TENANT),
             ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/AppStamps.sharp", APP_STAMPS),
             ("app/Module.sharp", TENANT_MODULE),
         ],
     );
@@ -2860,21 +2867,47 @@ fn a_matched_routes_endpoint_reaches_its_handler_and_its_groups_filter() {
     assert_eq!(endpoint(&unmatched).as_deref(), Some("none"));
 }
 
-/// Two hosts, each a tenant with its own SQLite file, which the app's scoped `Database` opens for the tenant
-/// `Tenants.require` finds.
+/// Two hosts, each a tenant with its own SQLite file, which the app's scoped `Database` opens for the tenant the
+/// `TenantStore` binding serves: php-http awaits the store's `find` for each request's host before it builds the
+/// request's services. The app's `SecurityStamps` awaits its lookup too.
 const TENANT_MODULE: &str = r#"namespace App;
 
 import Sharp.Data.Database;
 import Sharp.Data.SystemSqliteDatabase;
-import Sharp.Net.HttpContext;
+import Sharp.Net.SecurityStamps;
 import Sharp.Net.TenantStore;
-import Sharp.Net.Tenants;
 
 module
 {
     singleton TenantStore<Tenant> = AppTenants;
-    scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);
+    singleton SecurityStamps = AppStamps;
     scoped Database(Tenant tenant) = new SystemSqliteDatabase(tenant.file);
+}
+"#;
+
+const APP_STAMPS: &str = r#"namespace App;
+
+import Sharp.Net.SecurityStamps;
+
+internal effect class AppStamps : SecurityStamps
+{
+    public override async string? stamp(string user) => await this.lookup(user);
+
+    private async string? lookup(string user) => user;
+}
+"#;
+
+/// A front controller that takes no service built from the tenant, which answers on a host no tenant serves.
+const HEALTH_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.write("ok");
+    }
 }
 "#;
 
@@ -2889,12 +2922,14 @@ internal effect class AppTenants : TenantStore<Tenant>
 {
     public AppTenants(private Environment environment) {}
 
-    public override Tenant? find(string host)
+    public override async Tenant? find(string host)
     {
-        const folder = this.environment.variable("TENANTS") ?? ".";
+        const folder = await this.folder();
 
         return host.endsWith(".test") && !host.startsWith("c.") ? new Tenant(`${folder}/${host}.sqlite`) : null;
     }
+
+    private async string folder() => this.environment.variable("TENANTS") ?? ".";
 }
 "#;
 
@@ -2924,11 +2959,24 @@ fn each_host_reads_its_own_tenants_database_and_an_unknown_host_answers_404() {
             ("app/Web.sharp", TENANT_WEB),
             ("app/Tenant.sharp", TENANT),
             ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/AppStamps.sharp", APP_STAMPS),
             ("app/Module.sharp", TENANT_MODULE),
         ],
     );
     let folder = project.root.to_str().expect("a path");
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+    let tenant_free = Project::new(
+        "tenant-free",
+        &[
+            ("app/Web.sharp", HEALTH_WEB),
+            ("app/Tenant.sharp", TENANT),
+            ("app/AppTenants.sharp", APP_TENANTS),
+            ("app/AppStamps.sharp", APP_STAMPS),
+            ("app/Module.sharp", TENANT_MODULE),
+        ],
+    );
+    let health = Server::serving(&tenant_free.root.join("app/Web.sharp"), &[("TENANTS", folder)]);
+    let unknown = health.get("/", &[("Host", "c.test")]);
 
     let replies: Vec<(u16, String)> = ["a.test", "a.test", "b.test", "c.test"]
         .iter()
@@ -2951,6 +2999,7 @@ fn each_host_reads_its_own_tenants_database_and_an_unknown_host_answers_404() {
             ),
         ]
     );
+    assert_eq!((unknown.status, unknown.body.as_str()), (200, "ok"));
     assert!(project.root.join("a.test.sqlite").exists() && project.root.join("b.test.sqlite").exists());
     assert!(!server.writes_to_stderr("No tenant"), "{}", server.stderr.lock().expect("the stderr buffer"));
 }
