@@ -286,6 +286,10 @@ function scopeValue(string $key): mixed {}
 
 function request(string $request): string {}
 
+function configureLogExport(string $endpoint, string $headers, string $serviceName): void {}
+
+function exportLog(string $record): void {}
+
 function building(object $object): bool {}
 
 function build(object $object, \Closure $body, mixed ...$arguments): mixed {}

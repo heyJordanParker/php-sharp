@@ -1275,6 +1275,18 @@ function scopeValue(string $key): mixed {}
 function request(string $request): string {}
 
 /**
+ * Sets where the engine's I/O thread exports the log records `exportLog` hands it over OTLP: the endpoint, the headers
+ * as `name: value` lines, and the service's name. `SystemLogger` calls it when OpenTelemetry's environment turns export
+ * on, and a later call with the same values changes nothing.
+ */
+function configureLogExport(string $endpoint, string $headers, string $serviceName): void {}
+
+/**
+ * Hands one OTLP `LogRecord`, encoded as protobuf, to the I/O thread's export queue, and returns at once.
+ */
+function exportLog(string $record): void {}
+
+/**
  * What a library I/O member of an `async` method writes to wait for its request: the bridge lowers the call to `yield
  * $request`, which hands the request to the program's driver, and the call's value is the driver's answer.
  */
