@@ -7287,6 +7287,34 @@ fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
     );
 }
 
+/// A local that holds an `Async` made before a loop and read in it is awaited where the loop reads it each time round,
+/// so `sharp format` awaits it once where it is made, and the build refuses no second `await` of it.
+#[test]
+fn format_awaits_an_async_made_before_a_loop_where_it_is_made() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> spread(List<string> terms)\n    {\n        Map<string, int> byTerm = [:];\n        const subscription = this.count();\n        for (const term of terms) {\n            byTerm[term] = subscription;\n        }\n\n        return byTerm;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(
+        upgraded.contains("const subscription = await this.count();"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{shown}", printed(&formatted));
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
