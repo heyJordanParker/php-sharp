@@ -910,23 +910,34 @@ pub(crate) fn report_dropped<'arena>(
     artifacts: &crate::artifacts::AnalysisArtifacts,
     expression: &mago_syntax::cst::Expression<'arena>,
 ) {
-    let Some(value) =
-        artifacts.get_expression_type(expression).and_then(|dropped| async_value(context.codebase, dropped))
-    else {
+    let dropped = |expression: &mago_syntax::cst::Expression<'arena>| {
+        artifacts.get_expression_type(expression).and_then(|value| dropped_async_value(context.codebase, value))
+    };
+    let expression = expression.unparenthesized();
+    let Some(value) = dropped(expression) else {
         return;
     };
-    // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
-    let expression = match expression.unparenthesized() {
-        mago_syntax::cst::Expression::Assignment(assignment)
-            if artifacts
-                .get_expression_type(assignment.rhs)
-                .and_then(|stored| async_value(context.codebase, stored))
-                .is_some() =>
-        {
-            assignment.rhs
+    match expression {
+        // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
+        mago_syntax::cst::Expression::Assignment(assignment) if dropped(assignment.rhs).is_some() => {
+            return report_dropped(context, block_context, artifacts, assignment.rhs);
         }
-        _ => expression,
-    };
+        // A `??` falls back from its left side, so the `await` goes on that call and the fallback still runs.
+        mago_syntax::cst::Expression::Binary(binary)
+            if binary.operator.is_null_coalesce() && dropped(binary.lhs).is_some() =>
+        {
+            return report_dropped(context, block_context, artifacts, binary.lhs);
+        }
+        // Each `match` arm gives its own value, so each arm that drops an `Async` awaits its own call.
+        mago_syntax::cst::Expression::Match(r#match) => {
+            for arm in r#match.arms.iter() {
+                report_dropped(context, block_context, artifacts, arm.expression());
+            }
+
+            return;
+        }
+        _ => {}
+    }
     // A local holds the `Async` its call made, so the `await` goes on that call, once, and not on each read of the local,
     // which a loop would run again.
     let origin = get_direct_variable_id(expression, context.resolved_names)
@@ -945,6 +956,24 @@ pub(crate) fn report_dropped<'arena>(
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
         edits.extend(await_edits(span, compound, false));
     });
+}
+
+/// The value of each `Async` a dropped value of type `dropped` may hold, as a nullsafe call or a `??` gives one beside
+/// `null` or a fallback, and `None` when it holds no `Async`.
+fn dropped_async_value(codebase: &CodebaseMetadata, dropped: &TUnion) -> Option<TUnion> {
+    let asyncs: Vec<TAtomic> = dropped
+        .types
+        .iter()
+        .filter(|atomic| {
+            matches!(atomic, TAtomic::Object(TObject::Named(named)) if named.get_name().as_bytes().eq_ignore_ascii_case(ASYNC.as_bytes()))
+        })
+        .cloned()
+        .collect();
+    if asyncs.is_empty() {
+        return None;
+    }
+
+    async_value(codebase, &TUnion::from_vec(asyncs))
 }
 
 /// The error for the receiver `object`, an `Async<T>` that `selector` reads a member of, and the receiver typed as its

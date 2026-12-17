@@ -681,6 +681,7 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
             }
             FunctionLikeBody::ExpressionStatement(value) => {
                 value.analyze(context, block_context, &mut artifacts)?;
+                crate::async_call::report_dropped(context, block_context, &artifacts, value);
             }
             // The claim, and the body after it, read the parameters where the `when` condition holds.
             FunctionLikeBody::Law(law) => {
