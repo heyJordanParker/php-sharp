@@ -281,6 +281,34 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
     compile_succeeds(root);
 }
 
+/// A computed property's default body runs as the method `<property>@<Interface>` of the interface's `Defaults` trait,
+/// spec section 22, so a plain PHP class that uses the trait reads the body as that method, of the property's type.
+#[test]
+fn a_plain_php_hook_that_reads_a_computed_propertys_default_body_builds() {
+    let directory = library_project(&[
+        (
+            "app/Priced.sharp",
+            "namespace App;\n\npublic interface Priced\n{\n    int cents { get; }\n\n    string label => `${this.cents} USD`;\n}\n",
+        ),
+        (
+            "app/LegacyBook.php",
+            "<?php\n\nnamespace App;\n\nclass LegacyBook implements Priced\n{\n    use Priced\\Defaults;\n\n    public function __construct(public int $cents)\n    {\n    }\n\n    public string $label {\n        get => $this->{'label@App\\Priced'}();\n    }\n}\n",
+        ),
+    ]);
+    let cache = tempfile::tempdir().unwrap();
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--threads", "2", "build"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(directory.path()),
+    )
+    .unwrap();
+
+    let shown = printed(&built);
+    assert!(built.status.success() && !shown.contains("error["), "{shown}");
+}
+
 /// The engine links a plain PHP class against the PHP# types it extends whatever declares each method the class takes:
 /// the class, a trait of the project, or a class or trait of a package in `vendor/`, as Eloquent's `Model` gives
 /// `unsetRelation()` from its `HasRelationships` trait. Each PHP# call of a PHP# interface's member checks its result,
