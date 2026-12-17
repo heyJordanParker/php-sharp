@@ -1892,9 +1892,11 @@ gate_mago_checks() {
   fi
 }
 # BUILD_RELEASE, on this machine's platform: the release sharp and mago, linking the engine MAGO_ENGINE names, and the
-# standard library's code written for it, which mago-checks, plain-php and speed run.
+# standard library's code written for it, which mago-checks, plain-php and speed run. --timings leaves cargo's report of
+# each crate's compile, its front end apart from its code generation, in the build folder's cargo-timings, which CI's
+# BUILD_RELEASE uploads, so the next cut of the build's time comes from the build's own profile.
 gate_build_release() {
-  step "$root/sharp/bin/build-mago" --release
+  step "$root/sharp/bin/build-mago" --release --timings
 }
 
 # The PHP# suite on the thread-safe engine, in the sharp/docker image, in the four modes, with the census, the
