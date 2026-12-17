@@ -18,7 +18,8 @@ set -euo pipefail
 # job builds one engine, which sharp links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so php-http links (#955). `--test-run` builds the sharp of the test-run
 # profile, which behaves as release's without its LTO across crates, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
-# sharp/bin/check and samply. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
+# sharp/bin/check and samply. `--release` builds the sharp and mago of the release profile, which every platform ships,
+# into release/sharp and release/mago, with the standard library's code beside them. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
 # into profiling/sharp, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
 # new incremental folders in test-run's (#1323). `--crates` builds the third-party crates' package of the debug folder, which the tests and bin builds share, and
 # publishes it when MAGO_DEPS_PUBLISH is set, then stops: BUILD_LINUX_PACKAGES runs it on arm64, where nothing reads the
@@ -35,7 +36,7 @@ mode=tests
 debug=false
 crates_only=false
 case ${1:-} in
-  --bin | --engine | --test-run | --profiling) mode=${1#--}; shift ;;
+  --bin | --engine | --test-run | --release | --profiling) mode=${1#--}; shift ;;
   --crates)
     crates_only=true
     shift
@@ -1372,7 +1373,7 @@ fi
 # Each kind of build keeps cargo's messages about it in a file of its own under $target, one JSON object per line, among
 # them every file it made or found fresh and the folder each build script wrote, while the diagnostics print as cargo
 # prints them: build.json, whose test binaries sharp/bin/test runs, as a CI job does on another job's build with
-# sharp/bin/test --no-build, bin.json, test-run.json, profiling.json and crate-<package>.json. So no
+# sharp/bin/test --no-build, bin.json, test-run.json, release.json, profiling.json and crate-<package>.json. So no
 # build overwrites another kind's file, and the prune keeps every unit each one names. A failed build leaves no file, so
 # no run takes a build that failed for one that passed.
 case $mode in
@@ -1404,7 +1405,7 @@ messages_to_file() {
     fi
   done
 }
-# The third-party crates of the tests, bin and test-run modes' builds, each package of the mode's unit graph that isn't a
+# The third-party crates of the tests, bin, test-run and release modes' builds, each package of the mode's unit graph that isn't a
 # workspace member, at the features that graph gives it, are a package, as static_library's libraries are: they
 # compiled from source on every CI run, 391 compiles and 65 build-script runs, 234.0 of a clean test-run build's
 # 1,023.5 CPU-seconds on the build host (#2041, #1802). It takes the mode's profile folder and a cargo build of
@@ -1438,6 +1439,7 @@ crates_commands() {
       commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build" "build --workspace --test suite")
       ;;
     test-run) profile=test-run commands=("build --profile test-run --bin mago --bin sharp") ;;
+    release) profile=release commands=("build --profile release --bin mago --bin sharp") ;;
   esac
 }
 third_party_crates() {
@@ -1471,7 +1473,7 @@ third_party_crates() {
   packages=${packages//"($root/"/"("}
   # Each file goes into the hash under its path in the repository, or as CARGO_HOME's, so every machine hashes one
   # build's inputs alike.
-  # Every mode's recipe adds its own cargo line to these inputs, which are hashed once: the recipes of the three modes
+  # Every mode's recipe adds its own cargo line to these inputs, which are hashed once: the recipes of the four modes
   # tell which packages the tree keeps.
   hashed=("$root/sharp/mago/Cargo.toml" "$root/sharp/mago/Cargo.lock" "$root/rust-toolchain.toml" "${configs[@]}")
   # A file left out of a checkout would leave the hash, so the name would miss what the file changes.
@@ -1496,7 +1498,7 @@ third_party_crates() {
       printf x
     })"
   shared=${shared%x}
-  for name in tests bin test-run; do
+  for name in tests bin test-run release; do
     crates_commands "$name"
     recipes+=("$({ printf '%s' "$shared"; printf 'cargo %s\n' "${commands[@]}"; } | shasum -a 256 | cut -c1-12)")
     if [[ $name == "$mode" ]]; then
@@ -1640,6 +1642,10 @@ case $mode in
     third_party_crates test-run
     cargo_in_target build --profile test-run --bin mago --bin sharp "$@" > "$messages.part.$$"
     ;;
+  release)
+    third_party_crates release
+    cargo_in_target build --profile release --bin mago --bin sharp "$@" > "$messages.part.$$"
+    ;;
   profiling)
     # The profiling build lints what it compiles, as the test build does, since --features dhat-heap compiles the
     # allocator and profiler lines no test build compiles (#1758).
@@ -1667,10 +1673,10 @@ mv "$messages.part.$$" "$messages"
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
 # place of the library's sources. The copies of the package sharp/bin/test and the sharp tests install carry the folder.
 case $mode in
-  tests | bin | test-run)
+  tests | bin | test-run | release)
     built="$target/debug/mago"
-    if [[ $mode == test-run ]]; then
-      built="$target/test-run/mago"
+    if [[ $mode == test-run || $mode == release ]]; then
+      built="$target/$mode/mago"
     fi
     (cd "$root/sharp/composer" \
       && "$record" "mago compile of the standard library" -- "$built" --no-version-check --threads "$jobs" compile)

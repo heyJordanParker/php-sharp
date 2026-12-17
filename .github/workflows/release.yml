@@ -294,9 +294,9 @@ jobs:
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
 
-      # A Linux archive ships the sharp the staging run tested, with the standard library's code it wrote, which the
+      # A Linux archive ships the release sharp the staging run built, with the standard library's code it wrote, which the
       # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
-      # "build once" asks (#2825). MAGO_CHECKS packs the x86_64 one and LIBRARY_CODE the aarch64 one, stripped, in the tar
+      # "build once" asks (#2825). BUILD_RELEASE packs each, stripped, in the tar
       # the platform's runtime image copies its sharp from as it is. The Mac has no staging build, so it builds its own.
       - name: build
         if: runner.os == 'macOS'
@@ -376,7 +376,7 @@ jobs:
           "$mago" build
 
       # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
-      # binary whose engine wrote it. sharp/bin/build-mago writes it for the engine it links, as sharp.yml's LIBRARY_CODE
+      # binary whose engine wrote it. sharp/bin/build-mago writes it for the engine it links, as sharp.yml's BUILD_RELEASE
       # and MAC_TESTS write it, beside the mago it builds, and the release's binary reads it from beside itself, so the
       # step copies it there. The engine is the one the step above built, whose build id is the release binary's.
       - name: Write the standard library's code for this build's engine

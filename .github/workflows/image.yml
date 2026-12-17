@@ -94,7 +94,7 @@ jobs:
         run: |
           sharp/bin/download-artifact "mago-engine-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
-      # The standard library's code for that engine, which LIBRARY_CODE's mago wrote, and that mago's sharp join the install the
+      # The standard library's code for that engine, which BUILD_RELEASE's mago wrote, and that mago's sharp join the install the
       # image copies into /usr/local. The Dockerfile moves the code into libexec/sharp, beside php and php-http, which load it
       # from beside themselves, and sharp reads it through bin/library-code.
       - name: Download the standard library's code for the engine
@@ -245,7 +245,7 @@ jobs:
             echo "::error::php -m in the $PLATFORM image lists no sharp extension."
             exit 1
           fi
-      # The images hold the sharp that LIBRARY_CODE and MAGO_CHECKS built, which reports the version of the commit's Version
+      # The images hold the sharp that BUILD_RELEASE built, which reports the version of the commit's Version
       # trailer, as the engine does, and the tree's 0.0.0 for a commit with none. A project pinned to the release refuses a
       # sharp that reports another (#2813).
       - name: The images' sharp prints the version of the commit

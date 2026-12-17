@@ -44,8 +44,8 @@ jobs:
   # jobs at once, across all its repositories, and a job past them waits.
   #
   # Every run builds and tests everything from source, with no cache and no result of an earlier run, so its length is
-  # what building and testing PHP# costs (#721). No run of this workflow builds a release: release.yml's run builds and
-  # publishes master's tip, once staging runs landed it. A red staging run opens an issue, as CI_PASSED does, for a pull
+  # what building and testing PHP# costs (#721). No run of this workflow publishes a release: release.yml's run packages and
+  # publishes master's tip, once staging runs landed it, with the sharp and php-http its staging run built. A red staging run opens an issue, as CI_PASSED does, for a pull
   # request that fixes it forward, and master stays where it was.
   # A try dispatch requested while a staging run goes waits for it, as a try request waits in homu's queue while a build runs:
   # the run records itself as held and cancels itself before any Mac job queues, and queue.yml dispatches the branch again
@@ -532,21 +532,29 @@ jobs:
         with:
           end: true
 
-  # The standard library's code of each platform's engine, which only a mago that links that engine writes: a compiled
-  # file holds one engine build's op arrays, and the engine loads the library's code from library-code beside its own
-  # executable, so the image copies it into its install's bin. sharp/bin/build-mago --test-run writes it there, as it does for every engine it links, and the
-  # folder travels in its own artifact for IMAGE. MAGO_CHECKS builds the x86_64 mago and uploads that platform's code, so
-  # this job builds the one mago no other job builds, the aarch64 one.
-  LIBRARY_CODE:
-    name: LIBRARY_CODE (${{ matrix.architecture }})
+  # The sharp every Linux platform ships, built once in the release profile, with the standard library's code of the engine
+  # it links, which only a mago that links that engine writes: a compiled file holds one engine build's op arrays, and
+  # the engine loads the library's code from library-code beside its own executable. sharp/bin/build-mago --release builds
+  # the sharp and the mago, and writes the code with that mago, as it does for every engine it links. The sharp is
+  # stripped here, once, and travels in the tar with its code: ARCHIVE lays the archive out from it, the runtime image
+  # copies it as it is, and release.yml's archive takes it from this staging run, kept as long as a release can read it,
+  # so the three hold one binary (#2825). A pull request's run builds none of them, and its PLAIN_PHP and SPEED run
+  # MAGO_CHECKS's test-run sharp.
+  BUILD_RELEASE:
+    name: BUILD_RELEASE (${{ matrix.architecture }})
     needs: [CHANGES, BUILD_MAGO_ENGINE]
+    if: *staging
     strategy:
       matrix:
         include:
+          - runner: ubuntu-24.04
+            architecture: x86_64
           - runner: ubuntu-24.04-arm
             architecture: aarch64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    # contents: write publishes the third-party crates' package the release build makes, as sharp/bin/build-mago
+    # explains.
     permissions:
       actions: write
       contents: write
@@ -595,35 +603,23 @@ jobs:
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
-      - name: Write the standard library's code for the engine mago links
+      - name: Build the release sharp and write the standard library's code for the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
-        run: sharp/bin/build-mago --test-run
-      # The sharp is stripped here, once: the image copies it from this tar as it is, and release.yml's archive ships it
-      # from the same tar, kept as long as a release can read it, so the two hold one binary (#2825).
+        run: sharp/bin/build-mago --release
       - name: Pack the standard library's code and sharp
         run: |
-          install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
+          install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/release/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
           strip --strip-all sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
           tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
-      - name: Upload the standard library's code
+      - name: Upload the standard library's code and sharp
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: library-code-linux-${{ matrix.architecture }}
           path: ${{ runner.temp }}/library-code.tar.zst
           compression-level: 0
-          if-no-files-found: error
-      # The test-run sharp this job built for the engine it links, as MAGO_CHECKS uploads the x86_64 one, for BOOT_IMAGE.
-      - name: Upload the test-run sharp for BOOT_IMAGE
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sharp-linux-${{ matrix.architecture }}
-          path: |
-            sharp/build/linux-${{ matrix.architecture }}/mago/test-run/sharp
-            sharp/build/linux-${{ matrix.architecture }}/mago/test-run/library-code
-          retention-days: 1
           if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -737,23 +733,6 @@ jobs:
             sharp/build/linux-x86_64/mago/test-run/sharp
             sharp/build/linux-x86_64/mago/test-run/mago
             sharp/build/linux-x86_64/mago/test-run/library-code
-          if-no-files-found: error
-      # The test-run mago above links BUILD_MAGO_ENGINE's engine and wrote the standard library's code for it into that
-      # engine's bin, which IMAGE copies, so the x86_64 code travels from here and no job builds this mago twice.
-      # The image's bin holds this build's sharp too, which its libexec/sharp/library-code serves through bin/library-code.
-      # The sharp is stripped here, once, as LIBRARY_CODE strips the aarch64 one: the image and release.yml's archive take
-      # it from this tar, kept as long as a release can read it (#2825).
-      - name: Pack the standard library's code and sharp
-        run: |
-          install -m 755 sharp/build/linux-x86_64/mago/test-run/sharp sharp/build/linux-x86_64-engine/install/bin/sharp
-          strip --strip-all sharp/build/linux-x86_64-engine/install/bin/sharp
-          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-x86_64-engine/install bin/library-code bin/sharp
-      - name: Upload the standard library's code
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: library-code-linux-x86_64
-          path: ${{ runner.temp }}/library-code.tar.zst
-          compression-level: 0
           if-no-files-found: error
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -1405,16 +1384,17 @@ jobs:
   # starts the install's php-http on it and requests /. release.yml lays the release's archive out with the same action.
   # The install travels as an archive, in the artifact archive-<architecture>, which BOOT_IMAGE unpacks and boots as
   # release.yml's BOOT boots the release's. The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
+  # It lays out the release sharp BUILD_RELEASE built, which only a staging run builds, so a pull request's run has no ARCHIVE.
   ARCHIVE:
     name: ARCHIVE (${{ matrix.architecture }})
-    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS, LIBRARY_CODE, PHP_HTTP]
-    if: *checked
+    needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_RELEASE, PHP_HTTP]
+    if: *staging
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, architecture: x86_64, sharp: sharp-Linux }
-          - { runner: ubuntu-24.04-arm, architecture: aarch64, sharp: sharp-linux-aarch64 }
+          - { runner: ubuntu-24.04, architecture: x86_64 }
+          - { runner: ubuntu-24.04-arm, architecture: aarch64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -1443,12 +1423,11 @@ jobs:
         run: |
           sharp/bin/download-artifact mago-engine-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
-      - name: Download the test-run sharp the platform's job built, with the standard library's code for its engine
-        env:
-          SHARP_ARTIFACT: ${{ matrix.sharp }}
+      - name: Download the release sharp BUILD_RELEASE built, with the standard library's code for its engine
         run: |
-          sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
-          chmod +x "$RUNNER_TEMP/test-run/sharp"
+          sharp/bin/download-artifact library-code-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/release"
+          tar --zstd -xf "$RUNNER_TEMP/library-code.tar.zst" -C "$RUNNER_TEMP/release"
       - name: Download the php-http PHP_HTTP built
         run: |
           sharp/bin/download-artifact php-http-linux-${{ matrix.architecture }} "$RUNNER_TEMP/php-http"
@@ -1456,7 +1435,7 @@ jobs:
       - name: Lay out the install
         uses: ./.github/actions/archive
         with:
-          sharp: ${{ runner.temp }}/test-run/sharp
+          sharp: ${{ runner.temp }}/release/bin/sharp
           php: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/php
           php-http: ${{ runner.temp }}/php-http/php-http
           folder: ${{ runner.temp }}/install
@@ -1824,7 +1803,7 @@ jobs:
             fi
           done < "$RUNNER_TEMP/left"
   # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
-  # IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
+  # BUILD_RELEASE, ARCHIVE, IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
   # PLAIN_PHP, which runs sharp from Composer on plain PHP. SPEED, which counts what proving and compiling cost (#853),
   # runs only in a staging run and is no check of this job (#2465). It needs no release build, so LAND merges once the
   # checks pass (#952). LAND runs only in a staging run, after the checks, so it opens the issue of a red
@@ -1835,7 +1814,7 @@ jobs:
       - CHANGES
       - PACKAGES
       - BUILD_MAGO_ENGINE
-      - LIBRARY_CODE
+      - BUILD_RELEASE
       - BUILD_LINUX
       - BUILD_LINUX_PACKAGES
       - MAGO_CHECKS
@@ -1940,7 +1919,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, BUILD_RELEASE, MAC_TESTS, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       # As .github/actions/red-master-issue explains. LAND runs it by its anchor.
       - &red-master-issue
@@ -2071,7 +2050,7 @@ jobs:
   # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
   # it built.
   IMAGE:
-    needs: [CHANGES, BUILD_MAGO_ENGINE, LIBRARY_CODE, MAGO_CHECKS, PHP_HTTP]
+    needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_RELEASE, MAGO_CHECKS, PHP_HTTP]
     if: *staging
     uses: ./.github/workflows/image.yml
     permissions:
