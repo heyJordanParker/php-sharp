@@ -21,12 +21,14 @@ function io_threads(): int
     return $count;
 }
 
+// A run of the suite that runs each test twice in one process finds the I/O thread the first run started.
+$before = io_threads();
 (new SystemLogger(LogLevel::Information))->error('export off');
-echo 'export off: ', io_threads(), " I/O threads\n";
+echo 'export off starts no I/O thread: ', var_export(io_threads() === $before, true), "\n";
 (new SystemLogger(LogLevel::Information, new OtlpExport('http://127.0.0.1:9/v1/logs', [], 'shop')))->error('export on');
-echo 'export on: ', io_threads(), " I/O thread\n";
+echo 'export on runs one I/O thread: ', var_export(io_threads() === 1, true), "\n";
 ?>
 --EXPECTF--
-%Aexport off: 0 I/O threads
-%Aexport on: 1 I/O thread
+%Aexport off starts no I/O thread: true
+%Aexport on runs one I/O thread: true
 %A
