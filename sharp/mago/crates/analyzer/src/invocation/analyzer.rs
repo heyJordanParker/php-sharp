@@ -2329,7 +2329,11 @@ fn get_parameter_type<'ctx>(
     } else if invocation_target.get_function_like_metadata().is_some_and(|method| method.flags.is_sharp()) {
         // A plain PHP caller passes a `Map` or a `Set` as the object it runs as, or as a PHP array PHP# turns into one.
         let parameter_type = known_type_or_error(parameter_type);
-        if context.dialect.is_sharp() { parameter_type } else { get_php_passed_type(&parameter_type, context.codebase) }
+        if context.dialect.is_sharp() {
+            parameter_type
+        } else {
+            crate::async_call::as_run_to_end(&get_php_passed_type(&parameter_type, context.codebase))
+        }
     } else {
         parameter_type
     };

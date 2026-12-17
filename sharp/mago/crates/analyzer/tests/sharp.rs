@@ -29076,4 +29076,13 @@ fn a_test_modules_store_of_the_same_tenant_type_builds() {
     );
 
     assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, TEST_CASE]), Vec::<String>::new());
+/// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.
+#[test]
+fn a_dropped_scope_run_in_a_sharp_file_is_refused() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\nimport Sharp.Scope;\n\ninternal class Shop\n{\n    public void close()\n    {\n        Scope.run(() => this.inner());\n    }\n\n    private void inner() {}\n}\n",
+    );
+
+    assert!(errors(shop, &[]).contains(&"9:9 async-not-awaited".to_string()), "{:?}", errors(shop, &[]));
 }

@@ -10,7 +10,7 @@ $count = (int) $count;
 $paths = '';
 $routes = '';
 for ($route = 0; $route < $count; $route++) {
-    $paths .= "    public static RoutePath<IdRoute> r$route { get; } = new RoutePath<IdRoute>(\"/r$route/{id}\");\n\n";
+    $paths .= "    internal static RoutePath<IdRoute> r$route { get; } = new RoutePath<IdRoute>(\"/r$route/{id}\");\n\n";
     $routes .= "        routes.get(Paths.r$route, (HttpContext c, IdRoute route) => HttpResponse.text(\"$route\"));\n";
 }
 file_put_contents("$folder/IdRoute.sharp", <<<SHARP
@@ -18,11 +18,11 @@ namespace App;
 
 public struct IdRoute
 {
-    public IdRoute(public int id { get; }) {}
+    public IdRoute(internal int id { get; }) {}
 }
 
 SHARP);
-file_put_contents("$folder/Paths.sharp", "namespace App;\n\nimport Sharp.Net.RoutePath;\n\npublic static class Paths\n{\n"
+file_put_contents("$folder/Paths.sharp", "namespace App;\n\nimport Sharp.Net.RoutePath;\n\ninternal static class Paths\n{\n"
     . rtrim($paths) . "\n}\n");
 file_put_contents("$folder/Web.sharp", <<<SHARP
 namespace App;
