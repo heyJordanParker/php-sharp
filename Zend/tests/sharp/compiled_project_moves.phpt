@@ -9,6 +9,8 @@ require __DIR__ . '/project.inc';
 const WHERE = <<<'SHARP'
 namespace Moved;
 
+import DomainException;
+
 extern DomainException uses none;
 
 public class Where
