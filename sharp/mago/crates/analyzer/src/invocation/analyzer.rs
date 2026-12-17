@@ -77,6 +77,7 @@ use crate::invocation::arguments::check_array_crossing;
 use crate::invocation::arguments::display_for_parameter;
 use crate::invocation::arguments::get_unpacked_argument_type;
 use crate::invocation::arguments::record_received_argument_type;
+use crate::invocation::arguments::refuses_async_for_any_value;
 use crate::invocation::arguments::report_non_list_spread;
 use crate::invocation::arguments::verify_argument_type;
 use crate::invocation::resolver::resolve_invocation_type;
@@ -1176,6 +1177,14 @@ pub fn analyze_invocation<'ctx, 'arena>(
                         argument_expression,
                     );
                 } else if !refused_crossing
+                    && !refuses_async_for_any_value(
+                        context,
+                        &argument_value_type,
+                        declared_parameter_type.as_ref().unwrap_or(&final_parameter_type),
+                        *argument_offset,
+                        argument_expression,
+                        &invocation.target,
+                    )
                     && verify_argument_type(
                         context,
                         artifacts,

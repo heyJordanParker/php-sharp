@@ -39,6 +39,16 @@ pub(crate) fn async_of(value: TUnion) -> TUnion {
 
 /// The value `await` gives for `awaited`: the union of the `T` of each `Async<T>` it holds, and `None` when a part of it
 /// is no `Async`.
+/// Whether `parameter` takes any value, as `mixed` or an unbounded generic parameter does, so an `Async<T>` passed to it
+/// is taken where its value was meant.
+pub(crate) fn takes_any_value(parameter: &TUnion) -> bool {
+    parameter.types.iter().all(|atomic| match atomic {
+        TAtomic::Mixed(_) => true,
+        TAtomic::GenericParameter(generic) => generic.constraint.is_mixed(),
+        _ => false,
+    })
+}
+
 pub(crate) fn async_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Option<TUnion> {
     let mut value: Option<TUnion> = None;
     for atomic in awaited.types.iter() {
@@ -434,6 +444,11 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     let Some(read_type) = artifacts.get_expression_type(expression) else {
         return;
     };
+    if let mago_syntax::cst::Expression::ArrayAccess(access) = expression.unparenthesized()
+        && let Some(read) = context.async_reads.get(&access.array.span()).cloned()
+    {
+        context.async_reads.insert(expression.span(), AsyncRead { alias: true, ..read });
+    }
     let coalesced = matches!(
         expression.unparenthesized(),
         mago_syntax::cst::Expression::Binary(binary) if binary.operator.is_null_coalesce()
@@ -617,8 +632,9 @@ fn callee_name(call: &str) -> &str {
     head.rsplit(['.', ':']).next().unwrap_or(head)
 }
 
-const MISMATCH_CODES: [&str; 9] = [
+const MISMATCH_CODES: [&str; 10] = [
     "invalid-destructuring-source",
+    "invalid-array-access",
     "invalid-argument",
     "possibly-invalid-argument",
     "invalid-return-statement",
@@ -638,6 +654,8 @@ fn position_of(code: &str) -> &'static str {
         "this assignment"
     } else if code.contains("destructuring") {
         "this unpacking"
+    } else if code.contains("array-access") {
+        "this index"
     } else {
         "this operand"
     }
@@ -714,7 +732,8 @@ pub(crate) fn explain_async_issues(
         let position = position_of(issue.code.as_deref().unwrap_or_default());
         let fixable = !read.from_variable || total.get(&read.origin) == explained.get(&read.origin);
         let fix = fixable && edited.insert(read.origin);
-        let (message, edits) = needed_await(read, position, false, fix);
+        let indexed = issue.code.as_deref() == Some("invalid-array-access");
+        let (message, edits) = needed_await(read, position, indexed, fix);
         issue.message = message;
         issue.code = Some(IssueCode::AsyncNeedsAwait.to_string());
         issue.notes.clear();

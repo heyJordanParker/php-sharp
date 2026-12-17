@@ -6313,6 +6313,35 @@ fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_t
     }
 }
 
+/// One `sharp format` upgrades a project whose `mago.toml` sources name a PHP# file, as a user's upgrade does: it moves
+/// the `mago.toml` into `composer.json`, whose classmap then names that file, and its guard pass skips the file, as it
+/// skips every other PHP# file.
+#[test]
+fn format_moves_a_mago_toml_whose_sources_name_a_php_sharp_file() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "[source]\npaths = [\"app\", \"public/Index.sharp\"]\n\n[analyzer]\nminimum-fail-level = \"error\"\n",
+    );
+
+    let run = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "format"])
+            .current_dir(root),
+    )
+    .unwrap();
+    let formatted = printed(&run);
+
+    assert!(!formatted.contains("does not support PHP# files yet"), "{formatted}");
+    assert_eq!(run.status.code(), Some(0), "{formatted}");
+    assert!(!root.join("mago.toml").exists(), "{formatted}");
+}
+
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
 /// `.php`, `.sharp` and `.sharphtml` file of the sources.
 #[test]
@@ -6683,7 +6712,7 @@ fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
 /// template's value and a returned call, so the project then compiles.
 #[test]
 fn format_awaits_each_use_of_a_method_it_makes_async() {
-    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal [int first, int second] pair() => [await this.load(), 2];\n\n    internal int unpacked()\n    {\n        const [first, second] = this.pair();\n\n        return first + second;\n    }\n\n    internal int passed() => this.twice(this.count());\n\n    internal string shown() => `count ${this.count()}`;\n\n    internal int returned()\n    {\n        return this.count();\n    }\n\n    internal int picked(bool first) => first ? 1 : this.count();\n\n    internal [string name, int size] named() => [\"shop\", this.count()];\n\n    internal int found() => this.maybe() ?? throw new RuntimeException(\"none\");\n\n    internal int firstFound() => this.maybe() ?? this.maybe() ?? 0;\n\n    private async int? maybe() => 1;\n\n    internal string shownStored()\n    {\n        const counted = this.count();\n\n        return `count ${counted}`;\n    }\n\n    internal bool compared()\n    {\n        const counted = this.count();\n        const doubled = this.twice(counted);\n\n        Function<int()> later = () => this.twice(counted);\n\n        return doubled > later();\n    }\n\n    internal int stored()\n    {\n        const counted = this.count();\n\n        return this.twice(counted) + counted;\n    }\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal [int first, int second] pair() => [await this.load(), 2];\n\n    internal int unpacked()\n    {\n        const [first, second] = this.pair();\n\n        return first + second;\n    }\n\n    internal int passed() => this.twice(this.count());\n\n    internal string shown() => `count ${this.count()}`;\n\n    internal int returned()\n    {\n        return this.count();\n    }\n\n    internal int picked(bool first) => first ? 1 : this.count();\n\n    internal [string name, int size] named() => [\"shop\", this.count()];\n\n    internal int found() => this.maybe() ?? throw new RuntimeException(\"none\");\n\n    internal int firstFound() => this.maybe() ?? this.maybe() ?? 0;\n\n    private async int? maybe() => 1;\n\n    internal int firstItem() => this.items()[0];\n\n    private async List<int> items() => [1, 2];\n\n    internal string shownStored()\n    {\n        const counted = this.count();\n\n        return `count ${counted}`;\n    }\n\n    internal bool compared()\n    {\n        const counted = this.count();\n        const doubled = this.twice(counted);\n\n        Function<int()> later = () => this.twice(counted);\n\n        return doubled > later();\n    }\n\n    internal int stored()\n    {\n        const counted = this.count();\n\n        return this.twice(counted) + counted;\n    }\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
     let directory = library_project(&[("app/Shop.sharp", shop)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
@@ -6727,6 +6756,36 @@ fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
         "{shown}"
     );
     assert!(compiled.status.success(), "{shown}");
+}
+
+/// A local that holds an `Async<T>` and goes to an `assertSame` whose `actual` takes any value and asserts its type,
+/// as PHPUnit's does, is awaited by one `sharp format`, so the assertion compares the value and compiles.
+#[test]
+fn format_awaits_a_local_an_assertion_reads() {
+    let report = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    /**\n     * @template ExpectedType\n     * @param ExpectedType $expected\n     * @psalm-assert =ExpectedType $actual\n     */\n    final public static function assertSame(mixed $expected, mixed $actual, string $message = ''): void\n    {\n    }\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop\n{\n    internal void check()\n    {\n        const seen = this.count();\n\n        Report.assertSame(1, seen);\n    }\n\n    internal void compare()\n    {\n        const one = this.count();\n        const many = this.count();\n\n        Report.assertSame(one, many, `one ran ${one}, and many ran ${many}.`);\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory =
+        dev_package_project("library", &[("vendor/acme/report/src/Report.php", report), ("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("const seen = await this.count();"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
