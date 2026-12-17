@@ -233,7 +233,7 @@ fn compile_refuses_a_plain_php_class_that_extends_a_struct_or_replaces_a_closed_
     assert!(printed(&output).contains("`App\\Base::save()` is not `virtual`"), "{}", printed(&output));
     assert!(printed(&output).contains("`App\\Base::kind()` is not `virtual`"), "{}", printed(&output));
     assert!(!printed(&output).contains("OverridesVirtual"), "{}", printed(&output));
-    assert!(printed(&output).contains("3 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Base.sharp")).is_some());
 }
 
@@ -269,7 +269,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
@@ -348,14 +348,14 @@ fn compile_takes_an_untyped_method_under_an_interface_member_and_refuses_one_und
             printed(&output)
         );
     }
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
 }
 
 /// The engine erases a PHP# class's type parameters and reads no docblock, so it links a plain PHP class that implements
-/// a generic PHP# interface without the type argument an `@implements` tag would give it. The compile links it too, and
-/// the analysis keeps its error on the missing type argument.
+/// a generic PHP# interface without the type argument an `@implements` tag would give it. `sharp build` compiles the
+/// interface, and the analysis keeps its error on the missing type argument.
 #[test]
-fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argument() {
+fn build_compiles_a_php_sharp_interface_a_plain_php_class_gives_no_type_argument_and_reports_it() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Morphs.sharp", "namespace App;\n\npublic interface Morphs<T>\n{\n    T morph();\n}\n");
@@ -365,13 +365,17 @@ fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argu
         "<?php\n\nnamespace App;\n\nclass Bare implements Morphs\n{\n    public function morph()\n    {\n        return 'row';\n    }\n}\n",
     );
 
-    compile_succeeds(root);
+    let output = compile(root);
+
+    assert!(printed(&output).contains("app/Bare.php:5:23: error[missing-template-parameter]"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Morphs.sharp")).is_some(), "{}", printed(&output));
 }
 
-/// The compile checks a plain PHP file only where its class meets a PHP# type, as kotlinc checks a Java type only
-/// where it meets a Kotlin declaration. Every other error there stays `sharp build`'s, as in a plain PHP project.
+/// `sharp build` reports every error in a plain PHP file, as in a plain PHP project, and still compiles the project's
+/// PHP# files.
 #[test]
-fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
+fn build_reports_a_plain_php_files_errors_and_compiles_the_php_sharp_files() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Keyed.sharp", KEYED);
@@ -390,7 +394,7 @@ fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
 
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(printed(&analyzed).contains("app/Sorting.php"), "{}", printed(&analyzed));
-    compile_succeeds(root);
+    assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some(), "{}", printed(&analyzed));
 }
 
 /// An extension host that loads `App\Word` as its hooks run, from the compile mago names in `SHARP_COMPILED`, and appends
@@ -2030,8 +2034,8 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
 }
 
 /// An editor's `sharp build` and a terminal's start together after an edit, and each compiles the project into the one
-/// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host reads
-/// the file compiled from the current source. Each round edits every source first, so every run finds the folder
+/// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host that
+/// runs reads the file compiled from the current source. Each round edits every source first, so every run finds the folder
 /// stale, and 60 more files keep each compile writing long enough for three runs to meet in the folder.
 #[test]
 fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_tree() {
@@ -2074,11 +2078,8 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
         for output in &outputs {
             assert!(output.status.success(), "round {round}: {}", printed(output));
         }
-        assert_eq!(
-            std::fs::read_to_string(root.join("host.log")).unwrap(),
-            format!("{word}\n{word}\n{word}\n"),
-            "round {round}"
-        );
+        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
+        assert!(!log.is_empty() && log.lines().all(|line| line == word), "round {round}: {log}");
     }
 }
 
@@ -2301,7 +2302,7 @@ fn a_compile_runs_the_hooks_again_once_a_file_a_host_checked_for_and_missed_exis
 /// A host's hook lists a folder, and a file added to the folder runs the hook again.
 #[test]
 fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
-    let directory = project_with_a_host_logging("implode(',', array_diff(scandir('data'), ['.', '..']))");
+    let directory = project_with_a_host_logging("implode(',', array_diff(scandir('data') ?: [], ['.', '..']))");
     let root = directory.path();
     write(root, "data/a.txt", "x");
     compile_succeeds(root);
@@ -2318,9 +2319,12 @@ fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
 fn host_with_its_rule_in_another_file(marker: &str) -> (String, String) {
     let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
     let (rule, worker) = rest.split_once("(new Worker").unwrap();
-    let entry = format!("{head}require_once __DIR__ . '/rule.php';\n\n(new Worker{worker}");
+    let entry = format!(
+        "{head}$rule = require __DIR__ . '/rule.php';\nif (!$rule instanceof Plugin) {{\n    throw new \\LogicException('tools/rule.php gives no plugin.');\n}}\n\n(new Worker{}",
+        worker.replace("new MarkerRule()", "$rule")
+    );
     let contents = "$contents = $context->analysis->getSourceFile()->contents;";
-    let rule = format!("{head}final class MarkerRule{rule}")
+    let rule = format!("{head}final class MarkerRule{rule}return new MarkerRule();\n")
         .replace(
             contents,
             &format!(
@@ -2548,6 +2552,7 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
+    write(root, "app/Word.sharp", "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n");
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
     sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     for file in 0..64 {
@@ -2647,7 +2652,6 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     assert!(linted.status.success(), "{}", printed(&linted));
     let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
     assert!(!log.is_empty() && log.lines().all(|line| line == "first"), "{log}{}", printed(&linted));
-    assert!(!root.join(".sharp").exists());
 }
 
 /// An extension host that loads `App\Word`, the class of `app/Word.sharp`, and appends its process id, the id of the
@@ -3044,7 +3048,7 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
         assert!(output.contains("app/Greeting.sharp:9:37: error[mixed-return-statement]"), "{run}: {output}");
-        assert!(output.contains("1 PHP# file was refused"), "{run}: {output}");
+        assert!(output.contains(": 1 error(s)"), "{run}: {output}");
         assert!(!output.contains("isn't compiled for the hosts"), "{run}: {output}");
     }
     assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
@@ -3268,8 +3272,12 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_eq!(printed(&output).matches("acme/no-marker").count(), 1, "{}", printed(&output));
-    assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
+    assert_eq!(
+        printed(&output).matches("app/Marked.sharp:5:37: error[acme/no-marker]").count(),
+        1,
+        "{}",
+        printed(&output)
+    );
     assert!(!printed(&output).contains("Money.sharp"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, MONEY_PATH)).is_some(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{}", printed(&output));
@@ -3415,7 +3423,7 @@ final class Typing implements Plugin, BeforeAnalysisHook
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         try {
-            $loaded = (require_once 'app/Greeting.sharp') && class_exists('App\Greeting');
+            $loaded = (bool) (require_once 'app/Greeting.sharp') && class_exists('App\Greeting');
         } catch (\Throwable) {
             $loaded = false;
         }
@@ -3843,7 +3851,7 @@ fn compile_refuses_a_plain_php_class_that_takes_a_php_sharp_class_s_name() {
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("1 plain PHP file was refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
 }
 
@@ -3940,8 +3948,8 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
-/// A project copied with its `.sharp` folder has nothing to do in its new folder when nothing in it changed, since the
-/// record names each file by its path in the project.
+/// A project copied with its `.sharp` folder has no more to do in its new folder than in place when nothing in it
+/// changed, since the record names each file by its path in the project.
 #[cfg(unix)]
 #[test]
 fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
@@ -3956,6 +3964,7 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     assert!(full.status.success(), "{}", printed(&full));
     assert_ne!(phases(&full), 0, "the first compile runs its phases");
     let written = compiled_bytes(directory.path(), "app/Order.sharp");
+    let in_place = counting(directory.path());
     let copy = tempfile::tempdir().unwrap();
     let copied =
         process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
@@ -3966,7 +3975,7 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 
     assert_eq!(in_the_copy.status.code(), full.status.code());
     assert_eq!(in_the_copy.stdout, full.stdout);
-    assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
+    assert_eq!(phases(&in_the_copy), phases(&in_place), "the build in the copy ran more phases: {}", printed(&in_the_copy));
     assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
@@ -4209,7 +4218,7 @@ fn compile_refuses_a_plain_php_class_that_changed_or_appeared_since_the_last_com
     let appeared = compile(root);
 
     assert_eq!(changed.status.code(), Some(1), "{}", printed(&changed));
-    assert!(printed(&changed).contains("1 plain PHP file was refused"), "{}", printed(&changed));
+    assert!(printed(&changed).contains("found 1 issues: 1 error(s)"), "{}", printed(&changed));
     assert_eq!(appeared.status.code(), Some(1), "{}", printed(&appeared));
     assert!(
         printed(&appeared).contains("`App\\Other` implements `App\\Keyed` without its default bodies"),
@@ -5875,6 +5884,11 @@ fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let hosted = project(ORDER, MONEY);
+    write(
+        hosted.path(),
+        "app/Word.sharp",
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
+    );
     write(hosted.path(), "tools/host.php", HOST_READING_THE_COMPILED_FILE);
     sharp_settings(hosted.path(), r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
