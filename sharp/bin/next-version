@@ -25,13 +25,14 @@ public_version() {
 }
 
 next_version() {
-  local title=$1 version public major minor patch oldest released
+  local title=$1 version public major minor patch oldest released root
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
   if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     public="$(public_version)"
     oldest="$(git rev-list --first-parent HEAD | tail -n 1)"
-    released="$(git ls-remote origin "refs/tags/v$public" "refs/tags/v$public^{}" | awk 'END { print $1 }')"
+    released="$("$root/sharp/bin/network" git ls-remote origin "refs/tags/v$public" "refs/tags/v$public^{}" | awk 'END { print $1 }')"
     if [[ $released != "$oldest" ]]; then
-      git fetch --quiet --no-tags --shallow-exclude="v$public" origin "$oldest"
+      "$root/sharp/bin/network" git fetch --quiet --no-tags --shallow-exclude="v$public" origin "$oldest"
     fi
   fi
   version="$(git log --first-parent --format='%(trailers:key=Version,valueonly)' HEAD | awk 'NF && !found { found = $1 } END { print found }')"

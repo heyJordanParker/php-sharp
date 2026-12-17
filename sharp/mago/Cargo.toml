@@ -387,7 +387,7 @@ debug = false
 strip = 'symbols'
 debug-assertions = false
 overflow-checks = false
-lto = 'fat'
+lto = 'thin'
 # The compile extension hosts load the project's classes from lowers a file whose errors refuse nothing, and turns a
 # panic of its lowering into that file's refusal, as rust-analyzer turns a panic on broken code into a failed request.
 panic = 'unwind'
@@ -403,7 +403,7 @@ strip = 'none'
 # The mago two CI jobs build and check as the one users get: mago.yml's checks, which also analyzes the standard
 # library with it, and release-build. plain-php runs both jobs' binaries. No local script builds it, and none may: a
 # worktree keeps the one dev build below, and a second profile compiles every crate a second time. It is release with
-# thin local LTO, which `lto = false` means, in place of release's fat LTO, and with incremental builds. Release sets 1
+# thin local LTO, which `lto = false` means, in place of release's thin LTO across crates, and with incremental builds. Release sets 1
 # codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It keeps
 # release's debug-assertions and overflow-checks off, so it prints what release prints: with them on, mago logs at
 # DEBUG and its collector reports a missing-code error that release never prints. Its .sharp output is byte-identical
@@ -412,7 +412,7 @@ strip = 'none'
 # After a one-line change in crates/analyzer, on an M2 Max at 2 Cargo jobs, each profile's rebuild, then the time of
 # the fixture compile, sharp/bin/spec --self-test and sharp/bin/spec with that mago:
 #
-#   release, fat LTO, 1 unit                    858.1 s + 1.7 s + 10.7 s + 145.3 s = 1015.8 s
+#   fat LTO, 1 unit                             858.1 s + 1.7 s + 10.7 s + 145.3 s = 1015.8 s
 #   dev                                          16.5 s + 6.0 s + 50.8 s + 381.0 s =  454.3 s
 #   thin local LTO, 16 units                    279.0 s + 2.8 s +  9.2 s + 145.6 s =  436.6 s
 #   thin local LTO, 16 units, incremental       134.3 s + 2.0 s +  8.5 s + 109.8 s =  254.5 s

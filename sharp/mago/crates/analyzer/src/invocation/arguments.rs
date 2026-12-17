@@ -447,6 +447,42 @@ fn check_map_literal_shape(
     (!fits).then_some(false)
 }
 
+/// Whether the argument `input_expression` gives an `Async<T>` to a parameter whose declared type takes any value, as
+/// `mixed` or an unbounded type parameter does. The `Async` would be taken where its value was meant, so the argument is
+/// reported as the missing `await`.
+pub fn refuses_async_for_any_value<'arena>(
+    context: &mut Context<'_, 'arena>,
+    input_type: &TUnion,
+    declared_parameter_type: &TUnion,
+    argument_offset: usize,
+    input_expression: &Expression<'arena>,
+    invocation_target: &InvocationTarget<'_>,
+) -> bool {
+    if !context.dialect.is_sharp() || !crate::async_call::takes_any_value(declared_parameter_type) {
+        return false;
+    }
+    let Some(value) = crate::async_call::async_value(context.codebase, input_type) else {
+        return false;
+    };
+    let argument_subject = invocation_target.get_effective_parameter_name(argument_offset).map_or_else(
+        || format!("Argument #{}", invocation_target.argument_number(argument_offset)),
+        |name| format!("Argument `{}`", display_variable_name(context, name.as_bytes())),
+    );
+    let target_kind_str = invocation_target.guess_kind(context);
+    let target_name_str = invocation_target.guess_name(context);
+    context.collector.report_with_code(
+        IssueCode::InvalidArgument,
+        Issue::error(format!(
+            "{argument_subject} passed to {target_kind_str} `{target_name_str}` is `{}`, and it takes the `{}`.",
+            input_type.get_id(),
+            value.get_id(),
+        ))
+        .with_annotation(Annotation::primary(input_expression.span()).with_message("This needs an `await`.")),
+    );
+
+    true
+}
+
 pub fn verify_argument_type<'arena>(
     context: &mut Context<'_, 'arena>,
     artifacts: &AnalysisArtifacts,

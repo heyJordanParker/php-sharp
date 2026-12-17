@@ -1025,9 +1025,10 @@ network_retries() {
     echo "sharp/bin/network printed '$printed' after $(< "$tries") tries of a command gh's HTTP 502 failed once, not 'try 2' after 2." >&2
     return 1
   fi
-  # curl's own failures: a server's error under --fail, and a stall under --speed-limit (#2063).
+  # gh's read of an error page that isn't JSON (#2989), and curl's own failures: a server's error under --fail, and a stall under
+  # --speed-limit (#2063).
   local error
-  for error in 'curl: (56) The requested URL returned error: 502' 'curl: (28) Operation too slow. Less than 1000000 bytes/sec transferred the last 10 seconds'; do
+  for error in "invalid character 'S' looking for beginning of value" 'curl: (56) The requested URL returned error: 502' 'curl: (28) Operation too slow. Less than 1000000 bytes/sec transferred the last 10 seconds'; do
     echo 0 > "$tries"
     printed="$("$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 "$error" 1 2> /dev/null)" || true
     if [[ $printed != 'try 2' || $(< "$tries") != 2 ]]; then
@@ -1089,8 +1090,9 @@ network_retries() {
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
 # 502)", the fourth job a bare read failed after #1111, #1476 and #1635 (#2063). A read is gh api with no --method or
-# with --method GET, gh run list, gh release view, list or download, gh pr view or list, gh issue list, a curl call
-# with its options to any host but localhost, docker pull and docker login, and a Python urllib.request or urlopen(
+# with --method GET, gh run list, view or download, gh release view, list or download, gh pr view or list, gh issue list,
+# git ls-remote and git fetch of origin or a URL, a curl call with its options to any host but localhost, a curl command
+# a PHP or Python program runs as an array, 'curl', docker pull and docker login, and a Python urllib.request or urlopen(
 # call, which a read through sharp/bin/network can't wrap, so it is refused wherever it stands: the usage step's
 # one read of the job's record, in Python, failed SPEED's job on "HTTP Error 502: Bad Gateway" (#2112). A write runs
 # once, since a write GitHub applied and then answered with a 502 would be applied twice. Each line of .github and sharp/bin that isn't a
@@ -1102,7 +1104,7 @@ network_reads() {
   # shellcheck disable=SC2016 # The program is awk's own, whose $0 the shell must not expand.
   # A sparse checkout, as WORKFLOWS' is, holds some tracked files off disk, which ls-files -t tags S, so only H is read.
   refused="$(git -C "$root" ls-files -t -- .github sharp/bin | sed -n 's/^H //p' \
-    | grep -vxE 'sharp/bin/(network|check|mac-runner)' \
+    | grep -vxE 'sharp/bin/(network|check|mac-runner)|sharp/bin/fixtures/.*' \
     | (cd "$root" && xargs awk '
       function unwrapped(text, pattern, at) {
         at = match(text, pattern)
@@ -1122,8 +1124,10 @@ network_reads() {
         boundary = "(^|[^[:alnum:]_/.-])"
         read = 0
         if (unwrapped(logical, boundary "gh api( |$)") && logical !~ /--method[ =](POST|PATCH|PUT|DELETE)/) read = 1
-        if (unwrapped(logical, boundary "gh (run list|release (view|list|download)|pr (view|list)|issue list)( |$)")) read = 1
+        if (unwrapped(logical, boundary "gh (run (list|view|download)|release (view|list|download)|pr (view|list)|issue list)( |$)")) read = 1
         if (unwrapped(logical, boundary "curl -") && logical !~ /localhost/) read = 1
+        if (unwrapped(logical, "\047curl\047, \047-")) read = 1
+        if (unwrapped(logical, boundary "git (-C [^ ]+ )?(ls-remote|fetch)( |$)") && logical ~ /origin|https:/) read = 1
         if (unwrapped(logical, boundary "docker (pull|login)( |$)")) read = 1
         if (logical ~ /urllib\.request|urlopen\(/) read = 1
         if (read) print FILENAME ":" first
@@ -1870,7 +1874,7 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The test-run binary, which behaves as release's without its fat LTO, where the dev sharp logs at DEBUG and reports a
+  # The test-run binary, which behaves as release's without its LTO across crates, where the dev sharp logs at DEBUG and reports a
   # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
   # it into the checkout's one build folder.
   if "$root/sharp/bin/build-mago" --test-run; then
@@ -2102,7 +2106,7 @@ gate_plain_php() {
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
 # benchmark/speed.php explains. It measures the test-run sharp that mago-checks builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
+# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its LTO across crates, as
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
