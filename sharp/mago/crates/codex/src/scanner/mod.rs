@@ -95,6 +95,7 @@ use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
 use crate::scanner::attribute::scan_attribute_lists;
 use crate::scanner::class_alias::scan_class_like_alias;
+use crate::scanner::class_like::add_instance_method;
 use crate::scanner::class_like::add_iterator_method;
 use crate::scanner::class_like::case_class_key;
 use crate::scanner::class_like::register_anonymous_class;
@@ -131,6 +132,7 @@ use crate::ttype::template::TemplateResult;
 use crate::ttype::template::inferred_type_replacer;
 use crate::ttype::wrap_atomic;
 use crate::visibility::Visibility;
+use mago_names::binding::php_variable_name;
 
 mod assertion_inference;
 mod attribute;
@@ -563,6 +565,7 @@ impl Scanner {
             return;
         };
         let interface_name = interface_metadata.name;
+        let original_interface_name = interface_metadata.original_name;
         let original_name = defaults_trait_name(interface_metadata.original_name.as_bytes());
         let name = class_like_key(original_name.as_bytes(), true);
         let mut defaults = ClassLikeMetadata::new(
@@ -644,9 +647,39 @@ impl Scanner {
             add_iterator_method(&mut self.codebase, &mut defaults, iterable.span());
         }
 
-        // A computed property's default body runs as a method of the trait too, which the analysis never calls.
-        let gives_property =
-            interface.members.iter().any(|member| matches!(member, ClassLikeMember::Property(Property::Computed(_))));
+        // A computed property's default body runs as the trait's method `<property>@<Interface>`, of the property's type,
+        // which a plain PHP class that uses the trait reads in its hook.
+        let mut gives_property = false;
+        for member in &interface.members {
+            let ClassLikeMember::Property(Property::Computed(computed)) = member else {
+                continue;
+            };
+            gives_property = true;
+            let property_name = php_variable_name(computed.variable.name);
+            let Some(property_type) = self
+                .codebase
+                .class_likes
+                .get(&interface_name)
+                .and_then(|interface| interface.properties.get(&property_name))
+                .and_then(|property| property.type_metadata.as_ref().or(property.type_declaration_metadata.as_ref()))
+                .map(|metadata| inferred_type_replacer::replace(&metadata.type_union, &reparent, &self.codebase))
+            else {
+                continue;
+            };
+            let method_name = format!(
+                "{}@{}",
+                String::from_utf8_lossy(&property_name.as_bytes()[1..]),
+                String::from_utf8_lossy(original_interface_name.as_bytes())
+            );
+            add_instance_method(
+                &mut self.codebase,
+                &mut defaults,
+                &method_name,
+                vec![],
+                property_type,
+                computed.span(),
+            );
+        }
         if !defaults.methods.is_empty() || gives_property {
             self.codebase.symbols.add_class_like(name, SymbolKind::Trait, true);
             self.codebase.class_likes.insert(name, defaults.into());

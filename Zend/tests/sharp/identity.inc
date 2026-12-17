@@ -32,7 +32,7 @@ public class Probe
         private Stamps stamps,
     ) {}
 
-    public void main()
+    public async void main()
     {
         const clock = this.fakeClock;
         const stamps = this.stamps;
@@ -109,7 +109,7 @@ public effect class Stamps : SecurityStamps
 {
     internal string current { get; set; } = "s1";
 
-    public override string? stamp(string user) => this.current;
+    public override async string? stamp(string user) => this.current;
 }
 
 SHARP,

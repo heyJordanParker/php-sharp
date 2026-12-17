@@ -18,9 +18,9 @@ SHARP, <<<'SHARP'
         admins.signIn(Probe.context(adminSignIn), "root");
         const both = `${Probe.pair(userSignIn)}; ${Probe.pair(adminSignIn)}`;
         this.console.writeLine(`cookies: ${Probe.pair(userSignIn).startsWith(".Sharp.Auth=")} ${Probe.pair(adminSignIn).startsWith(".Sharp.Admin=")}`);
-        this.console.writeLine(`user: ${users.user(Probe.context(new FakeHttpResponseFeature(), both)) ?? "none"}`);
-        this.console.writeLine(`admin: ${admins.user(Probe.context(new FakeHttpResponseFeature(), both)) ?? "none"}`);
-        this.console.writeLine(`admin with only the user cookie: ${admins.user(Probe.context(new FakeHttpResponseFeature(), Probe.pair(userSignIn))) ?? "none"}`);
+        this.console.writeLine(`user: ${await users.user(Probe.context(new FakeHttpResponseFeature(), both)) ?? "none"}`);
+        this.console.writeLine(`admin: ${await admins.user(Probe.context(new FakeHttpResponseFeature(), both)) ?? "none"}`);
+        this.console.writeLine(`admin with only the user cookie: ${await admins.user(Probe.context(new FakeHttpResponseFeature(), Probe.pair(userSignIn))) ?? "none"}`);
         const signedOut = new FakeHttpResponseFeature();
         admins.signOut(Probe.context(signedOut, both));
         this.console.writeLine(`admin sign-out deletes: ${Probe.pair(signedOut)}`);

@@ -260,7 +260,7 @@ function runFront(string $class, object $context): void {}
 
 function openScope(): int {}
 
-function openScopeWith(object $value): int {}
+function openScopeWith(object $value, string $type): int {}
 
 function closeScope(int $scope): void {}
 

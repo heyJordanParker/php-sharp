@@ -25,6 +25,8 @@ $files = [
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     'Demo/Counter.sharp' => "namespace Demo;\n\nimport Sharp.Data.Database;\n\npublic interface Counter\n{\n    async int count() uses Database;\n}\n",
     'Demo/Tenant.sharp' => "namespace Demo;\n\npublic class Tenant\n{\n}\n",
+    'Demo/Stores.sharp' => "namespace Demo;\n\nimport Sharp.Net.TenantStore;\n\npublic effect class Stores : TenantStore<Tenant>\n{\n    public override async Tenant? find(string host) => null;\n}\n",
+    'Demo/Module.sharp' => "namespace Demo;\n\nimport Sharp.Net.TenantStore;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
     'Demo/ScopedCounter.sharp' => $counter('ScopedCounter', 'Sharp.Scope', "Scope.run($body)"),
     'Demo/TenantCounter.sharp' => $counter('TenantCounter', 'Sharp.Net.Tenants', "Tenants.run(new Tenant(), $body)"),
 ];

@@ -15910,19 +15910,25 @@ ZEND_FUNCTION(Sharp_Internal_openScope)
 
 static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value);
 
-/* `Sharp\Internal\openScopeWith(object $value): int`: opens a scope as openScope does, which holds value as the
- * service of the scoped binding of value's class, read from the modules of that class's namespace, as a request's scope
- * holds its HttpContext. Tenants.run opens it. */
+/* `Sharp\Internal\openScopeWith(object $value, string $type): int`: opens a scope as openScope does, which holds value
+ * as the service of the scoped binding of the class `type` names, read from the modules of that class's namespace, as a
+ * request's scope holds its tenant. `type` is the tenant type Tenants.run is given, which value may be a subclass of. */
 ZEND_FUNCTION(Sharp_Internal_openScopeWith)
 {
 	zval *value;
+	zend_string *type;
 
-	ZEND_PARSE_PARAMETERS_START(1, 1)
+	ZEND_PARSE_PARAMETERS_START(2, 2)
 		Z_PARAM_OBJECT(value)
+		Z_PARAM_STR(type)
 	ZEND_PARSE_PARAMETERS_END();
 
+	zend_class_entry *ce = zend_lookup_class(type);
+	if (!ce) {
+		zend_value_error("openScopeWith() takes the name of a class, and no class is named %s", ZSTR_VAL(type));
+		RETURN_THROWS();
+	}
 	sharp_scope *scope = sharp_scope_open_child();
-	zend_class_entry *ce = Z_OBJCE_P(value);
 	if (!sharp_scope_holds(ZSTR_VAL(ce->name), ZSTR_LEN(ce->name), ce, value)) {
 		sharp_scope_shut(scope);
 		RETURN_THROWS();
@@ -16480,6 +16486,87 @@ static void sharp_route_restore(zval *groups, zval *endpoint)
 	ZVAL_COPY_VALUE(&SHARP_G(route_endpoint), endpoint);
 }
 
+/* Spec section 32: the tenant the app's TenantStore<T> binding finds for the request `context` names, held in the
+ * request's scope as the service of T before any of the request's services is built, as Finbuckle.MultiTenant's
+ * middleware resolves the tenant before the request's services. The store's `find` of the request's host is awaited
+ * here. With no store
+ * bound, or no tenant for the host, the scope holds none, and a service built from T throws as NoTenant's constructor
+ * does. Returns false when the store or its lookup threw. */
+static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *context)
+{
+	static const char store_prefix[] = "Sharp\\Net\\TenantStore<";
+	HashTable *tables[] = {&SHARP_G(container_environment), &SHARP_G(container_bindings)};
+	zend_string *found = NULL;
+	for (size_t i = 0; i < sizeof(tables) / sizeof(tables[0]) && !found; i++) {
+		zend_string *key;
+		ZEND_HASH_FOREACH_STR_KEY(tables[i], key) {
+			const char *space = key ? memchr(ZSTR_VAL(key), ' ', ZSTR_LEN(key)) : NULL;
+			if (space && (size_t) (ZSTR_VAL(key) + ZSTR_LEN(key) - (space + 1)) > sizeof(store_prefix) - 1
+					&& memcmp(space + 1, store_prefix, sizeof(store_prefix) - 1) == 0) {
+				found = key;
+				break;
+			}
+		} ZEND_HASH_FOREACH_END();
+	}
+	if (!found) {
+		return true;
+	}
+
+	const char *space = memchr(ZSTR_VAL(found), ' ', ZSTR_LEN(found));
+	zend_string *namespace = zend_string_init(ZSTR_VAL(found), space - ZSTR_VAL(found), 0);
+	zend_string *id = zend_string_init(space + 1, ZSTR_VAL(found) + ZSTR_LEN(found) - (space + 1), 0);
+	zval store;
+	ZVAL_UNDEF(&store);
+	bool built = sharp_container_service(id, id, namespace, program_class, &store);
+	zend_string_release(namespace);
+	if (!built || Z_TYPE(store) != IS_OBJECT) {
+		zend_string_release(id);
+		zval_ptr_dtor(&store);
+		return !EG(exception);
+	}
+
+	zval pending, tenant, rv;
+	ZVAL_UNDEF(&pending);
+	ZVAL_UNDEF(&tenant);
+	/* The request's host, `context.request.host`. */
+	const zend_class_entry *outer_scope = EG(fake_scope);
+	EG(fake_scope) = Z_OBJCE_P(context);
+	zval *request = zend_read_property(Z_OBJCE_P(context), Z_OBJ_P(context), ZEND_STRL("request"), true, &rv);
+	zval host_rv;
+	zval *host = NULL;
+	if (!EG(exception) && Z_TYPE_P(request) == IS_OBJECT) {
+		EG(fake_scope) = Z_OBJCE_P(request);
+		host = zend_read_property(Z_OBJCE_P(request), Z_OBJ_P(request), ZEND_STRL("host"), true, &host_rv);
+	}
+	EG(fake_scope) = outer_scope;
+	if (host && !EG(exception) && Z_TYPE_P(host) == IS_STRING) {
+		zend_call_method_with_1_params(Z_OBJ(store), Z_OBJCE(store), NULL, "find", &pending, host);
+	}
+	zval_ptr_dtor(&store);
+	/* A native call of an async member runs it to its end, so `find` gives the tenant itself, or a generator when it
+	 * is driven from inside a running call. */
+	if (!EG(exception) && Z_TYPE(pending) == IS_OBJECT && instanceof_function(Z_OBJCE(pending), zend_ce_generator)) {
+		sharp_async_drive(&pending, &tenant);
+	} else if (!EG(exception)) {
+		ZVAL_COPY(&tenant, &pending);
+	}
+	zval_ptr_dtor(&pending);
+	bool held = !EG(exception);
+	if (held && Z_TYPE(tenant) == IS_OBJECT) {
+		/* T is the store's type argument, between the id's first `<` and its last `>`. */
+		const char *type = ZSTR_VAL(id) + sizeof(store_prefix) - 1;
+		size_t length = ZSTR_LEN(id) - (sizeof(store_prefix) - 1) - 1;
+		zend_string *name = zend_string_init(type, length, 0);
+		zend_class_entry *tenant_class = zend_lookup_class(name);
+		held = tenant_class && sharp_scope_holds(ZSTR_VAL(name), ZSTR_LEN(name), tenant_class, &tenant);
+		zend_string_release(name);
+	}
+	zval_ptr_dtor(&tenant);
+	zend_string_release(id);
+
+	return held && !EG(exception);
+}
+
 ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 {
 	zend_function *main = zend_hash_str_find_ptr(&program_class->function_table, ZEND_STRL("main"));
@@ -16500,7 +16587,10 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	if (!sharp_start_singletons(program_class)) {
 		return;
 	}
-	/* A service that throws as it is built, as Tenants.require for a host no tenant serves, ends the program as a throw
+	if (context != NULL && !sharp_hold_tenant(program_class, context)) {
+		return;
+	}
+	/* A service that throws as it is built, as a tenant's service for a host no tenant serves, ends the program as a throw
 	 * that escapes main does. */
 	bool built = sharp_container_build(program_class, &program);
 	if (!built && !EG(exception)) {

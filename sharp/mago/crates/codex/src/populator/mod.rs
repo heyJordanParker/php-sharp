@@ -348,6 +348,7 @@ fn populate_codebase_inner(
     codebase.index_direct_parents();
     codebase.index_ancestors();
     bind_migrations(codebase, symbol_references);
+    bind_tenants(codebase);
 
     if !incremental || !class_likes_to_repopulate.is_empty() {
         docblock::inherit_method_docblocks(codebase, &safe_symbols, Some(&class_likes_to_repopulate));
@@ -747,6 +748,43 @@ fn populate_constant(
 
 /// Spec section 35: the app's module binds `List<Migration>` to the project's migrations, the classes of
 /// `app/Migrations/` in the order of their names, as Entity Framework Core finds a project's migrations by their folder.
+/// Spec section 32: a module's `TenantStore<T>` binding alone serves its tenant type `T` as a scoped service, which a
+/// scope holds: php-http fills it with the tenant the store finds for the request's host, and `Tenants.run` with the
+/// tenant it is given. The binding the compiler makes builds `Sharp.Net.NoTenant`, whose constructor throws, so a scope
+/// that holds no tenant refuses each service built from it. Its span is the module's, as [`bind_migrations`]'s is.
+fn bind_tenants(codebase: &mut CodebaseMetadata) {
+    const STORE: &[u8] = b"Sharp\\Net\\TenantStore";
+    const NO_TENANT: &str = "Sharp\\Net\\NoTenant";
+
+    for module in &mut codebase.modules {
+        let made = |binding: &BindingMetadata| {
+            binding.span == module.span
+                && matches!(&binding.value, BindingValueMetadata::Class(class, _) if class.as_bytes() == NO_TENANT.as_bytes())
+        };
+        module.bindings.retain(|binding| !made(binding));
+        let tenants: Vec<TUnion> = module
+            .bindings
+            .iter()
+            .filter_map(|binding| match binding.service.type_union.types.as_ref() {
+                [TAtomic::Object(TObject::Named(named))] if named.name.as_bytes().eq_ignore_ascii_case(STORE) => {
+                    named.get_type_parameters().and_then(|parameters| parameters.first()).cloned()
+                }
+                _ => None,
+            })
+            .collect();
+        for tenant in tenants {
+            module.bindings.push(BindingMetadata {
+                span: module.span,
+                lifetime: Lifetime::Scoped,
+                service: TypeMetadata::new(tenant, module.span),
+                service_id: mago_word::empty_word(),
+                target: None,
+                value: BindingValueMetadata::Class(word(NO_TENANT), module.span),
+            });
+        }
+    }
+}
+
 /// The binding is no binding the module writes: its span is the module's, which no written binding has, so each
 /// population takes the one an earlier population made away before it makes it again.
 fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut SymbolReferences) {
