@@ -1,7 +1,6 @@
 namespace ExternProperties;
 
 import Illuminate.Database.Eloquent.Model;
-import InvalidArgumentException;
 
 // An `extern` property is a property of its class, which `properties()` lists with its type, access and `[Key]`, and
 // each PHP# read and write of it calls Eloquent's `__get` or `__set` with its key, so a member named like the key
@@ -51,7 +50,7 @@ public class Entry : Model
 
     // An attribute's key, which Eloquent names by a string.
     private static string keyOf(Any? key) =>
-        key is string name ? name : throw new InvalidArgumentException("an attribute's key is a string");
+        key is string name ? name : throw new ArgumentException("an attribute's key is a string");
 
     [Key("a")]
     internal extern string? stored { get; set; }

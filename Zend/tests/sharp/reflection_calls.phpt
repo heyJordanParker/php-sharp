@@ -66,7 +66,7 @@ secret from App.Calls: Error: Call to private method App\Calls\Till::secret() fr
 guarded from App.Calls: Error: Call to protected method App\Calls\Till::guarded() from scope App\Calls\Calls
 guarded from the subclass: 8
 near from App.Calls: 9
-near from App.Elsewhere: Error: Call to internal method App\Calls\Till::near() from App\Elsewhere\Outside, outside namespace App\Calls
+near from App.Elsewhere: Sharp\InvalidOperationException: Call to internal method App\Calls\Till::near() from App\Elsewhere\Outside, outside namespace App\Calls
 get total: 0
 set total 5: NULL
 get total: 5
@@ -81,7 +81,7 @@ get amounts: array (
 )
 get count from plain PHP: Error: Cannot access private property App\Calls\Till::$count
 get total on another class: TypeError: `get` takes a receiver of `App\Calls\Till`, and was given `stdClass`.
-stock from plain PHP: Error: Cannot access internal property App\Calls\Till::$stock from global scope, outside namespace App\Calls
+stock from plain PHP: Sharp\InvalidOperationException: Cannot access internal property App\Calls\Till::$stock from global scope, outside namespace App\Calls
 stock from App.Calls: 3
-stock from App.Elsewhere: Error: Cannot access internal property App\Calls\Till::$stock from App\Elsewhere\Outside, outside namespace App\Calls
-restock from App.Elsewhere: Error: Cannot access internal property App\Calls\Till::$stock from App\Elsewhere\Outside, outside namespace App\Calls
+stock from App.Elsewhere: Sharp\InvalidOperationException: Cannot access internal property App\Calls\Till::$stock from App\Elsewhere\Outside, outside namespace App\Calls
+restock from App.Elsewhere: Sharp\InvalidOperationException: Cannot access internal property App\Calls\Till::$stock from App\Elsewhere\Outside, outside namespace App\Calls

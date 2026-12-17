@@ -32,7 +32,7 @@ $quick = $process->start('sh', ['-c', 'exit 3']);
 var_dump(Sharp\Internal\drive($quick->wait()));
 ?>
 --EXPECT--
-RuntimeException: ChildProcess.wait: the program ran past its timeout
+Sharp\IOException: ChildProcess.wait: the program ran past its timeout
 string(8) "started
 "
 int(-1)

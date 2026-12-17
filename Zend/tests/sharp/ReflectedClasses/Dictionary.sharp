@@ -20,5 +20,5 @@ public class Dictionary : ValueList<Level>
 
     public void touch() {}
 
-    public never fail() => throw new ValueError("failed");
+    public never fail() => throw new ArgumentException("failed");
 }

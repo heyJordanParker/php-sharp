@@ -1,7 +1,5 @@
 namespace StaticConstructors;
 
-import RuntimeException;
-
 public class Pool<T>
 {
     public static int made { get; set; } = 0;
@@ -10,7 +8,7 @@ public class Pool<T>
     {
         Pool<T>.made = Journal.note("pool", Pool<T>.made + 1);
         if (Journal.lines.count() > 5) {
-            throw new RuntimeException("pool is full");
+            throw new IOException("pool is full");
         }
     }
 }

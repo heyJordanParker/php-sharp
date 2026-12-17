@@ -8,8 +8,8 @@ internal final class Inviter
     {
         try {
             this.notify(name);
-        } catch (LogicException exception) {
-            throw new RuntimeException(exception.getMessage(), 0, exception);
+        } catch (InvalidOperationException exception) {
+            throw new IOException(exception.getMessage(), exception);
         }
         return null;
     }
@@ -68,7 +68,7 @@ internal final class Inviter
 
     internal Any? fail()
     {
-        throw new RuntimeException('no');
+        throw new IOException('no');
     }
 
     private void notify(string name) {}

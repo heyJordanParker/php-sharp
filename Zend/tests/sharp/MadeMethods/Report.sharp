@@ -3,10 +3,7 @@ namespace MadeMethods;
 import App.Order;
 import Calls.Repository;
 import Demo.Import;
-import InvalidArgumentException;
-import RuntimeException;
 import Sharp.Method;
-import ValueError;
 
 // Each check runs a generic method that reflection made with its type arguments, or refuses to make or run one.
 public class Report
@@ -49,22 +46,22 @@ public class Report
         List<string> messages = [];
         try {
             forward.createInvoker<Function<Any?(List<Any?>)>>();
-        } catch (ValueError error) {
+        } catch (ArgumentException error) {
             messages.add(error.getMessage());
         }
         try {
             forward.createDelegate<Function<Any?(Order)>>();
-        } catch (ValueError error) {
+        } catch (ArgumentException error) {
             messages.add(error.getMessage());
         }
         try {
             forward.makeGenericMethod([typeof(Order), typeof(Order)]);
-        } catch (InvalidArgumentException error) {
+        } catch (ArgumentException error) {
             messages.add(error.getMessage());
         }
         try {
             forward.makeGenericMethod([typeof(int)]);
-        } catch (InvalidArgumentException error) {
+        } catch (ArgumentException error) {
             messages.add(error.getMessage());
         }
         return messages;
@@ -78,7 +75,7 @@ public class Report
                 .named(typeof(Repository), "record")
                 .makeGenericMethod([typeof(Order)])
                 .createInvoker<Function<Any?(List<Any?>)>>()([1, "logged"]);
-        } catch (RuntimeException error) {
+        } catch (IOException error) {
             return error.getMessage();
         }
         return "no exception";

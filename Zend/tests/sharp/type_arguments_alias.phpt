@@ -15,11 +15,11 @@ class_alias(Aliased\Twin::class, 'App\Node');
 foreach ([Aliased\Maker::pair(...), Aliased\Maker::node(...)] as $make) {
     try {
         var_dump($make());
-    } catch (Error $error) {
+    } catch (Error|LogicException $error) {
         echo $error::class, ': ', $error->getMessage(), "\n";
     }
 }
 ?>
 --EXPECT--
-Error: Class PlainPair declares no type parameters, so new cannot give it <int, string>
-Error: Class Aliased\Twin declares 2 type parameters, so new cannot give it <int>
+Sharp\InvalidOperationException: Class PlainPair declares no type parameters, so new cannot give it <int, string>
+Sharp\InvalidOperationException: Class Aliased\Twin declares 2 type parameters, so new cannot give it <int>

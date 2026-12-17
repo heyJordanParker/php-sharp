@@ -6,7 +6,7 @@ internal final class Failure
 {
     internal never fail(string reason)
     {
-        throw new RuntimeException(reason);
+        throw new IOException(reason);
     }
 
     internal List<never> none()

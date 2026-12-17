@@ -51,10 +51,10 @@ create with a plan: 'Acme on Pro'
 pause with a wrong value: TypeError: App\Invokers\Billing::pause(): Argument #1 ($subscription) must be of type App\Invokers\Subscription, string given
 pause with a missing value: ArgumentCountError: `App.Invokers.Billing.pause` takes `user`, and was given no value for it.
 create with a value too many: ArgumentCountError: `App.Invokers.Billing.create` takes at most 2 arguments, and was given 3.
-notify under Database: ValueError: `App.Invokers.Billing.notify` has the effect `App.Invokers.Mailer`, and `Function<Any?(Object, List<Any?>) uses App.Invokers.Database>` allows only `App.Invokers.Database`.
+notify under Database: Sharp\ArgumentException: `App.Invokers.Billing.notify` has the effect `App.Invokers.Mailer`, and `Function<Any?(Object, List<Any?>) uses App.Invokers.Database>` allows only `App.Invokers.Database`.
 stamp with a value: 'now'
-stamp with its default: ValueError: `App.Invokers.Billing.stamp` gives `given` a default that runs code, which an invoker never runs, and was given no value for it.
-a type that passes no list: ValueError: `App.Invokers.Billing.pause` takes its arguments as one `List<Any?>` after its receiver, and `Function<Any?(Object, App.Invokers.Subscription, App.Invokers.VerifiedUser) uses App.Invokers.Database>` doesn't.
+stamp with its default: Sharp\ArgumentException: `App.Invokers.Billing.stamp` gives `given` a default that runs code, which an invoker never runs, and was given no value for it.
+a type that passes no list: Sharp\ArgumentException: `App.Invokers.Billing.pause` takes its arguments as one `List<Any?>` after its receiver, and `Function<Any?(Object, App.Invokers.Subscription, App.Invokers.VerifiedUser) uses App.Invokers.Database>` doesn't.
 write note: NULL
 read note: 'paid'
 write note with no value: ArgumentCountError: `App.Invokers.Billing.note.set` takes `value`, and was given no value for it.

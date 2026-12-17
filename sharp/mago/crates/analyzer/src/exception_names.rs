@@ -1,6 +1,10 @@
 //! Spec section 23: PHP# throws its own exception types, so a `.sharp` file outside the standard library that names one
-//! of the host's exception classes is refused, naming the PHP# type to write in its place.
+//! of the host's exception classes is refused, naming the PHP# type to write in its place, and names any other standard
+//! root class but the four a bare name names through its import.
 
+use mago_names::BARE_ROOT_CLASSES;
+use mago_names::HOST_EXCEPTIONS;
+use mago_names::STANDARD_ROOT_CLASSES;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -16,24 +20,8 @@ use mago_word::word;
 use crate::code::IssueCode;
 use crate::context::Context;
 
-/// Each host exception class PHP# code can't name, by its name, and the PHP# type that takes its place, or `None` for
-/// `Exception`, which a class extends where PHP# code extends one of PHP#'s types.
-const HOST_EXCEPTIONS: [(&str, Option<&str>); 11] = [
-    ("ArithmeticError", Some("OverflowException")),
-    ("DivisionByZeroError", Some("DivideByZeroException")),
-    ("Exception", None),
-    ("InvalidArgumentException", Some("ArgumentException")),
-    ("JsonException", Some("FormatException")),
-    ("LogicException", Some("InvalidOperationException")),
-    ("OutOfRangeException", Some("ArgumentOutOfRangeException")),
-    ("RuntimeException", Some("IOException")),
-    ("UnderflowException", Some("InvalidOperationException")),
-    ("UnexpectedValueException", Some("FormatException")),
-    ("ValueError", Some("ArgumentException")),
-];
-
 /// The PHP# exception types whose constructor takes a message alone, as the class each replaces does, so `sharp format`
-/// writes one in place of a `new` that passes at most a message.
+/// writes one in place of a `new` that passes a message alone.
 const SAME_CONSTRUCTOR: [&str; 6] = [
     "ArgumentException",
     "DivideByZeroException",
@@ -72,10 +60,12 @@ pub(crate) fn check_host_exception_names(context: &mut Context<'_, '_>, program:
         _ => None,
     });
 
-    let mut names: Vec<(u32, u32, &[u8])> =
-        context.resolved_names.iter().map(|(start, end, name, _)| (start, end, name)).collect();
-    names.sort_unstable_by_key(|(start, _, _)| *start);
-    for (start, end, name) in names {
+    let mut names: Vec<(u32, u32, &[u8], bool)> = context.resolved_names.iter().collect();
+    names.sort_unstable_by_key(|(start, _, _, _)| *start);
+    for (start, end, name, imported) in names {
+        if !imported && !imports.iter().any(|(offset, _)| *offset == start) {
+            report_bare_root_class(context, start, end, name);
+        }
         // A bare name resolves against the file's namespace, so one the namespace doesn't declare names the host's class.
         let name = mago_bytes::trim_start_byte(name, b'\\');
         let short = name.rsplit(|byte| *byte == b'\\').next().unwrap_or(name);
@@ -103,11 +93,36 @@ pub(crate) fn check_host_exception_names(context: &mut Context<'_, '_>, program:
         if let Some(sharp) = sharp {
             if let Some(statement) = import {
                 issue = issue.with_file_edits(context.source_file.id, vec![TextEdit::delete(statement)]);
-            } else if SAME_CONSTRUCTOR.contains(sharp) && constructed.is_none_or(|count| count <= 1) {
+            } else if SAME_CONSTRUCTOR.contains(sharp) && constructed.is_none_or(|count| count == 1) {
                 issue = issue.with_file_edits(context.source_file.id, vec![TextEdit::replace(span, *sharp)]);
             }
         }
 
         context.collector.report_with_code(IssueCode::PhpExceptionName, issue);
     }
+}
+
+/// Reports `name`, written bare from `start` to `end`, when it names a standard root class other than
+/// [`BARE_ROOT_CLASSES`] and the host exceptions, which a `.sharp` file names through its import.
+fn report_bare_root_class(context: &mut Context<'_, '_>, start: u32, end: u32, name: &[u8]) {
+    let Some(class) =
+        STANDARD_ROOT_CLASSES.iter().find(|class| !class.contains('\\') && class.as_bytes().eq_ignore_ascii_case(name))
+    else {
+        return;
+    };
+    if BARE_ROOT_CLASSES.contains(class) || HOST_EXCEPTIONS.iter().any(|(host, _)| host == class) {
+        return;
+    }
+    let written = context.source_file.sharp_source().get(start as usize..end as usize).unwrap_or_default();
+    if written != class.as_bytes() {
+        return;
+    }
+
+    let span = Span::new(context.source_file.id, start.into(), end.into());
+    context.collector.report_with_code(
+        IssueCode::NonExistentClassLike,
+        Issue::error(format!("`{class}` is not imported."))
+            .with_annotation(Annotation::primary(span).with_message("Used here without an import."))
+            .with_help(format!("Add `import {class};` to the file.")),
+    );
 }

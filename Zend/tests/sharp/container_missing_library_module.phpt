@@ -17,4 +17,4 @@ try {
 ?>
 --EXPECT--
 named
-Error: Sharp\Internal\readModule: no module file at <project>/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp
+CompileError: library/Sharp/InvalidOperationException.sharp is out of date (library/Sharp/Module.sharp changed). Run vendor/bin/sharp build.

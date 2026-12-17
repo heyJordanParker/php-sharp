@@ -17,6 +17,7 @@ class PlainPair
 {
 }
 class_alias(PlainPair::class, 'App\Pair');
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/InvalidOperationException.sharp';
 require TESTS . '/TypeArgumentsAlias/Twin.sharp';
 require TESTS . '/TypeArgumentsAlias/Maker.sharp';
 class_alias(Aliased\Twin::class, 'App\Node');
@@ -40,7 +41,7 @@ echo implode(', ', Maker::made()), "\n";
 foreach ([Maker::pair(...), Maker::node(...)] as $make) {
     try {
         var_dump($make());
-    } catch (Error $error) {
+    } catch (Error|LogicException $error) {
         echo $error::class, ': ', $error->getMessage(), "\n";
     }
 }
@@ -64,8 +65,8 @@ rmdir($folder);
 int, string
 Any?, Any?
 1, 2, 1
-Error: Class PlainPair declares no type parameters, so new cannot give it <int, string>
-Error: Class Aliased\Twin declares 2 type parameters, so new cannot give it <int>
+Sharp\InvalidOperationException: Class PlainPair declares no type parameters, so new cannot give it <int, string>
+Sharp\InvalidOperationException: Class Aliased\Twin declares 2 type parameters, so new cannot give it <int>
 int, string
 int string | string int
 bool(true)

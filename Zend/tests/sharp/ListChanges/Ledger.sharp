@@ -119,7 +119,7 @@ public class Ledger
         List<List<int>> grid = [[1]];
         try {
             grid[0].removeAt(5);
-        } catch (OutOfRangeException refused) {
+        } catch (ArgumentOutOfRangeException refused) {
         }
         let kept = grid.filter(row => true);
         kept[0].add(3);
@@ -131,7 +131,7 @@ public class Ledger
         List<List<int>> grid = [[1]];
         try {
             grid[0].removeAt(5);
-        } catch (OutOfRangeException refused) {
+        } catch (ArgumentOutOfRangeException refused) {
         }
         List<List<int>> copy = grid;
         copy[0].add(3);

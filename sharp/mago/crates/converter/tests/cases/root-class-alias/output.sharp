@@ -1,19 +1,18 @@
 namespace App;
 
-import App.Errors.OutOfRangeException as ErrorsOutOfRangeException;
+import App.Errors.Throwable as ErrorsThrowable;
 
-// A `use` that takes the name of a root class of `Builtins.sharp`, which a `.sharp` file names bare, imports its class
-// under the name of its namespace before it, so the file still reaches the root `OutOfRangeException` a `Map` read
-// throws where PHP warns (spec sections 12 and 23).
+// A `use` that takes the name of a bare root class, which a `.sharp` file names with no import, imports its class under
+// the name of its namespace before it, so the file still reaches the root `Throwable` (spec section 23).
 internal final class Ledger
 {
-    internal int named(Map<string, int> totals, string name)
+    internal string caught(Throwable failure)
     {
-        return (totals[name] ?? throw new OutOfRangeException("Undefined array key"));
+        return failure.getMessage();
     }
 
-    internal ErrorsOutOfRangeException failure()
+    internal ErrorsThrowable failure()
     {
-        return new ErrorsOutOfRangeException();
+        return new ErrorsThrowable();
     }
 }

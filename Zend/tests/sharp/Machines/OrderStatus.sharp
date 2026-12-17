@@ -10,7 +10,7 @@ public machine OrderStatus : string
         public OrderStatus.Paid pay(int cents)
         {
             if (cents <= 0) {
-                throw new ValueError("A payment is positive.");
+                throw new ArgumentException("A payment is positive.");
             }
             return OrderStatus.Paid(cents);
         }

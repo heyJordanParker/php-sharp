@@ -30,7 +30,7 @@ foreach (['not a host', '', 'shop..example.com'] as $host) {
 bool(true)
 bool(true)
 bool(true)
-RuntimeException: names the host and the failure
-ValueError: Dns.addresses: "not a host" is not a valid host name
-ValueError: Dns.addresses: "" is not a valid host name
-ValueError: Dns.addresses: "shop..example.com" is not a valid host name
+Sharp\IOException: names the host and the failure
+Sharp\ArgumentException: Dns.addresses: "not a host" is not a valid host name
+Sharp\ArgumentException: Dns.addresses: "" is not a valid host name
+Sharp\ArgumentException: Dns.addresses: "shop..example.com" is not a valid host name

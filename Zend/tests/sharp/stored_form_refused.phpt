@@ -20,7 +20,7 @@ foreach ($rows as $name => $row) {
 }
 ?>
 --EXPECT--
-a class whose constructor takes a service: Error: `serialize` writes the stored form of Queued.Stamper, the fields `Json.encode` writes, and the main constructor parameter `clock` holds no property.
-a struct with a function field: Error: `serialize` writes the stored form of Queued.Hook, the fields `Json.encode` writes, and a field of it holds a function, which no stored form holds.
-a struct with a Map keyed by a struct: Error: `serialize` writes the stored form of Queued.Route, the fields `Json.encode` writes, and its field `labels` is a Map keyed by Queued.Parcel, which has no stored text.
-data for a struct with a function field: Error: Queued.Hook is built only through its constructor, which this creation doesn't run
+a class whose constructor takes a service: Sharp\InvalidOperationException: `serialize` writes the stored form of Queued.Stamper, the fields `Json.encode` writes, and the main constructor parameter `clock` holds no property.
+a struct with a function field: Sharp\InvalidOperationException: `serialize` writes the stored form of Queued.Hook, the fields `Json.encode` writes, and a field of it holds a function, which no stored form holds.
+a struct with a Map keyed by a struct: Sharp\InvalidOperationException: `serialize` writes the stored form of Queued.Route, the fields `Json.encode` writes, and its field `labels` is a Map keyed by Queued.Parcel, which has no stored text.
+data for a struct with a function field: Sharp\InvalidOperationException: Queued.Hook is built only through its constructor, which this creation doesn't run

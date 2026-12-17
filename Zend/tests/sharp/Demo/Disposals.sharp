@@ -21,7 +21,7 @@ public class Disposals
         const trail = new Trail();
         try {
             Disposals.failing(trail);
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             trail.note(`caught ${failure.getMessage()}`);
         }
         return trail.written();
@@ -49,6 +49,6 @@ public class Disposals
     {
         using first = new Released("first", trail);
         using second = new Released("second", trail);
-        throw new RuntimeException("failed");
+        throw new IOException("failed");
     }
 }

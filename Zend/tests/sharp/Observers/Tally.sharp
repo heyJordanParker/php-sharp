@@ -1,7 +1,5 @@
 namespace Observed;
 
-import RuntimeException;
-
 public class Tally
 {
     // The observer records each write, since a write has no effects, and the test prints the record.
@@ -23,7 +21,7 @@ public class Tally
     {
         Tally.kept = this;
         this.count = 5;
-        throw new RuntimeException("failed");
+        throw new IOException("failed");
     }
 
     // An initializer inside a named constructor builds another object.

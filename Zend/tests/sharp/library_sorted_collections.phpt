@@ -10,7 +10,7 @@ function refused(Closure $call): void
 {
     try {
         $call();
-    } catch (ValueError|OutOfRangeException|UnderflowException $error) {
+    } catch (ValueError|LogicException $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -53,8 +53,8 @@ true 0
 5 plan 0 true
 plan,write,review,test,ship
 new,mid,old
-UnderflowException: PriorityQueue.dequeue: the queue is empty
-UnderflowException: PriorityQueue.peek: the queue is empty
-OutOfRangeException: SortedMap.first: the map is empty
-OutOfRangeException: SortedSet.last: the set is empty
-ValueError: Demo\Crate declares no operator <=>, so it has no order: give the collection a comparison
+Sharp\InvalidOperationException: PriorityQueue.dequeue: the queue is empty
+Sharp\InvalidOperationException: PriorityQueue.peek: the queue is empty
+Sharp\InvalidOperationException: The map is empty.
+Sharp\InvalidOperationException: The set is empty.
+Sharp\ArgumentException: Demo\Crate declares no operator <=>, so it has no order: give the collection a comparison

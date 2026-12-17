@@ -71,7 +71,7 @@ pub(crate) const SHARP_CLASSES: [&str; 58] = [
 /// `Builtins.sharp` declares each: the exception classes, `Throwable`, `Attribute`, the interfaces a PHP# class
 /// implements for a plain PHP library, the classes a plain PHP library hands PHP# code, and the DOM that reads and
 /// writes markup. Sorted.
-pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
+pub const STANDARD_ROOT_CLASSES: [&str; 69] = [
     "ArgumentCountError",
     "ArithmeticError",
     "AssertionError",
@@ -122,7 +122,6 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
     "LogicException",
     "OutOfBoundsException",
     "OutOfRangeException",
-    "OverflowException",
     "PDOException",
     "PharException",
     "RangeException",
@@ -146,14 +145,13 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 18] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 17] = [
     "ArithmeticError",
     "Attribute",
     "DateTimeImmutable",
     "DateTimeInterface",
     "DateTimeZone",
     "DivisionByZeroError",
-    "JsonException",
     "JsonSerializable",
     "LogicException",
     "PDOException",

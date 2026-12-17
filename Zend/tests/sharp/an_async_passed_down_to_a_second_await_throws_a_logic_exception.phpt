@@ -36,8 +36,8 @@ public class Probe
         try {
             const result = await this.reentrant("x");
             this.console.writeLine(result);
-        } catch (LogicException error) {
-            this.console.writeLine(`LogicException: ${error.getMessage()}`);
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(`InvalidOperationException: ${error.getMessage()}`);
         }
 
         return ExitCode.success;
@@ -54,5 +54,5 @@ remove_project($root);
 --EXPECT--
 php app/Console/Probe.sharp
   first x
-  LogicException: An Async runs once, and this one has run or is running.
+  InvalidOperationException: An Async runs once, and this one has run or is running.
 exit 0

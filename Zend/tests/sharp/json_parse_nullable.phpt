@@ -25,4 +25,4 @@ NULL
 int(2)
 NULL
 NULL
-LogicException: expected Map<string, Any?>, got null
+Sharp\InvalidOperationException: expected Map<string, Any?>, got null

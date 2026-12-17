@@ -58,7 +58,7 @@ bool(true)
 bool(true)
 bool(true)
 bool(true)
-RuntimeException: Environment.changeDirectory: the directory "<dir>/missing" cannot be entered
+Sharp\IOException: Environment.changeDirectory: the directory "<dir>/missing" cannot be entered
 bool(true)
 string(9) "eu-west-1"
 string(9) "us-east-2"

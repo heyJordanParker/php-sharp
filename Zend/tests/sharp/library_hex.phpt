@@ -31,5 +31,5 @@ try {
 --EXPECT--
 string(6) "616263"
 string(3) "abc"
-LogicException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.
-LogicException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.
+Sharp\InvalidOperationException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.
+Sharp\InvalidOperationException: `Hex.decode` reads hexadecimal text of even length, such as "0aff", and the text is not.

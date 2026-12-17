@@ -44,7 +44,6 @@ $root = container_project('events-dispatcher', [
         namespace App.Events;
 
         import Acme.Billing.Invoiced;
-        import RuntimeException;
 
         public class Hears
         {
@@ -55,7 +54,7 @@ $root = container_project('events-dispatcher', [
             {
                 if (Hears.failures > 0) {
                     Hears.failures -= 1;
-                    throw new RuntimeException(`flaky failed on ${e.orderId}`);
+                    throw new IOException(`flaky failed on ${e.orderId}`);
                 }
                 Hears.log.add(`flaky ${e.orderId}`);
             }
@@ -112,7 +111,6 @@ $root = container_project('events-dispatcher', [
         namespace App.Testing;
 
         import Sharp.Dispatcher;
-        import RuntimeException;
 
         public class Retrying : Dispatcher
         {
@@ -122,7 +120,7 @@ $root = container_project('events-dispatcher', [
                 {
                     try {
                         await listener(emitted);
-                    } catch (RuntimeException failure) {
+                    } catch (IOException failure) {
                         await listener(emitted);
                     }
                 }

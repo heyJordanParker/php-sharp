@@ -1,7 +1,6 @@
 namespace App.Delegates;
 
 import Psr.Container.ContainerInterface;
-import RuntimeException;
 import Sharp.Psr.Container;
 
 extern Container.has uses Database;
@@ -69,11 +68,11 @@ public static class Walk
 
     internal static bool isCounter(Any? value) => value is Function<int()>;
 
-    public static Function<string(RuntimeException)> declaredPure() =>
-        typeof(RuntimeException)
+    public static Function<string(IOException)> declaredPure() =>
+        typeof(IOException)
             .methods()
             .first(method => method.name == "getMessage")
-            .createDelegate<Function<string(RuntimeException)>>();
+            .createDelegate<Function<string(IOException)>>();
 
     internal static Any? declaredEffect() =>
         typeof(Container)

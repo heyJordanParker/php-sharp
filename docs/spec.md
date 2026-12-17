@@ -715,13 +715,11 @@ public static Ledger() { }       // compile error: a static constructor takes no
 static Ledger(int start) { }     // compile error: a static constructor takes no parameters, and a class has one
 ```
 
-**A throw in a static constructor makes every later use of its class's statics throw.** With a static constructor, the statics' initial values run as its first part, so a throw in either reaches the code that first used the statics. Every later use, a read or a write, through the class or a class derived from it, throws an `Error` that names the class and the failure, and carries the failure as its previous throwable:
+**A throw in a static constructor makes every later use of its class's statics throw.** With a static constructor, the statics' initial values run as its first part, so a throw in either reaches the code that first used the statics. Every later use, a read or a write, through the class or a class derived from it, throws an `InvalidOperationException` that names the class and the failure, and carries the failure as its previous throwable:
 
 <!-- example static-constructor-failure -->
 ```csharp
 namespace App.Feeds;
-
-import RuntimeException;
 
 public static class Feed
 {
@@ -729,7 +727,7 @@ public static class Feed
 
     static Feed()                                        // compiles
     {
-        throw new RuntimeException("offline");
+        throw new IOException("offline");
     }
 
     public static int poll() => Feed.polls;
@@ -738,7 +736,7 @@ public static class Feed
 <!-- run static-constructor-failure
 import App.Feeds.Feed;
 Feed.poll();   // throws: "offline"
-Feed.poll();   // throws: "The static constructor of App.Feeds.Feed threw RuntimeException: offline"
+Feed.poll();   // throws: "The static constructor of App.Feeds.Feed threw Sharp.IOException: offline"
 -->
 
 ### 6.1 Property features
@@ -1017,7 +1015,7 @@ public Line this[int index]
 
 - **It follows a property's rules.** `get` alone is read-only, so writing it is a compile error, an interface declares one with `get;` and `set;`, and a struct's has no `set`, because a struct never changes (section 10).
 - **It takes one parameter,** of any type. An indexer is never `static`, and only a class's `set` takes a modifier, `private`.
-- **It runs as PHP's `ArrayAccess`,** so plain PHP's `$cart[0]`, `isset($cart[0])` and `$cart[0] = $line` reach it, each checked against its types. `isset` is true when `get` gives a value that is not null, and `unset($cart[0])` throws `LogicException`, since an indexer has no unset.
+- **It runs as PHP's `ArrayAccess`,** so plain PHP's `$cart[0]`, `isset($cart[0])` and `$cart[0] = $line` reach it, each checked against its types. `isset` is true when `get` gives a value that is not null, and `unset($cart[0])` throws `InvalidOperationException`, since an indexer has no unset.
 
 ## 7. Methods
 
@@ -1083,7 +1081,7 @@ public void grant(User user) { … }
 public void grant(Page page) { … }                    // compile error: grant is declared twice. Name each by what it takes, as in grantPageAccess
 ```
 
-**A statement that can never run is a compile error.** A statement after `return`, `throw`, `break`, `continue` or a call that never returns in the same block never runs, and neither does one after an `if` whose every branch ends the block, or after a loop that never ends, such as a `do` whose body ends the block. A loop's condition alone never ends it only when it is the constant `true`, as in `while (true)` and `for (let i = 0; true; i++)`, judged from what it says and not from what a pass narrows it to, so a `do … while (again)` on a `bool` local ends once `again` is false. The error names the line that ends the block, and says to delete the statement or move it above that line. The block of an `if` or a `for … of` whose condition never finishes, as `if (throw new ValueError("empty"))`, never runs either, and the error says to write the condition as its own statement in place of the `if` or the `for`.
+**A statement that can never run is a compile error.** A statement after `return`, `throw`, `break`, `continue` or a call that never returns in the same block never runs, and neither does one after an `if` whose every branch ends the block, or after a loop that never ends, such as a `do` whose body ends the block. A loop's condition alone never ends it only when it is the constant `true`, as in `while (true)` and `for (let i = 0; true; i++)`, judged from what it says and not from what a pass narrows it to, so a `do … while (again)` on a `bool` local ends once `again` is false. The error names the line that ends the block, and says to delete the statement or move it above that line. The block of an `if` or a `for … of` whose condition never finishes, as `if (throw new ArgumentException("empty"))`, never runs either, and the error says to write the condition as its own statement in place of the `if` or the `for`.
 
 <!-- example unreachable-statements: members -->
 ```csharp
@@ -1118,7 +1116,7 @@ public int firstStep()
 }                                             // compiles: the loop never ends on its condition, so no return follows it
 ```
 
-**A method that never returns declares the return type `never`.** Every path through its body ends in a `throw` or in a call of another `never` method, and a path that reaches the closing brace is a compile error. A call of one ends the block it is in, as `throw` does, so a statement after it never runs, and `input ?? fail(…)` has the type of `input`. An override of a `never` method returns `never` too. `never` is a whole type: no value has it, so it is also a type argument, as in `Result<int, never>`, the result of work that cannot fail, and the type of a parameter, a property or a local, which then holds no value, as `List<never>` holds no element. An expression body returns its value, so a `never` method with one, as `never stop() => 1;`, is a compile error unless the expression never finishes, as `=> throw new ValueError("stopped")` does.
+**A method that never returns declares the return type `never`.** Every path through its body ends in a `throw` or in a call of another `never` method, and a path that reaches the closing brace is a compile error. A call of one ends the block it is in, as `throw` does, so a statement after it never runs, and `input ?? fail(…)` has the type of `input`. An override of a `never` method returns `never` too. `never` is a whole type: no value has it, so it is also a type argument, as in `Result<int, never>`, the result of work that cannot fail, and the type of a parameter, a property or a local, which then holds no value, as `List<never>` holds no element. An expression body returns its value, so a `never` method with one, as `never stop() => 1;`, is a compile error unless the expression never finishes, as `=> throw new ArgumentException("stopped")` does.
 
 <!-- example never-methods: members -->
 ```csharp
@@ -1484,7 +1482,7 @@ public struct Email : string
     public Email(string value)
     {
         if (!value.contains("@")) {
-            throw new ValueError("no email address");
+            throw new ArgumentException("no email address");
         }
     }
 }
@@ -1551,7 +1549,7 @@ OrderRecord record = OrderRecord.parse(row).unwrap();   // a class parses the sa
 
 **`Json.encode` writes a struct or a class by the fields its `parse` reads,** so one declaration governs reading and writing. Each field is written under its key, a backed struct as its value, and a field marked `[Key(omitNull: true)]` is left out when it is null. A missing key of such a field reads as null. A main constructor parameter that holds no property can't be written, so `Json.encode` of a type whose `parse` reads one is a compile error that names the parameter: "`Json.encode` writes `Price` from the properties its `parse` reads, and the main constructor parameter `cents` holds no property."
 
-**`serialize` writes a struct or a class as its stored form, the fields `Json.encode` writes, and `unserialize` builds it again through its `parse`,** so the constructor runs on every copy, as a queued job or a cached value is read back. A copy reads back `==` to the original, and data its type no longer reads, as a cached value written before its type changed, throws a `ValueError` that lists every bad field, or the constructor's own error. `serialize` of a type with no stored form throws an `Error` that names the class and says why: a main constructor parameter that holds no property, as a service a class takes, a field that holds a function, or a `Map` keyed by a type that has no text. A class whose plain PHP parent serializes its objects itself, through `__serialize` and `__unserialize`, as an ORM's model does, keeps the parent's. PHP# code declares none of `__serialize`, `__unserialize`, `__sleep` and `__wakeup`.
+**`serialize` writes a struct or a class as its stored form, the fields `Json.encode` writes, and `unserialize` builds it again through its `parse`,** so the constructor runs on every copy, as a queued job or a cached value is read back. A copy reads back `==` to the original, and data its type no longer reads, as a cached value written before its type changed, throws a `ArgumentException` that lists every bad field, or the constructor's own error. `serialize` of a type with no stored form throws an `Error` that names the class and says why: a main constructor parameter that holds no property, as a service a class takes, a field that holds a function, or a `Map` keyed by a type that has no text. A class whose plain PHP parent serializes its objects itself, through `__serialize` and `__unserialize`, as an ORM's model does, keeps the parent's. PHP# code declares none of `__serialize`, `__unserialize`, `__sleep` and `__wakeup`.
 
 **`typeof(T).encode(value)` gives the stored form as a value, the inverse of `typeof(T).parse(value)` (section 25),** each JSON object `Json.encode` would write a `Map` and each JSON array a `List`, with every field `parse` reads at any visibility, so a storage layer in another namespace keeps a class's `internal` fields, and `typeof(T).parse(typeof(T).encode(x)).unwrap() == x`.
 
@@ -1727,7 +1725,7 @@ inbox.holds(orders, message);   // compiles: TItem is inferred as Order, and val
 
 A collection's elements are still checked where it enters from plain PHP (section 12).
 
-**`serialize` keeps a collection,** so a queued job or a cached value may hold one. `unserialize` gives a `Map` back as a `Map` and a `Set` as a `Set`, with the same entries in the same order, alone or inside a `List`, a struct or a class, in the same process or a fresh one, and whatever classes it allows, as it gives back an array. A collection's type arguments are the types of its elements, so the copy is a `Map<string, int>` exactly when the original is, and a field whose read-back collection holds a wrong entry throws a `ValueError` that lists the problems its struct's or class's `parse` gives (section 10).
+**`serialize` keeps a collection,** so a queued job or a cached value may hold one. `unserialize` gives a `Map` back as a `Map` and a `Set` as a `Set`, with the same entries in the same order, alone or inside a `List`, a struct or a class, in the same process or a fresh one, and whatever classes it allows, as it gives back an array. A collection's type arguments are the types of its elements, so the copy is a `Map<string, int>` exactly when the original is, and a field whose read-back collection holds a wrong entry throws a `ArgumentException` that lists the problems its struct's or class's `parse` gives (section 10).
 
 **Declaring type parameters:**
 
@@ -2293,11 +2291,11 @@ image.resize(...options);                                 // compile error: only
 
 **Indexing:**
 
-- A `List` read, `x[i]`, throws `OutOfRangeException` when the index is missing, whatever follows it. `x.getOrNull(i)` is the safe read, so `x[i] ?? fallback` is a compile error that names `getOrNull`.
+- A `List` read, `x[i]`, throws `ArgumentOutOfRangeException` when the index is missing, whatever follows it. `x.getOrNull(i)` is the safe read, so `x[i] ?? fallback` is a compile error that names `getOrNull`.
 - A `Map` read, `x[key]`, gives `TValue?`, null when the key is missing.
-- `x[i] = v` on a `List` replaces the element at `i`, and throws `OutOfRangeException` past the end. Appending is `add`.
+- `x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the end. Appending is `add`.
 - `x[key] = v` on a `Map` inserts or replaces the key.
-- A `List` index is an `int`. Any wider index, such as `int|string` or `Any`, is a compile error. A negative index is never in a `List`, so `items[-1]` throws `OutOfRangeException`, and the last item is `items.last()`.
+- A `List` index is an `int`. Any wider index, such as `int|string` or `Any`, is a compile error. A negative index is never in a `List`, so `items[-1]` throws `ArgumentOutOfRangeException`, and the last item is `items.last()`.
 
 <!-- example index-rules: statements
 List<Line> lines = [];
@@ -2309,11 +2307,11 @@ int|string id = 1;
 string plan = "pro";
 -->
 ```csharp
-const first = lines[0];       // throws OutOfRangeException when lines is empty
-lines[0] = line;              // replaces the element at 0; throws OutOfRangeException when lines is empty
+const first = lines[0];       // throws ArgumentOutOfRangeException when lines is empty
+lines[0] = line;              // replaces the element at 0; throws ArgumentOutOfRangeException when lines is empty
 plans[plan] = pro;            // inserts or replaces
 plans.count();                // compiles: reads plans
-items[-1];                    // throws OutOfRangeException: write items.last()
+items[-1];                    // throws ArgumentOutOfRangeException: write items.last()
 items.last();                 // the last item
 items.getOrNull(5);           // null: index 5 is missing
 items[5] ?? 0;                // compile error: a List read throws when the index is missing; write items.getOrNull(5) ?? 0
@@ -2385,7 +2383,7 @@ for (const [sku, count] of stock) {   // stock is Map<string, int>, so sku is a 
 - A loop over the `Map` gives each key as the key type, as in `for (const [status, n] of counts)`, where `status` arrives as a `Status`. Writing the type, as in `const [Status status, int n]`, stays allowed. An inferred `Map`, such as a `groupBy` result, gives its keys back the same way.
 - Plain PHP receives a `Map` or a `Set` as a PHP array wherever it gets one: a result, a value a generator yields, an argument, a property it reads, a value PHP# writes into a property plain PHP declares or an element of one, a constant and an attribute's argument, and so does each `Map` and `Set` a `List` or a `Map` holds, at every depth. A value crosses by what it is when the code runs, so that holds where the declared type is `Any`, `Any?`, a type parameter, an `Iterable` or a union that holds a `Map` too, at an `[Import]` call's argument as at plain PHP's. A `Map` is the array of its entries and a `Set` the list of its elements. A property it reads through `get_object_vars`, `get_mangled_object_vars`, `get_class_vars`, an `(array)` cast, `foreach`, `array_walk` or an `ArrayIterator` over the object, `ReflectionProperty::getValue` and `getRawValue`, after an `isInitialized()` or a `setValue()` too, and `ReflectionClass`'s static property reads is the array too, `empty()` tests that array, `var_export` prints it, and reflection gives each such property, parameter and result the type `array`. A reference plain PHP takes to an instance property whose type names each `Map` and `Set` it can hold, as `Map<string, Set<int>>` does and `Map<string, Any>` does not, is a reference to that array, as `ksort`, `$r = &$order->tags` and `foreach` by reference take one, and each array assigned through it must fit the property's type. PHP# code reading its own property still gets the `Map`, and a PHP array plain PHP writes there, directly or through a reference, becomes one again. A lazy `Iterable` reaches plain PHP as a `Traversable`, unread, and each element crosses as plain PHP reads it.
 - A PHP array's keys are `int` or `string`, so a `Map` keyed by a backed enum gives each case's backing value as its key, as an array crossing the other way gives each backing value as its case. A `Map` keyed by anything else, a class, a struct, a collection or an enum without backing values, reaches plain PHP as the `Map` itself, the one collection plain PHP receives as the object. Passing it to a plain PHP parameter that names `array` is a compile error that names the parameter and the key type. `counts.count()` counts any `Map`, whatever its keys.
-- Every other `Map` crosses as a PHP array, as one keyed by `int|string` or by a backed enum beside its backing type does. When two of its keys would become one PHP array key, as `5` and `"5"` do, or a backed enum case and its backing value, the crossing throws a `ValueError` that names both keys: "This `Map` holds both `5` and `"5"`, which plain PHP keeps as one key, so it can't become a plain PHP array". A case is named as `Shop.Level.Low`. It never keeps one entry and drops the other. Only the keys a `Map` holds show this, so the check runs where the `Map` crosses, and a `Map` with no two such keys costs nothing extra.
+- Every other `Map` crosses as a PHP array, as one keyed by `int|string` or by a backed enum beside its backing type does. When two of its keys would become one PHP array key, as `5` and `"5"` do, or a backed enum case and its backing value, the crossing throws a `ArgumentException` that names both keys: "This `Map` holds both `5` and `"5"`, which plain PHP keeps as one key, so it can't become a plain PHP array". A case is named as `Shop.Level.Low`. It never keeps one entry and drops the other. Only the keys a `Map` holds show this, so the check runs where the `Map` crosses, and a `Map` with no two such keys costs nothing extra.
 - A plain PHP parameter that takes only objects, such as `\Countable`, `\Traversable`, `object` or an interface, takes the `Map` or the `Set` itself. One that names `array`, `iterable` or `mixed`, or declares no type, takes the PHP array. One typed by a `@template` takes what the template's bound takes, so `T of \Countable` takes the `Map` itself, and a `T` without a bound takes the PHP array. Passing a value that may be one of several collections, as a `Map<string, int>|Set<string>`, to a reference parameter that takes the PHP array is a compile error that names the parameter, since the array plain PHP writes back doesn't say which collection it is. A local of one collection, typed or declared with `let`, which holds the type of its first value for its whole life, goes there as its PHP array and comes back as that collection of what plain PHP wrote, so PHP's `ksort` gives a `Map<Status, int>` back keyed by its cases. A property plain PHP declares, on the class or a parent, and an element of one, takes what a parameter of its type takes, whether PHP# writes it with `=`, `??=` or another compound assignment, in an object initializer or a `with`, or through a collection method such as `add`, and a name a plain PHP class with `__set` declares no property for takes what `__set`'s value parameter takes. A function value gives a `Map` or a `Set` as a PHP array when the closure behind it is plain PHP, and as itself when it is PHP#.
 
 <!-- example enum-map-keys -->
@@ -2492,7 +2490,7 @@ lines.windowed(2);
 ```
 
 - Methods that read return a new collection.
-- `first` throws `OutOfRangeException` when nothing matches, as a bare index read does, and so does a `slice` range outside the list. `firstOrNull` gives null instead. `minBy` and `maxBy` throw `OutOfRangeException` on an empty list, as `max()` does. A `chunked` or `windowed` size below 1 throws `ValueError`.
+- `first` throws `InvalidOperationException` when nothing matches, and a `slice` range outside the list throws `ArgumentOutOfRangeException`, as a bare index read does. `firstOrNull` gives null instead. `minBy` and `maxBy` throw `InvalidOperationException` on an empty list, as `max()` does. A `chunked` or `windowed` size below 1 throws `ArgumentException`.
 - A `sortedBy` key of type `T` or `T?` compiles exactly when `<` compiles on two non-null `T` values. The nullable part is allowed, and it sorts first. So does a key of `minBy`, `maxBy` and `sortedByDescending`. Every sort is stable, so equal keys keep their order.
 - **A tuple key orders element by element:** `[l.product.id, l.amount]` sorts by the product, then by the amount. It compiles exactly when each element's type is a key, and a null element sorts first. A `List` that is no tuple has no order. `sortedWith` takes a comparison of two elements, below 0 when the first goes first, for any other order.
 - A method takes on the effects of each function it is given (section 29), so `lines.map(l => l.name)` is pure.
@@ -2516,7 +2514,7 @@ lines.count();                // 0
 plans.count();                // 0
 ```
 
-A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each throws `OutOfRangeException` on an empty list or an index outside the list. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
+A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each throws `ArgumentOutOfRangeException` on an empty list or an index outside the list. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
 
 **`List`, `Map` and `Set` each have the static `parse`,** called on the type, which reads a value as the collection it names and gives a `Result` with a `ParseError` when the value doesn't fit, as `List<Order>.parse(rows)` does (section 26).
 
@@ -2584,7 +2582,7 @@ record.parseCsv().unwrap();                 // ["A-1", "Mug, large", "12.50"]
 record.length();                            // 22: A-1,"Mug, large",12.50
 ```
 
-**`SortedMap<TKey, TValue>` and `SortedSet<T>`, in `Sharp.Collections`, keep their keys in order.** Each has every member a `Map` or a `Set` has, and a loop reads it in key order. `first()` and `last()` give the value of the smallest and the largest key, or the smallest and the largest element, and throw `OutOfRangeException` on an empty one. `floor(key)` and `ceiling(key)` give the nearest key at or below `key` and at or above it, or null. `range(from, to)` gives the entries from `from` up to `to`, with `to` left out. They order by the key's `operator <=>`, as `<` orders two keys (section 19), or by a `Function<int(T, T)>` the constructor takes, which gives below 0 when its first key goes first. Two keys that order at 0 are one key. Without a comparison, a key whose class declares no `<=>` throws `ValueError` at its first comparison.
+**`SortedMap<TKey, TValue>` and `SortedSet<T>`, in `Sharp.Collections`, keep their keys in order.** Each has every member a `Map` or a `Set` has, and a loop reads it in key order. `first()` and `last()` give the value of the smallest and the largest key, or the smallest and the largest element, and throw `InvalidOperationException` on an empty one. `floor(key)` and `ceiling(key)` give the nearest key at or below `key` and at or above it, or null. `range(from, to)` gives the entries from `from` up to `to`, with `to` left out. They order by the key's `operator <=>`, as `<` orders two keys (section 19), or by a `Function<int(T, T)>` the constructor takes, which gives below 0 when its first key goes first. Two keys that order at 0 are one key. Without a comparison, a key whose class declares no `<=>` throws `ArgumentException` at its first comparison.
 
 **`PriorityQueue<TElement, TPriority>`, in `Sharp.Collections`, gives the element of the lowest priority first:** `enqueue(element, priority)`, `dequeue()`, `peek()`, `count()` and `isEmpty()`. It orders its priorities as a `SortedMap` orders its keys, and gives elements of one priority in no set order. `dequeue()` and `peek()` throw `UnderflowException` on an empty queue:
 
@@ -3637,7 +3635,7 @@ public class ImportScreen
 
 **Timing:** the default dispatcher, `ImmediateDispatcher`, awaits each listener in order, before `await emit` returns. `Dispatcher.dispatch` is `async`, and its listeners are a `List<Function<Async<void>(Any)>>`, so a dispatcher awaits each one it runs. An app replaces the dispatcher once at startup, to run listeners later, after a save, with retries, or not at all in tests. Inside a `Database.transaction`, `await emit` returns at once: the event reaches the dispatcher once the transaction commits, and never when it rolls back, and `transaction` awaits its listeners before it returns (section 29).
 
-**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ValueError`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
+**Later:** `Jobs.enqueue(event)` runs an event's listeners in a worker, after the code that enqueues it has finished. It stores the event as a row of the table `sharp_jobs` in the app's own database. `Jobs.install(schema)` records it, and `sharp_scheduled`, in the `MigrationBuilder` of a migration, which `Migrations` writes with the statements of the database's own types. An app calls it from one of its migrations under `app/Migrations/`, which run with the migration role's rights, so `Jobs` runs no DDL and an app whose runtime database role has no `CREATE` right can use it. `enqueue` and `work` on a database without the tables throw `Jobs: the table sharp_jobs does not exist. Call Jobs.install(schema) from a migration in app/Migrations/.` Inside a `Database.transaction` the row commits or rolls back with the caller's work. An app maps the worker as a command, `Commands.add("jobs:work", "Runs queued and scheduled jobs until SIGTERM.", this.jobs.work)`. It takes each due row under a lock, so no two workers run one, runs the listeners of its event in a scope of its own (section 32), each on a new object, and deletes the row when they return. A listener that throws runs again after a delay that grows with each attempt, `attempt⁴ + 15 + random(0..30) × (attempt + 1)` seconds, and a job whose tenth attempt throws stays in the table as `failed`, with its error. `[Sharp.Jobs.AutomaticRetry(attempts: 10, delays: [])]` on an event's class, as Hangfire's `[AutomaticRetry]` on a job, sets that job's own runs, the first included, and the seconds before each retry in order, the last repeating once the list runs out: an empty list keeps the growing delay, and `attempts: 0` makes the first failure final. `[Sharp.Jobs.UniqueFor(seconds)]` on an event's class makes `enqueue` store nothing while a `queued` or `running` row of the same event and the same payload is younger than `seconds`, counted from the time the row is due. The check and the insert run in one transaction that holds a lock on the event and its payload, so two workers that enqueue one payload at once store one row: PostgreSQL's `pg_advisory_xact_lock`, released at commit, MySQL's `GET_LOCK`, released after the commit, and SQLite's one write lock. An event with neither attribute keeps the ten attempts and the growing delay. The worker reads both once for each event class, with `attributeData<T>()`. On `SIGTERM` the worker finishes the job in hand and returns `ExitCode.success`. `enqueue` takes an event: any other value is the `invalid-event` compile error `emit` gives. It adds no syntax. PostgreSQL, MySQL and SQLite are supported. `Jobs.schedule(name, job, cron, zone)` declares a recurring job, as Hangfire's `RecurringJob` does: `Cron.parse` reads a five-field cron expression (minute, hour, day of month, month, day of week with 0 for Sunday, each `*`, a number, a range, or a list of those, with an optional step), and the worker enqueues the job once at each due time of the expression on the clocks of `zone`, UTC when it is null. A time a spring change skips is due at the change's instant, and a time an autumn change repeats is due once, at its earlier instant, unless the minute or the hour is a range, a list, a step or `*`, which is due at both. A worker that was away through several due times enqueues one job, and each due time is claimed by a row of the table `sharp_scheduled`, so any number of workers enqueue it once. A second schedule of one name throws `ArgumentException`, and `schedule` stores nothing, so an app calls it in `main`, before it maps `jobs:work`.
 
 <!-- example enqueue-event: members
 import Sharp.Jobs.Jobs;
@@ -4088,7 +4086,7 @@ email.toString();                      // "ada@example.com"
 
 **Plain strings:** `"…"` and `'…'` never interpolate, so braces and `$` inside them are literal.
 
-**Text methods:** a `string` has text methods, from the standard library's extensions on `string` (section 23), so PHP# code never calls PHP's string functions (section 8). They work on characters, never bytes, so `length` counts characters and a case change reaches every letter. `substring`, `indexOf` and `lastIndexOf` count in characters, a search that finds nothing gives `null`, and a range or a start outside the text throws `OutOfRangeException`. `trim`, `trimStart` and `trimEnd` remove whitespace, or each character of the text they are given, and `removePrefix` and `removeSuffix` remove their text once when the text starts or ends with it. `replace` replaces every match. `split` keeps the empty text after a trailing delimiter, and takes a `limit`: 0, its default, gives every part, and a positive limit gives at most that many, the last holding the rest. `lines` splits at `"\r\n"`, `"\n"` and `"\r"`. Empty text to replace and an empty delimiter match before each character and after the last. A negative limit, empty padding and a negative count each throw `ValueError`. `isEmpty()` and `isNotEmpty()` tell whether the text holds a character, as they tell whether a collection holds an element (section 12), so `"0"` is not empty:
+**Text methods:** a `string` has text methods, from the standard library's extensions on `string` (section 23), so PHP# code never calls PHP's string functions (section 8). They work on characters, never bytes, so `length` counts characters and a case change reaches every letter. `substring`, `indexOf` and `lastIndexOf` count in characters, a search that finds nothing gives `null`, and a range or a start outside the text throws `ArgumentOutOfRangeException`. `trim`, `trimStart` and `trimEnd` remove whitespace, or each character of the text they are given, and `removePrefix` and `removeSuffix` remove their text once when the text starts or ends with it. `replace` replaces every match. `split` keeps the empty text after a trailing delimiter, and takes a `limit`: 0, its default, gives every part, and a positive limit gives at most that many, the last holding the rest. `lines` splits at `"\r\n"`, `"\n"` and `"\r"`. Empty text to replace and an empty delimiter match before each character and after the last. A negative limit, empty padding and a negative count each throw `ArgumentException`. `isEmpty()` and `isNotEmpty()` tell whether the text holds a character, as they tell whether a collection holds an element (section 12), so `"0"` is not empty:
 
 <!-- example text-methods: statements -->
 ```csharp
@@ -4106,7 +4104,7 @@ email.toString();                      // "ada@example.com"
 "a\nb".lines();                           // ["a", "b"]
 "éa".characters();                        // ["é", "a"]
 "éa".codePoints();                        // [233, 97]
-"abc".substring(4);                       // throws OutOfRangeException
+"abc".substring(4);                       // throws ArgumentOutOfRangeException
 "hello".contains("ell");                  // true
 "hello".contains("xyz");                  // false
 "ÉCOLE".lowercase();                      // "école"
@@ -4125,7 +4123,7 @@ email.toString();                      // "ada@example.com"
 str_contains("hello", "ell");             // compile error: no function str_contains exists
 ```
 
-**Ignoring case:** `compareTo`, `equals`, `indexOf`, `lastIndexOf`, `contains`, `startsWith` and `endsWith` take `ignoreCase`, `false` by default. It compares each character folded by Unicode's simple case folding, so an index stays an index into the text. `titlecase()` capitalizes each word, `replace` takes a `limit` of how many matches it replaces, a code point's `toCharacter()` gives its character, a `List<int>`'s `toBytes()` gives `Bytes` of its values, and `normalized()` gives the text in a Unicode normalization form, `NormalizationForm.C` by default. `isLetter()`, `isDigit()`, `isLetterOrDigit()`, `isWhitespace()`, `isUppercase()` and `isLowercase()` are true when the text holds a character and each one is in the class. A code point that is no Unicode scalar value and a byte outside 0 to 255 throw `ValueError`, and a plain PHP value that becomes a `string` has each sequence that is not UTF-8 replaced by U+FFFD:
+**Ignoring case:** `compareTo`, `equals`, `indexOf`, `lastIndexOf`, `contains`, `startsWith` and `endsWith` take `ignoreCase`, `false` by default. It compares each character folded by Unicode's simple case folding, so an index stays an index into the text. `titlecase()` capitalizes each word, `replace` takes a `limit` of how many matches it replaces, a code point's `toCharacter()` gives its character, a `List<int>`'s `toBytes()` gives `Bytes` of its values, and `normalized()` gives the text in a Unicode normalization form, `NormalizationForm.C` by default. `isLetter()`, `isDigit()`, `isLetterOrDigit()`, `isWhitespace()`, `isUppercase()` and `isLowercase()` are true when the text holds a character and each one is in the class. A code point that is no Unicode scalar value and a byte outside 0 to 255 throw `ArgumentException`, and a plain PHP value that becomes a `string` has each sequence that is not UTF-8 replaced by U+FFFD:
 
 <!-- example text-case-and-classes: statements
 import Sharp.Text.NormalizationForm;
@@ -4143,10 +4141,10 @@ apple.equals(shout, ignoreCase: true);            // true
 "Ωmega".isLetter();                               // true
 "".isLetter();                                    // false
 "é".normalized(NormalizationForm.D).length();     // 2: "e" and a combining accent
-0xD800.toCharacter();                             // throws ValueError
+0xD800.toCharacter();                             // throws ArgumentException
 ```
 
-**Text and bytes:** a `string` is text and always valid UTF-8. Binary data, as `Ip.toBinary` gives, and the bytes another system counts or signs are `Bytes`, a separate type. A plain PHP value that becomes a `string` has each byte sequence that is not UTF-8 replaced by U+FFFD, and one that becomes `Bytes` keeps every byte. `text.toBytes()` gives a string's UTF-8 bytes, and `bytes.toText()` reads bytes as UTF-8, replacing each sequence that is not UTF-8 by U+FFFD. `Bytes` has `length()`, `slice(start, end)`, which throws `OutOfRangeException` for a range outside the bytes, `toList()`, which gives each byte as an `int` from 0 to 255, and `a + b`, which gives the bytes of `a` followed by those of `b` and is the one way to join two `Bytes`. A string literal is text too: one whose escapes write bytes that are no UTF-8 is a compile error that writes those bytes as `Bytes`, and `\u{E9}` writes a character's UTF-8 bytes:
+**Text and bytes:** a `string` is text and always valid UTF-8. Binary data, as `Ip.toBinary` gives, and the bytes another system counts or signs are `Bytes`, a separate type. A plain PHP value that becomes a `string` has each byte sequence that is not UTF-8 replaced by U+FFFD, and one that becomes `Bytes` keeps every byte. `text.toBytes()` gives a string's UTF-8 bytes, and `bytes.toText()` reads bytes as UTF-8, replacing each sequence that is not UTF-8 by U+FFFD. `Bytes` has `length()`, `slice(start, end)`, which throws `ArgumentOutOfRangeException` for a range outside the bytes, `toList()`, which gives each byte as an `int` from 0 to 255, and `a + b`, which gives the bytes of `a` followed by those of `b` and is the one way to join two `Bytes`. A string literal is text too: one whose escapes write bytes that are no UTF-8 is a compile error that writes those bytes as `Bytes`, and `\u{E9}` writes a character's UTF-8 bytes:
 
 <!-- example text-bytes: statements
 import Sharp.Net.Ip;
@@ -4614,7 +4612,7 @@ public machine OrderStatus : string
         public OrderStatus.Paid pay(int cents)
         {
             if (cents <= 0) {
-                throw new ValueError("A payment is positive.");
+                throw new ArgumentException("A payment is positive.");
             }
             return OrderStatus.Paid(cents);
         }
@@ -4720,7 +4718,7 @@ public struct Line
 - **The checker checks the graph.** Every case is reachable from an entry point. A case with no move out is `final`, and a `final` case has no move out. When a machine has `final` cases, every case reaches one. Each is a compile error that names the case: "The case `OrderStatus.Paid` has no move out, so it is `final`."
 - **A law whose one parameter is a case of the machine is an invariant** (section 28): the checker proves it after every entry point and every move.
 - **A backed machine whose cases hold no data, and that is not marked `[Tag]`, stores as its case's value,** as a backed enum does (section 10), so `Json.encode(account);   // {"id":7,"balance":"12.50","status":"active"}` writes the `status` machine as `"active"`, and `parse`, `Json.parse<T>` and `Query.parse<T>` read the case back from its value. A machine with a case that holds data stores as a family, marked `[Tag]`.
-- **A machine marked `[Tag]` stores as a family does** (section 10): `Json.encode` writes a case under its value under the tag's key and its fields, and `parse` and `Json.parse<T>` read it back, refusing a name the machine has no case of and a field of the wrong type. A backed machine's values name its cases, so `[Key]` on a case of one is a compile error that names the value: "`OrderStatus.Paid` is named `paid` by its value, so it takes no `[Key]`." A machine with no backing names each case with `[Key]`, as a family names each variant. Each invariant of the case it reads runs as code, and one that fails throws a `ValueError` that names it: "OrderStatus.Paid breaks paidIsPositive."
+- **A machine marked `[Tag]` stores as a family does** (section 10): `Json.encode` writes a case under its value under the tag's key and its fields, and `parse` and `Json.parse<T>` read it back, refusing a name the machine has no case of and a field of the wrong type. A backed machine's values name its cases, so `[Key]` on a case of one is a compile error that names the value: "`OrderStatus.Paid` is named `paid` by its value, so it takes no `[Key]`." A machine with no backing names each case with `[Key]`, as a family names each variant. Each invariant of the case it reads runs as code, and one that fails throws a `ArgumentException` that names it: "OrderStatus.Paid breaks paidIsPositive."
 - **A `match` over a machine lists every case and takes no `default`** (section 21).
 - **Independent states are two machines on the holder,** and nested states are one machine of the flattened cases.
 
@@ -6145,18 +6143,43 @@ public class Release
 }
 ```
 
-**PHP's standard exception classes need no import either.** A bare `ValueError`, `OutOfRangeException` or any other exception class in PHP's root namespace names PHP's own. So do `Throwable`, which every exception is, `Attribute`, which makes a class an attribute, and `Countable` and `JsonSerializable`, which a plain PHP library asks a class to implement. A class of the same name that the file declares or imports, or one in the file's own namespace, shadows it by the same rule:
+**PHP# throws its own exception types, which `Sharp` declares and a file names with no import.** The standard library and the engine throw them, and each extends the PHP class it takes the place of, so plain PHP that catches that class catches it:
+
+| Type | Thrown for | Extends |
+|---|---|---|
+| `ArgumentException` | an argument that breaks the precondition a callee states, with the `parameter` it names | `ValueError` |
+| `ArgumentOutOfRangeException` | an argument outside the range its parameter takes, as an index past the end | `ArgumentException` |
+| `InvalidOperationException` | a call the object's state doesn't allow, as `unwrap()` of an `Err` | `LogicException` |
+| `FormatException` | text that doesn't hold the format it must, as JSON that doesn't parse | `UnexpectedValueException` |
+| `DivideByZeroException` | a division or a remainder by zero | `DivisionByZeroError` |
+| `OverflowException` | an arithmetic result outside the range of its type, as an `int` sum past `Int.MAX` | `ArithmeticError` |
+| `IOException` | a read or a write that failed outside the program, as a file, a socket or a database | `RuntimeException` |
+
+An exception class PHP# code declares extends one of the seven. A bare, imported or qualified name of the PHP class one of them takes the place of, `ValueError`, `InvalidArgumentException`, `OutOfRangeException`, `LogicException`, `UnderflowException`, `UnexpectedValueException`, `JsonException`, `DivisionByZeroError`, `ArithmeticError` or `RuntimeException`, is a compile error that names the type to write, and `sharp format` writes it. So is `Exception`, which a class PHP# code declares never extends. `Throwable`, which every exception is, `Attribute`, which makes a class an attribute, and `Countable` and `JsonSerializable`, which a plain PHP library asks a class to implement, need no import. Any other exception class in PHP's root namespace, as `PDOException` or `TypeError`, which a plain PHP library or the engine throws, is named through its import. A class of the same name that the file declares or imports, or one in the file's own namespace, shadows each by the same rule:
 
 <!-- example standard-exceptions -->
 ```csharp
 // app/Shop/Gauge.sharp
 namespace App.Shop;
 
-public class Gauge : Countable                                                                              // compiles: Countable is PHP's, with no import
+import PDOException;
+
+public class Gauge : Countable                                                                                  // compiles: Countable is PHP's, with no import
 {
     public int count() => 0;
 
-    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError("empty");   // compiles: ValueError is PHP's, with no import
+    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ArgumentException("empty");   // compiles: ArgumentException is Sharp's, with no import
+
+    public int last(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError("empty");          // compile error: `ValueError` is no PHP# exception type. Write `ArgumentException`.
+
+    public int stored(Function<int()> read)
+    {
+        try {
+            return read();
+        } catch (PDOException failure) {                                                                        // compiles: PDOException is PHP's, through its import
+            return 0;
+        }
+    }
 }
 ```
 
@@ -6395,9 +6418,9 @@ public class Desk
 (new App\Shipping\Desk())->sort(new App\Shipping\Box());      // "box"
 ```
 
-**Integer overflow throws `ArithmeticError`** at the operation that overflows. PHP's silent change to `float` does not happen in PHP# code. A shift is not an overflow: `<<` drops the bits it shifts out, and a shift by a negative count throws `ArithmeticError` (section 19).
+**Integer overflow throws `OverflowException`** at the operation that overflows. PHP's silent change to `float` does not happen in PHP# code. A shift is not an overflow: `<<` drops the bits it shifts out, and a shift by a negative count throws `OverflowException` (section 19).
 
-- `int ** int` is an `int`. A negative exponent throws `ArithmeticError`, because its result is no `int`. A `float` on either side gives a `float`: `2.0 ** -1` is `0.5`.
+- `int ** int` is an `int`. A negative exponent throws `OverflowException`, because its result is no `int`. A `float` on either side gives a `float`: `2.0 ** -1` is `0.5`.
 
 <!-- example int-power: statements
 int side = 3;
@@ -6407,7 +6430,7 @@ int b = 3;
 ```csharp
 let area = side ** 2;        // int
 2 ** -1                      // compile error: `2 ** -1` is an `int` raised to a negative power, which throws: write `2.0 ** -1`
-a ** b                       // int. Throws ArithmeticError at runtime when b < 0
+a ** b                       // int. Throws OverflowException at runtime when b < 0
 2.0 ** -1                    // 0.5
 ```
 
@@ -6421,7 +6444,7 @@ a ** b                       // int. Throws ArithmeticError at runtime when b < 
 ```
 
 - Division by zero throws `DivisionByZeroError`.
-- `Int.MIN / -1` throws `ArithmeticError`, because the result overflows.
+- `Int.MIN / -1` throws `OverflowException`, because the result overflows.
 - `/=` follows the same rules.
 - Like `+` (section 18), what `/` does is chosen from the operand types the checker sees.
 
@@ -6478,17 +6501,17 @@ const flag = request.input("flag") == "1";           // replaces (bool)
 ```
 
 - `(int)` and `(float)` convert between `int` and `float`. `(string)` converts a number to a `string`.
-- `(int)` truncates a `float` toward zero. A `float` too large for an `int`, or NaN, throws `ArithmeticError`.
+- `(int)` truncates a `float` toward zero. A `float` too large for an `int`, or NaN, throws `OverflowException`.
 - A string becomes a number only by parsing. `Int.parse(s)` and `Float.parse(s)` take a `string` and give a `Result` (section 31): the number, or an `Err` for a string that holds anything but a number, such as `"abc"` or `"12abc"`. Spaces around the number count too: `Int.parse(" 12 ")` is an `Err` whose message says to call `trim()` first. `ok()` gives the number or null, and `unwrap()` gives the number or throws. An `Any?` is checked with `as string` first.
-- `Int.parse(s, radix)` reads a number in a base from 2 to 36, with the letters `a` to `z` in either case past 9: `Int.parse("ff", 16).unwrap()` is 255. A base outside 2 to 36 throws `ValueError`, since the base is the caller's, not the text's.
-- An `int` and a `float` have number methods, from the standard library's extensions: `abs()`, `clamp(min, max)` and `format()`, which groups the digits in thousands. An `int` has `toHex()`, and `floorDiv(divisor)` and `mod(divisor)`, which round down where `/` and `%` round toward zero, so `(-7).floorDiv(2)` is -4 and `(-7).mod(2)` is 1. A `float` has `round(decimals)`, `floor()`, `ceil()`, `isFinite()` and `isNaN()`, as in `price.round(2)` and `total.format()`. `abs()` of the smallest `int` throws `ArithmeticError`, and a `clamp` whose minimum is above its maximum throws `ValueError`.
-- `+`, `-` and `*` throw `ArithmeticError` past `Int.MAX` and `Int.MIN`. An `int`'s `checkedAdd`, `checkedSubtract` and `checkedMultiply` give null there instead, and `saturatingAdd`, `saturatingSubtract` and `saturatingMultiply` give `Int.MAX` or `Int.MIN`: `Int.MAX.checkedAdd(1)` is null, and `Int.MAX.saturatingAdd(1)` is `Int.MAX`.
+- `Int.parse(s, radix)` reads a number in a base from 2 to 36, with the letters `a` to `z` in either case past 9: `Int.parse("ff", 16).unwrap()` is 255. A base outside 2 to 36 throws `ArgumentException`, since the base is the caller's, not the text's.
+- An `int` and a `float` have number methods, from the standard library's extensions: `abs()`, `clamp(min, max)` and `format()`, which groups the digits in thousands. An `int` has `toHex()`, and `floorDiv(divisor)` and `mod(divisor)`, which round down where `/` and `%` round toward zero, so `(-7).floorDiv(2)` is -4 and `(-7).mod(2)` is 1. A `float` has `round(decimals)`, `floor()`, `ceil()`, `isFinite()` and `isNaN()`, as in `price.round(2)` and `total.format()`. `abs()` of the smallest `int` throws `OverflowException`, and a `clamp` whose minimum is above its maximum throws `ArgumentException`.
+- `+`, `-` and `*` throw `OverflowException` past `Int.MAX` and `Int.MIN`. An `int`'s `checkedAdd`, `checkedSubtract` and `checkedMultiply` give null there instead, and `saturatingAdd`, `saturatingSubtract` and `saturatingMultiply` give `Int.MAX` or `Int.MIN`: `Int.MAX.checkedAdd(1)` is null, and `Int.MAX.saturatingAdd(1)` is `Int.MAX`.
 - `Math` has `sqrt`, `pow`, `log`, `log10`, `exp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` and `atan2`, which take radians, and the constants `Math.PI` and `Math.E`. Outside its domain a function gives NaN, as `Math.asin(2.0)` does.
 - A class or an interface narrows only with `as`, which gives null, or with `as … ?? throw` (section 21).
 - PHP# has no user-defined conversion operators, which would convert a value with no call written. A type converts only through a property or method it declares, such as `username.value`.
 - `(bool)`, `(array)` and `(object)` do not exist. Conditions are `bool` (section 21), so a comparison such as `request.input("flag") == "1"` replaces `(bool)`. `(array)` and `(object)` are parse errors, as any form outside PHP# is (section 1), and the code below replaces them.
 - PHP's cast aliases `(integer)`, `(double)`, `(boolean)` and `(binary)` do not exist.
-- An `int` writes its 8 bytes with `toBytes(order)`, in the `ByteOrder` `Big` by default or `Little`, and `Int.fromBytes(bytes, order)` reads them back. The bytes are `Bytes`, as `Ip.toBinary` gives, and a negative `int` writes its two's complement. `Int.fromBytes` of any length but 8 throws `ValueError`.
+- An `int` writes its 8 bytes with `toBytes(order)`, in the `ByteOrder` `Big` by default or `Little`, and `Int.fromBytes(bytes, order)` reads them back. The bytes are `Bytes`, as `Ip.toBinary` gives, and a negative `int` writes its two's complement. `Int.fromBytes` of any length but 8 throws `ArgumentException`.
 - `Base64.encode(data, urlSafe: true)` writes the URL-safe alphabet of RFC 4648, with `-` and `_` for `+` and `/`, and no padding. `Base64.decode(text, urlSafe: true)` reads it with or without padding, and gives an `Err` on a `+` or a `/`.
 
 <!-- example int-bytes: statements
@@ -6501,7 +6524,7 @@ Hex.encode(258.toBytes(ByteOrder.Little));          // "0201000000000000"
 Int.fromBytes((-1).toBytes());                      // -1
 Base64.encode(Hex.decode("fbff").unwrap(), urlSafe: true);   // "-_8"
 Base64.decode("-_8", urlSafe: true).unwrap().toList();       // [251, 255]
-Int.fromBytes("short".toBytes());                   // throws ValueError
+Int.fromBytes("short".toBytes());                   // throws ArgumentException
 ```
 
 **`Decimal` is an exact decimal number, and `BigInteger` an integer of any size.** Both are structs in `Sharp`, so they need no import, and run on PHP's bcmath, which every engine builds:
@@ -6509,7 +6532,7 @@ Int.fromBytes("short".toBytes());                   // throws ValueError
 - `Decimal.parse(text)` reads digits with an optional sign and point, as `"-12.50"`, into a `Result`, and `Decimal.of(n)` takes an `int`. The digits after the point are its `scale`, so `"1.50"` has a scale of 2 and writes itself back as `"1.50"`.
 - `+`, `-` and `*` give the exact result: a sum's scale is the larger of both, and a product's their sum. There is no `/`, because an exact quotient can have no end. `divide(divisor, scale, mode)` gives the quotient with `scale` digits after the point, and `round(scale, mode)` rounds the number to `scale` digits, both by a `RoundingMode`, `HalfEven` by default, as banks round. The modes are `HalfEven`, `HalfUp`, `HalfDown`, `Up` and `Down`, away from 0 and toward it, and `Ceiling` and `Floor`. A divisor of 0 throws `DivisionByZeroError`.
 - `==` and `<=>` compare the number, so `1.5 == 1.50` is true, and each keeps its scale.
-- `BigInteger.parse(text)`, which gives a `Result`, and `BigInteger.of(n)` make one, `+`, `-` and `*` never overflow, and `/` and `%` round toward 0, as an `int`'s do. `pow(n)` raises it, and a negative exponent throws `ArithmeticError`, as `**` on an `int` does. `toString(radix)` writes it in a base from 2 to 36, and `toIntOrNull()` gives it as an `int`, or null past `Int.MAX` and `Int.MIN`.
+- `BigInteger.parse(text)`, which gives a `Result`, and `BigInteger.of(n)` make one, `+`, `-` and `*` never overflow, and `/` and `%` round toward 0, as an `int`'s do. `pow(n)` raises it, and a negative exponent throws `OverflowException`, as `**` on an `int` does. `toString(radix)` writes it in a base from 2 to 36, and `toIntOrNull()` gives it as an `int`, or null past `Int.MAX` and `Int.MIN`.
 
 <!-- example exact-numbers: statements -->
 ```csharp
@@ -6535,7 +6558,7 @@ Decimal.parse("1").unwrap() / Decimal.parse("3").unwrap();             // compil
 - A `TimeZone` is a zone of the IANA time zone database, such as `Europe/Sofia`, or a fixed offset from UTC, such as `+03:00`.
 - A `DateTime` is an `Instant` as the clocks of a `TimeZone` show it.
 
-Each one's `toString()` writes ISO-8601, and its `parse` reads it back into a `Result`, whose `Err` names any other text. A `DateTime` writes its zone after the offset, as RFC 9557 does. A day or a zone that does not exist throws `ValueError`:
+Each one's `toString()` writes ISO-8601, and its `parse` reads it back into a `Result`, whose `Err` names any other text. A `DateTime` writes its zone after the offset, as RFC 9557 does. A day or a zone that does not exist throws `ArgumentException`:
 
 <!-- example time-values: statements
 import Sharp.Time.Date;
@@ -6552,7 +6575,7 @@ Date.parse("2026-01-31").unwrap().plusMonths(1).toString();   // "2026-02-28"
 Date.parse("2026-10-01").unwrap().daysUntil(Date.parse("2026-10-22").unwrap()); // 21
 Duration.parse("PT1H30M").unwrap().minutes;               // 90
 Instant.parse("yesterday").ok();                          // null
-new Date(2026, 2, 29);                                    // throws ValueError
+new Date(2026, 2, 29);                                    // throws ArgumentException
 ```
 
 Two `Date`s, `Instant`s, `Duration`s or `DateTime`s order with `<`, `<=`, `>` and `>=`. A `DateTime` orders by its instant and then by its zone's name, so its `<=>` is 0 exactly when `==` is true. A zone's name is spelled exactly as the time zone database spells it, so `EEST` and `europe/sofia` name no zone. A name of the database names a zone only when PHP runs it with the database's rules, so `CET`, `GMT` and `EST`, which PHP reads as a fixed abbreviation, name no zone, and `TimeZone.names()` leaves them out: name the region, as `Europe/Brussels`. A fixed offset from `-18:00` to `+18:00`, written as `+03:00`, names a zone. A test module binds `new FakeClock(instant)`, from `Sharp.Testing`, in place of the `SystemClock` the standard library's module binds, and its `now()` is that instant until the test moves it with `advance(duration)` (section 29). After `import Sharp.Interop.PhpDates;`, a plain PHP date, such as a Carbon, becomes an `Instant` with `toInstant()` or a `DateTime` with `toDateTime()`, and `toPhpDateTime()` turns an `Instant` back into a plain PHP date. After `import Sharp.Interop.PhpDateTimes;`, `toPhpDateTime()` turns a `DateTime` back into one. None of these four reads the clock.
@@ -6569,7 +6592,7 @@ public struct HomeZone
     public HomeZone(public TimeZone zone { get; })
     {
         if (zone.fixedOffset is Duration) {
-            throw new ValueError(`A home zone follows a region's daylight saving, and the clocks of "${zone.name}" never change.`);
+            throw new ArgumentException(`A home zone follows a region's daylight saving, and the clocks of "${zone.name}" never change.`);
         }
     }
 }
@@ -6579,7 +6602,7 @@ new TimeZone("Etc/GMT-3").fixedOffset?.minutes;         // 180
 TimeZone.utc.fixedOffset?.minutes;                       // 0
 new TimeZone("Europe/Sofia").fixedOffset;                // null
 new HomeZone(new TimeZone("Europe/Sofia")).zone.name;   // "Europe/Sofia"
-new HomeZone(TimeZone.utc);                              // throws ValueError
+new HomeZone(TimeZone.utc);                              // throws ArgumentException
 ```
 
 A format is named by the text it writes, never by PHP's format letters. A `DateTime`'s `toOffsetString()` writes ISO-8601 with the offset and no zone, its `toSqlString()` a SQL `DATETIME`, and an `Instant`'s `toHttpDate()` the HTTP date of RFC 9110. `DateTime.parseLocal(text, zone)` reads a date and a time of day on a zone's clocks, with a space or a `T` between them. A `Date` and a `DateTime` give their `weekday` and `monthOfYear` as the enums `Weekday` and `Month`, whose `toString()` is the English name. Any other text is a template of the fields:
@@ -6681,7 +6704,7 @@ Json.parse<JsonValue>("{\"a\":[1,2]}").unwrap() != Json.parse<JsonValue>("{\"a\"
 Json.parse<JsonValue>("{\"a\":1,\"b\":2}").unwrap() == Json.parse<JsonValue>("{\"b\":2,\"a\":1}").unwrap();   // true: an object's keys in any order
 ```
 
-**`Json.encode` takes `escapeSlashes`, `escapeUnicode`, `keepZeroFraction`, `indent` and `escapeHtml`,** which default to `false`, `false`, `true`, `0` and `true`, its output without them. `escapeSlashes` writes `/` as `\/`, `escapeUnicode` writes each character outside ASCII as `\u` and its code, and `keepZeroFraction: false` writes `1.0` as `1`, so a payload can match the bytes another system signs. `escapeHtml` writes `<`, `>`, `&`, `'` and `"` inside a string as `\u003C`, `\u003E`, `\u0026`, `\u0027` and `\u0022`, so JSON put inside a `<script>` can't close it, and `escapeHtml: false` writes them as themselves, `"` as `\"`. `indent` writes each nested value on its own line, `indent` spaces deeper than its parent, with `": "` after a key and `[]` and `{}` for an empty value, so `indent: 4` writes the bytes of PHP's `JSON_PRETTY_PRINT`. A NaN or infinite `float` is written as `null`, since JSON has no number for it. A negative `indent` throws a `ValueError`:
+**`Json.encode` takes `escapeSlashes`, `escapeUnicode`, `keepZeroFraction`, `indent` and `escapeHtml`,** which default to `false`, `false`, `true`, `0` and `true`, its output without them. `escapeSlashes` writes `/` as `\/`, `escapeUnicode` writes each character outside ASCII as `\u` and its code, and `keepZeroFraction: false` writes `1.0` as `1`, so a payload can match the bytes another system signs. `escapeHtml` writes `<`, `>`, `&`, `'` and `"` inside a string as `\u003C`, `\u003E`, `\u0026`, `\u0027` and `\u0022`, so JSON put inside a `<script>` can't close it, and `escapeHtml: false` writes them as themselves, `"` as `\"`. `indent` writes each nested value on its own line, `indent` spaces deeper than its parent, with `": "` after a key and `[]` and `{}` for an empty value, so `indent: 4` writes the bytes of PHP's `JSON_PRETTY_PRINT`. A NaN or infinite `float` is written as `null`, since JSON has no number for it. A negative `indent` throws a `ArgumentException`:
 
 <!-- example json-switches: statements
 import Sharp.Encoding.Json;
@@ -6699,7 +6722,7 @@ Json.encode(Math.asin(2.0));                                                    
 Json.encode([1.5, Math.log(0.0)]);                                                 // "[1.5,null]": negative infinity
 ```
 
-**`Secret<T>` and `Hashed<T>`, in `Sharp.Security`, keep a password, a token or a key out of plain sight.** A `Secret` holds its value in memory, and `value` gives it back. Its stored form, which `Json.encode` and `serialize` write and a field `parse` reads (section 10), is `{"encrypted": "…"}`: the value's own stored form encrypted with XChaCha20-Poly1305 under the newest key of the key ring `SHARP_KEYS`, bound to the type and field that hold it, as `App.SmtpAccount.password`, so it decrypts in no other field. `SHARP_KEYS` holds comma-separated `<id>:<base64 of 32 bytes>` keys, newest first, and `vendor/bin/sharp generate-key` prints a new one. A new key put first encrypts each new `Secret`, and text under an older key still decrypts while the ring holds that key. A field reads an object whose one key is `encrypted` as the encrypted form and any other value as the plain value, read as `T`, so `T` is any type with a stored form. A missing `SHARP_KEYS` throws `RuntimeException` "a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp generate-key`.", and a `Secret` stored outside a field, as `Json.encode(new Secret<string>("x"))`, throws the `Error` a type with no stored form throws. A `Hashed` keeps only the Argon2id hash of its value's stored form, so it gives no value back, and `verify(value)` checks a value against it. Its stored form is `{"hashed": "<PHC string>"}`, and a field reads an object whose one key is `hashed` as the hash and any other value as the value to hash. Both show as `**********`, in a template and in a plain PHP dump such as `var_dump`:
+**`Secret<T>` and `Hashed<T>`, in `Sharp.Security`, keep a password, a token or a key out of plain sight.** A `Secret` holds its value in memory, and `value` gives it back. Its stored form, which `Json.encode` and `serialize` write and a field `parse` reads (section 10), is `{"encrypted": "…"}`: the value's own stored form encrypted with XChaCha20-Poly1305 under the newest key of the key ring `SHARP_KEYS`, bound to the type and field that hold it, as `App.SmtpAccount.password`, so it decrypts in no other field. `SHARP_KEYS` holds comma-separated `<id>:<base64 of 32 bytes>` keys, newest first, and `vendor/bin/sharp generate-key` prints a new one. A new key put first encrypts each new `Secret`, and text under an older key still decrypts while the ring holds that key. A field reads an object whose one key is `encrypted` as the encrypted form and any other value as the plain value, read as `T`, so `T` is any type with a stored form. A missing `SHARP_KEYS` throws `InvalidOperationException` "a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp generate-key`.", and a `Secret` stored outside a field, as `Json.encode(new Secret<string>("x"))`, throws the `Error` a type with no stored form throws. A `Hashed` keeps only the Argon2id hash of its value's stored form, so it gives no value back, and `verify(value)` checks a value against it. Its stored form is `{"hashed": "<PHC string>"}`, and a field reads an object whose one key is `hashed` as the hash and any other value as the value to hash. Both show as `**********`, in a template and in a plain PHP dump such as `var_dump`:
 
 <!-- example secret-values: statements
 import Sharp.Encoding.Json;
@@ -6927,7 +6950,7 @@ Class.of(row).name();              // "App.Orders.Counted"
 typeof(Counted).name();            // "App.Orders.Counted"
 ```
 
-**`properties()` reads the properties a class declares, `fields()` what its objects store, and `typeArguments()` a type's type arguments,** so an ORM, a serializer or a form builder reads a class's declared types without plain PHP reflection. A property is the class's API and a field is storage, so a form builder reads `properties()` and a storage layer reads `fields()`. `properties()` gives a `List<Property>` of every property, at every visibility, its statics included, an auto-property, a computed one and one with accessors, whose `get` and `set` run its accessors, and no field, the class's own first and then those it inherits, in the order they are declared. `fields()` gives a `List<Field>` of every value the class's objects and the class store, in the same order: each field, and the storage of each auto-property no subclass may replace (section 6.1), one neither `virtual` nor `abstract`, and in a class open to subclasses no override but a `final override`, which has no accessor body, as `{ get; set; }`, `{ get; private set; }`, `{ get; init; }` and a constructor-promoted one, and each property of a plain PHP class that declares no hook, at every visibility, whether or not a subclass may replace it. A computed property, one with an accessor body and a PHP# `virtual` or `abstract` one store nothing a `Field` reads, so they have none, and an override a subclass may still replace has none, as a `virtual` property has none. The class value of a type that is no class, as `typeof(Object)`, `typeof(int)` or `typeof(List<int>)`, has no properties, methods or attributes. A `Property` has its `name`, its `type`, the declared type whole as a `Class<Any?>`, the `declaringClass` that declares it, its `visibility`, its `setVisibility`, the access modifier that reaches its `set` or `init`, or null for a get-only one, `isInitOnly`, which holds for one with an `init`, `isStatic`, `isExtern`, which holds for an `extern` one (section 14.3), `isVirtual`, which holds when a subclass may replace it, `isAbstract`, `isOverride`, `hasDefaultValue`, which holds for a declared initial value, constant or not, and `defaultValue()`, which evaluates it on each read, as `Parameter.defaultValue()` does, so `= new Draft()` gives a new `Draft` each time, and throws `OutOfRangeException` for a property without one, and `attributes<TAttribute : Object>()`, as `Class<T>`'s own. A `Field` has its `name`, `type`, `declaringClass`, `visibility`, `isStatic`, `hasDefaultValue`, `defaultValue()` and `attributes<TAttribute : Object>()`, as a `Property` has them, an auto-property's those of the property, and `isInitialized(receiver)`, `get(receiver)` and `set(receiver, value)`, which read and write the storage. A `Visibility` is `Public`, `Internal`, `Protected` or `Private`, the access modifier that declares the member (section 5), so an `internal` member reads `Internal`:
+**`properties()` reads the properties a class declares, `fields()` what its objects store, and `typeArguments()` a type's type arguments,** so an ORM, a serializer or a form builder reads a class's declared types without plain PHP reflection. A property is the class's API and a field is storage, so a form builder reads `properties()` and a storage layer reads `fields()`. `properties()` gives a `List<Property>` of every property, at every visibility, its statics included, an auto-property, a computed one and one with accessors, whose `get` and `set` run its accessors, and no field, the class's own first and then those it inherits, in the order they are declared. `fields()` gives a `List<Field>` of every value the class's objects and the class store, in the same order: each field, and the storage of each auto-property no subclass may replace (section 6.1), one neither `virtual` nor `abstract`, and in a class open to subclasses no override but a `final override`, which has no accessor body, as `{ get; set; }`, `{ get; private set; }`, `{ get; init; }` and a constructor-promoted one, and each property of a plain PHP class that declares no hook, at every visibility, whether or not a subclass may replace it. A computed property, one with an accessor body and a PHP# `virtual` or `abstract` one store nothing a `Field` reads, so they have none, and an override a subclass may still replace has none, as a `virtual` property has none. The class value of a type that is no class, as `typeof(Object)`, `typeof(int)` or `typeof(List<int>)`, has no properties, methods or attributes. A `Property` has its `name`, its `type`, the declared type whole as a `Class<Any?>`, the `declaringClass` that declares it, its `visibility`, its `setVisibility`, the access modifier that reaches its `set` or `init`, or null for a get-only one, `isInitOnly`, which holds for one with an `init`, `isStatic`, `isExtern`, which holds for an `extern` one (section 14.3), `isVirtual`, which holds when a subclass may replace it, `isAbstract`, `isOverride`, `hasDefaultValue`, which holds for a declared initial value, constant or not, and `defaultValue()`, which evaluates it on each read, as `Parameter.defaultValue()` does, so `= new Draft()` gives a new `Draft` each time, and throws `ArgumentOutOfRangeException` for a property without one, and `attributes<TAttribute : Object>()`, as `Class<T>`'s own. A `Field` has its `name`, `type`, `declaringClass`, `visibility`, `isStatic`, `hasDefaultValue`, `defaultValue()` and `attributes<TAttribute : Object>()`, as a `Property` has them, an auto-property's those of the property, and `isInitialized(receiver)`, `get(receiver)` and `set(receiver, value)`, which read and write the storage. A `Visibility` is `Public`, `Internal`, `Protected` or `Private`, the access modifier that declares the member (section 5), so an `internal` member reads `Internal`:
 
 <!-- example declared-types -->
 ```csharp
@@ -6966,7 +6989,7 @@ fields[1].visibility == Visibility.Private;                 // true
 typeof(Map<string, int>).typeArguments() == [typeof(string), typeof(int)];   // true
 ```
 
-**`methods()` reads the methods a class declares.** It gives a `List<Method>` of every instance and static method, at every visibility, the class's own first and then those it inherits, in the order they are declared, without the constructor, which `constructor()` gives. A class value's member lists, and each fact a member reads, are read once and kept for the app's lifetime, so reading them again costs a lookup. It gives no method the compile makes for the engine, whose name holds `#`, as a class's `#fields`, and plain PHP's reflection, `get_class_methods()` and `method_exists()` find none either, since no PHP code can declare such a name. A `Method` has its `name`, its result `type` whole, `typeof(void)` for a `void` method and `typeof(never)` for a `never` one, which a `Class<void>` and a `Class<never>` hold, compare and key a `Map` as any class value, though no local is `void`, `isStatic`, `isVirtual`, `isAbstract`, `isOverride`, its `declaringClass` and `visibility`, as a `Property` has them, `attributes<TAttribute : Object>()`, and `parameters()`, a `List<Parameter>`. A `Parameter` has its `name`, `type`, `isOptional`, which holds when a call may leave it out, `isVariadic`, `hasConstantDefault`, which holds when it has a default that runs no code, `defaultValue()`, and `attributes<TAttribute : Object>()`. `defaultValue()` evaluates a default built from constants, by the rule a constant's value follows, as `null`, `0`, `[]`, `[:]`, a constant or an enum case, and throws `ValueError` for one that runs code, a `new`, a call or a lambda, without running any of it, so a reader reads it under any `uses` (section 29). A reader that fills a call's missing arguments leaves such an argument out, and the call runs the default under its own effects. A parameter without a default throws `OutOfRangeException`, as `first` does when nothing matches. The type arguments of the class value stand for the class's type parameters, a class value without them reads each as the type parameter itself, and a plain PHP method gives its PHP types as PHP# writes them, as `properties()` does:
+**`methods()` reads the methods a class declares.** It gives a `List<Method>` of every instance and static method, at every visibility, the class's own first and then those it inherits, in the order they are declared, without the constructor, which `constructor()` gives. A class value's member lists, and each fact a member reads, are read once and kept for the app's lifetime, so reading them again costs a lookup. It gives no method the compile makes for the engine, whose name holds `#`, as a class's `#fields`, and plain PHP's reflection, `get_class_methods()` and `method_exists()` find none either, since no PHP code can declare such a name. A `Method` has its `name`, its result `type` whole, `typeof(void)` for a `void` method and `typeof(never)` for a `never` one, which a `Class<void>` and a `Class<never>` hold, compare and key a `Map` as any class value, though no local is `void`, `isStatic`, `isVirtual`, `isAbstract`, `isOverride`, its `declaringClass` and `visibility`, as a `Property` has them, `attributes<TAttribute : Object>()`, and `parameters()`, a `List<Parameter>`. A `Parameter` has its `name`, `type`, `isOptional`, which holds when a call may leave it out, `isVariadic`, `hasConstantDefault`, which holds when it has a default that runs no code, `defaultValue()`, and `attributes<TAttribute : Object>()`. `defaultValue()` evaluates a default built from constants, by the rule a constant's value follows, as `null`, `0`, `[]`, `[:]`, a constant or an enum case, and throws `ArgumentException` for one that runs code, a `new`, a call or a lambda, without running any of it, so a reader reads it under any `uses` (section 29). A reader that fills a call's missing arguments leaves such an argument out, and the call runs the default under its own effects. A parameter without a default throws `ArgumentOutOfRangeException`. The type arguments of the class value stand for the class's type parameters, a class value without them reads each as the type parameter itself, and a plain PHP method gives its PHP types as PHP# writes them, as `properties()` does:
 
 <!-- example declared-methods -->
 ```csharp
@@ -7025,7 +7048,7 @@ typeof(Bin).field("absent");                                  // null
 typeof(int).method("weigh");                                  // null: a type that is no class has no members
 ```
 
-**A class value takes any type apart,** so the type a member declares reads whole, as `typeof` gives it, and never as a text to parse. `kind()` gives its `TypeKind`: `Named` for a type with a name and its arguments, as `int`, `List<int>` and `Crate<Mark>`, `Union`, `Intersection`, `Tuple`, `Function` or `TypeParameter`. `isNullable()` holds for `T?` and a union that holds null, and `nonNullable()` gives the type without it. Each other member reads the type without its `?`: `typeArguments()`, each whole, and `genericDefinition()`, the generic type with no type arguments, for a named type; `unionMembers()` for a union, which never holds null; `intersectionMembers()` for an intersection, as `[typeof(Billable), typeof(Shippable)]` for `Shippable & Billable`, in the order PHP# spells the type; `tupleElements()`, each a `TupleElement` with its `name`, null for an element written without one, and its `type`; `parameterTypes()` and `returnType()` for a function type; and `bound()` for a type parameter, `Any?` where none is written, since such a type parameter takes `int` too (section 11). `typeParameters()` gives a generic type's type parameters, and a type parameter's `name()` is its own. A member of another kind gives `[]`, or throws `OutOfRangeException` where it gives one value. `makeGenericType(arguments)` gives the type with its type arguments, and throws `InvalidArgumentException` on a count or a bound they break. `isAssignableTo(other)` holds when a value of the type fits `other`, as `is` answers it for such a value, so a framework that holds two class values only while the code runs, as a container binding an interface to a class, tests one against the other. Generic types follow their type parameters' variance, and unions and nullable types fit as `is` fits them:
+**A class value takes any type apart,** so the type a member declares reads whole, as `typeof` gives it, and never as a text to parse. `kind()` gives its `TypeKind`: `Named` for a type with a name and its arguments, as `int`, `List<int>` and `Crate<Mark>`, `Union`, `Intersection`, `Tuple`, `Function` or `TypeParameter`. `isNullable()` holds for `T?` and a union that holds null, and `nonNullable()` gives the type without it. Each other member reads the type without its `?`: `typeArguments()`, each whole, and `genericDefinition()`, the generic type with no type arguments, for a named type; `unionMembers()` for a union, which never holds null; `intersectionMembers()` for an intersection, as `[typeof(Billable), typeof(Shippable)]` for `Shippable & Billable`, in the order PHP# spells the type; `tupleElements()`, each a `TupleElement` with its `name`, null for an element written without one, and its `type`; `parameterTypes()` and `returnType()` for a function type; and `bound()` for a type parameter, `Any?` where none is written, since such a type parameter takes `int` too (section 11). `typeParameters()` gives a generic type's type parameters, and a type parameter's `name()` is its own. A member of another kind gives `[]`, or throws `ArgumentOutOfRangeException` where it gives one value. `makeGenericType(arguments)` gives the type with its type arguments, and throws `InvalidArgumentException` on a count or a bound they break. `isAssignableTo(other)` holds when a value of the type fits `other`, as `is` answers it for such a value, so a framework that holds two class values only while the code runs, as a container binding an interface to a class, tests one against the other. Generic types follow their type parameters' variance, and unions and nullable types fit as `is` fits them:
 
 <!-- example taking-types-apart -->
 ```csharp
@@ -7152,7 +7175,7 @@ properties[2].getter()?.name;                                 // "$doubled::get"
 properties[1].isInitialized(made);                            // true: the constructor set owner
 ```
 
-**`withTag(name)` gives the variant of a family whose `[Key]` is `name`** (section 10), as a class value of the family, or null for a name the family has no variant of and for a class that is no family. It is pure, so a single-table-inheritance base builds the class a row stores with `new (typeof(Self).withTag(row.kind) ?? throw new ValueError(…))(…)`, which needs the base's constructor to be `required` (section 9).
+**`withTag(name)` gives the variant of a family whose `[Key]` is `name`** (section 10), as a class value of the family, or null for a name the family has no variant of and for a class that is no family. It is pure, so a single-table-inheritance base builds the class a row stores with `new (typeof(Self).withTag(row.kind) ?? throw new ArgumentException(…))(…)`, which needs the base's constructor to be `required` (section 9).
 
 <!-- example with-tag -->
 ```csharp
@@ -7167,7 +7190,7 @@ public abstract class Shipment
     public required Shipment(public string label { get; }) { }
 
     public static Self fromRow(string kind, string label)
-        => new (typeof(Self).withTag(kind) ?? throw new ValueError(`No shipment is of the kind ${kind}.`))(label);
+        => new (typeof(Self).withTag(kind) ?? throw new ArgumentException(`No shipment is of the kind ${kind}.`))(label);
 }
 ```
 
@@ -7233,7 +7256,7 @@ public class Page
 ```csharp
 const row = ["status": "draft", "title": "Home"];
 typeof(Page).parse(row).unwrap();                       // a Page whose status is LinkStatus.Draft, read by its tag
-typeof(Page).parse(["title": 5]).unwrap();              // throws LogicException: title: expected string, got int 5
+typeof(Page).parse(["title": 5]).unwrap();              // throws InvalidOperationException: title: expected string, got int 5
 ```
 
 <!-- example decode-effects -->
@@ -7312,7 +7335,7 @@ properties[1].get(counter);                                   // 10
 properties[1].set(counter, 4);                                // throws Error
 ```
 
-**`createDelegate<TFunction>()` makes a method a value of the function type `TFunction`, so a call through reflection keeps to a `uses`.** `method.createDelegate<Function<Relation(Order) uses Database>>()` gives a function that calls the method. An instance method takes its receiver as the type's first parameter, of the class value `methods()` read it from, of a class below it, or of a class it extends, `Object` included, so a base class walks a subclass's methods with its own type, and a call with a receiver of another class throws `TypeError`. A static method takes no receiver and runs on that class value. `property.getter()` and `property.setter()` give their accessor's value the same way, so `getter().createDelegate<Function<int(Order)>>()` reads a computed property. The method fits the type as a function assigned to it must (section 21): the type passes each parameter the method needs, each parameter type it passes is within the method's, the method's result is within the type's unless that is `void` or `Any?`, and the type's `uses` lists each effect the method's body has (section 29). A plain PHP method has the effects its `extern` line declares, read as a call reads them, and every effect when the line says `uses any`, so `Function<string(RuntimeException)>` holds `getMessage`, which the standard library declares pure. A method that doesn't fit throws `ValueError` that names it and the reason, as "`App.Shop.Order.notify` has the effect `App.Shop.Mailer`, and `Function<int(App.Shop.Order) uses Sharp.Data.Database>` allows only `Sharp.Data.Database`.", and so does a call on a receiver whose override has an effect the type doesn't list. So a call of the value has only the effects its type lists, the checker types the call by the type alone, and `createDelegate` itself is pure. The calling code reaches the method as a direct call would when it makes the value:
+**`createDelegate<TFunction>()` makes a method a value of the function type `TFunction`, so a call through reflection keeps to a `uses`.** `method.createDelegate<Function<Relation(Order) uses Database>>()` gives a function that calls the method. An instance method takes its receiver as the type's first parameter, of the class value `methods()` read it from, of a class below it, or of a class it extends, `Object` included, so a base class walks a subclass's methods with its own type, and a call with a receiver of another class throws `TypeError`. A static method takes no receiver and runs on that class value. `property.getter()` and `property.setter()` give their accessor's value the same way, so `getter().createDelegate<Function<int(Order)>>()` reads a computed property. The method fits the type as a function assigned to it must (section 21): the type passes each parameter the method needs, each parameter type it passes is within the method's, the method's result is within the type's unless that is `void` or `Any?`, and the type's `uses` lists each effect the method's body has (section 29). A plain PHP method has the effects its `extern` line declares, read as a call reads them, and every effect when the line says `uses any`, so `Function<string(IOException)>` holds `getMessage`, which the standard library declares pure. A method that doesn't fit throws `ArgumentException` that names it and the reason, as "`App.Shop.Order.notify` has the effect `App.Shop.Mailer`, and `Function<int(App.Shop.Order) uses Sharp.Data.Database>` allows only `Sharp.Data.Database`.", and so does a call on a receiver whose override has an effect the type doesn't list. So a call of the value has only the effects its type lists, the checker types the call by the type alone, and `createDelegate` itself is pure. The calling code reaches the method as a direct call would when it makes the value:
 
 <!-- example reflection-delegates -->
 ```csharp
@@ -7361,7 +7384,7 @@ public abstract class Model : Relations
 }
 ```
 
-**`createInvoker<TFunction>()` makes a method a value that takes its arguments as one list, so a dispatcher that calls methods of their own parameters keeps to a `uses`.** `method.createInvoker<Function<Any?(Object, List<Any?>) uses Database>>()` gives a function that calls an instance method on the receiver it takes first with the `List<Any?>` of arguments, and `Function<Any?(List<Any?>)>` one that calls a static method on the class value `methods()` read it from. The method fits `TFunction` as it fits `createDelegate`'s, by its receiver, its result and its effects, and one that doesn't fit throws the same `ValueError`, but the type passes the one list in place of the method's parameters. A call checks each value of the list against the parameter at its place, as a direct call does, so a wrong one throws `TypeError` that names the parameter. A parameter the list leaves out takes its default when the default runs no code, as `Parameter.defaultValue()` reads it. The call throws `ValueError` for a default that runs code, which it never runs, and `ArgumentCountError` for a required parameter the list leaves out or a value past the last parameter. So a call of the value has only the effects its type lists, its result is within the type's, and `createInvoker` itself is pure:
+**`createInvoker<TFunction>()` makes a method a value that takes its arguments as one list, so a dispatcher that calls methods of their own parameters keeps to a `uses`.** `method.createInvoker<Function<Any?(Object, List<Any?>) uses Database>>()` gives a function that calls an instance method on the receiver it takes first with the `List<Any?>` of arguments, and `Function<Any?(List<Any?>)>` one that calls a static method on the class value `methods()` read it from. The method fits `TFunction` as it fits `createDelegate`'s, by its receiver, its result and its effects, and one that doesn't fit throws the same `ArgumentException`, but the type passes the one list in place of the method's parameters. A call checks each value of the list against the parameter at its place, as a direct call does, so a wrong one throws `TypeError` that names the parameter. A parameter the list leaves out takes its default when the default runs no code, as `Parameter.defaultValue()` reads it. The call throws `ArgumentException` for a default that runs code, which it never runs, and `ArgumentCountError` for a required parameter the list leaves out or a value past the last parameter. So a call of the value has only the effects its type lists, its result is within the type's, and `createInvoker` itself is pure:
 
 <!-- example reflection-invokers -->
 ```csharp
@@ -7381,8 +7404,8 @@ import App.Shop.Billing;
 -->
 ```csharp
 const billing = new Billing();
-const pause = typeof(Billing).method("pause") ?? throw new OutOfRangeException("pause");
-const create = typeof(Billing).method("create") ?? throw new OutOfRangeException("create");
+const pause = typeof(Billing).method("pause") ?? throw new ArgumentOutOfRangeException("pause");
+const create = typeof(Billing).method("create") ?? throw new ArgumentOutOfRangeException("create");
 const paused = pause.createInvoker<Function<string(Object, List<Any?>) uses Database>>();
 const created = create.createInvoker<Function<string(List<Any?>)>>();
 paused(billing, ["moving", 30]);                              // "moving for 30 days"
@@ -7390,7 +7413,7 @@ paused(billing, [30, "moving"]);                              // throws TypeErro
 paused(billing, ["moving"]);                                  // throws ArgumentCountError
 created(["Acme"]);                                            // "Acme on normal"
 created(["Acme", "pro", 3]);                                  // throws ArgumentCountError
-pause.createInvoker<Function<string(List<Any?>)>>();          // throws ValueError
+pause.createInvoker<Function<string(List<Any?>)>>();          // throws ArgumentException
 ```
 
 **A `Field` reads and writes storage, so it runs no code a project wrote.** `field.get(receiver)` and `field.set(receiver, value)` reach the storage as a direct use from the calling code would, with the access and type checks of `Property.get` and `set`, an auto-property's storage as its `get`, and its `set` or `init`, do. An `init` property's storage takes a write only while it holds no value, as only the object's creation writes it, and a write after that throws `Error`. They run no accessor, so `field.get`, `field.set` and `field.isInitialized` are pure, and a storage layer held to `uses Database` reads and writes a row through `fields()`. A receiver whose class gives the property an accessor, as a PHP 8.4 subclass may by declaring it again, throws `Error` from `get` and `set`, which run neither accessor. A static's `get` and `set` throw `Error` before its class has run its initial values. `field.defaultValue()` runs an initial value that is not constant, so it has the effects of the initial values it can run, as `property.defaultValue()` has (section 29). Reading the storage never makes a `Property` pure: `property.get` still runs whatever accessor the property has:
@@ -7466,7 +7489,7 @@ public class FormBuilder
     public string tagFor(string kind)
     {
         const type = this.elements[kind] ?? throw new UnknownElement(kind);
-        const defaultTag = type.method("defaultTag") ?? throw new OutOfRangeException("defaultTag");
+        const defaultTag = type.method("defaultTag") ?? throw new ArgumentOutOfRangeException("defaultTag");
         return defaultTag.createInvoker<Function<string(List<Any?>)>>()([]);   // runs defaultTag on the class type holds
     }
 
@@ -7491,7 +7514,7 @@ import App.Forms;
 import App.InputElement;
 -->
 ```csharp
-const make = typeof(Forms).method("make") ?? throw new OutOfRangeException("make");
+const make = typeof(Forms).method("make") ?? throw new ArgumentOutOfRangeException("make");
 make.typeParameters()[0].bound() == typeof(Element);            // true
 make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
 ```
@@ -7592,14 +7615,14 @@ public class Actions
 }
 -->
 ```csharp
-const method = typeof(Actions).method("publish") ?? throw new OutOfRangeException("publish");
+const method = typeof(Actions).method("publish") ?? throw new ArgumentOutOfRangeException("publish");
 method.attributes<Access>().count();                                 // 2: built objects, arguments gone
 const written = method.attributeData<Access>();
 written[0].type == typeof(Access);                                   // true
 written[0].arguments == [Level.Edit];                                // true
 written[1].arguments == [typeof(System)];                            // true
 const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), built with no effect
-const review = typeof(Actions).method("review") ?? throw new OutOfRangeException("review");
+const review = typeof(Actions).method("review") ?? throw new ArgumentOutOfRangeException("review");
 review.attributeData<Access>()[0].arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
 ```
 
@@ -8024,7 +8047,7 @@ public class Import
 
 - `main` is `public void main()`, `public ExitCode main()` or `public Result<ExitCode, TError> main()`, or, for a web front controller, `public void main(HttpContext context)`, and any other `main` is a compile error. Under php-http, the request is `context.request`, the response is written only through `context.response`, and printing goes to the server's log. A throw that escapes `main`, a fatal error or the memory budget answers 500 with problem details and none of the request's headers, unless the response was already flushed. A throw that escapes `main` is first logged through the app's `Logger`, at the error level with the message "An unhandled exception has occurred while executing the request." and the request's `method` and `path` as fields, inside the request's scope. A `BadHttpRequestException` that escapes `main` is the request's fault, not the app's: php-http answers it with its `status`, a 4xx, and problem details whose `title` is its message, and logs nothing. `context.request.host` is the host the client named, the `Host` header or HTTP/2's `:authority`, without its port, and `context.endpoint` is the `Endpoint` the request matched, the `RoutePath` whose `pattern` is the route's template, set by `Routes` before the route's handler runs, and null until a route matches, so a group's filter reads it after its `next` returns. `routes.mcp(path, tools)` serves each method of `tools` marked `[McpTool("what it does")]` as an MCP server's tool, over JSON-RPC 2.0 on the Streamable HTTP transport with no session: `tools/list` gives each tool's name, its method's, its description and the JSON Schema of the one struct it takes as its `inputSchema`, and `tools/call` reads the arguments as that struct, calls the method directly, and gives its result as text content, or the error -32602 with the struct's problems. `mago compile` writes each class's tools into the generation's registry, and the call of `routes.mcp` has the effects of every tool it serves.
 - When PHP runs the file as its script, the CLI's script, a server's script or `auto_prepend_file`, the engine builds the class through the container, as it builds a class that declares an `on` method, with no module binding, and calls `main`. Before it builds the class, the engine loads the project's Composer autoloader.
-- `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ValueError` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
+- `ExitCode`, in `Sharp.System`, is the status a program ends with. `new ExitCode(code)` throws `ArgumentException` for a code outside 0 to 255, and `ExitCode.success` is 0 and `ExitCode.failure` is 1.
 - A `void` `main` returns to PHP, as a web front controller that names the `.sharp` file as the server's script does, and as a prepend does, so a script exits 0.
 
 <!-- example web-front-controller
@@ -8181,7 +8204,7 @@ public class SignIn
 
 An app signs in a second kind of user with its own cookie through a second `Authentication` whose `AuthenticationOptions.cookieName` names it, `.Sharp.Auth` by default. Each `Authentication` reads, writes and deletes only its own cookie, so signing an admin out leaves the user signed in.
 
-A sign-in can end when the user's credentials change, through `SecurityStamps`, in `Sharp.Net`, an effect whose `stamp(user)` the app implements to give each user's security stamp, a value it changes whenever the user's password changes, or null for a user that no longer exists. `new Authentication(clock, options, stamps)` takes it, and `signIn(context, user, properties, stamp: …)` puts the user's stamp in the cookie. Once `AuthenticationOptions.validationInterval`, 30 minutes by default, has passed since the cookie's last check, `user(context)` compares the cookie's stamp with the user's own: a different one, or none, reads as no user and deletes the cookie, and an equal one rewrites the cookie with the new check's time. An `Authentication` with no `SecurityStamps` never checks, and a `signIn` with a `stamp` on it throws `ValueError` naming `stamp`.
+A sign-in can end when the user's credentials change, through `SecurityStamps`, in `Sharp.Net`, an effect whose `stamp(user)` the app implements to give each user's security stamp, a value it changes whenever the user's password changes, or null for a user that no longer exists. `new Authentication(clock, options, stamps)` takes it, and `signIn(context, user, properties, stamp: …)` puts the user's stamp in the cookie. Once `AuthenticationOptions.validationInterval`, 30 minutes by default, has passed since the cookie's last check, `user(context)` compares the cookie's stamp with the user's own: a different one, or none, reads as no user and deletes the cookie, and an equal one rewrites the cookie with the new check's time. An `Authentication` with no `SecurityStamps` never checks, and a `signIn` with a `stamp` on it throws `ArgumentException` naming `stamp`.
 
 A password reset link or an email confirmation carries a purpose token from `TokenProvider`, in `Sharp.Net`, which a module binds `singleton TokenProvider(Clock clock) = new TokenProvider(clock)`. `generate(purpose, user, stamp)` protects the four values and the time it was made through `ProtectedCookie`, and `validate(purpose, token, user, stamp)` is true only while the token is younger than `tokenLifespan`, one day by default, and its purpose, user and stamp all match, so a link stops working once the user's stamp changes, as a password reset changes it.
 
@@ -8200,7 +8223,7 @@ routes.group("/admin", this.adminsOnly, …)    // adminsOnly(context, next) => 
 if (!this.authorization.allows(context, this.policies.owns, order)) { return HttpResponse.statusCode(403); }
 ```
 
-A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ValueError`.
+A web front controller limits how often a client calls a route group through `RateLimits`, which a module binds `singleton RateLimits = new SystemRateLimits()`. `limits.limit(context, next, key, permits, window)` is a group's filter, called from a filter method of the app's own: it runs `next` while `key` has permits left in its window, which starts at the key's first request, and else answers 429 as problem details with `Retry-After`, the time until the window ends in whole seconds, rounded up. `SystemRateLimits` counts in php-http's process, so one limit holds across every worker thread, which a singleton in PHP# code does not, as each worker thread builds its own. The app names the key, so a group's key carries its own prefix, and `context.request.remoteAddress` is the TCP peer's address, with no forwarded header read. A test passes `Sharp.Testing.FakeRateLimits`, which counts against a time it holds and the test advances. `limits.reset(key)` clears the key's count, so its next request starts a new window with every permit, as an app does once a sign-in the key limits succeeds. `limits.take(key, permits, window, permitCount)` spends `permitCount` permits, 1 by default, as ASP.NET Core's `AttemptAcquire(permitCount)` does: with `permitCount: 0` it spends none, and gives null while the key has a permit left and the wait while it has none, so a form can show "try again in N minutes" before it counts an attempt. A `permitCount` below 0 or above `permits` throws `ArgumentException`.
 
 <!-- example rate-limit-filter: members in Front
 import Sharp.Async;
@@ -8255,7 +8278,7 @@ public class Drafts
 }
 ```
 
-A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `RuntimeException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ValueError`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `OutOfBoundsException` that names the key and both cultures, and a message ICU can't format throws a `ValueError` that names the key.
+A web app shows its text in the request's language through `Localizer`, in `Sharp.Globalization`. Each culture has one JSON file, `<folder>/<culture>.json`, that holds a `Map<string, string>` of message keys to ICU messages, and `Localizer.read(files, folder, cultures, fallback)` reads them all with `files.read`, so a module binds it `singleton Localizer(Files files) = Localizer.read(files, "lang", ["en", "fr"], "en");` and the files are read once as the module builds it, a path relative to the server's working directory. A culture whose file doesn't exist throws a `IOException` that names its path. `localizer.culture(request)` gives the culture of `cultures` that the request's `Accept-Language` header asks for first, each tag ordered by its `q` quality and then by its place in the header, matched as PHP's `locale_lookup` matches (`fr-BE` asks for `fr`, and `fr-CH` for `fr_CH` when `cultures` holds it), and spelled as `cultures` spells it. A request with no header, or with no tag that matches, gets `fallback`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so a request finds the header however it was written, and two header names that differ only in case throw `ArgumentException`. `localizer.text(culture, key, arguments)` formats the message `key` of `culture` in ICU's message syntax, so `{count, plural, one {# order} other {# orders}}` and `{name}` take their values from `arguments`, a `Map<string, Any?>`. A key `culture` has no message for takes the message of `fallback`. A key in neither throws an `OutOfBoundsException` that names the key and both cultures, and a message ICU can't format throws a `ArgumentException` that names the key.
 
 A test sends a request through the app's own routes with no server through `TestServer<TFront>`, in `Sharp.Testing`. It builds the web front controller `TFront` through the container, as php-http does, so a test file's module supplies its services (section 32), and runs its `main` with an `HttpContext` whose response is kept in memory instead of sent. `get(url)` sends a GET of a path such as `/health`, which names it on `localhost`, or of a whole URL, and `send(request)` sends any `HttpRequest`. Both give the `HttpResponse` the app answered: its status, 200 until the app sets one, each header under its lowercase name, and its body. The app writes through the same `HttpResponseWriter` it has under php-http, whose calls go to an `HttpResponseFeature`, `SystemHttpResponseFeature` under php-http and `Sharp.Testing.FakeHttpResponseFeature` under `TestServer`, so a cookie is the header `set-cookie` in both.
 
@@ -8645,7 +8668,7 @@ public class Refunds
 }
 ```
 
-**A law's claim and its `when` condition compute ints exactly,** since a law never runs. `Money.total(a) + Money.total(b)` in a claim never overflows, so a sum law holds for a list's rest wherever the code it calls runs. The code a law calls throws `ArithmeticError` where it overflows at runtime (section 24), and a law holds wherever its code throws.
+**A law's claim and its `when` condition compute ints exactly,** since a law never runs. `Money.total(a) + Money.total(b)` in a claim never overflows, so a sum law holds for a list's rest wherever the code it calls runs. The code a law calls throws `OverflowException` where it overflows at runtime (section 24), and a law holds wherever its code throws.
 
 **A case the checker cannot close is the error `law-unproven`** on the law. It names the case's conditions and the claim still to show, in PHP#, and a `help` line names a call of the law itself on a smaller value when the case makes none:
 
@@ -8737,7 +8760,7 @@ A law the checker cannot prove is a compile error that names it (section 27).
 - **`<`, `<=`, `>`, `>=` and `<=>` on two values of one class run the class's own `operator <=>`,** so a law that orders two `Instant`s proves through `Instant`'s.
 - **`==` and `!=` on two values of a struct that declares no `operator ==` compare each field with that field's own `==`, and on two values of a class that declares `operator ==` run it,** so a law that compares two `Instant`s proves. On two Lists they compare as many elements on each side, and each pair by the element's own `==`, so `marks == marks` on a `List<Mark>` proves, and so does `==` on two structs with a `List<Mark>` field. With a nullable side they compare as section 19 lifts them: null equals only null, and two values run the class's `==`, so `stamp.at == at` on an `Instant?` and an `Instant` proves, and so does `==` on two structs with an `Instant?` field.
 - **A value of a class holds the fields of every PHP# class above it,** so a law reads a field, calls a method and runs `new` through `: super(…)` with what a PHP# parent declares, at any depth. The first plain PHP class above it, and each class above that, is plain PHP: a law carries the value and takes it as a parameter, and a read of a member such a class declares, or a `new` that runs its constructor, is refused where the law reaches it.
-- **A constructor whose body only checks its arguments and throws, as `Instant`'s `if (nanosecond < 0 || nanosecond > 999_999_999) { throw new ValueError(…); }` does, reaches a law, and its checks are a precondition of the value,** so `new Instant(s, n).nanosecond <= 999_999_999` proves, as a throw breaks no law. A constructor body that does anything else is refused where the law reaches it.
+- **A constructor whose body only checks its arguments and throws, as `Instant`'s `if (nanosecond < 0 || nanosecond > 999_999_999) { throw new ArgumentException(…); }` does, reaches a law, and its checks are a precondition of the value,** so `new Instant(s, n).nanosecond <= 999_999_999` proves, as a throw breaks no law. A constructor body that does anything else is refused where the law reaches it.
 - **Each refusal names what to write instead,** as these do:
 
 ```text
@@ -8915,7 +8938,7 @@ import Illuminate.Database.Eloquent.Model;
 extern Model uses Database;   // compiles: Model is no attribute class, so the mark covers each class that extends
                               // it, whose public and protected methods are never too wide
 ```
-- **PHP's own built-in functions and exception classes come declared.** PHP#'s Composer package declares the effect of each built-in function the standard library calls, so `Files` has the effect `Files`. Each built-in exception class is declared `uses none`, so pure code may `throw new ValueError("empty")`.
+- **PHP's own built-in functions and exception classes come declared.** PHP#'s Composer package declares the effect of each built-in function the standard library calls, so `Files` has the effect `Files`. Each built-in exception class is declared `uses none`, so pure code may `throw new ArgumentException("empty")`.
 
 **The standard library's fourteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
 
@@ -8941,7 +8964,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
-**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `RuntimeException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
+**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `IOException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
 
 <!-- example database-transaction -->
 ```csharp
@@ -8980,7 +9003,7 @@ public class Stock
 }
 ```
 
-**`Database.page(sql, parameters, index, size)` gives one page of a query's rows.** It returns a `Sharp.Data.Page<Map<string, Any?>>` that holds the page's `items`, its `index`, its `size`, the query's `total` row count, and `totalPages()`, `hasPreviousPage()` and `hasNextPage()`. `index` counts from 1, and an `index` or a `size` below 1 throws `ValueError` that names the argument and its value. The query orders its rows and has no `LIMIT` of its own: `page` appends `LIMIT size OFFSET (index - 1) * size` to it, with the two integers written into the SQL since MySQL refuses them bound, and counts the rows with `SELECT count(*) FROM (<the query>) AS page`. The query's own parameters stay bound for both statements. A count that is no `int` throws `UnexpectedValueException`. A list page's links to its other pages come from the route's own struct through `RoutePath` (section 27), as `Paths.orders.path(new OrdersRoute(page.index + 1))` does.
+**`Database.page(sql, parameters, index, size)` gives one page of a query's rows.** It returns a `Sharp.Data.Page<Map<string, Any?>>` that holds the page's `items`, its `index`, its `size`, the query's `total` row count, and `totalPages()`, `hasPreviousPage()` and `hasNextPage()`. `index` counts from 1, and an `index` or a `size` below 1 throws `ArgumentException` that names the argument and its value. The query orders its rows and has no `LIMIT` of its own: `page` appends `LIMIT size OFFSET (index - 1) * size` to it, with the two integers written into the SQL since MySQL refuses them bound, and counts the rows with `SELECT count(*) FROM (<the query>) AS page`. The query's own parameters stay bound for both statements. A count that is no `int` throws `UnexpectedValueException`. A list page's links to its other pages come from the route's own struct through `RoutePath` (section 27), as `Paths.orders.path(new OrdersRoute(page.index + 1))` does.
 
 **A lambda passed to a parameter typed `Expression<F>` compiles to SQL.** The compiler checks the lambda as an `F` and writes its SQL for SQLite, MySQL and PostgreSQL as text, a `?` for each value it captures, and the captured values, computed at the call. Nothing of the lambda's tree exists at run time. A lambda passed to any other parameter is a closure. `DbSet<T>` takes such lambdas in `filter(Expression<Function<bool(T)>>)`, `sortedBy` and `sortedByDescending(Expression<Function<V(T)>>)`, and each of these, `take(int)` and `skip(int)` gives a new `DbSet<T>`, so the set it started from stays as it was. `toList()`, `first()`, `firstOrNull()`, `count()` and `page(index, size)` are the calls that read: each awaits one `Database` call, `first()` throws as a `List`'s `first` does where the set has no row, and `firstOrNull()` gives `null`. A lambda holds only what the database runs: the columns of its parameter, comparisons, `&&`, `||`, `!`, `== null` and `!= null`, `list.contains(column)` of a captured list, `startsWith`, `endsWith` and `contains` of a string column with or without `ignoreCase: true`, and values computed outside it. A lambda that calls anything else, reads a relation, is a block, or is a stored `Function` is a compile error that names what to write instead. A column that may be null compares as SQL does not: `note != value` also matches a row whose `note` is null, and a captured `null` makes `note == value` mean `note IS NULL`. A query that compares or orders a `Decimal` column on SQLite throws, since SQLite stores it as text.
 
@@ -8990,7 +9013,7 @@ public class Stock
 
 A `withPosts` method that reads `await this.data.users.filter(user => user.email.endsWith(domain)).sortedByDescending(user => user.createdAt).include(user => user.posts).take(20).toList()` runs one statement: the users' filter, order and `LIMIT 20` run in a subquery, `posts` is joined to it on `posts.author_id = users.id`, and the rows fold into 20 users in order.
 
-**`Dns.addresses(host)` gives every IPv4 and IPv6 address of a host,** each once, as an `IpAddress`, in the order the system resolver gives them. The system resolver reads the hosts file before it asks a DNS server, so `localhost` resolves with no network. A name that is no host name throws `ValueError` before any lookup, and a host the resolver can't find throws `RuntimeException`:
+**`Dns.addresses(host)` gives every IPv4 and IPv6 address of a host,** each once, as an `IpAddress`, in the order the system resolver gives them. The system resolver reads the hosts file before it asks a DNS server, so `localhost` resolves with no network. A name that is no host name throws `ArgumentException` before any lookup, and a host the resolver can't find throws `IOException`:
 
 <!-- example dns -->
 ```csharp
@@ -9020,8 +9043,8 @@ module
 <!-- run dns
 public ExampleRun(private WebhookTarget target) { }
 await this.target.isPublic("localhost");          // false
-await this.target.isPublic("nothing.invalid");    // throws RuntimeException
-await this.target.isPublic("not a host");         // throws ValueError
+await this.target.isPublic("nothing.invalid");    // throws IOException
+await this.target.isPublic("not a host");         // throws ArgumentException
 -->
 
 **`IpAddress`, in `Sharp.Net`, is an IPv4 or IPv6 address.** `IpAddress.parse(text)` reads either family into a `Result`, and `family` gives `IpFamily.V4` or `IpFamily.V6`. `isLoopback()` is true for `127.0.0.0/8` and `::1`, and `isPrivate()` for RFC 1918's `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` and IPv6's unique local `fc00::/7`. `toString()` writes RFC 5952's form, and two addresses are `==` when they are one address, however each was written:
@@ -9038,7 +9061,7 @@ IpAddress.parse("127.0.0.1").unwrap().family == IpFamily.V4;                    
 IpAddress.parse("example.com").ok();                                              // null
 ```
 
-**`Process.start(program, arguments)` starts a program and returns while it runs,** where `Process.run` waits for it. The `ChildProcess` it gives writes the program's input with `writeInput(text)` and closes it with `closeInput()`. `readOutputLine()` gives the next line of the program's output without its line ending, waiting for it while the program runs, and `null` once the output has ended. `readOutput()` closes the input and gives the rest of the program's output, past the lines `readOutputLine()` gave, once it ends, and `readError()` gives everything it writes to its error output, once it ends. `wait(timeout)` closes the input, reads the program's output as it arrives, waits for the program to end and gives its exit code. Past `timeout`, a `Duration`, it ends the program as `Process.run` does and throws `RuntimeException`, and `readOutput()` and `readError()` still give what the program wrote. With no `timeout` it waits as long as the program runs. `kill()` ends the program at once. The output is a pipe the code reads line by line or whole, and the error output goes to a temporary file, so a program that writes a lot of errors never waits for a reader. A `ChildProcess` runs through the `Process` that started it, so code that holds one has the effect `Process`:
+**`Process.start(program, arguments)` starts a program and returns while it runs,** where `Process.run` waits for it. The `ChildProcess` it gives writes the program's input with `writeInput(text)` and closes it with `closeInput()`. `readOutputLine()` gives the next line of the program's output without its line ending, waiting for it while the program runs, and `null` once the output has ended. `readOutput()` closes the input and gives the rest of the program's output, past the lines `readOutputLine()` gave, once it ends, and `readError()` gives everything it writes to its error output, once it ends. `wait(timeout)` closes the input, reads the program's output as it arrives, waits for the program to end and gives its exit code. Past `timeout`, a `Duration`, it ends the program as `Process.run` does and throws `IOException`, and `readOutput()` and `readError()` still give what the program wrote. With no `timeout` it waits as long as the program runs. `kill()` ends the program at once. The output is a pipe the code reads line by line or whole, and the error output goes to a temporary file, so a program that writes a lot of errors never waits for a reader. A `ChildProcess` runs through the `Process` that started it, so code that holds one has the effect `Process`:
 
 <!-- example process-start -->
 ```csharp
@@ -9057,7 +9080,7 @@ public class Echo
         const cat = this.process.start("cat");
         await cat.writeInput(line);
         await cat.closeInput();
-        await cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws RuntimeException
+        await cat.wait(Duration.ofSeconds(5));   // past 5 seconds, it ends cat and throws IOException
 
         return await cat.readOutput();   // compiles: Echo holds a Process, so it has the effect Process
     }
@@ -9079,7 +9102,7 @@ public ExampleRun(private Echo echo) { }
 await this.echo.back("one line");   // "one line"
 -->
 
-**`ZipArchive`, in `Sharp.IO`, reads and writes a ZIP archive.** `ZipArchive.open(path)` opens one to read and to add to, and `ZipArchive.create(path)` makes a new one in place of any file at `path`. `list()` gives each entry's name in the archive's order, and `read(name)` gives an entry's text, or null when the archive has none. `write(name, text)` adds an entry from text and `addFile(file, name)` one from a file, each in place of an entry of that name, and `extractTo(directory)` writes every entry into a folder. A `ZipArchive` is `Disposable` (section 2), and the changes reach the file when its owner disposes it, as a `using` local does when its block ends. An archive with no entries is written too. Each member reads or writes files, so code that calls one has the effect `Files`. A failure throws `RuntimeException` with the path and libzip's reason, as `ZipArchive.open: "report.csv" cannot be opened: Not a zip archive`:
+**`ZipArchive`, in `Sharp.IO`, reads and writes a ZIP archive.** `ZipArchive.open(path)` opens one to read and to add to, and `ZipArchive.create(path)` makes a new one in place of any file at `path`. `list()` gives each entry's name in the archive's order, and `read(name)` gives an entry's text, or null when the archive has none. `write(name, text)` adds an entry from text and `addFile(file, name)` one from a file, each in place of an entry of that name, and `extractTo(directory)` writes every entry into a folder. A `ZipArchive` is `Disposable` (section 2), and the changes reach the file when its owner disposes it, as a `using` local does when its block ends. An archive with no entries is written too. Each member reads or writes files, so code that calls one has the effect `Files`. A failure throws `IOException` with the path and libzip's reason, as `ZipArchive.open: "report.csv" cannot be opened: Not a zip archive`:
 
 <!-- example zip-archive -->
 ```csharp
@@ -9180,7 +9203,7 @@ public class FakeStore : SessionStore
 }
 ```
 
-The standard library's fourteen effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the `effect class` `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `LogicException` that names the fake and the member. A project declares its own effects the same way.
+The standard library's fourteen effects, listed above, are `effect abstract` classes, each in its file and namespace. Each real implementation is the `effect class` `System<Effect>` beside it, as `SystemHttp`, which the standard library's module binds (section 32). `Database` has one per database, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`, and `Sharp.Testing` holds a fake of each effect, `Fake<Effect>`. A fake's constructor takes the results its methods return, in call order, or the state it reads, and it keeps each call in a public `List` a test reads: `new FakeHttp([response])` answers each request with the next response and keeps it in `sent`, `new FakeClock(instant)` reads the instant until `advance` or a `sleep` moves it, and `new FakeRandom(seed)` gives the same values on every run. A fake's member with no result left throws a `InvalidOperationException` that names the fake and the member. A project declares its own effects the same way.
 
 **`Events` is the effect of `emit`** (section 15). It is the one standard effect that is not an effect class: a method has it when its body emits, and no object carries it. A listener runs inside the `emit` that raised its event, under the standard library's dispatcher, so an exception it throws leaves that `emit`, and the listeners after it don't run, as with Symfony's dispatcher. Code that must keep going catches it around the `emit`.
 
@@ -9191,7 +9214,7 @@ The standard library's fourteen effects, listed above, are `effect abstract` cla
 - `List<string> arguments()` gives the command-line arguments, starting with the script's name.
 - `string currentDirectory()` reads the directory the process runs in on every call.
 - `void changeDirectory(string path)` changes the directory the process runs in.
-- `string require(string name)` reads an environment variable, and throws `ValueError` when it is not set, with the message `Environment.require: the environment variable "NAME" is not set`. A module binding calls it on the `Environment` it takes as a parameter (section 32).
+- `string require(string name)` reads an environment variable, and throws `ArgumentException` when it is not set, with the message `Environment.require: the environment variable "NAME" is not set`. A module binding calls it on the `Environment` it takes as a parameter (section 32).
 - `int processorCount()` gives how many processors the machine has online, at least 1, and `string machineName()` gives its host name.
 
 <!-- example environment -->
@@ -9206,7 +9229,7 @@ public class Deploy
     public Deploy(private Environment environment) { }
 
     public string region() => this.environment.variable("AWS_REGION") ?? "us-east-1";
-    public string target() => this.environment.arguments()[1];   // throws OutOfRangeException when no argument was passed
+    public string target() => this.environment.arguments()[1];   // throws ArgumentOutOfRangeException when no argument was passed
 }
 ```
 
@@ -9238,7 +9261,7 @@ module
 ```
 <!-- run environment
 public ExampleRun(private Deploy deploy) { }
-this.deploy.target();   // throws OutOfRangeException
+this.deploy.target();   // throws ArgumentOutOfRangeException
 -->
 
 `Deploy` holds an `Environment`, so it has that effect (see the rule on a class's effects below).
@@ -9249,7 +9272,7 @@ this.deploy.target();   // throws OutOfRangeException
 - `void set(string name, Any? value)` writes the PHP global `name`.
 - `Any? read(Superglobal which, string key)` reads `key` of a superglobal, or gives null when it is not set. `Superglobal`, in `Sharp.Interop`, has the cases `Server`, `Get`, `Post`, `Files`, `Request`, `Cookie`, `Env` and `Session`.
 - `void write(Superglobal which, string key, Any? value)` writes `key` of a superglobal.
-- `void include(string path)` runs a plain PHP file in the global scope, as PHP's `include` at the top of a script does, so the globals it reads are the ones `set` wrote, and a global it writes is what `get` reads afterwards. A file that cannot be read throws `RuntimeException`.
+- `void include(string path)` runs a plain PHP file in the global scope, as PHP's `include` at the top of a script does, so the globals it reads are the ones `set` wrote, and a global it writes is what `get` reads afterwards. A file that cannot be read throws `IOException`.
 
 <!-- example php-globals -->
 ```csharp
@@ -9305,7 +9328,7 @@ public class Stamp
 
 **Pure code** reaches no effect object, emits no event, and calls no plain PHP but what an `extern` line declares `uses none`. Pure limits only what code reaches outside the program, so a pure method may change its own object and its arguments. `readonly` after the parameters is what promises a method changes nothing, as in `T peek() readonly;`, and it holds every implementation to that (section 13). A `get` body has whatever effects its body has, and a read of the property carries them (section 6.1). Laws (section 28) reason only about pure code that changes nothing it was given, so a law that reaches a change is a compile error naming the method, and a law cannot see inside effect classes or plain PHP.
 
-**A struct and an enum are pure** (sections 10 and 20). Each method, `get` body and operator of one, a data case's included, has no effects, as a value is the same wherever code reads it. A struct or an enum calls only plain PHP its `extern` line declares `uses none`. A struct method that calls an effect object parameter, or a plain PHP method whose line names an effect or says `uses any`, and an enum method that emits, is a compile error that names the member and the effect: "`Money.inEuros` has the effect `Http`, and a struct has no effects.", or "`Money.check` may have any effect, and a struct has no effects.". The work goes in a class that takes the value. Creating and throwing an exception is no effect, so a struct may validate its fields with a plain PHP validator declared `uses none`, and throw a `ValueError`:
+**A struct and an enum are pure** (sections 10 and 20). Each method, `get` body and operator of one, a data case's included, has no effects, as a value is the same wherever code reads it. A struct or an enum calls only plain PHP its `extern` line declares `uses none`. A struct method that calls an effect object parameter, or a plain PHP method whose line names an effect or says `uses any`, and an enum method that emits, is a compile error that names the member and the effect: "`Money.inEuros` has the effect `Http`, and a struct has no effects.", or "`Money.check` may have any effect, and a struct has no effects.". The work goes in a class that takes the value. Creating and throwing an exception is no effect, so a struct may validate its fields with a plain PHP validator declared `uses none`, and throw a `ArgumentException`:
 
 <!-- example struct-plain-php -->
 ```php
@@ -9530,7 +9553,7 @@ public static class Paths
 
 **A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
 
-`path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ValueError` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
+`path(route)` builds the link from a struct of the route's type. Each `{name}` segment takes that field's value, percent-encoded, and each other field of the struct that isn't null goes in the query string, in field order: `new RoutePath<CreateUser>("/users/{email}").path(new CreateUser("a b@c", 7))` is `/users/a%20b%40c?age=7`. `Paths.order.path(new OrderRoute(7))` is `/orders/7`. With no value, `path()` gives a pattern that has no `{name}` segment as it is, so `Paths.health.path()` is `/health`, and it throws `ArgumentException` for a pattern that has one: `` RoutePath `/users/{email}` fills `{email}` from a `Shop.CreateUser`: pass one to path ``.
 
 A segment is one of four templates, which read a path as endpoint routing reads it. `{name}` takes one segment, and the field's type is its type constraint: a segment that doesn't read as the field's `int`, `float`, `bool` or backed enum matches no route, so the next route is tried, as `{id:int}` does, and no `:int` is written. `{name?}` is optional: its field must be nullable, and the path matches with or without the segment. `{**name}` takes the rest of the path, slashes included, so it is the last segment, and its field must be a `string`. `{name:regex(pattern)}` takes a segment that the pattern matches, or the route doesn't match:
 
@@ -9543,7 +9566,7 @@ A segment is one of four templates, which read a path as endpoint routing reads 
 
 `Routes.map(methods, path, handler)` registers one route for each method of a `List<HttpMethod>`, as `get` registers one for GET. `Routes.fallback(handler)` answers every request that no route answered, with the response its handler returns, and returns `void`, so no route can follow it. A path segment the field can't read matches no route, so it answers 404 where no other route or the fallback answers it. The 400 for a value the struct can't read stays for the values of the query and the body.
 
-Each wrong template throws `ValueError`, from the constructor, naming the struct by its full name and what to write:
+Each wrong template throws `ArgumentException`, from the constructor, naming the struct by its full name and what to write:
 
 - A `{name}` segment that names no field of `TRoute`: `` RoutePath: `{slug}` names no field of `Shop.OrderRoute` ``.
 - A `{name?}` segment on a field that isn't nullable: `` `{page?}` is optional, so `Shop.OrderRoute.page` must be nullable: write `int? page`. ``
@@ -9551,7 +9574,7 @@ Each wrong template throws `ValueError`, from the constructor, naming the struct
 - A `{**name}` segment on a field that isn't a `string`: `` `{**path}` is text: `Shop.FileRoute.path` must be a `string`. ``
 - A constraint other than `regex(pattern)`, or a pattern that doesn't compile: `` RoutePath: `{id:int}` takes only `regex(pattern)` as a constraint, with a pattern that compiles, since the field's type is its other constraint ``.
 
-A route registered inside a group whose pattern doesn't start with the group's prefix throws `ValueError` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
+A route registered inside a group whose pattern doesn't start with the group's prefix throws `ArgumentException` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
@@ -9666,7 +9689,7 @@ const [money, items] = order.totals();                              // unpack an
 
 ## 31. Expected failures as values
 
-An expected failure, such as a declined card, is returned as a value. An exception means a bug, and it fails loudly.
+An expected failure, such as a declined card, is returned as a value. An exception means a bug, and it fails loudly. A method throws `ArgumentException` for an argument that breaks the precondition it states, and `InvalidOperationException` for a call its object's state doesn't allow, as `unwrap()` of an `Err` does (section 23).
 
 <!-- example result-enum: members -->
 ```csharp
@@ -9705,7 +9728,7 @@ public Result<int, PaymentError> total(Cart cart) => Result.Ok((try this.gateway
 public Result<int, PaymentError> cartTotal => Result.Ok((try this.gateway.charge(this.cart)).total);   // the getter returns the failure
 ```
 
-**`ok()` and `unwrap()` read the `Ok` value without a `match`,** as Rust's `Result::ok` and `Result::unwrap` do. `ok()` gives the `Ok` value, or null for an `Err`. `unwrap()` gives the `Ok` value, and an `Err` throws `LogicException` with the error's `message`, since code that unwraps states that the failure can't happen.
+**`ok()` and `unwrap()` read the `Ok` value without a `match`,** as Rust's `Result::ok` and `Result::unwrap` do. `ok()` gives the `Ok` value, or null for an `Err`. `unwrap()` gives the `Ok` value, and an `Err` throws `InvalidOperationException` with the error's `message`, since code that unwraps states that the failure can't happen.
 
 <!-- example result-ok-unwrap: statements -->
 ```csharp
@@ -10413,7 +10436,7 @@ public async HttpResponse later(string id)
 
 - **`await` runs its call to its end.** The request's thread sleeps while the call's I/O waits, as it sleeps inside any blocking call, and the call's I/O runs on threads apart from php-http's request threads. Calls awaited one after the other run one after the other.
 - **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda awaits when it is `async`.
-- **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `LogicException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
+- **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `InvalidOperationException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
 - **An `Async<T>` that nothing awaits, passes on or returns never runs,** so it is a compile error, as is a value of the type `Async<T>` where its `T` is needed: it stands for a missing `await`.
 - **`--fix` writes the missing `await` and the missing `async`,** up a call chain, so a method that gives an `Async<T>` to its caller gets its caller declared `async` in the same run.
 - **`Http.get` and `Http.send` are `async`,** keeping their names, parameters and results. `SystemHttp` sends through the engine's HTTP client, and `FakeHttp` answers at once.
@@ -10447,7 +10470,7 @@ public async string name()
 
 **When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
 
-**`Async.parallel(a, b, c)` runs the calls it is given at once,** each as a call chain of its own, and `await` gives a tuple of their results, each typed as its own call, as `await Async.parallel(this.profile(id), this.orders(id))` is `[Profile, List<Order>]`. A spread list of calls, `Async.parallel(...calls)`, gives the `List` of their results, in the calls' order. Calls written one by one beside a spread list are a compile error: "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`." `Async.parallelAtMost(n, ...calls)` runs at most `n` of the calls together and starts the next as one ends, and an `n` below 1 throws `ValueError`. When a call throws, the calls beside it stop at their next `await`, their `finally` blocks and `dispose()` run, their `catch` blocks don't, an `await` in that cleanup runs to its end, and `parallel` throws the error once the cleanup ends.
+**`Async.parallel(a, b, c)` runs the calls it is given at once,** each as a call chain of its own, and `await` gives a tuple of their results, each typed as its own call, as `await Async.parallel(this.profile(id), this.orders(id))` is `[Profile, List<Order>]`. A spread list of calls, `Async.parallel(...calls)`, gives the `List` of their results, in the calls' order. Calls written one by one beside a spread list are a compile error: "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`." `Async.parallelAtMost(n, ...calls)` runs at most `n` of the calls together and starts the next as one ends, and an `n` below 1 throws `ArgumentException`. When a call throws, the calls beside it stop at their next `await`, their `finally` blocks and `dispose()` run, their `catch` blocks don't, an `await` in that cleanup runs to its end, and `parallel` throws the error once the cleanup ends.
 
 **A `synchronized` class runs its `async` calls one at a time.** Each call from outside the running call's chain waits until the running call ends, `await`s included. A call chain is one awaited call and everything it awaits in sequence, so a method calls another method of its own class at once, and each call `Async.parallel` starts begins a chain of its own. A call that waits for an object whose holder waits for the call, directly or through other calls, throws `DeadlockError`, which names the objects. State that async calls share lives in a `synchronized` class, and a class that keeps one object per key hands each key a small `synchronized` object of its own.
 

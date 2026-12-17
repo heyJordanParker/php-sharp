@@ -19,9 +19,9 @@ public static class Report
     private static Property property(string name) =>
         typeof(Ledger).properties().first(property => property.name == name);
 
-    private static Method getter(string name) => Report.property(name).getter() ?? throw new ValueError("no get");
+    private static Method getter(string name) => Report.property(name).getter() ?? throw new ArgumentException("no get");
 
-    private static Method setter(string name) => Report.property(name).setter() ?? throw new ValueError("no set");
+    private static Method setter(string name) => Report.property(name).setter() ?? throw new ArgumentException("no set");
 
     public static List<string> accessors() =>
         [

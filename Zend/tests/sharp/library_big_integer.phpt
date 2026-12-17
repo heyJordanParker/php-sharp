@@ -39,7 +39,7 @@ ff -11111111 0 10000000000000000 z -12
 int(-9223372036854775808)
 NULL
 ["7","0","12",null,null,null]
-ArithmeticError: BigInteger.pow: -1 is a negative exponent, and an integer raised to it is no integer
-ValueError: BigInteger.toString takes a base from 2 to 36, and 37 is not one.
-LogicException: BigInteger.parse: "x" is not an integer, such as "-12"
+Sharp\OverflowException: BigInteger.pow: -1 is a negative exponent, and an integer raised to it is no integer
+Sharp\ArgumentException: BigInteger.toString takes a base from 2 to 36, and 37 is not one.
+Sharp\InvalidOperationException: BigInteger.parse: "x" is not an integer, such as "-12"
 DivisionByZeroError: Division by zero

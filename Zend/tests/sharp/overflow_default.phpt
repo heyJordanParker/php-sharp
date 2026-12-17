@@ -20,6 +20,6 @@ attempt(fn () => new Demo\Overflow());
 ?>
 --EXPECT--
 int(5)
-ArithmeticError: Integer overflow in Overflow.sharp on line 121
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 121
 Parameter #0 [ <optional> int $a = \Sharp\Int::MAX + 1 ]
-ArithmeticError: Integer overflow in Overflow.sharp on line 281
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 281

@@ -562,25 +562,26 @@ if ($unclassified !== []) {
 }
 ksort($lines, SORT_STRING);
 
-// Each class is imported, since PHP# throws its own exception types and a bare name names only `Throwable`,
-// `Attribute`, `Countable` and `JsonSerializable` of PHP's root namespace (spec section 23). One whose short name
-// another class has, as FFI\Exception shares Exception's, is imported under its full name with each part capitalized,
-// as the checker's help names an aliased import.
+// A class in PHP's root namespace is a standard root class, which a .sharp file names with no import (spec section 23).
+// A class in a namespace is imported, and one whose short name another class has, as FFI\Exception shares Exception's,
+// under its full name with each part capitalized, as the checker's help names an aliased import.
 $exceptions = exceptionClasses($map, $stubs, $checkerClasses);
 $shortNames = array_count_values(array_map(static fn (string $class): string => basename(str_replace('\\', '/', $class)), $exceptions));
 [$imports, $externs] = [[], []];
 foreach ($exceptions as $class) {
-    // A bare `Error` names the standard library's `Sharp.Error` (spec section 31), and a bare `ParseError` its
-    // `Sharp.ParseError` (spec section 10), so PHP's class of each name takes an alias, which only the standard library
-    // may import.
-    if ($class === 'Error' || $class === 'ParseError') {
+    // A bare `Error` names the standard library's `Sharp.Error` (spec section 31), a bare `ParseError` its
+    // `Sharp.ParseError` (spec section 10), and a bare `OverflowException` its `Sharp.OverflowException` (spec section
+    // 23), so PHP's class of each name takes an alias, which only the standard library may import.
+    if ($class === 'Error' || $class === 'ParseError' || $class === 'OverflowException') {
         $imports[] = "import $class as Php$class;";
         $externs[] = "extern Php$class uses none;";
         continue;
     }
     $short = basename(str_replace('\\', '/', $class));
     $alias = str_contains($class, '\\') && $shortNames[$short] > 1 ? implode('', array_map(ucfirst(...), explode('\\', $class))) : null;
-    $imports[] = 'import ' . str_replace('\\', '.', $class) . ($alias === null ? '' : " as $alias") . ';';
+    if (str_contains($class, '\\')) {
+        $imports[] = 'import ' . str_replace('\\', '.', $class) . ($alias === null ? '' : " as $alias") . ';';
+    }
     $externs[] = 'extern ' . ($alias ?? $short) . ' uses none;';
 }
 // The root of every exception, the class that makes a class an attribute, and the interfaces a PHP# class implements
@@ -591,7 +592,6 @@ foreach (['Attribute', 'Countable', 'JsonSerializable', 'Throwable'] as $class) 
 // A plain PHP library hands PHP# code an SplFileInfo, as a file finder's results are one or a subclass of one, so it is
 // a standard root class too (decision 83). It reaches the file system, so it has `Files`, but each member that reads
 // only the path it holds is pure.
-$imports[] = 'import SplFileInfo;';
 $externs[] = 'extern SplFileInfo uses Files;';
 foreach (['__toString', 'getBasename', 'getExtension', 'getFilename', 'getPath', 'getPathname'] as $member) {
     $externs[] = "extern SplFileInfo.$member uses none;";

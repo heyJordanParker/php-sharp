@@ -6,7 +6,7 @@ public struct Email : string
     public Email(string value)
     {
         if (!value.contains("@")) {
-            throw new ValueError(`"${value}" is no email address`);
+            throw new ArgumentException(`"${value}" is no email address`);
         }
     }
 }

@@ -539,7 +539,7 @@ fn a_worker_that_cannot_start_answers_500_and_serves_after_a_good_compile() {
 #[test]
 fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
     let failing = "namespace App;\n\npublic class Failing\n{\n    \
-                   public static Failing make()\n    {\n        throw new RuntimeException(\"the service failed to build\");\n    }\n}\n";
+                   public static Failing make()\n    {\n        throw new IOException(\"the service failed to build\");\n    }\n}\n";
     let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
                public Web(private Failing failing) { }\n\n    \
                public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
@@ -563,7 +563,7 @@ fn a_singleton_that_fails_to_build_stops_php_http_before_it_listens() {
     assert!(!ended.status.success(), "{stdout}");
     assert!(!stdout.contains("Now listening on:"), "{stdout}");
     assert!(
-        stderr.contains("The singleton App\\Failing can't be built, so the app can't start: RuntimeException: the service failed to build"),
+        stderr.contains("The singleton App\\Failing can't be built, so the app can't start: Sharp\\IOException: the service failed to build"),
         "{stderr}"
     );
 }
@@ -627,7 +627,7 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
 
 /// Spec section 32: a host builds every singleton its app's modules bind when it starts. A courier whose build throws,
 /// which no class the front controller takes needs, stops php-http before it says it is listening, and its error names
-/// the singleton and the `ValueError`.
+/// the singleton and the `ArgumentException`.
 #[test]
 fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     let project = Project::new(
@@ -641,7 +641,7 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             (
                 "app/Delivery/Courier.sharp",
                 "namespace App.Delivery;\n\npublic class Courier\n{\n    public static Courier read()\n    {\n        \
-                 throw new ValueError(\"Courier: the courier level is not set\");\n    }\n}\n",
+                 throw new ArgumentException(\"Courier: the courier level is not set\");\n    }\n}\n",
             ),
             (
                 "app/Web.sharp",
@@ -653,7 +653,7 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
 
     let printed = stops_before_listening(&project.root.join("app/Web.sharp"), &[]);
 
-    assert!(printed.contains("The singleton") && printed.contains("ValueError"), "{printed}");
+    assert!(printed.contains("The singleton") && printed.contains("ArgumentException"), "{printed}");
 }
 
 /// php-http on the front controller `front`, with `variables` set, which exits within 30 s before it says it is
@@ -2077,7 +2077,7 @@ fn an_unknown_log_level_stops_the_start_and_names_the_six_levels() {
 
     let printed = stops_before_listening(front, &[("LOG_LEVEL", "Verbose")]);
 
-    assert!(printed.contains("Logger") && printed.contains("ValueError"), "{printed}");
+    assert!(printed.contains("Logger") && printed.contains("ArgumentException"), "{printed}");
     assert!(
         printed.contains(
             r#"Logger: the log level "Verbose" is not one of Trace, Debug, Information, Warning, Error and Critical"#
@@ -2169,7 +2169,7 @@ fn an_uncaught_throw_ends_only_its_request_and_answers_problem_details() {
 fn throwing_project(name: &str, extra: &[(&str, &str)]) -> Project {
     let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
                  public void main(HttpContext context)\n    {\n        \
-                 if (context.request.url.endsWith(\"/throw\")) {\n            throw new ValueError(\"boom\");\n        }\n        \
+                 if (context.request.url.endsWith(\"/throw\")) {\n            throw new ArgumentException(\"boom\");\n        }\n        \
                  context.response.write(\"fine\");\n    }\n}\n";
     let mut files = vec![("app/Web.sharp", index)];
     files.extend_from_slice(extra);
@@ -2193,7 +2193,7 @@ fn an_uncaught_throw_is_logged_through_the_apps_logger() {
     for part in [
         r#""message":"An unhandled exception has occurred while executing the request.""#,
         r#""fields":{"method":"GET","path":"/throw"}"#,
-        r#""class":"ValueError""#,
+        r#""class":"Sharp\\ArgumentException""#,
         r#""message":"boom""#,
     ] {
         assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
@@ -2272,7 +2272,7 @@ public effect class Reporter : Logger
 
     public override void error(string message, Map<string, Any> fields = [:], Throwable? exception = null)
     {
-        throw new RuntimeException("the logger is down");
+        throw new IOException("the logger is down");
     }
 
     public override void critical(string message, Map<string, Any> fields = [:], Throwable? exception = null) {}
@@ -2524,7 +2524,7 @@ fn the_library_logger_exports_a_throwing_requests_record_over_otlp_and_none_for_
     assert_eq!(record.body, "An unhandled exception has occurred while executing the request.");
     assert_eq!(record.attribute("method"), Some("GET"));
     assert_eq!(record.attribute("path"), Some("/throw"));
-    assert_eq!(record.attribute("exception.type"), Some("ValueError"));
+    assert_eq!(record.attribute("exception.type"), Some("Sharp\\ArgumentException"));
     assert!(stderr.contains(r#""message":"An unhandled exception has occurred while executing the request.""#), "{stderr}");
 }
 

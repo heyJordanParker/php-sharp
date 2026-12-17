@@ -1,7 +1,5 @@
 namespace StaticConstructors;
 
-import RuntimeException;
-
 public class Broken : Base
 {
     private static int own = 0;
@@ -9,7 +7,7 @@ public class Broken : Base
     static Broken()
     {
         Journal.note("broken", Broken.own);
-        throw new RuntimeException("broken");
+        throw new IOException("broken");
     }
 
     public Broken() : super() {}

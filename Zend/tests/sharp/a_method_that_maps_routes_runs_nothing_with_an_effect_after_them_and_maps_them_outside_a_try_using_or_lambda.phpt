@@ -76,7 +76,7 @@ SHARP,
     'routes-inside-a-try' => <<<'SHARP'
         try {
             new Routes(context).get(Paths.order, this.show);
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             return;
         }
 SHARP,

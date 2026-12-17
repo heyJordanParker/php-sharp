@@ -2925,7 +2925,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 None => broken,
             };
             let message = [machine.name.value, b".", case_name.value, b" breaks ", law.name.value, b"."].concat();
-            let exception = self.string(ZEND_NAME_FQ, line, b"ValueError");
+            let exception = self.string(ZEND_NAME_FQ, line, b"Sharp\\ArgumentException");
             let message = self.string(0, line, &message);
             let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
             let created = self.node(SHARP_AST_NEW, 0, line, &[exception, arguments]);
@@ -3442,7 +3442,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &parameters);
             let statement = match refusal {
                 Some(refusal) => {
-                    let exception = self.string(ZEND_NAME_FQ, line, b"LogicException");
+                    let exception = self.string(ZEND_NAME_FQ, line, b"Sharp\\InvalidOperationException");
                     let message = self.string(0, line, refusal.as_bytes());
                     let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
                     let created = self.node(SHARP_AST_NEW, 0, line, &[exception, arguments]);
@@ -10017,19 +10017,20 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         lowered
     }
 
-    /// `lowered` where each `List` element `indexes` reach exists, and otherwise `OutOfRangeException`, since PHP's write
-    /// would add the element: `(\array_key_exists(1, $l) ? lowered : throw new \OutOfRangeException('Undefined array key '
-    /// . 1))`.
+    /// `lowered` where each `List` element `indexes` reach exists, and otherwise `ArgumentOutOfRangeException`, since PHP's
+    /// write would add the element: `(\array_key_exists(1, $l) ? lowered : throw new
+    /// \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . 1))`.
     fn where_elements_exist(&mut self, line: u32, indexes: &[&ArrayAccess], mut lowered: u32) -> u32 {
         for access in indexes {
             let index = self.expression(access.index);
             let list = self.expression(access.array);
             let exists = self.global_call(line, b"array_key_exists", &[index, list]);
-            let class = self.string(ZEND_NAME_FQ, line, b"OutOfRangeException");
+            let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\ArgumentOutOfRangeException");
+            let parameter = self.string(0, line, b"index");
             let undefined = self.string(0, line, b"Undefined array key ");
             let index = self.expression(access.index);
             let message = self.node(SHARP_AST_BINARY_OP, ZEND_CONCAT, line, &[undefined, index]);
-            let message = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
+            let message = self.node(SHARP_AST_ARG_LIST, 0, line, &[parameter, message]);
             let exception = self.node(SHARP_AST_NEW, 0, line, &[class, message]);
             let throw = self.node(SHARP_AST_THROW, 0, line, &[exception]);
             lowered = self.node(SHARP_AST_CONDITIONAL, ZEND_PARENTHESIZED_CONDITIONAL, line, &[exists, lowered, throw]);

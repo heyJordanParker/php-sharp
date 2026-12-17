@@ -36,11 +36,11 @@ foreach ($rows as $name => $row) {
 }
 ?>
 --EXPECT--
-newInstanceWithoutConstructor of a struct: Error: Queued.Email is built only through its constructor, which this creation doesn't run
-newInstanceWithoutConstructor of a class: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
-newLazyGhost of a class: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
-resetAsLazyGhost of an object: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
-newInstance runs the constructor: ValueError: "nobody" is no email address
+newInstanceWithoutConstructor of a struct: Sharp\InvalidOperationException: Queued.Email is built only through its constructor, which this creation doesn't run
+newInstanceWithoutConstructor of a class: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+newLazyGhost of a class: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+resetAsLazyGhost of an object: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+newInstance runs the constructor: Sharp\ArgumentException: "nobody" is no email address
 newInstanceArgs runs the constructor: 'ada@example.com'
 newLazyProxy builds through its factory: 'lazy@example.com'
 isCloneable: true

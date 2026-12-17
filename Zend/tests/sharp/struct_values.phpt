@@ -139,12 +139,12 @@ array(4) {
   [3]=>
   bool(true)
 }
-LogicException: first: expected int, got string 'x'; second: expected string, got int 4 in Result.sharp on line 17
+Sharp\InvalidOperationException: first: expected int, got string 'x'; second: expected string, got int 4 in Result.sharp on line 17
 NULL
 int(1)
 string(23) "int string | string int"
 bool(true)
-LogicException: inner.first: expected int, got string 'x' in Result.sharp on line 17
+Sharp\InvalidOperationException: inner.first: expected int, got string 'x' in Result.sharp on line 17
 Error: Cannot modify readonly property Demo\Stamp::$name in struct_values.php on line 69
 Error: Cannot modify protected(set) property Demo\Stamp::$shown from global scope in struct_values.php on line 70
 Error: Cannot modify protected(set) readonly property Demo\Stamp::$name from global scope in struct_values.php on line 71

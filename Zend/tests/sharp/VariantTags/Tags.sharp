@@ -32,5 +32,5 @@ public static class Tags
     public static Tender unknown() => Tender.parse(["type": "cash"]).unwrap();
 
     private static string named(Class<Object> variant) =>
-        variant.tag() ?? throw new ValueError("The class is no variant of a family.");
+        variant.tag() ?? throw new ArgumentException("The class is no variant of a family.");
 }

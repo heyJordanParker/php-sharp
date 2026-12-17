@@ -5,6 +5,10 @@ A PHP# class calls every member of string in Sharp.Text and a List<int>'s toByte
 // The members of string in Sharp.Text, the List's members they call, the Result and ParseError parseCsv gives, Bytes
 // and the Hex encoding a List<int>'s toBytes is read through, and the PHP# class that calls them, which
 // library_text.phpt requires and library_text_preload.phpt preloads.
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentOutOfRangeException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/InvalidOperationException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/FormatException.sharp';
 require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp';
 require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
 require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp';
@@ -62,7 +66,7 @@ var_dump(Demo\TextCalls::indexOf('ébène', 'è', 0), Demo\TextCalls::indexOf('b
 foreach ([fn () => Demo\TextCalls::substring('abc', 4), fn () => Demo\TextCalls::between('abc', 2, 1), fn () => Demo\TextCalls::substring('abc', -1), fn () => Demo\TextCalls::indexOf('abc', 'a', 4)] as $refused) {
     try {
         $refused();
-    } catch (OutOfRangeException $error) {
+    } catch (LogicException|ValueError $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -80,9 +84,9 @@ string(11) "hello-world"
 string(2) "41"
 bool(true)
 bool(true)
-ValueError: `toBytes` needs bytes from 0 to 255, and a value is outside them.
-ValueError: `toBytes` needs bytes from 0 to 255, and a value is outside them.
-ValueError: `toBytes` needs bytes from 0 to 255, and a value is outside them.
+Sharp\ArgumentException: `toBytes` needs bytes from 0 to 255, and a value is outside them.
+Sharp\ArgumentException: `toBytes` needs bytes from 0 to 255, and a value is outside them.
+Sharp\ArgumentException: `toBytes` needs bytes from 0 to 255, and a value is outside them.
 ["A1","tea, hot","3"]
 ["a","","b"]
 [""]
@@ -114,9 +118,9 @@ string(2) "ab"
 ["","é","b",""] ["",""] ["","abc"] ["abc"]
 string(6) "-é-b-"
 string(1) "-"
-ValueError: `split` takes a limit of 0 or more, and it is negative.
-ValueError: `padStart` needs text to pad with, and it is empty.
-ValueError: `repeat` takes a count of 0 or more, and it is negative.
+Sharp\ArgumentException: `split` takes a limit of 0 or more, and it is negative.
+Sharp\ArgumentException: `padStart` needs text to pad with, and it is empty.
+Sharp\ArgumentException: `repeat` takes a count of 0 or more, and it is negative.
 int(5)
 int(0)
 string(3) "ole"
@@ -127,10 +131,10 @@ int(3)
 NULL
 int(5)
 NULL
-OutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
-OutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
-OutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
-OutOfRangeException: `indexOf` starts inside the text, and the start is outside it.
+Sharp\ArgumentOutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `substring` takes a range inside the text, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `indexOf` starts inside the text, and the start is outside it.
 string(3) "tea"
 string(5) "tea  "
 string(5) "  tea"

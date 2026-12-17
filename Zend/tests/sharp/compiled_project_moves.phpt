@@ -9,7 +9,7 @@ require __DIR__ . '/project.inc';
 const WHERE = <<<'SHARP'
 namespace Moved;
 
-extern RuntimeException uses none;
+extern IOException uses none;
 
 public class Where
 {
@@ -17,7 +17,7 @@ public class Where
 
     public static void fail()
     {
-        throw new RuntimeException("moved");
+        throw new IOException("moved");
     }
 }
 

@@ -16,7 +16,7 @@ internal final class Invoice
             const grandTotal = withTax(sumSoFar);
 
             return `total: ${grandTotal}`;
-        } catch (RuntimeException failedSum) {
+        } catch (IOException failedSum) {
             return failedSum.getMessage();
         }
     }

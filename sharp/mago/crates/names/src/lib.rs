@@ -189,16 +189,37 @@ pub(crate) fn default_classes() -> impl Iterator<Item = &'static str> {
     sharp_classes::SHARP_CLASSES.into_iter().chain(default_root_classes())
 }
 
-/// The [standard classes](STANDARD_ROOT_CLASSES) a bare name names by default, spec section 23: `Throwable`, which
-/// every exception is, `Attribute`, which makes a class an attribute, and `Countable` and `JsonSerializable`, which a
-/// plain PHP library asks a class to implement. PHP# throws its own exception types, so every other standard class is
-/// named through its import.
+/// The [standard classes](STANDARD_ROOT_CLASSES) a bare name names by default, spec section 23.
+///
+/// Each is in PHP's root namespace. One of a namespace, as `Dom\HTMLDocument`, is named through its import.
 pub fn default_root_classes() -> impl Iterator<Item = &'static str> {
-    BARE_ROOT_CLASSES.into_iter()
+    STANDARD_ROOT_CLASSES.into_iter().filter(|class| !class.contains('\\'))
 }
 
-/// The standard root classes of [`default_root_classes`].
-const BARE_ROOT_CLASSES: [&str; 4] = ["Attribute", "Countable", "JsonSerializable", "Throwable"];
+/// The standard root classes a bare name in a `.sharp` file outside the standard library names, spec section 23.
+///
+/// They are `Throwable`, which every exception is, `Attribute`, which makes a class an attribute, and `Countable` and
+/// `JsonSerializable`, which a plain PHP library asks a class to implement. The file names every other standard class
+/// through its import.
+pub const BARE_ROOT_CLASSES: [&str; 4] = ["Attribute", "Countable", "JsonSerializable", "Throwable"];
+
+/// Each of PHP's exception classes that PHP# code names none of, spec section 23, by its name.
+///
+/// Beside each is the type of `Sharp` that takes its place, or `None` for `Exception`, which a class extends where PHP#
+/// code extends one of `Sharp`'s.
+pub const HOST_EXCEPTIONS: [(&str, Option<&str>); 11] = [
+    ("ArithmeticError", Some("OverflowException")),
+    ("DivisionByZeroError", Some("DivideByZeroException")),
+    ("Exception", None),
+    ("InvalidArgumentException", Some("ArgumentException")),
+    ("JsonException", Some("FormatException")),
+    ("LogicException", Some("InvalidOperationException")),
+    ("OutOfRangeException", Some("ArgumentOutOfRangeException")),
+    ("RuntimeException", Some("IOException")),
+    ("UnderflowException", Some("InvalidOperationException")),
+    ("UnexpectedValueException", Some("FormatException")),
+    ("ValueError", Some("ArgumentException")),
+];
 
 /// Whether the standard library's files reach the root class `name` of PHP, in any case, which no `extern namespace` line
 /// gives a namespace, spec section 23.

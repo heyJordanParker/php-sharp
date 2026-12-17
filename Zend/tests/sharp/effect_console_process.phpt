@@ -60,7 +60,7 @@ string(15) ""quoted"; $(id)"
 bool(true)
 int(4)
 string(0) ""
-ValueError: ExitCode: the code -1 is not from 0 to 255
-ValueError: ExitCode: the code 256 is not from 0 to 255
+Sharp\ArgumentException: ExitCode: the code -1 is not from 0 to 255
+Sharp\ArgumentException: ExitCode: the code 256 is not from 0 to 255
 int(255)
-RuntimeException: Process.run: <php> ran past its timeout
+Sharp\IOException: Process.run: <php> ran past its timeout

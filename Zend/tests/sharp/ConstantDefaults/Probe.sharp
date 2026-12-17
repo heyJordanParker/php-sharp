@@ -16,7 +16,7 @@ public static class Probe
             return table;
         }
 
-        throw new LogicException(`The default of ${name} is no table.`);
+        throw new InvalidOperationException(`The default of ${name} is no table.`);
     }
 
     public static string defaultValue(string name)
