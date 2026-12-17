@@ -284,7 +284,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
 /// A computed property's default body runs as the method `<property>@<Interface>` of the interface's `Defaults` trait,
 /// spec section 22, so a plain PHP class that uses the trait reads the body as that method, of the property's type.
 #[test]
-fn a_plain_php_hook_that_reads_a_computed_propertys_default_body_builds() {
+fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() {
     let directory = library_project(&[
         (
             "app/Priced.sharp",
