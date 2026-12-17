@@ -4,6 +4,8 @@ public interface HasDesign
 {
     List<string> claims { get; }
     string designColumn { get; }
+
     string designKey() => `design:${this.designColumn}`;
+
     string designLabel => `${this.designColumn} design`;
 }
