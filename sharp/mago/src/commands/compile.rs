@@ -3487,7 +3487,7 @@ fn compiled(
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
     let keeps_trees = is_standard_library_package(&root);
     let write = |file: &File, bytes: Vec<u8>| {
-        // The standard library's own compile keeps trees, since the code is of one engine build: `mago library-code`
+        // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
         // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
         let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {

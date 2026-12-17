@@ -311,7 +311,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       # What MAGO's slices run: the test binaries build.json names, sharp and mago, which the tests run, build.json, and
-      # the standard library mago compiled, which the tests install in their projects, and its code, which each test's
+      # the standard library sharp compiled, which the tests install in their projects, and its code, which each test's
       # engine loads from beside the profile's folder. The binaries share most of their code,
       # and a 1 GB window over the whole tar compresses it once: zstd's default 128 MB window packed run 46666655279's
       # 2.71 GB tar into 772 MB, and --long=30 packed it into 413 MB at 7.2 CPU-s against 6.8 (#1394). MAGO unpacks it
@@ -598,21 +598,20 @@ jobs:
         run: tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
-      - name: Build the release sharp and write the standard library's code for the engine mago links
+      - name: Build the release sharp and write the standard library's code for the engine sharp links
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/check build-release
-      # The release mago, for MAGO_CHECKS' analyses, and PLAIN_PHP and SPEED, which run on x86_64 alone.
-      - name: Upload the release mago for MAGO_CHECKS, PLAIN_PHP and SPEED
+      # The release sharp, for PLAIN_PHP and SPEED, which run on x86_64 alone.
+      - name: Upload the release sharp for PLAIN_PHP and SPEED
         if: matrix.architecture == 'x86_64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sharp-${{ runner.os }}
           path: |
             sharp/build/linux-x86_64/mago/release/sharp
-            sharp/build/linux-x86_64/mago/release/mago
             sharp/build/linux-x86_64/mago/release/library-code
           if-no-files-found: error
       - name: Pack the standard library's code and sharp
@@ -651,7 +650,7 @@ jobs:
   # glibc 2.43, and SPEED failed on run 45139352435 with "version `GLIBC_2.43' not found". The workspace's tests run in
   # MAGO, on BUILD_LINUX's build, and on macOS in MAC_TESTS.
   MAGO_CHECKS:
-    needs: [CHANGES, BUILD_RELEASE]
+    needs: [CHANGES, BUILD_LINUX]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -705,22 +704,16 @@ jobs:
         uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
         with:
           tool: typos,cargo-deny@0.20.2,cargo-hakari@0.9.39
-      # BUILD_RELEASE's release mago, which links BUILD_MAGO_ENGINE's engine, and the standard library's code written for
-      # it beside it. sharp/bin/download-artifact's curl drops a transfer that moves under 1 MB/s for 10 s and starts it
-      # again, at most 3 times, so it ends a stalled download, and the step sets no limit that cuts a slow one still
-      # moving (#1816).
-      - name: Download the release mago BUILD_RELEASE built
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/download-artifact "sharp-$RUNNER_OS" sharp/build/linux-x86_64/mago/release
-      # The artifact keeps no file mode.
-      - name: Make the binaries executable
-        run: chmod +x sharp/build/linux-x86_64/mago/release/sharp sharp/build/linux-x86_64/mago/release/mago
+      # BUILD_LINUX's debug sharp, which reads the source files these checks check as the release sharp does, and links
+      # no library the runner lacks.
+      - *download-build-linux
+      - name: Unpack BUILD_LINUX's engine and mago
+        run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
       # sharp/bin/check mago-checks runs them, as it does on a machine: typos, cargo deny's advisories of both lockfiles,
       # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
-      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the release sharp, which
-      # analyzes the standard library and formats, lints and analyzes the Composer code, with the issues as annotations.
-      - name: Mago's checks, and the analyses on the release mago
+      # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the debug sharp, which
+      # builds a copy of the standard library and checks each tracked .sharp file's format, with the issues as annotations.
+      - name: Mago's checks, and the build and format check on the debug sharp
         env:
           MAGO_REPORTING_FORMAT: github
         run: sharp/bin/check mago-checks
@@ -765,7 +758,7 @@ jobs:
       # Into the target folder sharp/bin/check plain-php reads the release sharp from. sharp/bin/download-artifact's
       # curl drops a transfer that moves under 1 MB/s for 10 s and starts it again, at most 3 times, so it ends a
       # stalled download, and the step sets no limit that cuts a slow one still moving (#1816).
-      - name: Download the release mago BUILD_RELEASE built
+      - name: Download the release sharp BUILD_RELEASE built
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/release"
@@ -838,13 +831,13 @@ jobs:
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
       - *log-in-to-ghcr
       # As PLAIN_PHP downloads it, into the checkout, which the image's container mounts.
-      - name: Download the release mago BUILD_RELEASE built
+      - name: Download the release sharp BUILD_RELEASE built
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" sharp/build/speed/release
       # The artifact keeps no file mode.
       - name: Make the binary executable
-        run: chmod +x sharp/build/speed/release/sharp sharp/build/speed/release/mago
+        run: chmod +x sharp/build/speed/release/sharp
       # Here, since the sharp/docker image has no gh.
       - name: Download what master's newest green push run counted
         env:
@@ -988,8 +981,8 @@ jobs:
         run: sharp/bin/download-artifact build-linux "$RUNNER_TEMP"
       - name: Unpack BUILD_LINUX's engine and mago
         run: tar --zstd -xf "$RUNNER_TEMP/build.tar.zst"
-      # The suite compiles with BUILD_LINUX's mago, which links the engine the suite runs on: a compiled file holds one
-      # engine build's op arrays, so the mago that compiles a program is the one that embeds its engine.
+      # The suite compiles with BUILD_LINUX's sharp, which links the engine the suite runs on: a compiled file holds one
+      # engine build's op arrays, so the sharp that compiles a program is the one that embeds its engine.
       - name: Test PHP#
         env:
           SHARP_TEST_MYSQL: host=172.17.0.1;port=3306;dbname=sharp|root|sharp
@@ -997,7 +990,7 @@ jobs:
           SHARP_TEST_REDIS: redis://172.17.0.1:6379
           TEST_PARTS: |
             composer install in Zend/tests/sharp
-            mago compile, built from sharp/mago
+            sharp build, built from sharp/mago
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
           sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
@@ -1529,7 +1522,7 @@ jobs:
           TEST_PARTS: |
             sharp/bin/build-mago --bin
             composer install in Zend/tests/sharp
-            mago compile, built from sharp/mago
+            sharp build, built from sharp/mago
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
@@ -1729,7 +1722,7 @@ jobs:
             composer install in sharp/mago, and the pinned Lean
             the list of each test binary's tests
             composer install in Zend/tests/sharp
-            mago compile, built from sharp/mago
+            sharp build, built from sharp/mago
             mago's workspace tests, slice 1 of 2
             mago's workspace tests, slice 2 of 2
             the PHP# suite

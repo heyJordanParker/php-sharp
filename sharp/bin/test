@@ -1370,9 +1370,9 @@ fi
 
 # The compile runs alone, before the pool, so it takes every slot of the run: on one thread, as MAGO_THREADS gives each
 # test's mago, 11 of the Mac's 12 slots waited for it.
-part "mago compile, built from sharp/mago"
-if ! "$mago_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" compile; then
-  echo "mago compile refused a PHP# test fixture, and the engine runs only compiled files." >&2
+part "sharp build, built from sharp/mago"
+if ! "$sharp_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" build; then
+  echo "sharp build refused a PHP# test fixture, and the engine runs only compiled files." >&2
   exit 1
 fi
 
