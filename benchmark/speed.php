@@ -11,7 +11,7 @@ declare(strict_types=1);
  *
  * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
- * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks, c2kf and the law corpus with
+ * <sharp> is the release build users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it

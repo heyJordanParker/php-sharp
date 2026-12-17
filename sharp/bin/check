@@ -1515,8 +1515,8 @@ case $1 in
   build)
     [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]] || exit 1
     while [[ $# -gt 0 && $1 != --target-dir ]]; do shift; done
-    mkdir -p "$2/test-run/deps" "$2/debug/deps"
-    echo "$2" > "$2/test-run/deps/serde.rlib"
+    mkdir -p "$2/release/deps" "$2/debug/deps"
+    echo "$2" > "$2/release/deps/serde.rlib"
     echo "$2" > "$2/debug/deps/serde.rlib"
     ;;
 esac
@@ -1529,9 +1529,9 @@ CURL
 }
 # A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
 # cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
-# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the test-run and tests
+# left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the release and tests
 # modes pack their packages, then two earlier recipes' packages and the staging folder of a run that was killed join them, and
-# a second run of the test-run mode installs its package again, and a third run, which reuses it beside an earlier
+# a second run of the release mode installs its package again, and a third run, which reuses it beside an earlier
 # recipe's package that came back, leaves the current packages alone.
 build_mago_keeps_one_crates_package() {
   local fake="$TMPDIR/build-mago-keeps-one" platform packages current kept earlier mago
@@ -1541,17 +1541,17 @@ build_mago_keeps_one_crates_package() {
   packages="$mago/packages"
   local run=(env -u SHARP_RECORDED PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" MAGO_ENGINE="$fake/engine"
     GITHUB_REPOSITORY=heyJordanParker/php-sharp XDG_STATE_HOME="$fake/state" "$fake/sharp/bin/build-mago")
-  "${run[@]}" --test-run > "$fake/first.log" 2>&1 || true
+  "${run[@]}" --release > "$fake/first.log" 2>&1 || true
   current="$(cd "$packages" 2> /dev/null && echo deps-crates-*.tar.zst)"
   if [[ ! -f $packages/$current ]]; then
-    echo "build_mago_keeps_one_crates_package: the first run of sharp/bin/build-mago --test-run left no package in packages, and printed:" >&2
+    echo "build_mago_keeps_one_crates_package: the first run of sharp/bin/build-mago --release left no package in packages, and printed:" >&2
     cat "$fake/first.log" >&2
     return 1
   fi
   "${run[@]}" > "$fake/tests.log" 2>&1 || true
   kept="$(cd "$packages" && echo deps-crates-*.tar.zst)"
   if [[ $kept == "$current" || ${kept%% *} == "${kept##* }" ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago, run for its tests, left '$kept' in packages, where the package of its test-run beside the package of its tests belongs, and printed:" >&2
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago, run for its tests, left '$kept' in packages, where the package of its release beside the package of its tests belongs, and printed:" >&2
     cat "$fake/tests.log" >&2
     return 1
   fi
@@ -1559,17 +1559,17 @@ build_mago_keeps_one_crates_package() {
     cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
   done
   mkdir -p "$mago/third-party-crates"
-  rm -f "$mago/test-run/third-party-crates.built"
-  "${run[@]}" --test-run > "$fake/second.log" 2>&1 || true
+  rm -f "$mago/release/third-party-crates.built"
+  "${run[@]}" --release > "$fake/second.log" 2>&1 || true
   if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" || -e $mago/third-party-crates ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates*)' beside it, where only '$kept' belongs, and printed:" >&2
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --release left '$(cd "$packages" && echo *)' in packages and '$(cd "$mago" && echo third-party-crates*)' beside it, where only '$kept' belongs, and printed:" >&2
     cat "$fake/second.log" >&2
     return 1
   fi
   cp "$packages/$current" "$packages/${current/deps-crates-????????????-/deps-crates-$earlier-}"
-  "${run[@]}" --test-run > "$fake/third.log" 2>&1 || true
+  "${run[@]}" --release > "$fake/third.log" 2>&1 || true
   if [[ "$(cd "$packages" && echo deps-crates-*.tar.zst)" != "$kept" ]]; then
-    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --test-run, whose installed package was current, left '$(cd "$packages" && echo *)' in packages, where only '$kept' belongs, and printed:" >&2
+    echo "build_mago_keeps_one_crates_package: sharp/bin/build-mago --release, whose installed package was current, left '$(cd "$packages" && echo *)' in packages, where only '$kept' belongs, and printed:" >&2
     cat "$fake/third.log" >&2
     return 1
   fi
@@ -1751,7 +1751,7 @@ gate_spec_guard() {
 }
 
 # MAGO_CHECKS, on this machine with the toolchain sharp/mago/Cargo.toml's rust-version names, as CI runs them on the
-# runner, then the Linux or macOS sharp in the test-run profile, which plain-php runs.
+# runner, then the Linux or macOS sharp in the release profile, which plain-php runs.
 # The bridge's normal dependency tree is what php links, so a notify line in it means php would link a file watcher. A
 # notify a dev-dependency's build script reaches, as mago-prelude's, links into no php (#1555).
 no_notify() {
@@ -1846,7 +1846,7 @@ workspace_hack() {
 }
 gate_mago_checks() {
   local mago
-  mago="$root/sharp/build/$os-$(uname -m)/mago/test-run/mago"
+  mago="$root/sharp/build/$os-$(uname -m)/mago/release/mago"
   local -x CARGO_TARGET_DIR="$target"
   cd "$root/sharp/mago"
   step misspellings
@@ -1855,7 +1855,7 @@ gate_mago_checks() {
   step composer install --no-interaction --no-progress --quiet
   step vendor/bin/phpunit --configuration composer/phpunit.xml
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
-  # test-run build compiles the default features of each crate sharp depends on, the code only a build without
+  # release build compiles the default features of each crate sharp depends on, the code only a build without
   # mago-word's sso or sharp's dhat-heap holds (#957). mago-documentation, the one member sharp doesn't depend on, has no
   # features. No cargo check of the bridge alone runs either, since the test build lints it: no_notify's cargo tree
   # of the bridge alone shows what php links, and its --locked fails when Cargo.lock no longer matches any member's
@@ -1870,10 +1870,9 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The test-run binary, which behaves as release's without its LTO across crates, where the dev sharp logs at DEBUG and reports a
-  # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
-  # it into the checkout's one build folder.
-  if "$root/sharp/bin/build-mago" --test-run; then
+  # The release binary, which every platform ships, where the dev sharp logs at DEBUG and reports a missing code that
+  # release never prints. sharp/bin/build-mago --release builds it into the checkout's one build folder.
+  if "$root/sharp/bin/build-mago" --release; then
     # The PHP# standard library, with the sharp/harness interfaces its mago.toml includes, analyzes with no note. sharp
     # writes what it compiles into the workspace's .sharp folder, and sharp/bin/test reinstalls Zend/tests/sharp's copy of
     # the library when it differs from sharp/composer, so the analysis runs on a copy in the run's folder, beside a copy
@@ -2018,12 +2017,12 @@ gate_mago_tests() {
   step sharp/bin/test --linux --mago
 }
 
-# PLAIN_PHP on this machine's own PHP, with the test-run sharp mago-checks built, or that CI's PLAIN_PHP downloads
+# PLAIN_PHP on this machine's own PHP, with the release sharp mago-checks built, or that CI's PLAIN_PHP downloads
 # there. It installs heyjordanparker/php-sharp-composer from sharp/composer, which autoloads only and installs no
-# binary, then runs the test-run sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
+# binary, then runs the release sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
 # test file's source prints.
 composer_install() {
-  local mago="$target/test-run/sharp" version project="$TMPDIR/project" output
+  local mago="$target/release/sharp" version project="$TMPDIR/project" output
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1
@@ -2101,16 +2100,15 @@ gate_plain_php() {
 
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
-# benchmark/speed.php explains. It measures the test-run sharp that mago-checks builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its LTO across crates, as
-# sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
+# benchmark/speed.php explains. It measures the release sharp that mago-checks builds, or that CI's SPEED downloads
+# from MAGO_CHECKS there, as plain-php does, which is the binary users run. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
 # folder's sharp is counted first by the benchmark of the baseline commit's own checkout, `tree`, which `--write`s the
 # baseline, so both counts come from one runner, whose CPU model the gate prints first, and each side is its commit as
 # it builds, with its own library. The checkout is removed after the count.
 speed() {
-  local mago="$target/test-run/sharp" baseline="${SPEED_BASELINE:-}"
+  local mago="$target/release/sharp" baseline="${SPEED_BASELINE:-}"
   if [[ ! -f $mago ]]; then
     echo "$mago is missing. Run sharp/bin/check mago-checks first." >&2
     return 1

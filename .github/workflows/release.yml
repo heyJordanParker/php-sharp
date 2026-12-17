@@ -387,11 +387,11 @@ jobs:
           SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
           platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --test-run
-          cp -R "sharp/build/$platform/mago/test-run/library-code" "$(dirname "$SHARP")/library-code"
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --release
+          cp -R "sharp/build/$platform/mago/release/library-code" "$(dirname "$SHARP")/library-code"
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
-      # test-run sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's test-run build.
+      # release sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's release build.
       - name: Run mago from Composer on plain PHP with the release binary
         if: runner.os == 'macOS'
         shell: bash
@@ -399,9 +399,9 @@ jobs:
         env:
           SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
-          mkdir -p "$RUNNER_TEMP/target/test-run"
-          cp "$SHARP" "$RUNNER_TEMP/target/test-run/sharp"
-          cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/test-run/library-code"
+          mkdir -p "$RUNNER_TEMP/target/release"
+          cp "$SHARP" "$RUNNER_TEMP/target/release/sharp"
+          cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/release/library-code"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       # php-http, the server an app runs in. A Linux archive ships the one the staging run's PHP_HTTP built against the

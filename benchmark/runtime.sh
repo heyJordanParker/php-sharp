@@ -30,7 +30,7 @@
 # With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
 # change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
 # [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
-# is the engine's install folder, whose bin/php-http it serves with, <mago> the test-run mago that compiles the project,
+# is the engine's install folder, whose bin/php-http it serves with, <mago> the release mago that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
 # runs under callgrind on the first CPU and oha on the second, at full speed on one connection. A run answers 200
 # requests, dumps callgrind's counts, answers 3,000 more and dumps again, and a count is the second dump's instructions
