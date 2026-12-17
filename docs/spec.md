@@ -2111,7 +2111,7 @@ At each crossing, the runtime checks every element once and throws a `TypeError`
 $order = new App\Order();
 $number = new ReflectionProperty(App\Order::class, 'number');
 $number->setValue($order, 5);        // throws: "Cannot assign int to property App\\Order::$number of type string"
-$order->number = 5;                  // throws: "Cannot assign int to property App\\Order::$number of type string"
+$order->number = 5;                  // compile error: number's set reaches namespace App and the namespaces below it
 $held = &$order->number;
 $held = 5;                           // throws: "Cannot assign int to reference held by property App\\Order::$number of type string"
 $number->setValue($order, 'A-12');
@@ -5517,7 +5517,7 @@ new Fancy().label();   // "more"
 
 <!-- example php-trait-defaults -->
 ```php
-use App\Design\HasDesign;
+use App\HasDesign;
 
 class LegacyPage implements HasDesign
 {
@@ -5527,7 +5527,7 @@ class LegacyPage implements HasDesign
     public string $designColumn = "design";
 
     public string $designLabel {                            // runs designLabel's default body
-        get => $this->{'designLabel@App\Design\HasDesign'}();
+        get => $this->{'designLabel@App\HasDesign'}();
     }
 }
 ```
