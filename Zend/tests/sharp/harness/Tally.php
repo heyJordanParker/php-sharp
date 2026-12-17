@@ -8,7 +8,7 @@ final class Tally
 {
     public static function describe(array $counts): string
     {
-        return json_encode($counts);
+        return json_encode($counts, JSON_THROW_ON_ERROR);
     }
 
     public static function each(array ...$rolls): string
@@ -18,6 +18,6 @@ final class Tally
 
     public static function maybe(?array $counts): string
     {
-        return $counts === null ? 'none' : json_encode($counts);
+        return $counts === null ? 'none' : json_encode($counts, JSON_THROW_ON_ERROR);
     }
 }

@@ -22,7 +22,7 @@ trait Chained
 
     public function root(): parent
     {
-        return $this;
+        throw new LogicException('a trait reaches no parent of its own');
     }
 
     public function either(): self|Linked
