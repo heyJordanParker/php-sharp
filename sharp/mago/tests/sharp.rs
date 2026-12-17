@@ -1654,8 +1654,7 @@ fn build_prints_json_under_mago_reporting_format_in_github_actions() {
     )
     .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let report: serde_json::Value =
-        serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
 
     assert_eq!(report["issues"][0]["code"], "invalid-return-statement", "{stdout}");
     assert_eq!(report["issues"][0]["annotations"][0]["span"]["file_id"]["name"], "src/Demo/Broken.sharp", "{stdout}");

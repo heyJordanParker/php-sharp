@@ -43,7 +43,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-
 use clap::ColorChoice;
 use mago_allocator::LocalArena;
 use mago_analyzer::code::IssueCode;
@@ -189,7 +188,6 @@ pub struct IssueProcessor {
     /// terminals that support OSC 8 hyperlinks.
     pub editor_url: Option<String>,
 
-
     /// The project's folder, whose first PSR-4 folder holds the declarations file a fix writes `extern` lines to.
     pub workspace: PathBuf,
 }
@@ -236,8 +234,7 @@ impl IssueProcessor {
         if self.fix {
             self.handle_fix_mode(orchestrator, database, issues)
         } else {
-            self.handle_report_mode(database, issues)
-                .map(|code| (code, Vec::new()))
+            self.handle_report_mode(database, issues).map(|code| (code, Vec::new()))
         }
     }
 
@@ -308,11 +305,7 @@ impl IssueProcessor {
     ///
     /// The exit code is determined by the highest severity level of reported
     /// issues compared to the `--minimum-fail-level` threshold.
-    fn handle_report_mode<'d>(
-        &self,
-        database: &'d Database<'d>,
-        issues: IssueCollection,
-    ) -> Result<ExitCode, Error> {
+    fn handle_report_mode<'d>(&self, database: &'d Database<'d>, issues: IssueCollection) -> Result<ExitCode, Error> {
         let read_database = database.read_only();
 
         let issues_to_report = issues;

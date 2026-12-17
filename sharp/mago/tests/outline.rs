@@ -23,7 +23,12 @@ fn outline_stdin(label: &str, file: &Path) -> Output {
     let folder = tempfile::tempdir().unwrap();
     process::output(
         Command::new("sh")
-            .args(["-c", r#"exec "$0" debug outline --json --stdin-input "$1" < "$2""#, env!("CARGO_BIN_EXE_sharp"), label])
+            .args([
+                "-c",
+                r#"exec "$0" debug outline --json --stdin-input "$1" < "$2""#,
+                env!("CARGO_BIN_EXE_sharp"),
+                label,
+            ])
             .arg(file)
             .current_dir(folder.path()),
     )

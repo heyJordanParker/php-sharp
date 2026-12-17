@@ -43,7 +43,6 @@ use mago_php_version::error::ParsingError;
 use mago_reporting::error::ReportingError;
 use mago_server::ServerError;
 
-
 /// The main error type for all Mago CLI operations.
 ///
 /// This enum encompasses all possible errors that can occur during command execution,

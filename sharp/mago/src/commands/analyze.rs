@@ -332,7 +332,7 @@ impl AnalyzeCommand {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
             }
             // A host the engine refuses to load stops a fix pass, since no fix in the project changes that.
-            if let Some(host) = outcome.refused_host().filter(|_| self.baseline_reporting.reporting.fix) {
+            if let Some(host) = outcome.refused_host().filter(|_| self.reporting.fix) {
                 let host = host.to_owned();
                 outcome.print_refusal(&configuration.source.workspace, &configuration, color_choice)?;
 
@@ -377,9 +377,7 @@ impl AnalyzeCommand {
             // rechecks, from the analysis the last compile left with its hosts' part, only what its files change, and
             // keeps nothing of it, so content that is not saved never reaches the stored analysis. It reports nothing in
             // a Composer package's files, which that analysis holds as the compile's own.
-            Loaded::Nothing
-                if (scope.is_some() || self.stdin_input) && !self.no_stubs =>
-            {
+            Loaded::Nothing if (scope.is_some() || self.stdin_input) && !self.no_stubs => {
                 let load = Phase::start("load");
                 let hosts = configuration
                     .extension_hosts
@@ -793,7 +791,11 @@ pub(crate) fn analyze_the_whole_workspace_without_paths(orchestrator: &mut Orche
 ///
 /// The rest of the workspace stays loaded, so rules that judge files against each other still see
 /// it.
-fn scope_to(orchestrator: &mut Orchestrator<'_>, workspace: &Path, named: &[PathBuf]) -> Result<WorkspaceMatcher, Error> {
+fn scope_to(
+    orchestrator: &mut Orchestrator<'_>,
+    workspace: &Path,
+    named: &[PathBuf],
+) -> Result<WorkspaceMatcher, Error> {
     let paths = named.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
 
     let scope = WorkspaceMatcher::from_configuration(&DatabaseConfiguration {

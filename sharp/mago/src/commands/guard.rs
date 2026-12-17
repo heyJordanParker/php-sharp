@@ -235,12 +235,8 @@ impl GuardCommand {
         }
 
         let report_start = trace_enabled.then(Instant::now);
-        let processor = self.reporting.get_processor(
-            color_choice,
-            editor_url,
-            Level::Error,
-            &configuration.source.workspace,
-        );
+        let processor =
+            self.reporting.get_processor(color_choice, editor_url, Level::Error, &configuration.source.workspace);
 
         let (exit_code, changed_file_ids) = processor.process_issues(&orchestrator, &mut database, result.issues)?;
         let outcome = CommandOutcome::with_changes(exit_code, &database, changed_file_ids)?;

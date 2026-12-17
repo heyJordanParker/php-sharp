@@ -53,15 +53,8 @@ fn can_run_sharp() -> bool {
 }
 
 fn run_sharp_stdin(workspace: &Path, path_arg: &str, stdin_content: &str) -> (std::process::Output, String) {
-    let args = [
-        "--workspace",
-        workspace.to_str().unwrap(),
-        "build",
-        "--stdin-input",
-        path_arg,
-        "--reporting-format",
-        "json",
-    ];
+    let args =
+        ["--workspace", workspace.to_str().unwrap(), "build", "--stdin-input", path_arg, "--reporting-format", "json"];
 
     let mut child = process::spawn(
         Command::new(sharp_bin()).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
@@ -125,11 +118,7 @@ function f(): int { return "not an int"; }
     let (count, names) = parse_issues_json(&stdout).expect("output should be valid JSON with issues");
     assert!(count >= 1, "expected at least one issue; got: {}", stdout);
     for name in &names {
-        assert!(
-            !name.starts_with("./"),
-            "reported file name must be normalized (no leading ./); got name: {:?}",
-            name
-        );
+        assert!(!name.starts_with("./"), "reported file name must be normalized (no leading ./); got name: {:?}", name);
         assert!(
             name == "src/example.php" || name.ends_with("example.php"),
             "reported file name should be workspace-relative; got: {:?}",
