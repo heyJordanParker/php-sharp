@@ -17,7 +17,7 @@ set -euo pipefail
 # runs it, with --enable-debug-assertions and zend_test, in sharp/build/<os>-<arch> beside the suite's php and phpdbg, so the Mac
 # job builds one engine, which sharp links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
 # libphp.so php-http links (#955). `--test-run` builds the sharp of the test-run
-# profile, which behaves as release's without its fat LTO, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
+# profile, which behaves as release's without its LTO across crates, as sharp/mago/Cargo.toml explains, into test-run/sharp, for
 # sharp/bin/check and samply. `--profiling` builds the sharp dhat measures, with line tables, in a profile of its own,
 # into profiling/sharp, with any further cargo arguments, such as `--features dhat-heap`, so a dhat build never starts
 # new incremental folders in test-run's (#1323). `--crates` builds the third-party crates' package of the debug folder, which the tests and bin builds share, and

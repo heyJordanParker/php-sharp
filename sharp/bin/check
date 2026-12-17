@@ -1870,7 +1870,7 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
-  # The test-run binary, which behaves as release's without its fat LTO, where the dev sharp logs at DEBUG and reports a
+  # The test-run binary, which behaves as release's without its LTO across crates, where the dev sharp logs at DEBUG and reports a
   # missing code that release never prints, as sharp/mago/Cargo.toml explains. sharp/bin/build-mago --test-run builds
   # it into the checkout's one build folder.
   if "$root/sharp/bin/build-mago" --test-run; then
@@ -2102,7 +2102,7 @@ gate_plain_php() {
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,
 # as speed_baseline finds it: each law's Lean heartbeats, the law corpus's, and the instructions of a one-file edit, as
 # benchmark/speed.php explains. It measures the test-run sharp that mago-checks builds, or that CI's SPEED downloads
-# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its fat LTO, as
+# from MAGO_CHECKS there, as plain-php does, which behaves as the release users run without its LTO across crates, as
 # sharp/mago/Cargo.toml explains. A debug build's counts would move with code the optimizer removes. SPEED_BASELINE
 # names the folder of a baseline already downloaded, as CI's SPEED downloads it outside the sharp/docker image,
 # which has no gh. With SPEED_WRITE, it also writes what it measured there, the run's speed artifact. The baseline
