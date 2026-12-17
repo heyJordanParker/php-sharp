@@ -251,14 +251,11 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
 {
     $project = working_copy($folder);
     mkdir($root);
-    $started = microtime(true);
-    run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
-    printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
-    remove_tree("{$project}/.sharp");
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    bring_to_release($mago, $project, $environment);
-    [, $formatted] = output([$mago, '--colors', 'never', 'format'], $project, $environment + (array) getenv());
-    printf("format: %s\n", trim($formatted));
+    $prepared = prepared_copy($mago, $folder, $project, $environment);
+    $started = microtime(true);
+    run(['rsync', '-a', '--chmod=u+w', '--delete', "{$prepared}/", "{$project}/"], getcwd());
+    printf("reset of %s from %s: %.1f s\n", basename($project), basename($prepared), microtime(true) - $started);
     remove_tree("{$project}/.sharp");
     remove_tree("{$root}/cache");
 
@@ -317,9 +314,6 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
  * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
  * local build is counted as CI counts a release. Either way Composer updates the library with the old compiler, so a
  * lock that pins another library than the project requires never stops the update, and takes the old compiler out.
- * Then `sharp format` runs once, as the upgrade notes tell a user to: it moves the copy's `mago.toml` into its
- * `composer.json`, drops each key the release no longer reads, and makes each change the project shape's refusals name.
- * It prints how many files and folders format moved.
  */
 function bring_to_release(string $mago, string $project, array $environment): void
 {
@@ -341,12 +335,71 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         install_this_library($project);
         run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
     }
+}
 
+/**
+ * Runs `sharp format` on `$project` once, as the upgrade notes tell a user to: it moves the copy's `mago.toml` into its
+ * `composer.json`, drops each key the release no longer reads, and makes each change the project shape's refusals name.
+ * It prints how long format took and how many files and folders it moved.
+ */
+function format_release(string $mago, string $project, array $environment): void
+{
+    [, $printed] = output([$mago, '--version'], $project, (array) getenv());
+    $release = is_executable(dirname($mago) . '/mago') ? 'this checkout' : substr(trim($printed), strlen('sharp '));
+    $started = microtime(true);
     [, , $formatted] = output([$mago, '--no-version-check', '--colors', 'never', 'format'], $project,
         $environment + (array) getenv());
+    printf("format: %.1f s\n", microtime(true) - $started);
     $moved = preg_match_all('/^Moved /m', $formatted);
     run(['composer', 'dump-autoload', '--no-interaction', '--no-plugins', '--no-scripts'], $project);
     printf("project shape of release %s: %d files moved\n", $release, $moved);
+}
+
+/**
+ * The copy of `$folder` brought to the release of `$mago`, as a user upgrades once, kept beside it as
+ * `<folder>-prepared-<key>`, where the key names `$mago`'s binary and, for a build of this checkout, the commit its
+ * library comes from. Each round resets its working copy from it and counts only the compile, since the preparation,
+ * `sharp format` above all, took 187 s of a round on the frozen project and pushed rounds past the 300 s a measure step
+ * gets. The preparation runs in `$project`, the working copy, in steps that each leave a marker there, so a run stopped
+ * at its time limit goes on from the last step the next run: the reset from `$folder`, the release's library, `sharp
+ * format`, and the copy to the prepared folder, which rsync resumes.
+ */
+function prepared_copy(string $mago, string $folder, string $project, array $environment): string
+{
+    $folder = realpath($folder);
+    $library = is_executable(dirname($mago) . '/mago') ? commit() : '';
+    $key = substr(sha1(sha1_file($mago) . $library), 0, 12);
+    $prepared = dirname($folder) . '/' . basename($folder) . "-prepared-{$key}";
+    if (is_file("{$prepared}/.speed-prepared")) {
+        printf("prepared copy %s: reused\n", basename($prepared));
+
+        return $prepared;
+    }
+    $step = static fn (string $name): string => "{$project}/.speed-{$key}-{$name}";
+    if (!is_file($step('reset'))) {
+        $started = microtime(true);
+        run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
+        printf("reset of %s: %.1f s\n", basename($project), microtime(true) - $started);
+        remove_tree("{$project}/.sharp");
+        touch($step('reset'));
+    }
+    if (!is_file($step('library'))) {
+        bring_to_release($mago, $project, $environment);
+        touch($step('library'));
+    }
+    if (!is_file($step('format'))) {
+        format_release($mago, $project, $environment);
+        remove_tree("{$project}/.sharp");
+        touch($step('format'));
+    }
+    $started = microtime(true);
+    $building = "{$prepared}.building";
+    run(['rsync', '-a', '--chmod=u+w', '--delete', "{$project}/", "{$building}/"], getcwd());
+    touch("{$building}/.speed-prepared");
+    rename($building, $prepared);
+    printf("prepared copy %s: %.1f s\n", basename($prepared), microtime(true) - $started);
+
+    return $prepared;
 }
 
 
