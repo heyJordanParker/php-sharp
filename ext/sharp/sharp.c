@@ -16488,7 +16488,8 @@ static void sharp_route_restore(zval *groups, zval *endpoint)
 
 /* Spec section 32: the tenant the app's TenantStore<T> binding finds for the request `context` names, held in the
  * request's scope as the service of T before any of the request's services is built, as Finbuckle.MultiTenant's
- * middleware resolves the tenant before the request's services. The store's `findFor` is awaited here. With no store
+ * middleware resolves the tenant before the request's services. The store's `find` of the request's host is awaited
+ * here. With no store
  * bound, or no tenant for the host, the scope holds none, and a service built from T throws as NoTenant's constructor
  * does. Returns false when the store or its lookup threw. */
 static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *context)
@@ -16524,13 +16525,30 @@ static bool sharp_hold_tenant(const zend_class_entry *program_class, zval *conte
 		return !EG(exception);
 	}
 
-	zval pending, tenant;
+	zval pending, tenant, rv;
 	ZVAL_UNDEF(&pending);
 	ZVAL_UNDEF(&tenant);
-	zend_call_method_with_1_params(Z_OBJ(store), Z_OBJCE(store), NULL, "findfor", &pending, context);
+	/* The request's host, `context.request.host`. */
+	const zend_class_entry *outer_scope = EG(fake_scope);
+	EG(fake_scope) = Z_OBJCE_P(context);
+	zval *request = zend_read_property(Z_OBJCE_P(context), Z_OBJ_P(context), ZEND_STRL("request"), true, &rv);
+	zval host_rv;
+	zval *host = NULL;
+	if (!EG(exception) && Z_TYPE_P(request) == IS_OBJECT) {
+		EG(fake_scope) = Z_OBJCE_P(request);
+		host = zend_read_property(Z_OBJCE_P(request), Z_OBJ_P(request), ZEND_STRL("host"), true, &host_rv);
+	}
+	EG(fake_scope) = outer_scope;
+	if (host && !EG(exception) && Z_TYPE_P(host) == IS_STRING) {
+		zend_call_method_with_1_params(Z_OBJ(store), Z_OBJCE(store), NULL, "find", &pending, host);
+	}
 	zval_ptr_dtor(&store);
+	/* A native call of an async member runs it to its end, so `find` gives the tenant itself, or a generator when it
+	 * is driven from inside a running call. */
 	if (!EG(exception) && Z_TYPE(pending) == IS_OBJECT && instanceof_function(Z_OBJCE(pending), zend_ce_generator)) {
 		sharp_async_drive(&pending, &tenant);
+	} else if (!EG(exception)) {
+		ZVAL_COPY(&tenant, &pending);
 	}
 	zval_ptr_dtor(&pending);
 	bool held = !EG(exception);
