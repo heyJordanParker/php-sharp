@@ -50,6 +50,10 @@ pub enum SignatureCompatibilityIssue {
     },
     /// Spec section 13: an override or an implementation of a readonly method is readonly too.
     ReadonlyDropped,
+    /// Decision 102: a PHP# method is `async` exactly when the PHP# method it implements or overrides is.
+    AsyncMismatch {
+        child_is_async: bool,
+    },
     VisibilityNarrowed {
         child_visibility: Visibility,
         parent_visibility: Visibility,
@@ -202,6 +206,12 @@ pub fn validate_method_signature_compatibility(
             child_is_static: child_method_meta.is_static,
             parent_is_static: parent_method_meta.is_static,
         });
+
+        return issues;
+    }
+
+    if dialect.is_sharp() && parent_method.flags.is_sharp() && child_method.is_async != parent_method.is_async {
+        issues.push(SignatureCompatibilityIssue::AsyncMismatch { child_is_async: child_method.is_async });
 
         return issues;
     }
