@@ -9,7 +9,7 @@ require __DIR__ . '/project.inc';
 const WHERE = <<<'SHARP'
 namespace Moved;
 
-extern IOException uses none;
+extern DomainException uses none;
 
 public class Where
 {
@@ -17,7 +17,7 @@ public class Where
 
     public static void fail()
     {
-        throw new IOException("moved");
+        throw new DomainException("moved");
     }
 }
 
@@ -31,7 +31,7 @@ clearstatcache(true);
 
 $code = 'require ' . var_export("$moved/Where.sharp", true) . ';'
     . '$position = Moved\Where::here(); echo $position->file, "\n", $position->directory, "\n";'
-    . 'try { Moved\Where::fail(); } catch (RuntimeException $e) { echo $e->getFile(), "\n"; }'
+    . 'try { Moved\Where::fail(); } catch (DomainException $e) { echo $e->getFile(), "\n"; }'
     . 'echo (new ReflectionClass(Moved\Where::class))->getFileName(), "\n";';
 echo str_replace($moved, '<project>', shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' -n -r ' . escapeshellarg($code)));
 remove_project($moved);

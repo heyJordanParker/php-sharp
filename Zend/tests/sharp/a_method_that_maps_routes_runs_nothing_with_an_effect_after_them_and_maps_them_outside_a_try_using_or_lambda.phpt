@@ -7,7 +7,7 @@ require __DIR__ . '/project.inc';
 $web = static fn (string $main): string => <<<SHARP
 namespace App;
 
-import RuntimeException;
+
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;

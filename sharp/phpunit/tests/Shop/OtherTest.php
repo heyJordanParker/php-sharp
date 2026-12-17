@@ -20,7 +20,7 @@ final class OtherTest extends TestCase
     // A PHP# object is built only through its constructor, spec section 9, and the double PHPUnit generates skips it.
     public function testRefusesADoubleOfAPhpSharpClass(): void
     {
-        $this->expectException(\Error::class);
+        $this->expectException(\LogicException::class);
         $this->expectExceptionMessage("App.Shop.Checkout is built only through its constructor, which this creation doesn't run");
 
         $this->createMock(Checkout::class);

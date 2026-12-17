@@ -10,7 +10,8 @@ public class Shelf
 
     public void keep(Box<Order> box) {}
 
-    public Collection<int, string> names() => throw new InvalidOperationException("Reflection reads this method, and runs none.");
+    public Collection<int, string> names() =>
+        throw new InvalidOperationException("Reflection reads this method, and runs none.");
 
     // Each generic method's result or parameter type, as its definition and its type arguments.
     public static List<string> describe()

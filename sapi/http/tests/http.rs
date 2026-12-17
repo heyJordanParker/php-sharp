@@ -2193,7 +2193,7 @@ fn an_uncaught_throw_is_logged_through_the_apps_logger() {
     for part in [
         r#""message":"An unhandled exception has occurred while executing the request.""#,
         r#""fields":{"method":"GET","path":"/throw"}"#,
-        r#""class":"Sharp\\ArgumentException""#,
+        r#""class":"Sharp.ArgumentException""#,
         r#""message":"boom""#,
     ] {
         assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
@@ -2524,7 +2524,7 @@ fn the_library_logger_exports_a_throwing_requests_record_over_otlp_and_none_for_
     assert_eq!(record.body, "An unhandled exception has occurred while executing the request.");
     assert_eq!(record.attribute("method"), Some("GET"));
     assert_eq!(record.attribute("path"), Some("/throw"));
-    assert_eq!(record.attribute("exception.type"), Some("Sharp\\ArgumentException"));
+    assert_eq!(record.attribute("exception.type"), Some("Sharp.ArgumentException"));
     assert!(stderr.contains(r#""message":"An unhandled exception has occurred while executing the request.""#), "{stderr}");
 }
 
