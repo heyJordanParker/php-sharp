@@ -29047,3 +29047,33 @@ fn an_unawaited_call_of_an_async_auth_member_is_refused() {
         "{found:?}"
     );
 }
+
+/// `Tenants.run<T>` fills the row of `T` a `TenantStore<T>` binding makes, so a call whose `T` no store serves is
+/// refused and names the binding.
+#[test]
+fn tenants_run_of_a_type_no_store_serves_is_refused() {
+    let job = (
+        "src/Shop/Job.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.Tenants;\n\ninternal class Job\n{\n    public async int run(Tenant tenant) => await Tenants.run(tenant, async () => 1);\n}\n",
+    );
+
+    assert_eq!(
+        messages(job, &[SHOP_TENANT]),
+        ["No module binds `TenantStore<Tenant>`, so no tenant row of `Tenant` exists for `Tenants.run`."]
+    );
+}
+
+/// A test module's store of the same tenant type replaces the base one for its tests, and builds.
+#[test]
+fn a_test_modules_store_of_the_same_tenant_type_builds() {
+    let base = (
+        "src/Shop/Module.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\nmodule\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n",
+    );
+    let test = (
+        "tests/Shop/StoresTest.sharp",
+        "namespace Shop;\n\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n\npublic class StoresTest : TestCase\n{\n}\n",
+    );
+
+    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, TEST_CASE]), Vec::<String>::new());
+}

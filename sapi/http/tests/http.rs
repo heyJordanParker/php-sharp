@@ -2666,7 +2666,8 @@ fn a_scoped_service_takes_the_requests_http_context() {
 }
 
 /// A front controller that counts hits in a tenant's database the way a job does, outside the request's tenant: it
-/// emits `Hit` inside `Tenants.run`, which gives the scope the listener is built in the tenant `job.test`, and answers
+/// emits `Hit` inside `Tenants.run<Tenant>`, which gives the scope the listener is built in the tenant `job.test`, a
+/// `JobTenant`, and answers
 /// with the count the listener wrote.
 const TENANT_JOB_WEB: &str = r#"namespace App;
 
@@ -2682,7 +2683,7 @@ public class Web
     public async void main(HttpContext context)
     {
         const folder = this.environment.variable("TENANTS") ?? ".";
-        await Tenants.run(new Tenant(`${folder}/job.test.sqlite`), this.hit);
+        await Tenants.run<Tenant, int>(new JobTenant(`${folder}/job.test.sqlite`), this.hit);
         context.response.write(`job hits: ${await this.files.read(`${folder}/job-hits.txt`) ?? "none"}`);
     }
 
@@ -2696,6 +2697,10 @@ public class Web
 "#;
 
 const HIT: &str = "namespace App;\n\ninternal event Hit(int count);\n";
+
+/// A subclass of the app's tenant type, which `Tenants.run<Tenant>` holds as the service of `Tenant`.
+const JOB_TENANT: &str =
+    "namespace App;\n\ninternal class JobTenant : Tenant\n{\n    public JobTenant(string file) : super(file) {}\n}\n";
 
 const HIT_COUNTER: &str = r#"namespace App;
 
@@ -2726,6 +2731,7 @@ fn tenants_run_gives_a_jobs_scope_the_tenants_database() {
             ("app/Hit.sharp", HIT),
             ("app/HitCounter.sharp", HIT_COUNTER),
             ("app/Tenant.sharp", TENANT),
+            ("app/JobTenant.sharp", JOB_TENANT),
             ("app/AppTenants.sharp", APP_TENANTS),
             ("app/AppStamps.sharp", APP_STAMPS),
             ("app/Module.sharp", TENANT_MODULE),

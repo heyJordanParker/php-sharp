@@ -1022,6 +1022,33 @@ fn check_tenant_binding(context: &mut Context<'_, '_>, module: &ModuleMetadata, 
     }
 }
 
+/// Spec section 32: `Tenants.run<T>` holds its tenant in the row of `T` a `TenantStore<T>` binding makes, so a call whose
+/// `T` no module's store serves is refused, naming the binding that serves it.
+pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, span: Span) {
+    let Some(TAtomic::Object(TObject::Named(named))) = tenant.types.first() else {
+        return;
+    };
+    let served = context.codebase.modules.iter().any(|module| {
+        module.bindings.iter().any(|binding| {
+            !is_made_tenant(module, binding)
+                && served_tenant(binding).is_some_and(|served| served.eq_ignore_ascii_case(named.name.as_bytes()))
+        })
+    });
+    if served {
+        return;
+    }
+
+    let name = display_sharp_type(context, tenant);
+    context.collector.report_with_code(
+        IssueCode::InvalidBinding,
+        Issue::error(format!(
+            "No module binds `TenantStore<{name}>`, so no tenant row of `{name}` exists for `Tenants.run`."
+        ))
+        .with_annotation(Annotation::primary(span).with_message("Runs for a tenant here."))
+        .with_help(format!("Bind the store in the app's module: `singleton TenantStore<{name}> = …;`.")),
+    );
+}
+
 /// Spec section 32: checks the `imports` line of `metadata`, a folder's module. Each namespace it lists is a namespace
 /// of the project or its libraries that each list above it allows: one a class or function declares, or one an
 /// `extern namespace` line gives a library's folder, spec section 23, as a class import from it resolves.
