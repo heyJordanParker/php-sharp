@@ -585,6 +585,20 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
 
         return;
     }
+    // The call a `??` falls back from is the `Async`, so its `await` goes on that call and the fallback still runs when
+    // the call gives null.
+    let value = match value.unparenthesized() {
+        mago_syntax::cst::Expression::Binary(binary)
+            if binary.operator.is_null_coalesce()
+                && artifacts
+                    .get_expression_type(binary.lhs)
+                    .and_then(|left| async_value(context.codebase, left))
+                    .is_some() =>
+        {
+            binary.lhs
+        }
+        _ => value,
+    };
     let origin = value.span();
     block_context.async_origins.insert(variable, origin);
     let compound = is_compound(value);
@@ -849,6 +863,18 @@ pub(crate) fn report_dropped<'arena>(
         artifacts.get_expression_type(expression).and_then(|dropped| async_value(context.codebase, dropped))
     else {
         return;
+    };
+    // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
+    let expression = match expression.unparenthesized() {
+        mago_syntax::cst::Expression::Assignment(assignment)
+            if artifacts
+                .get_expression_type(assignment.rhs)
+                .and_then(|stored| async_value(context.codebase, stored))
+                .is_some() =>
+        {
+            assignment.rhs
+        }
+        _ => expression,
     };
     let call = text(context, expression.span());
     let value = display_type(context, &value);

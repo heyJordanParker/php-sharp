@@ -7070,6 +7070,62 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// `sharp format` awaits the call whose type is `Async`, not the whole `??` around it, so the fallback after `??` still
+/// runs when the call gives null, and the build warns of no redundant `??`.
+#[test]
+fn format_awaits_the_call_a_null_coalesce_falls_back_from() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal void note(string email)\n    {\n        const id = this.subscriberId(email) ?? return;\n        this.log(id);\n    }\n\n    private async int? subscriberId(string email) => null;\n\n    private void log(int id) {}\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(
+        upgraded.contains("const id = await this.subscriberId(email) ?? return;"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+    assert!(!shown.contains("redundant-null-coalesce"), "{upgraded}\n{shown}");
+}
+
+/// `sharp format` awaits the call an assignment stores, not the whole assignment, so a map holds the call's result and
+/// not its pending `Async`.
+#[test]
+fn format_awaits_the_call_an_assignment_stores() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> publish(string slug)\n    {\n        Map<string, int> products = [:];\n        products[slug] = this.count();\n\n        return products;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("products[slug] = await this.count();"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
