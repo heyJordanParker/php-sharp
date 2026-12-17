@@ -258,9 +258,11 @@ function runProgram(string $class): void {}
 
 function runFront(string $class, object $context): void {}
 
-function runScoped(\Closure $body): mixed {}
+function openScope(): int {}
 
-function runScopedWith(object $value, \Closure $body): mixed {}
+function openScopeWith(object $value): int {}
+
+function closeScope(int $scope): void {}
 
 function mcpTools(object $tools): array {}
 

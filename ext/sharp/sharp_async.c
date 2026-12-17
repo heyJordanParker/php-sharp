@@ -227,6 +227,9 @@ struct sharp_task {
 	/* What ended the task: its value, or the exception its call threw. */
 	zval result;
 	zend_object *ended;
+	/* The scope its call chain builds scoped services in, which it holds: its parent's, or for a program's first call
+	 * the running fiber's, until a Scope.run in its chain opens a child of it. */
+	sharp_scope *scope;
 };
 
 typedef struct {
@@ -253,6 +256,8 @@ static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent
 	ZVAL_UNDEF(&task->results);
 	ZVAL_UNDEF(&task->result);
 	task->frames = frames;
+	task->scope = parent != NULL ? parent->scope : sharp_scope_current();
+	sharp_scope_retain(task->scope);
 	if (scheduler->count == scheduler->capacity) {
 		scheduler->capacity = scheduler->capacity == 0 ? 8 : scheduler->capacity * 2;
 		scheduler->tasks = erealloc(scheduler->tasks, scheduler->capacity * sizeof(sharp_task *));
@@ -286,7 +291,19 @@ static void sharp_task_free(sharp_task *task)
 	if (task->own != NULL) {
 		efree(task->own);
 	}
+	sharp_scope_release(task->scope);
 	efree(task);
+}
+
+void sharp_task_scope_replace(sharp_scope *from, sharp_scope *to)
+{
+	sharp_task *task = sharp_running_task;
+	if (task == NULL || task->scope != from) {
+		return;
+	}
+	sharp_scope_retain(to);
+	task->scope = to;
+	sharp_scope_release(from);
 }
 
 /* Resumes `task` with the exception `thrown`, which it takes over. */
@@ -776,8 +793,10 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 {
 	sharp_deadline *saved_frames = sharp_deadlines;
 	sharp_task *saved_task = sharp_running_task;
+	sharp_scope *saved_scope = sharp_scope_current();
 	sharp_deadlines = task->frames;
 	sharp_running_task = task;
+	sharp_scope_set_current(task->scope);
 	zval *async = &task->async;
 	zval next, valid, current;
 	ZVAL_UNDEF(&next);
@@ -815,6 +834,7 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	}
 	sharp_deadlines = saved_frames;
 	sharp_running_task = saved_task;
+	sharp_scope_set_current(saved_scope);
 	if (EG(exception)) {
 		zend_object *exception = EG(exception);
 		GC_ADDREF(exception);

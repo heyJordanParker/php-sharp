@@ -1134,28 +1134,23 @@ function listenersFor(object $event): array {}
 function runFront(string $class, object $context): void {}
 
 /**
- * Runs `$body` in a new scope, which keeps each scoped service `$body` builds until it returns or throws, and returns
- * what `$body` returns. The standard library's `Scope.run` runs it.
- *
- * @template T
- *
- * @param \Closure(): T $body
- *
- * @return T
+ * Opens a new scope, a child of the one the running call chain builds in, which the chain builds scoped services in
+ * until `closeScope` ends it, and gives the handle `closeScope` takes. Each call the chain starts under
+ * `Async.parallel` or `Clock.timeout` builds in it too. The standard library's `Scope.run` opens it before its body.
  */
-function runScoped(\Closure $body): mixed {}
+function openScope(): int {}
 
 /**
- * Runs `$body` as `runScoped` does, in a new scope that already holds `$value` as the scoped service its class's
- * binding serves, so each scoped service `$body` builds takes `$value`. The standard library's `Tenants.run` runs it.
- *
- * @template T
- *
- * @param \Closure(): T $body
- *
- * @return T
+ * Opens a scope as `openScope` does, which already holds `$value` as the scoped service its class's binding serves, so
+ * each scoped service built in it takes `$value`. The standard library's `Tenants.run` opens it.
  */
-function runScopedWith(object $value, \Closure $body): mixed {}
+function openScopeWith(object $value): int {}
+
+/**
+ * Ends the scope `openScope` or `openScopeWith` gave: the chain builds in the scope it built in before, and each
+ * `Disposable` service the scope built disposes, newest first. `Scope.run` ends it in a `finally`.
+ */
+function closeScope(int $scope): void {}
 
 /**
  * The MCP tools of `$tools`'s class, as `mago compile` writes them into the registry: for each method marked

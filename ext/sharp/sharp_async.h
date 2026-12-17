@@ -19,4 +19,8 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value);
 
 void sharp_scopes_end(void);
 
+/* The running task carries `to` in place of `from`, the scope it carried, so the rest of its call chain builds in `to`.
+ * It changes nothing when no task runs, or the running one carries another scope. */
+void sharp_task_scope_replace(sharp_scope *from, sharp_scope *to);
+
 #endif
