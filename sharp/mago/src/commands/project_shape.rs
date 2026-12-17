@@ -133,6 +133,35 @@ fn entry_change(autoload: &Autoload, from: &str, to: &str) -> String {
     }
 }
 
+/// The `project-shape` error of a `tests/` folder in `workspace` that holds PHP# files when no entry of `autoload` names
+/// it: the build reads only the folders the autoload names, so it would skip the tests without a word.
+pub(crate) fn unlisted_tests(workspace: &std::path::Path, autoload: &Autoload) -> Option<Issue> {
+    let listed = autoload.listed.iter().map(|(path, _)| path).chain(&autoload.psr4_folders).any(|path| {
+        let path = path.trim_start_matches("./").trim_end_matches('/');
+        path == "tests" || path.starts_with("tests/")
+    });
+    if listed || !holds_sharp_files(&workspace.join("tests")) {
+        return None;
+    }
+
+    Some(Issue::error(
+        "`tests/` holds PHP# files that composer.json's autoload-dev doesn't list, so the build never reads them. Add \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}} to composer.json.",
+    )
+    .with_code(IssueCode::ProjectShape.as_str()))
+}
+
+/// Whether `folder` or a folder under it holds a `.sharp` or `.sharphtml` file.
+fn holds_sharp_files(folder: &std::path::Path) -> bool {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return holds_sharp_files(&path);
+        }
+
+        path.extension().is_some_and(|extension| extension == "sharp" || extension == "sharphtml")
+    })
+}
+
 /// The class a PHP# file's `contents` declare when it is a web entry, a class whose `main` takes the `HttpContext`, spec
 /// section 8's web front controller, read from its text since the check runs before the analysis.
 fn web_entry_class(contents: &[u8]) -> Option<&str> {

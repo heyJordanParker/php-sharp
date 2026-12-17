@@ -6401,6 +6401,54 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
     }
 }
 
+/// A `tests/` folder of PHP# files that `composer.json`'s `autoload-dev` doesn't list refuses the build of a project, the
+/// type `sharp new` writes, naming the entry to add, since the build reads only the folders the autoload names and would
+/// skip the tests without a word. With the entry added, the build reads them. A library's `tests/` may hold files of
+/// another kind of test, as a crate's fixtures, so a library builds as it is.
+#[test]
+fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        (
+            "tests/Broken.sharp",
+            "namespace Tests;\n\ninternal class Broken\n{\n    internal int wrong() => \"text\";\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let build = || {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let library = build();
+    assert!(!library.contains("project-shape"), "{library}");
+
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    manifest["type"] = serde_json::json!("project");
+    write(root, "composer.json", &manifest.to_string());
+    let refused = build();
+    assert!(
+        refused.contains(
+            "`tests/` holds PHP# files that composer.json's autoload-dev doesn't list, so the build never reads them. Add \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}} to composer.json."
+        ),
+        "{refused}"
+    );
+
+    manifest["autoload-dev"] = serde_json::json!({"psr-4": {"Tests\\": "tests/"}});
+    write(root, "composer.json", &manifest.to_string());
+
+    let built = build();
+    assert!(!built.contains("project-shape"), "{built}");
+    assert!(built.contains("tests/Broken.sharp"), "{built}");
+}
+
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
 /// `.php`, `.sharp` and `.sharphtml` file of the sources.
 #[test]
