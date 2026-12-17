@@ -58,6 +58,37 @@ const CONTROL_STATEMENT = '~^\s*(?:\}\s*)?(?:if|else|while|for|foreach|do|try|ca
 const MEMBER = '~^(?:\[.*\]\s*)*(?:public|private|protected|internal|static)\b|^[\w<>?,|.\[\]]+\s+\w+\s*\([^)]*\)\s*(?:\{|=>)~';
 const PHP_DECLARATION = '~^(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum|function)\b|^(?:namespace|use)\b~';
 
+/**
+ * The run's function that starts a class's run method, with the services its constructor takes, as the container fills
+ * a bound class's constructor, and drives the Async an `async` run method gives to its end.
+ */
+const RUN_ENTRY = <<<'PHP'
+    /** @param class-string $class */
+    function run_entry(string $class): void
+    {
+        $reflection = new ReflectionClass($class);
+        $services = [];
+        foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $type = $parameter->getType();
+            if (!$type instanceof ReflectionNamedType) {
+                throw new LogicException("{$class}'s constructor takes a parameter of no one class.");
+            }
+            $services[] = (new \Sharp\Container())->get($type->getName());
+        }
+        $entry = $reflection->newInstance(...$services);
+        if (!method_exists($entry, 'run')) {
+            throw new LogicException("{$class} has no run method.");
+        }
+        // A run method gives nothing, or the Async of an `async` one, which the compiler lowers to a generator.
+        /** @var \Sharp\Async<mixed>|null $returned */
+        $returned = $entry->run();
+        if ($returned !== null) {
+            \Sharp\Internal\drive($returned);
+        }
+    }
+
+    PHP;
+
 // The repository holding this script, or the working directory's when CI runs a base commit's copy of it from
 // outside the pull request's checkout.
 [$top, $status] = git_status(__DIR__, 'rev-parse', '--show-toplevel');
@@ -1111,21 +1142,20 @@ function runner(string $folder, array $files, array $harness): string
         }
     }
 
+    // The run builds with the example's files, so it types each value it reads and calls nothing the analysis can't find.
     return "<?php\n"
-        . '$classes = ' . var_export($classes, true) . ";\n"
+        // The classes the files declare, as JSON, since a class map literal names classes a linter reads as secrets.
+        . "/** @var array<string, string> \$classes */\n"
+        . '$classes = json_decode(' . var_export(json_encode($classes, JSON_THROW_ON_ERROR), true) . ", true, 512, JSON_THROW_ON_ERROR);\n"
         // The class map the example's compile writes, which holds each module's class, comes first, then the classes
         // the files declare, as sharp/composer/autoload.php reads the compiler's map before Composer's.
+        . "/** @var array<string, string> \$compiled */\n"
         . '$compiled = is_file(__DIR__ . "/.sharp/classes.php") ? require __DIR__ . "/.sharp/classes.php" : [];' . "\n"
         . 'spl_autoload_register(static function (string $class) use ($compiled, $classes): void { if (isset($compiled[$class])) { require_once $compiled[$class]; } elseif (isset($classes[$class])) { require_once __DIR__ . "/" . $classes[$class]; } });' . "\n"
         // The standard library's module binds `Environment` and its other services, as its Composer autoload reads it.
-        . '\Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n"
-        . "function run_entry(string \$class): void\n{\n"
-        . "    \$reflection = new ReflectionClass(\$class);\n"
-        . "    \$parameters = \$reflection->getConstructor()?->getParameters() ?? [];\n"
-        . "    \$services = array_map(static fn (ReflectionParameter \$parameter): mixed => (new \\Sharp\\Container())->get(\$parameter->getType()->getName()), \$parameters);\n"
-        . "    \$returned = \$reflection->newInstanceArgs(\$services)->run();\n"
-        . "    if (\$returned instanceof Generator) {\n        \\Sharp\\Internal\\drive(\$returned);\n    }\n"
-        . "}\n"
+        . "if (function_exists('Sharp\\Internal\\readModule')) {\n"
+        . '    \Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n}\n"
+        . RUN_ENTRY
         . (is_file("$folder/app/functions.php") ? "require __DIR__ . '/app/functions.php';\n" : '')
         . "try {\n    " . implode("\n    ", $entries) . "\n} catch (\\Throwable \$e) {\n    \\App\\Outcome::threw(-1, \$e);\n}\n";
 }

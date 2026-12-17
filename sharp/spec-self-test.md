@@ -72,7 +72,7 @@ line 1 expects a throw of NotFound, and throws App\NotPaid: 7
 line 2 expects a throw with the message "8", and throws App\NotPaid: 7
 -->
 
-A plain PHP line that claims PHP# takes its call holds when the call reaches a body the spec leaves out, whose `…` throws `App\Elided`. Any other throw still stops the run:
+A plain PHP line that claims PHP# takes its call holds when the call reaches a body the spec leaves out, whose `…` throws `App\Elided`. The build checks plain PHP lines as it checks PHP#, so a string for an `int` is a compile error, which the run leaves out:
 
 <!-- example accepted-elided -->
 ```csharp
@@ -87,11 +87,9 @@ $gate = new App\Gate();
 -->
 ```php
 $gate->pass(1);      // accepted: the call reaches the elided body
-$gate->pass("x");    // accepted: PHP refuses the string first
+$gate->pass("x");    // compile error: the build refuses a string for an int
 ```
-<!-- expect accepted-elided
-the run threw TypeError: …
--->
+<!-- expect accepted-elided -->
 
 Run lines reach an effect object the way PHP# code does: a constructor on a run line takes the services a module binds, and the run gets them from the container. Without that rule the run reads a field the constructor never set:
 
