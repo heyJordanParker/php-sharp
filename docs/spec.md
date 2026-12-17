@@ -1791,7 +1791,7 @@ public class OrderHandler : Handler<Order>
 $handler = new App\Handlers\OrderHandler();
 -->
 ```php
-$handler->handle("x");   // compile error: handle takes an Order
+$handler->handle("x");   // throws TypeError: handle takes an Order
 ```
 
 **`Self` on a receiver typed by a type parameter is that type parameter** (section 25). In `TBox refill<TBox : Box<int>>(TBox box)`, `box.withValue(5)` returns a `TBox`, not `Box<int>`:
@@ -5032,7 +5032,7 @@ if (circle is Square) { … }            // compile error: This pattern never ma
 ```php
 class Legacy
 {
-    public static function doubler(): \Closure { return fn($x) => (int) $x * 2; }
+    public static function doubler(): \Closure { return fn($x) => $x * 2; }
 }
 ```
 
@@ -5062,8 +5062,8 @@ Legacy.doubler() is Function<int(int)>;      // compile error: the type of Legac
 ```php
 class Legacy
 {
-    public static function doubler(): \Closure { return fn($x) => (int) $x * 2; }
-    public static function tripler(): \Closure { return fn($x) => (int) $x * 3; }
+    public static function doubler(): \Closure { return fn($x) => $x * 2; }
+    public static function tripler(): \Closure { return fn($x) => $x * 3; }
 }
 ```
 
@@ -5605,8 +5605,8 @@ class LegacyBook implements Priced
 
     public function __construct(public int $cents) {}
 
-    public string $label {                                  // gives label as its default body does
-        get => "{$this->cents} " . Priced::CURRENCY;
+    public string $label {                                  // runs label's default body
+        get => $this->{'label@App\Priced'}();
     }
 }
 ```
@@ -6391,7 +6391,7 @@ public class Desk
 <!-- example intersection-types: statements -->
 ```php
 (new App\Shipping\Desk())->cost(new App\Shipping\Parcel());   // 60
-(new App\Shipping\Desk())->cost(new App\Shipping\Box());      // compile error: cost takes a Shippable & Billable
+(new App\Shipping\Desk())->cost(new App\Shipping\Box());      // throws TypeError: cost takes a Shippable & Billable
 (new App\Shipping\Desk())->sort(new App\Shipping\Box());      // "box"
 ```
 
@@ -9962,9 +9962,9 @@ module
 // A plain PHP event loop, such as Revolt's, runs each request in a fiber of its own.
 function serve(\Sharp\Container $container): void
 {
-    $request = new \Fiber(fn () => \Sharp\Scope::run(function () use ($container): void {
+    $request = new Fiber(fn () => \Sharp\Scope::run(function () use ($container): void {
         $first = $container->get('App\Mail\Mailer');           // the fiber's scope builds it
-        \Fiber::suspend();
+        Fiber::suspend();
         $again = $container->get('App\Mail\Mailer');           // the same object: the fiber still runs in its scope
         echo $first === $again ? "one Mailer\n" : "two Mailers\n";
     }));
