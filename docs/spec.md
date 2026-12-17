@@ -10411,6 +10411,30 @@ public async HttpResponse later(string id)
 }
 ```
 
+**An override or an implementation is `async` exactly when the member it replaces is,** since a call of an `async` member is an `Async<T>` and a call of the other is a `T`, so a caller of the base member would get the wrong type. Otherwise it is a compile error: "`ShopMailer.stop` is async, and `Mailer.stop`, which it implements, is not. Make both async, or neither." A member that implements a plain PHP method may be `async` either way, since PHP declares no `async`.
+
+<!-- example async-override -->
+```csharp
+// app/Mailer.sharp
+namespace App;
+
+public interface Mailer
+{
+    void stop();
+}
+```
+
+<!-- example async-override -->
+```csharp
+// app/ShopMailer.sharp
+namespace App;
+
+public class ShopMailer : Mailer
+{
+    public async void stop() { }      // compile error: `ShopMailer.stop` is async, and `Mailer.stop`, which it implements, is not. Make both async, or neither.
+}
+```
+
 - **`await` runs its call to its end.** The request's thread sleeps while the call's I/O waits, as it sleeps inside any blocking call, and the call's I/O runs on threads apart from php-http's request threads. Calls awaited one after the other run one after the other.
 - **`await` stands only in an `async` method.** A method that awaits and isn't `async` is a compile error that names the method and writes its declaration, and a lambda awaits when it is `async`.
 - **An `Async<T>` runs once.** It is a compile error to await it twice where the compiler sees both awaits, and a `LogicException` at run time where it doesn't, as when an `Async` is passed to a method that awaits it after the first await ran it.
