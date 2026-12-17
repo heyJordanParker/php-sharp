@@ -2209,7 +2209,7 @@ pub(super) fn add_iterator_method(
 }
 
 /// Adds to `class_like_metadata` the public instance method `name` the bridge writes, which a subclass may override.
-fn add_instance_method(
+pub(super) fn add_instance_method(
     codebase: &mut CodebaseMetadata,
     class_like_metadata: &mut ClassLikeMetadata,
     name: &str,
