@@ -36,3 +36,11 @@ export function runs(program: string, args: readonly string[], argv: readonly st
   const rest = outer.slice(at + 1)
   return started(rest[0] ?? '', rest.slice(1), rest).argv
 }
+
+// The program a command runs and its arguments, past those runners: on 12-16 at 22:48Z a builder's
+// `timeout 60 taskpolicy -c utility git switch -c issue/2940-http-job origin/master` moved the main checkout off master,
+// since every git rule read `taskpolicy` as the program.
+export function program(command: { program: string; args: readonly string[]; argv: readonly string[] }): { name: string; args: string[] } {
+  const [path = '', ...args] = runs(command.program, command.args, command.argv)
+  return { name: path.split('/').pop() ?? '', args }
+}

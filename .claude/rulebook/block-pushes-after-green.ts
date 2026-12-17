@@ -1,4 +1,5 @@
 import { defineRule } from '@cmodjs/rulebook'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // A push to a pull request whose head passed CI starts a whole new run and discards the green one, as a push removes a
 // pull request from GitHub's merge queue. Of the 23 extra runs the 54 pull requests merged from 12-02 19:30Z to 12-03
@@ -83,14 +84,15 @@ export default defineRule({
     return {
       Command(command) {
         let branch: string | undefined
-        if (command.program === 'git' && command.args.includes('push')) {
-          branch = command.args
-            .slice(command.args.indexOf('push') + 1)
+        const { name, args } = program(command)
+        if (name === 'git' && args.includes('push')) {
+          branch = args
+            .slice(args.indexOf('push') + 1)
             .map((arg) => BRANCH.exec(arg)?.[1])
             .find((each) => each !== undefined)
         }
-        if (command.program === 'gh' && command.args[0] === 'pr' && command.args[1] === 'update-branch') {
-          branch = command.args[2]
+        if (name === 'gh' && args[0] === 'pr' && args[1] === 'update-branch') {
+          branch = args[2]
         }
         if (branch !== undefined && greenAndMergeable(branch, command.folder ?? folder) !== undefined) {
           context.report({ node: command })

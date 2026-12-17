@@ -342,6 +342,49 @@ pub(crate) struct AsyncRead {
     pub(crate) alias: bool,
 }
 
+/// The spans of `expression`'s parts that each give the whole its value or part of it: a conditional's two arms, a
+/// `match`'s arms, an array's values, or each operand of a chain of `??`.
+fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
+    use mago_syntax::cst::ArrayElement;
+    use mago_syntax::cst::Expression;
+    use mago_syntax::cst::MatchArm;
+
+    match expression.unparenthesized() {
+        Expression::Conditional(conditional) => {
+            conditional.then.into_iter().chain([conditional.r#else]).map(|arm| arm.span()).collect()
+        }
+        Expression::Match(matched) => matched
+            .arms
+            .iter()
+            .map(|arm| match arm {
+                MatchArm::Expression(arm) => arm.expression.span(),
+                MatchArm::Default(arm) => arm.expression.span(),
+            })
+            .collect(),
+        Expression::Array(array) => array
+            .elements
+            .iter()
+            .filter_map(|element| match element {
+                ArrayElement::Value(element) => Some(element.value.span()),
+                ArrayElement::KeyValue(element) => Some(element.value.span()),
+                _ => None,
+            })
+            .collect(),
+        Expression::Binary(binary) if binary.operator.is_null_coalesce() => {
+            let mut parts = vec![binary.lhs.span()];
+            let rest = value_parts(binary.rhs);
+            if rest.is_empty() {
+                parts.push(binary.rhs.span())
+            } else {
+                parts.extend(rest)
+            }
+
+            parts
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// A `List<Async<T>>` read where a value is needed, as a `List` method's lambda that calls an async method gives one.
 pub(crate) struct AsyncListRead {
     pub(crate) list: String,
@@ -391,7 +434,17 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     let Some(read_type) = artifacts.get_expression_type(expression) else {
         return;
     };
-    let Some(value) = async_value(context.codebase, read_type) else {
+    let coalesced = matches!(
+        expression.unparenthesized(),
+        mago_syntax::cst::Expression::Binary(binary) if binary.operator.is_null_coalesce()
+    );
+    let value = async_value(context.codebase, read_type).filter(|_| !coalesced);
+    let Some(value) = value else {
+        let arms: Vec<AsyncRead> =
+            value_parts(expression).iter().filter_map(|arm| context.async_reads.get(arm).cloned()).collect();
+        if !arms.is_empty() {
+            context.async_arm_reads.insert(expression.span(), arms);
+        }
         if let Some(element) = listed_async_value(context.codebase, read_type) {
             let read = AsyncListRead { list: text(context, expression.span()), value: display_type(context, &element) };
             context.async_list_reads.insert(expression.span(), read);
@@ -595,12 +648,13 @@ fn position_of(code: &str) -> &'static str {
 pub(crate) fn explain_async_issues(
     issues: mago_reporting::IssueCollection,
     reads: &mago_hash::HashMap<Span, AsyncRead>,
+    arm_reads: &mago_hash::HashMap<Span, Vec<AsyncRead>>,
     list_reads: &mago_hash::HashMap<Span, AsyncListRead>,
     stored: &[AsyncStored],
     read_origins: &mago_hash::HashSet<Span>,
     file: mago_database::file::FileId,
 ) -> mago_reporting::IssueCollection {
-    if reads.is_empty() && list_reads.is_empty() && stored.is_empty() {
+    if reads.is_empty() && arm_reads.is_empty() && list_reads.is_empty() && stored.is_empty() {
         return issues;
     }
     let mut total: mago_hash::HashMap<Span, usize> = mago_hash::HashMap::default();
@@ -626,6 +680,24 @@ pub(crate) fn explain_async_issues(
             .filter(|_| is_mismatch(&issue))
             .and_then(|span| reads.get(&span).map(|read| (span, read)));
         let Some((span, read)) = read else {
+            if is_mismatch(&issue)
+                && let Some(arms) = issue.primary_span().and_then(|span| arm_reads.get(&span))
+                && let Some((first, rest)) = arms.split_first()
+            {
+                // A part that gives an `Async` where the whole needs its value is awaited in place, each part with
+                // its own `await`, and the method made `async` once.
+                let (message, mut edits) =
+                    needed_await(first, position_of(issue.code.as_deref().unwrap_or_default()), false, true);
+                for arm in rest {
+                    edits.extend(await_edits(arm.origin, arm.compound, false));
+                }
+                issue.message = message;
+                issue.code = Some(IssueCode::AsyncNeedsAwait.to_string());
+                issue.notes.clear();
+                issue.help = None;
+                result.push(issue.with_file_edits(file, edits));
+                continue;
+            }
             if is_mismatch(&issue)
                 && let Some(listed) = issue.primary_span().and_then(|span| list_reads.get(&span))
             {

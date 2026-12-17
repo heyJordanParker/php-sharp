@@ -248,8 +248,14 @@ def finished_worktrees():
                                                    timeout=20).stdout.splitlines() if line.startswith("n")]
     except subprocess.TimeoutExpired:
         cwds = []
+    # Each lane's tree and builder are fixed and never removed (the language owner, 12-16 23:2xZ: "our worktrees and
+    # agents are fixed. They don't change or get deleted. Ever."): at 22:38Z the 12-16 tick removed the speed lane's
+    # worktrees/2851, and its builder's next git ran in the main checkout. Only a process change's own tree,
+    # worktrees/chore-<name>, goes once its pull request has ended.
     finished, held = [], []
     for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        if not name.startswith("chore-"):
+            continue
         path = os.path.realpath(os.path.join(root, name))
         branch = branches.get(path)
         if branch is None or branch in ("", "master") or branch in ended:
@@ -257,19 +263,10 @@ def finished_worktrees():
                 held.append(name)
             else:
                 finished.append(name)
-    # One worktree per lane beside the main checkout, as each hosted runner keeps one workspace (the language owner,
-    # 12-15: "we should generally have up to 4 worktrees - 1 for each agent + 1 for you"): on 12-15 eleven trees stood.
-    trees = sorted(os.listdir(root)) if os.path.isdir(root) else []
-    lanes_held = {}
-    for name in trees:
-        lanes_held.setdefault(name.split("-")[0], []).append(name)
-    extra = [f"{lane} {', '.join(held_trees)}" for lane, held_trees in lanes_held.items() if len(held_trees) > 1]
-    over = (f"WORKTREES OVER 4, ACT FIRST: each lane keeps one tree and switches its branch there (/implement step 4), so "
-            f"each lane's other trees go once their work is pushed: {'; '.join(extra)}\n\n" if extra else "")
-    return over + (f"WORKTREES, ACT FIRST: remove each finished tree with `git worktree remove` once `git status --porcelain` is "
-            f"empty, nothing is unpushed and no process works in it, and delete each other entry: {', '.join(finished)}\n\n"
-            if finished else "") + (f"WORKTREES HELD: finished, but a running session works in each, so each goes once it "
-                                    f"moves: {', '.join(held)}\n\n" if held else "")
+    return (f"WORKTREES, ACT FIRST: remove each finished process-change tree with `git worktree remove` once `git status "
+            f"--porcelain` is empty and nothing is unpushed: {', '.join(finished)}\n\n" if finished else "") + (
+        f"WORKTREES HELD: finished, but a running session works in each, so each goes once it moves: "
+        f"{', '.join(held)}\n\n" if held else "")
 
 
 def unlogged_failures():
@@ -892,20 +889,11 @@ def revisions_owed():
 
 
 def retro():
-    """The 4-hour retro's state: when log.md last recorded one, and each retro entry in intake with a box left
-    unchecked. The language owner, 12-01: "make sure our 4-hour retros are running as instructed & are properly
-    automated", when the 06:2xZ retro's findings 1 to 11 sat unworked for 4 hours with nothing showing it."""
+    """The loop's own checks between ticks: revisions owed, the Monitor's beat, and a retro entry left unworked. The
+    project manager runs one retro for every project every 4 hours (the language owner, 12-16 23:30Z: "we also have a
+    few agents running their own retros (php# & dent) - call those off; you will run a centralized one"), so the loop
+    runs and checks none of its own."""
     lines = revisions_owed()
-    now = datetime.datetime.now(datetime.timezone.utc)
-    starts = retro_starts()
-    lines.append(f"RETRO WINDOW: the next retro reads from {retro_window(starts):%m-%d %H:%M}Z to its dispatch.")
-    if starts:
-        age = (now - max(starts)).total_seconds() / 3600
-        if age > 4.5:
-            lines.append(f"RETRO, ACT FIRST: the last retro started {age:.1f} h ago, past the 4-hour cadence. Check "
-                         "CronList for `Loop retro` at `17 */4 * * *`, recreate it if missing, and run one now.")
-    else:
-        lines.append("RETRO, ACT FIRST: no retro has run. Run one now.")
     # monitor.sh touches its beat every loop of 3 minutes, so a beat older than 5 minutes is a Monitor that stopped:
     # the 12-01 10:2xZ retro found it restarted only after it had died, at 08:07Z and 09:08Z.
     beat = os.path.join(LOOP, "monitor.beat")
@@ -919,22 +907,6 @@ def retro():
         if heading.startswith("## Retro") and open_boxes:
             lines.append(f"RETRO, ACT FIRST: {heading[3:60]} has {open_boxes} unworked box(es): verify and fix each "
                          "finding at its SOP step this tick (loop.md section 6).")
-    # A retro runs as a background session, and its final report can miss this session: the 12-05 02:2xZ retro's 7
-    # findings reached no intake entry, and 6 recurred in the next window (retro 06:3xZ, finding 2). So a retro started
-    # over 30 minutes ago needs a `## Retro MM-DD HH:` entry from its start hour or the next. Every retro of the last
-    # day is checked, since the 12-05 22:2xZ retro's 10 findings stayed out of intake for 3.8 h while only the newest
-    # start was checked, and the 02:3xZ start hid it (retro 12-06 02:3xZ, finding 6).
-    # A worked entry moves to intake-archive.md, so both files hold the entries: on 12-08 00:5xZ seven retros whose
-    # entries were archived showed as never entered. A `## Retro <from> to <to>` entry is its own start's entry, since
-    # retro_starts reads the start from its `to`: on 12-12 the entry `## Retro 12-12 00:10Z to 03:05Z` showed its own
-    # 03:05Z start as never entered.
-    headings = re.findall(r"(?m)^## Retro .*$", records.entries())
-    for at in starts:
-        stamps = {(at + datetime.timedelta(hours=offset)).strftime("%m-%d %H") for offset in (0, 1)}
-        stamps.add(f"to {at:%H:%M}Z")
-        if 1800 < (now - at).total_seconds() < 86400 and not any(stamp in h for h in headings for stamp in stamps):
-            lines.append(f"RETRO, ACT FIRST: the retro started {at:%m-%d %H:%M}Z has no `## Retro` entry in intake. "
-                         "Read its report with `cmod sessions read messages <its session>` and enter every finding now.")
     return "\n".join(lines) + "\n\n" if lines else ""
 
 

@@ -103,7 +103,7 @@ jobs:
         run: |
           sharp/bin/download-artifact "library-code-linux-$(uname -m)" "$RUNNER_TEMP"
           tar --zstd -xf "$RUNNER_TEMP/library-code.tar.zst" -C "sharp/build/linux-$(uname -m)-engine/install"
-      # The php-http ARCHIVE built for the platform, which the image takes as it is, as it takes that sharp: the install
+      # The php-http PHP_HTTP built for the platform, which the image takes as it is, as it takes that sharp: the install
       # folder's libexec/sharp holds it beside php, and the Dockerfile's engine stage leaves it unstripped, so the
       # archive's and the image's php-http are one binary. The image compiles no Rust.
       - name: Download the php-http the image ships
