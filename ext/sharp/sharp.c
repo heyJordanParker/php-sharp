@@ -4337,7 +4337,7 @@ ZEND_FUNCTION(Sharp_Internal_indexOf)
 	}
 }
 
-/* The List itself, or OutOfRangeException when it is empty: `last`, `max` and `min` read their element after it. */
+/* The List itself, or InvalidOperationException when it is empty: `last`, `max` and `min` read their element after it. */
 ZEND_FUNCTION(Sharp_Internal_nonEmpty)
 {
 	zval *list;
@@ -4693,7 +4693,7 @@ ZEND_FUNCTION(Sharp_Internal_sortedWith)
 }
 
 /* `minBy` and `maxBy`: the first element whose key is the smallest, or the largest where `sign` is -1, by the key order
- * the bridge passes, and OutOfRangeException for an empty collection, as `max()` throws. */
+ * the bridge passes, and InvalidOperationException for an empty collection, as `max()` throws. */
 static void sharp_internal_extreme_by(INTERNAL_FUNCTION_PARAMETERS, int sign)
 {
 	zval *collection;
@@ -9519,9 +9519,9 @@ static const zend_function *sharp_parameter_function(zend_class_entry *ce, zend_
 
 /* Spec section 25: `Parameter.defaultValue()`, the default of the parameter at `position` of the method `method` that
  * `class_name` declares, evaluated as PHP's ReflectionParameter::getDefaultValue evaluates it, in the scope of the
- * class that declares the method. A default that runs code, see sharp_ast_runs_code, throws ValueError before any of it
+ * class that declares the method. A default that runs code, see sharp_ast_runs_code, throws ArgumentException before any of it
  * runs, so the read is pure, spec section 29, and `Parameter.hasConstantDefault` tells such a default apart first. A
- * parameter with none, a required or a variadic one, throws OutOfRangeException, as `List.first()` does. */
+ * parameter with none, a required or a variadic one, throws ArgumentOutOfRangeException. */
 ZEND_FUNCTION(Sharp_Internal_defaultValue)
 {
 	zend_string *class_name;
@@ -9550,7 +9550,7 @@ ZEND_FUNCTION(Sharp_Internal_defaultValue)
 	}
 	zval value;
 	if (!sharp_parameter_default(func, (uint32_t) position, &value)) {
-		sharp_throw_argument_out_of_range("position",
+		sharp_throw_argument_out_of_range("name",
 			"`defaultValue` reads a parameter that has a default, and `%s` of `%s` has none.",
 			sharp_parameter_name(func, (uint32_t) position), ZSTR_VAL(method));
 		RETURN_THROWS();
@@ -12961,7 +12961,7 @@ static bool sharp_build(zend_class_entry *ce, const sharp_type *arguments, HashT
 	return true;
 }
 
-/* Throws the InvalidArgumentException of `Class<T>.createInstance` for `ce`, with the reason `format` gives. */
+/* Throws the ArgumentException of `Class<T>.createInstance` for `ce`, with the reason `format` gives. */
 static ZEND_COLD void sharp_create_refused(const zend_class_entry *ce, const char *format, ...)
 {
 	va_list arguments;

@@ -3496,7 +3496,7 @@ fn a_pattern_that_compares_a_function_is_an_error_as_its_equality_is() {
 
 /// Spec section 2: a constant's value is known before the code runs, so an index outside the list a constant holds is
 /// an error that names the index and the list's size, in a constant's value, a template of one and a pattern's value. A
-/// method body's index runs, and throws `OutOfRangeException` when it misses.
+/// method body's index runs, and throws `ArgumentOutOfRangeException` when it misses.
 #[test]
 fn an_index_outside_a_constant_list_in_a_constant_value_is_an_error_that_names_the_size() {
     let code = "namespace App;\n\npublic class Billing\n{\n    public const List<string> PLANS = [\"free\", \"pro\"];\n    public const string SECOND = Billing.PLANS[1];\n    public const string MISSING = Billing.PLANS[5];\n    public const string MISSING_IN_TEMPLATE = `${Billing.PLANS[2]}`;\n    public const List<string> NONE = [];\n    public const string NONE_FIRST = Billing.NONE[0];\n\n    public static bool first(string plan) => plan is == Billing.PLANS[3];\n\n    public static string body() => Billing.PLANS[5];\n}\n";
@@ -12063,7 +12063,7 @@ fn a_null_safe_access_on_an_index_reads_a_missing_key_as_null() {
     assert_eq!(each_file(issues, &[("src/Demo/Shelf.sharp", sharp), item], &[]), vec![Vec::<String>::new(); 2]);
 }
 
-/// Spec section 12: "`x[i] = v` on a `List` replaces the element at `i`, and throws `OutOfRangeException` past the
+/// Spec section 12: "`x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the
 /// end. Appending is `add`." So `=`, `+=`, `++` and `--` write a `List` index, on a local, a parameter, a property
 /// and an element of another `List`, and PHP's `list[] = v` fails as a typo does, at its `[`. A write into a `List`'s
 /// element is a change through its index, which the index change rule decides. PHP# has no `x[] = v` on any collection,
@@ -12170,7 +12170,7 @@ fn a_list_read_with_an_index_of_a_type_int_contains_is_accepted_and_another_inde
 }
 
 /// `strict_list_index_checks` asks a plain PHP `list<int>` for a `non-negative-int` index. A PHP# `List` is indexed by
-/// any `int`, and the engine throws `OutOfRangeException` for `items[-1]` as for any index past the end.
+/// any `int`, and the engine throws `ArgumentOutOfRangeException` for `items[-1]` as for any index past the end.
 #[test]
 fn a_list_read_takes_any_int_index_under_strict_list_index_checks() {
     let sharp = "namespace Demo;\n\nclass Lookup\n{\n    public int read(List<int> items, int index) => items[index] + items[-1];\n}\n";

@@ -340,10 +340,10 @@ array(10) {
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 201
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 208
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 215
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 219
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 221
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 223
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 225
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 219
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 221
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 223
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 225
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 238
 int(0)
 array(2) {
@@ -352,21 +352,21 @@ array(2) {
   [1]=>
   bool(false)
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 227
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 227
 array(2) {
   [0]=>
   int(3)
   [1]=>
   NULL
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 229
 array(2) {
   [0]=>
   string(6) "size 3"
   [1]=>
   string(4) "none"
 }
-OutOfRangeException: Undefined array key 9 in Grid.sharp on line 231
+Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 231
 array(2) {
   [0]=>
   int(1)
@@ -403,7 +403,7 @@ array(3) {
   [2]=>
   float(1.75)
 }
-OutOfRangeException: Undefined array key 5 in Grid.sharp on line 290
+Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Grid.sharp on line 290
 array(2) {
   [0]=>
   array(2) {
@@ -479,7 +479,7 @@ Sharp\ArgumentOutOfRangeException: Undefined array key 2 in Grid.sharp on line 1
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 243
 Sharp\ArgumentOutOfRangeException: Undefined array key 9 in Grid.sharp on line 249
 int(8)
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 39
+Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 39
 array(7) {
   [0]=>
   int(0)
@@ -496,5 +496,5 @@ array(7) {
   [6]=>
   NULL
 }
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 27
-OutOfRangeException: Undefined array key 5 in Point.sharp on line 32
+Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 27
+Sharp\ArgumentOutOfRangeException: Undefined array key 5 in Point.sharp on line 32

@@ -2584,7 +2584,7 @@ record.length();                            // 22: A-1,"Mug, large",12.50
 
 **`SortedMap<TKey, TValue>` and `SortedSet<T>`, in `Sharp.Collections`, keep their keys in order.** Each has every member a `Map` or a `Set` has, and a loop reads it in key order. `first()` and `last()` give the value of the smallest and the largest key, or the smallest and the largest element, and throw `InvalidOperationException` on an empty one. `floor(key)` and `ceiling(key)` give the nearest key at or below `key` and at or above it, or null. `range(from, to)` gives the entries from `from` up to `to`, with `to` left out. They order by the key's `operator <=>`, as `<` orders two keys (section 19), or by a `Function<int(T, T)>` the constructor takes, which gives below 0 when its first key goes first. Two keys that order at 0 are one key. Without a comparison, a key whose class declares no `<=>` throws `ArgumentException` at its first comparison.
 
-**`PriorityQueue<TElement, TPriority>`, in `Sharp.Collections`, gives the element of the lowest priority first:** `enqueue(element, priority)`, `dequeue()`, `peek()`, `count()` and `isEmpty()`. It orders its priorities as a `SortedMap` orders its keys, and gives elements of one priority in no set order. `dequeue()` and `peek()` throw `UnderflowException` on an empty queue:
+**`PriorityQueue<TElement, TPriority>`, in `Sharp.Collections`, gives the element of the lowest priority first:** `enqueue(element, priority)`, `dequeue()`, `peek()`, `count()` and `isEmpty()`. It orders its priorities as a `SortedMap` orders its keys, and gives elements of one priority in no set order. `dequeue()` and `peek()` throw `InvalidOperationException` on an empty queue:
 
 <!-- example sorted-collections: statements
 import Sharp.Collections.PriorityQueue;
@@ -7142,7 +7142,7 @@ constants[2].declaringClass == typeof(Limits);                // true
 constants[2].value();                                         // throws Error
 ```
 
-**`constructor()` and `createInstance` reach a class's constructor through its class value.** `constructor()` gives a `Constructor`, with its `visibility`, `parameters()` and `attributes<TAttribute : Object>()`, or null for a class without one. `createInstance(arguments)` creates an object of the class, with the class value's type arguments, by its constructor with the `List<Any?>` of arguments, which the calling code reaches as a direct `new` would. It throws `InvalidArgumentException` for an abstract class, an interface or an enum, and for arguments the constructor's parameters don't take. Building an object has no effect, so it is pure for a class PHP# constructors build, and takes the constructor lines of the plain PHP classes its class value can name (section 29). A `Property` reads the state of such an object:
+**`constructor()` and `createInstance` reach a class's constructor through its class value.** `constructor()` gives a `Constructor`, with its `visibility`, `parameters()` and `attributes<TAttribute : Object>()`, or null for a class without one. `createInstance(arguments)` creates an object of the class, with the class value's type arguments, by its constructor with the `List<Any?>` of arguments, which the calling code reaches as a direct `new` would. It throws `ArgumentException` for an abstract class, an interface or an enum, and for arguments the constructor's parameters don't take. Building an object has no effect, so it is pure for a class PHP# constructors build, and takes the constructor lines of the plain PHP classes its class value can name (section 29). A `Property` reads the state of such an object:
 
 - **`isInitialized(receiver)`** holds when the property holds a value, so it is false for a `late` property no code has set. A `late` property is set once, so there is no reset.
 - **`getter()` and `setter()`** give the property's `get` and `set` accessors as a `Method`, named `$name::get` and `$name::set` as PHP names a property hook, or null for a plain stored property. That is how code tells a property with accessors apart. Their `createDelegate` and `createInvoker` give a function that reads or writes the property, as `get` and `set` do.
@@ -7168,7 +7168,7 @@ import App.Shelf.Account;
 ```csharp
 const made = typeof(Account).createInstance(["ada"]);
 made.owner;                                                   // "ada"
-typeof(Account).createInstance([]);                           // throws InvalidArgumentException
+typeof(Account).createInstance([]);                           // throws ArgumentException
 const properties = typeof(Account).properties();
 properties[0].getter();                                       // null: id is stored
 properties[2].getter()?.name;                                 // "$doubled::get"
@@ -7404,8 +7404,8 @@ import App.Shop.Billing;
 -->
 ```csharp
 const billing = new Billing();
-const pause = typeof(Billing).method("pause") ?? throw new ArgumentOutOfRangeException("pause");
-const create = typeof(Billing).method("create") ?? throw new ArgumentOutOfRangeException("create");
+const pause = typeof(Billing).method("pause") ?? throw new ArgumentOutOfRangeException("name", "pause");
+const create = typeof(Billing).method("create") ?? throw new ArgumentOutOfRangeException("name", "create");
 const paused = pause.createInvoker<Function<string(Object, List<Any?>) uses Database>>();
 const created = create.createInvoker<Function<string(List<Any?>)>>();
 paused(billing, ["moving", 30]);                              // "moving for 30 days"
@@ -7489,7 +7489,7 @@ public class FormBuilder
     public string tagFor(string kind)
     {
         const type = this.elements[kind] ?? throw new UnknownElement(kind);
-        const defaultTag = type.method("defaultTag") ?? throw new ArgumentOutOfRangeException("defaultTag");
+        const defaultTag = type.method("defaultTag") ?? throw new ArgumentOutOfRangeException("name", "defaultTag");
         return defaultTag.createInvoker<Function<string(List<Any?>)>>()([]);   // runs defaultTag on the class type holds
     }
 
@@ -7514,7 +7514,7 @@ import App.Forms;
 import App.InputElement;
 -->
 ```csharp
-const make = typeof(Forms).method("make") ?? throw new ArgumentOutOfRangeException("make");
+const make = typeof(Forms).method("make") ?? throw new ArgumentOutOfRangeException("name", "make");
 make.typeParameters()[0].bound() == typeof(Element);            // true
 make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Object, List<Any?>)>>();
 ```
@@ -7615,14 +7615,14 @@ public class Actions
 }
 -->
 ```csharp
-const method = typeof(Actions).method("publish") ?? throw new ArgumentOutOfRangeException("publish");
+const method = typeof(Actions).method("publish") ?? throw new ArgumentOutOfRangeException("name", "publish");
 method.attributes<Access>().count();                                 // 2: built objects, arguments gone
 const written = method.attributeData<Access>();
 written[0].type == typeof(Access);                                   // true
 written[0].arguments == [Level.Edit];                                // true
 written[1].arguments == [typeof(System)];                            // true
 const access = written[0].type.createInstance(written[0].arguments); // the same Access(Level.Edit), built with no effect
-const review = typeof(Actions).method("review") ?? throw new ArgumentOutOfRangeException("review");
+const review = typeof(Actions).method("review") ?? throw new ArgumentOutOfRangeException("name", "review");
 review.attributeData<Access>()[0].arguments == [Level.Edit];         // true, the same as for [Access(Level.Edit)]
 ```
 

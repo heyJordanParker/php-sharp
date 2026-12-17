@@ -4229,7 +4229,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
     /// Whether the lowered expression `node` is one PHP takes as a constant expression, as php-src's
     /// `zend_is_allowed_in_const_expr` says, leaving out the closures and first-class callables a default never is, and
-    /// an index read, which a method body runs, as `Billing.PLANS[5]` throws `OutOfRangeException` there, where PHP's
+    /// an index read, which a method body runs, as `Billing.PLANS[5]` throws `ArgumentOutOfRangeException` there, where PHP's
     /// constant expression warns and gives null. PHP reads a property there only of an enum case, so only a property of
     /// a class constant, `Plan::Free->value`, is one, where `new Box(7)->size` is not. With `tables`, a `Map` or `Set`
     /// that [`Self::collection_new`] makes with its type arguments is one too, which the engine takes in a parameter's
@@ -7899,7 +7899,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     }
 
     /// A write to the element of a `List` at an index, which spec section 12 makes replace the element and throw
-    /// `OutOfRangeException` past the end, where PHP's write would append or leave a gap. Every form runs the standard
+    /// `ArgumentOutOfRangeException` past the end, where PHP's write would append or leave a gap. Every form runs the standard
     /// library's `set` member of a `List` on the list's place, as [`Self::with_place`] passes it, which gives the
     /// element it replaced. Its inline form calls the engine's `set`: `list[i] = v` is
     /// `\Sharp\Internal\set($list, $i, $v)`, and `list[i] op= v` and `++list[i]` are
@@ -9900,7 +9900,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     ///   [`Self::accessor_write`] writes it. A List that is the same array is identical at once, without reading its
     ///   elements.
     /// - a `List` element is changed only where it exists, since PHP's write would add it: `(\array_key_exists(1, $l) ?
-    ///   f($l[1]) : throw new \OutOfRangeException('Undefined array key ' . 1))`.
+    ///   f($l[1]) : throw new \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . 1))`.
     /// - a `null_safe` call gives null for a null place: `($l === null ? null : f($l))`.
     /// - each of `values`, the change's key, value or arguments, that runs code runs once before the place is taken, in
     ///   a hidden variable, as PHP's own write runs them, so no code runs while the reference is open and a change the

@@ -3973,7 +3973,7 @@ fn a_search_runs_its_receiver_before_its_value() {
 /// return $last + @\array_last(\Sharp\Internal\nonEmpty($this->make()));
 /// ```
 ///
-/// `last()` is the last element, and throws `OutOfRangeException` on an empty list, as Kotlin's `last()` throws.
+/// `last()` is the last element, and throws `InvalidOperationException` on an empty list, as Kotlin's `last()` throws.
 /// `Sharp\Internal\nonEmpty` throws on an empty list rather than `\array_last` giving null, which a `List<int?>` may
 /// hold last, and the receiver runs once. Its result is no generic call's to check: the list's elements are checked.
 /// `Report` is `final`, so no override replaces `make` and its call reads no result of plain PHP.
@@ -4512,7 +4512,7 @@ fn a_null_safe_member_of_a_value_that_may_be_either_collection_tests_null_then_e
 /// ```
 ///
 /// A `List<int>`'s `max()` and `min()` are its largest and smallest element, PHP's `\max` and `\min` on the array,
-/// and throw `OutOfRangeException` on an empty list, as `last()` does, where PHP's throw a `ValueError`:
+/// and throw `InvalidOperationException` on an empty list, as `last()` does, where PHP's throw a `ValueError`:
 /// `Sharp\Internal\nonEmpty` gives the list it takes, and throws on an empty one. The receiver runs once. `Report` is
 /// `final`, so no override replaces `make`.
 #[test]
@@ -5411,7 +5411,7 @@ fn a_write_into_a_map_a_hooked_property_holds_runs_its_value_before_it_reads_the
 /// return \count($sizes) + \count($grid);
 /// ```
 ///
-/// Spec section 12: `x[i] = v` on a `List` replaces the element at `i`, and throws `OutOfRangeException` past the end,
+/// Spec section 12: `x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the end,
 /// where PHP's write would append or leave a gap. So it is the standard library's `set` member, whose inline form
 /// calls the engine's `set`, which takes the list's place by reference: a local, or an element of another `List` that
 /// exists, since PHP's write to a missing one would add it.
