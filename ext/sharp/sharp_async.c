@@ -84,6 +84,8 @@ extern void *sharp_io_start(sharp_io_str payload, int *read_end);
 extern sharp_io_str sharp_io_finish(void *exchange, bool *ok);
 extern void sharp_io_cancel(void *exchange);
 extern void sharp_native_str_free(sharp_io_str string);
+extern bool sharp_io_configure_log_export(sharp_io_str endpoint, sharp_io_str headers, sharp_io_str service);
+extern void sharp_io_export_log(sharp_io_str record);
 
 /* A `timeout` a call runs under: the monotonic time it ends at, 0 for one that ends when a fake clock says so, and
  * whether it ended. The frames of a thread nest, the innermost last. */
@@ -1119,6 +1121,43 @@ ZEND_FUNCTION(Sharp_Internal_request)
 		RETURN_THROWS();
 	}
 	RETURN_STR(text);
+}
+
+/* `Sharp\Internal\configureLogExport(string $endpoint, string $headers, string $serviceName): void`: where the I/O
+ * thread exports the log records `exportLog` hands it over OTLP, the headers as `name: value` lines. */
+ZEND_FUNCTION(Sharp_Internal_configureLogExport)
+{
+	zend_string *endpoint;
+	zend_string *headers;
+	zend_string *service;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_STR(endpoint)
+		Z_PARAM_STR(headers)
+		Z_PARAM_STR(service)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_io_str endpoint_str = { ZSTR_VAL(endpoint), ZSTR_LEN(endpoint) };
+	sharp_io_str headers_str = { ZSTR_VAL(headers), ZSTR_LEN(headers) };
+	sharp_io_str service_str = { ZSTR_VAL(service), ZSTR_LEN(service) };
+	if (!sharp_io_configure_log_export(endpoint_str, headers_str, service_str)) {
+		zend_throw_exception(spl_ce_RuntimeException, "The I/O thread could not take the log export.", 0);
+		RETURN_THROWS();
+	}
+}
+
+/* `Sharp\Internal\exportLog(string $record): void`: hands one encoded OTLP `LogRecord` to the I/O thread's queue and
+ * returns at once. */
+ZEND_FUNCTION(Sharp_Internal_exportLog)
+{
+	zend_string *record;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(record)
+	ZEND_PARSE_PARAMETERS_END();
+
+	sharp_io_str record_str = { ZSTR_VAL(record), ZSTR_LEN(record) };
+	sharp_io_export_log(record_str);
 }
 
 /* `Sharp\Internal\drive(mixed $async): mixed`: the program's driver. It runs the Async a handler's call gave, and
