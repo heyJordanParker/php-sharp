@@ -131,11 +131,19 @@ pub(crate) fn create_orchestrator<'a>(
     Orchestrator::new(orchestrator_config)
 }
 
-/// Leaves PHP# files out of a tool that reads only PHP, so a scan never reads them.
+/// Leaves PHP# files out of a tool that reads only PHP, so a scan never reads them: the extension filter leaves out
+/// those of the folders it reads, and a source path that names a PHP# file, as a classmap entry can, goes too.
 ///
-/// A PHP# file named on the command line bypasses the extension filter, so the tool refuses it with an error.
+/// A PHP# file named on the command line, which replaces the source paths after this, bypasses both, so the tool
+/// refuses it with an error.
 pub(crate) fn skip_sharp_files(orchestrator: &mut Orchestrator<'_>) {
+    let is_sharp = |path: &String| {
+        std::path::Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION)
+    };
     orchestrator.config.extensions.retain(|extension| *extension != SHARP_EXTENSION && *extension != MARKUP_EXTENSION);
+    orchestrator.config.paths.retain(|path| !is_sharp(path));
 }
 
 /// Processes the result of a modifying a single file.

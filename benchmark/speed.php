@@ -315,7 +315,8 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
  * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
  * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
  * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
- * local build is counted as CI counts a release. `sharp format` moves the copy's `mago.toml` into its `composer.json`. Either way Composer updates the library with the old compiler, so a
+ * local build is counted as CI counts a release. `sharp format` runs once, as the upgrade notes tell a user to, which
+ * moves the copy's `mago.toml` into its `composer.json` and drops each key the release no longer reads. Either way Composer updates the library with the old compiler, so a
  * lock that pins another library than the project requires never stops the update, and takes the old compiler out, each `.sharp` file
  * the project shape refuses moves to the path its own refusal names, under `app/`, with its namespace kept, each
  * extension host's folder of code the shape refuses moves whole where its refusal names, with the host's `file` in
@@ -344,11 +345,8 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
     }
 
-    if (is_file("{$project}/mago.toml")) {
-        output([$mago, '--no-version-check', '--colors', 'never', 'format', '--verify-no-changes'], $project,
-            $environment + (array) getenv());
-        $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
-    }
+    output([$mago, '--no-version-check', '--colors', 'never', 'format'], $project, $environment + (array) getenv());
+    $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
 
     $moved = 0;
     $paths = [];
