@@ -55,9 +55,7 @@ public class M20261214180000_CreateUsers : Migration
 {
     public override string id => "M20261214180000_CreateUsers";
 
-    public override void down(MigrationBuilder schema)
-    {
-    }
+    public override void down(MigrationBuilder schema) {}
 
     public override void up(MigrationBuilder schema)
     {

@@ -63,6 +63,10 @@ abstract class Model
 {
     public bool $wrong = false;
 
+    /**
+     * @param string $related
+     * @param string $name
+     */
     public function morphToMany($related, $name)
     {
         return $this->wrong ? 'not a relation' : new \Demo\Relation($name);

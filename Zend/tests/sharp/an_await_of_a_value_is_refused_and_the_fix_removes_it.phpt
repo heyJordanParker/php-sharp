@@ -9,7 +9,9 @@ namespace App;
 
 class Page
 {
-    public Page(private string name) {}
+    public Page(
+        private string name,
+    ) {}
 
     public async string title()
     {
@@ -20,7 +22,7 @@ SHARP;
 
 $root = async_project('await-of-value', $source);
 echo implode("\n", async_errors($root)), "\n";
-echo async_fix($root), "\n";
+echo async_fix($root);
 echo count(async_errors($root)), " errors after the fix\n";
 remove_project($root);
 ?>
@@ -30,7 +32,9 @@ namespace App;
 
 class Page
 {
-    public Page(private string name) {}
+    public Page(
+        private string name,
+    ) {}
 
     public async string title()
     {

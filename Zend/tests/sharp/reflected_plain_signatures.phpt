@@ -17,7 +17,7 @@ any(value: Object, extra: (Any)?): (Any)?
 same(other: Lib.Signatures): Lib.Signatures
 stop(): never
 nothing(): void
-both(value: Lib.Titled & Lib.Measured): (Lib.Titled & Lib.Measured)?
-either(value: Lib.Titled & Lib.Measured|int): bool|string
+both(value: Lib.Measured & Lib.Titled): (Lib.Measured & Lib.Titled)?
+either(value: Lib.Measured & Lib.Titled|int): bool|string
 always(): bool
 empty(): (never)?

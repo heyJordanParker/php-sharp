@@ -31,13 +31,14 @@ $run = <<<PHP
 
     PHP;
 
-// The file cache: each process is new, and reads the op array another one stored.
+// The file cache: each process is new, and reads the op array another one stored. Its script sits beside the project,
+// whose builds check only the project's own code.
 $cache = "$root/opcache";
 mkdir($cache);
-file_put_contents("$root/file_cache.php", "<?php\n$run    echo ', ', opcache_get_status(false)['file_cache_only'] ? 'file cache only' : 'shared memory', ', ', iterator_count(new CallbackFilterIterator(new RecursiveIteratorIterator(new RecursiveDirectoryIterator('$cache', FilesystemIterator::SKIP_DOTS)), static fn (SplFileInfo \$file) => str_ends_with(\$file->getFilename(), '.sharp.bin'))), \" compiled files in the file cache\\n\";\n");
+file_put_contents("$root-file_cache.php", "<?php\n$run    echo ', ', opcache_get_status(false)['file_cache_only'] ? 'file cache only' : 'shared memory', ', ', iterator_count(new CallbackFilterIterator(new RecursiveIteratorIterator(new RecursiveDirectoryIterator('$cache', FilesystemIterator::SKIP_DOTS)), static fn (SplFileInfo \$file) => str_ends_with(\$file->getFilename(), '.sharp.bin'))), \" compiled files in the file cache\\n\";\n");
 $fileCache = static fn (string $step) => print("$step: " . shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE'))
     . ' -n -d opcache.enable_cli=1 -d opcache.file_cache_only=1 -d ' . escapeshellarg("opcache.file_cache=$cache")
-    . ' -d opcache.validate_timestamps=1 -d opcache.file_update_protection=0 ' . escapeshellarg("$root/file_cache.php") . ' 2>&1'));
+    . ' -d opcache.validate_timestamps=1 -d opcache.file_update_protection=0 ' . escapeshellarg("$root-file_cache.php") . ' 2>&1'));
 $fileCache('the file cache, first');
 $fileCache('the file cache, again');
 
@@ -59,6 +60,7 @@ run_mago($root);
 $fileCache('the file cache, compiled against other native bodies');
 $sharedMemory('shared memory, compiled against other native bodies');
 
+unlink("$root-file_cache.php");
 remove_project($root);
 ?>
 --EXPECT--

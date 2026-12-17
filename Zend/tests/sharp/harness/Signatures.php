@@ -27,9 +27,9 @@ abstract class Signatures
 
     abstract public function nothing(): void;
 
-    abstract public function both(Titled&Measured $value): (Titled&Measured)|null;
+    abstract public function both(Measured&Titled $value): (Measured&Titled)|null;
 
-    abstract public function either((Titled&Measured)|int $value): false|string;
+    abstract public function either((Measured&Titled)|int $value): false|string;
 
     abstract public function always(): true;
 

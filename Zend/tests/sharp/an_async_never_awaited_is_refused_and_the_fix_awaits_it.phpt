@@ -11,7 +11,9 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     public async string fire(string id)
     {
@@ -24,7 +26,7 @@ SHARP;
 
 $root = async_project('async-never-awaited', $source);
 echo implode("\n", async_errors($root)), "\n";
-echo async_fix($root), "\n";
+echo async_fix($root);
 echo count(async_errors($root)), " errors after the fix\n";
 remove_project($root);
 ?>
@@ -37,7 +39,9 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     public async string fire(string id)
     {
