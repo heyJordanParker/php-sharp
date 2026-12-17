@@ -44,6 +44,31 @@ pub(crate) fn async_of(value: TUnion) -> TUnion {
     TUnion::from_atomic(TAtomic::Object(TObject::Named(named)))
 }
 
+/// `value` as plain PHP sees it, spec section 34: plain PHP's call of an `async` member runs it to its end, so each
+/// `Async<T>` in it, a function's result's included, is its `T`.
+pub(crate) fn as_run_to_end(value: &TUnion) -> TUnion {
+    let types: Vec<TAtomic> = value
+        .types
+        .iter()
+        .flat_map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) if named.name.as_bytes().eq_ignore_ascii_case(ASYNC.as_bytes()) => {
+                match named.get_type_parameters() {
+                    Some([inner]) => as_run_to_end(inner).types.to_vec(),
+                    _ => vec![atomic.clone()],
+                }
+            }
+            TAtomic::Callable(mago_codex::ttype::atomic::callable::TCallable::Signature(signature)) => {
+                let result = signature.get_return_type().map(|result| std::sync::Arc::new(as_run_to_end(result)));
+                let signature = signature.clone().with_return_type(result);
+                vec![TAtomic::Callable(mago_codex::ttype::atomic::callable::TCallable::Signature(signature))]
+            }
+            _ => vec![atomic.clone()],
+        })
+        .collect();
+
+    TUnion::from_vec(types)
+}
+
 /// Whether `parameter` takes any value, as `mixed` or an unbounded generic parameter does, so an `Async<T>` passed to it
 /// is taken where its value was meant.
 pub(crate) fn takes_any_value(parameter: &TUnion) -> bool {
@@ -910,6 +935,10 @@ pub(crate) fn report_dropped<'arena>(
     artifacts: &crate::artifacts::AnalysisArtifacts,
     expression: &mago_syntax::cst::Expression<'arena>,
 ) {
+    // Plain PHP has no `await`: its call of an `async` member runs it to its end, spec section 34.
+    if !context.dialect.is_sharp() {
+        return;
+    }
     let dropped = |expression: &mago_syntax::cst::Expression<'arena>| {
         artifacts.get_expression_type(expression).and_then(|value| dropped_async_value(context.codebase, value))
     };

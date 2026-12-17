@@ -1496,7 +1496,6 @@ check_new_project() {
   shop="$scratch/shop"
   repository="{\"type\": \"path\", \"url\": \"$root/sharp/composer\", \"options\": {\"symlink\": false, \"versions\": {\"heyjordanparker/php-sharp-composer\": \"dev-master\"}}}"
   if ! (cd "$scratch" && "$sharp_executable" --no-version-check --colors never new web shop) \
-    || ! composer config --no-interaction --working-dir="$shop" allow-plugins.heyjordanparker/php-sharp-composer true \
     || ! composer config --no-interaction --working-dir="$shop" --json repositories.tree "$repository" \
     || ! composer require --no-interaction --no-progress --quiet --working-dir="$shop" 'heyjordanparker/php-sharp-composer:*@dev' \
     || ! composer run-script --no-interaction post-autoload-dump --working-dir="$shop"; then
