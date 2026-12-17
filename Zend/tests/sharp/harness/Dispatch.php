@@ -13,11 +13,11 @@ namespace {
         public static function listed(object $object): array
         {
             return [
-                json_encode((array) $object),
-                json_encode(get_object_vars($object)),
-                json_encode($object),
+                json_encode((array) $object, JSON_THROW_ON_ERROR),
+                json_encode(get_object_vars($object), JSON_THROW_ON_ERROR),
+                json_encode($object, JSON_THROW_ON_ERROR),
                 var_export($object, true),
-                json_encode((array) $object),
+                json_encode((array) $object, JSON_THROW_ON_ERROR),
             ];
         }
     }
