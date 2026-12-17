@@ -40,8 +40,10 @@ SKIPPED	ext/opcache/tests/file_cache_frameless_handler.phpt
 SKIPPED	ext/opcache/tests/gh10405.phpt
 SKIPPED	ext/opcache/tests/gh18417.phpt
 SKIPPED	ext/opcache/tests/gh8466.phpt
+SKIPPED	ext/opcache/tests/jit/assign_dim_undef_op_data_008.phpt
 SKIPPED	ext/opcache/tests/jit/bug80426.phpt
 SKIPPED	ext/opcache/tests/jit/gh21710.phpt
+SKIPPED	ext/opcache/tests/jit/gh25213.phpt
 SKIPPED	ext/opcache/tests/jit/preload_restart_function_jit.phpt
 SKIPPED	ext/opcache/tests/jit/preload_restart_hot_counters.phpt
 SKIPPED	ext/opcache/tests/jit/reg_alloc_003_32bits.phpt
