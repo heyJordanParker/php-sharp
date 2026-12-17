@@ -8,17 +8,17 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 
 ## 1. Each tick
 
-`Loop tick` fires at `7,37 * * * *` and `Loop retro` at `17 */4 * * *`. hook.py injects this file and tick.py's state. In order:
+`Loop tick` fires at `7,37 * * * *`. hook.py injects this file and tick.py's state. In order:
 1. `CronList`, and recreate a missing job. Fix `TICK INPUT MISSING` or `STALE` first.
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its next thread. Each builder's report is verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
-5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no open pull request or running build uses, worktrees, Docker images and cache included, and empty the Trash, as a hosted runner deletes a job's workspace.
+5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no open pull request or running build uses, Docker images and cache included, and empty the Trash. Each lane's worktree and builder are fixed, never removed.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
-7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change is made in its own worktree and opened as a `chore:` pull request that tick.
+7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change is made in its own `worktrees/chore-<name>`, removed once merged, and opened as a `chore:` pull request that tick.
 8. `state.md` updated.
 
-A `Loop retro`, or a `RETRO LATE` line when the cron missed, starts one `Agent` (`model: "opus"`) on `/process-retro`. Its findings land as one `chore:` pull request.
+The project manager runs one retro for every project every 4 hours, and the loop runs none of its own.
 
 ## 2. Triage
 
@@ -54,7 +54,7 @@ Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Age
 
 ## 7. Verify a return
 
-Read the diff against each criterion, from a run after the last edit. A bug fix's test failed first. A speed change is counted after it merges, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
+Read the diff against each criterion, from a run after the last edit. A bug fix's test failed first. Each merge is counted after it lands, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
 
 ## 8. Ship
 

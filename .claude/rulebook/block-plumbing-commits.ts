@@ -1,4 +1,5 @@
 import { defineRule } from '@cmodjs/rulebook'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 const PLUMBING = new Set(['commit-tree', 'update-ref'])
 const GIT_DATABASE = /(^|\/)git\/(commits|trees|blobs|refs|tags)(\/|$)/
@@ -20,12 +21,13 @@ export default defineRule({
   create(context) {
     return {
       Command(command) {
-        if (command.program === 'gh' && command.args[0] === 'api') {
-          if (command.args.some((arg) => GIT_DATABASE.test(arg)) && method(command.args) !== 'GET') context.report({ node: command })
+        const { name, args } = program(command)
+        if (name === 'gh' && args[0] === 'api') {
+          if (args.some((arg) => GIT_DATABASE.test(arg)) && method(args) !== 'GET') context.report({ node: command })
           return
         }
-        if (command.program !== 'git') return
-        const verb = command.args.find((arg) => !arg.startsWith('-') && !command.args[command.args.indexOf(arg) - 1]?.match(/^-[Cc]$/))
+        if (name !== 'git') return
+        const verb = args.find((arg) => !arg.startsWith('-') && !args[args.indexOf(arg) - 1]?.match(/^-[Cc]$/))
         if (verb && PLUMBING.has(verb)) context.report({ node: command })
       },
     }

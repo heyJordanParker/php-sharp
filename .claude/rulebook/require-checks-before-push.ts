@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { defineRule } from '@cmodjs/rulebook'
 import { setting } from '../rulebook-lib/private.ts'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // A push whose commits CI refuses costs a whole run: PR #2344 went red on Clippy and MAGO_CHECKS four times after it was
 // cleared to land, and PR #2330 failed Spec guard on a fence `sharp/bin/spec` would have refused (retros 12-11 00:50Z
@@ -30,7 +31,8 @@ export default defineRule({
     if (!session || !existsSync(records)) return {}
     return {
       Command(command) {
-        if (command.program !== 'git' || command.args[0] !== 'push') return
+        const { name, args } = program(command)
+        if (name !== 'git' || args[0] !== 'push') return
         const folder = command.folder ?? context.call?.cwd ?? ''
         if (!folder || !git(folder, 'remote', 'get-url', 'origin').includes('php-sharp')) return
         const changed = git(folder, 'diff', '--name-only', 'origin/master...HEAD')

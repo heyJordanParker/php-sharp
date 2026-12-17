@@ -1,4 +1,5 @@
 import { defineRule } from '@cmodjs/rulebook'
+import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // loop.md section 10 forbids every force push, and no rule checked it: on 12-15 at 10:5xZ the engine builder force-pushed
 // issue/2699 from 812546f5a6c to c92a2ef450f to move PR #2830 off issue/2703's commits. A branch rebuilt on another
@@ -11,10 +12,11 @@ export default defineRule({
   create(context) {
     return {
       Command(command) {
-        if (command.program !== 'git') return
-        const push = command.args.indexOf('push')
+        const run = program(command)
+        if (run.name !== 'git') return
+        const push = run.args.indexOf('push')
         if (push === -1) return
-        const after = command.args.slice(push + 1)
+        const after = run.args.slice(push + 1)
         if (after.some((arg) => /^(-f|--force|--force-with-lease(=.*)?|--force-if-includes)$/.test(arg) || /^\+[^\s]/.test(arg))) {
           context.report({ node: command })
         }
