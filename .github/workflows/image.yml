@@ -116,10 +116,20 @@ jobs:
       # Dockerfile's text and the platform, so it is the image pushed under a hash of those two. A hash with no image
       # yet builds and pushes it here, with the extensions build's arguments, and each job after it takes the image from
       # the registry, where the stage's apt run took 42 to 45 s in each job of run 48457378525 (#1801).
+      # The engine's version, main/php_version.h's PHP_VERSION, which each build passes to the Dockerfile's PHP_VERSION.
+      - name: Read the engine's version
+        run: |
+          version=$(sed -n 's/^#define PHP_VERSION "\(.*\)"$/\1/p' main/php_version.h)
+          if [[ -z $version ]]; then
+            echo "::error::main/php_version.h defines no PHP_VERSION."
+            exit 1
+          fi
+          echo "PHP_VERSION=$version" >> "$GITHUB_ENV"
       - name: Take or build the base image
         run: |
           fingerprint=$( {
             git hash-object sharp/docker/runtime/runtime.Dockerfile
+            echo "$PHP_VERSION"
             echo "$PLATFORM"
           } | git hash-object --stdin)
           image="ghcr.io/heyjordanparker/php-sharp-base:$fingerprint"
@@ -134,6 +144,7 @@ jobs:
               --platform "$PLATFORM" \
               --build-arg REGISTRY=ghcr.io/heyjordanparker \
               --build-arg SOURCE_DATE_EPOCH=0 \
+              --build-arg "PHP_VERSION=$PHP_VERSION" \
               --provenance false \
               --output "type=image,name=$image,push=true,compression=zstd,force-compression=true,rewrite-timestamp=true" \
               .
@@ -168,6 +179,7 @@ jobs:
               --platform "$PLATFORM" \
               --build-arg REGISTRY=ghcr.io/heyjordanparker \
               --build-arg SOURCE_DATE_EPOCH=0 \
+              --build-arg "PHP_VERSION=$PHP_VERSION" \
               --build-context "tools=$TOOLS" \
               --build-context "base=$BASE_STAGE_IMAGE" \
               --provenance false \
@@ -197,6 +209,7 @@ jobs:
             --platform "$PLATFORM" \
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
             --build-arg SOURCE_DATE_EPOCH=0 \
+            --build-arg "PHP_VERSION=$PHP_VERSION" \
             --build-arg "LEAN_IMPORTS=$(sharp/docker/lean-imports)" \
             --build-context "tools=$TOOLS" \
             --build-context "base=$BASE_STAGE_IMAGE" \
