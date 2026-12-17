@@ -414,6 +414,7 @@ pub(crate) struct AsyncListRead {
 fn awaited_in_turn(
     context: &Context<'_, '_>,
     expression: &mago_syntax::cst::Expression<'_>,
+    element: &TUnion,
     value: &str,
 ) -> Option<Vec<TextEdit>> {
     use mago_syntax::cst::Call;
@@ -437,6 +438,13 @@ fn awaited_in_turn(
     let [parameter] = parameters.as_slice() else {
         return None;
     };
+    let named = element.types.iter().filter_map(|atomic| match atomic {
+        TAtomic::Object(TObject::Named(named)) => Some(named.name),
+        _ => None,
+    });
+    if crate::utils::names::display_missing_imports(context, named).is_some() {
+        return None;
+    }
     let enclosing = context.statement_span();
     if enclosing.start.offset > expression.span().start.offset || enclosing.end.offset < expression.span().end.offset {
         return None;
@@ -520,7 +528,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
         }
         if let Some(element) = listed_async_value(context.codebase, read_type) {
             let value = display_type(context, &element);
-            let awaited_in_turn = awaited_in_turn(context, expression, &value);
+            let awaited_in_turn = awaited_in_turn(context, expression, &element, &value);
             let read = AsyncListRead { list: text(context, expression.span()), value, awaited_in_turn };
             context.async_list_reads.insert(expression.span(), read);
         }
