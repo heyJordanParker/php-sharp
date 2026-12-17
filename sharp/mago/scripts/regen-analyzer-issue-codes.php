@@ -257,6 +257,7 @@ final class AnalyzerCodeModuleGenerator
         'unimplemented-abstract-method',
         'unimplemented-abstract-property-hook',
         'incompatible-static-modifier',
+        'incompatible-async-modifier',
         'incompatible-readonly-modifier',
         'incompatible-visibility',
         'incompatible-parameter-count',
