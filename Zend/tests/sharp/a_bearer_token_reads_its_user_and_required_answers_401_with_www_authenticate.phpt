@@ -22,7 +22,7 @@ SHARP, <<<'SHARP'
 
             return `${answer.status} ${answer.headers.get(challenge)?.join(",") ?? "-"}`;
         };
-        this.console.writeLine(`user: ${bearer.user(Probe.context(new FakeHttpResponseFeature(), null, `Bearer ${issued.accessToken}`)) ?? "none"}`);
+        this.console.writeLine(`user: ${await bearer.user(Probe.context(new FakeHttpResponseFeature(), null, `Bearer ${issued.accessToken}`)) ?? "none"}`);
         this.console.writeLine(`valid: ${ask(`Bearer ${issued.accessToken}`)}`);
         this.console.writeLine(`no header: ${ask(null)}`);
         this.console.writeLine(`refresh token as access: ${ask(`Bearer ${issued.refreshToken}`)}`);
@@ -31,10 +31,10 @@ SHARP, <<<'SHARP'
         stamps.current = "s1";
         clock.advance(Duration.ofMinutes(61));
         this.console.writeLine(`expired: ${ask(`Bearer ${issued.accessToken}`)}`);
-        const renewed = bearer.refresh(issued.refreshToken);
+        const renewed = await bearer.refresh(issued.refreshToken);
         this.console.writeLine(`refreshed: ${renewed is AccessTokenResponse pair ? ask(`Bearer ${pair.accessToken}`) : "null"}`);
         clock.advance(Duration.ofDays(15));
-        this.console.writeLine(`expired refresh: ${bearer.refresh(issued.refreshToken) == null ? "null" : "a pair"}`);
+        this.console.writeLine(`expired refresh: ${await bearer.refresh(issued.refreshToken) == null ? "null" : "a pair"}`);
 SHARP);
 
 run_program($root, 'app/Console/Probe.sharp');

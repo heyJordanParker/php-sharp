@@ -25,20 +25,20 @@ $root = sign_in_project('sign-in-sliding', <<<'SHARP'
 
         clock.advance(Duration.ofDays(4));
         const early = new FakeHttpResponseFeature();
-        authentication.user(Probe.context(early, rememberedCookie));
+        await authentication.user(Probe.context(early, rememberedCookie));
         this.console.writeLine(`day 4 remembered: ${Probe.attributes(early)}`);
 
         clock.advance(Duration.ofDays(2));
         const late = new FakeHttpResponseFeature();
-        authentication.user(Probe.context(late, rememberedCookie));
+        await authentication.user(Probe.context(late, rememberedCookie));
         this.console.writeLine(`day 6 remembered: renewed for 10 days ${Probe.attributes(late).contains("Max-Age=864000")}`);
 
         const renewedBrowser = new FakeHttpResponseFeature();
-        authentication.user(Probe.context(renewedBrowser, browserCookie));
+        await authentication.user(Probe.context(renewedBrowser, browserCookie));
         this.console.writeLine(`day 6 browser session: ${Probe.attributes(renewedBrowser)}`);
 
         const notSliding = new FakeHttpResponseFeature();
-        fixed.user(Probe.context(notSliding, fixedCookie));
+        await fixed.user(Probe.context(notSliding, fixedCookie));
         this.console.writeLine(`day 6 not sliding: ${Probe.attributes(notSliding)}`);
 SHARP);
 
