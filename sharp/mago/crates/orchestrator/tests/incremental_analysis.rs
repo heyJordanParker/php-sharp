@@ -5186,3 +5186,43 @@ fn test_watch_base_class_edits_give_each_subclass_of_a_generic_model_the_full_an
         });
     }
 }
+
+/// Under watch, a class whose `await` in a method that isn't `async` breaks it compiles again on the next save, and the
+/// round that fixes it clears the error of each file in another namespace that imports it, as a cold build does.
+#[test]
+fn a_class_that_compiles_again_clears_each_importers_error_in_the_same_round() {
+    let catalog = |body: &str| {
+        format!(
+            "namespace App.Store;\n\npublic class Catalog\n{{\n    public async int count() => 1;\n\n    {body}\n}}\n"
+        )
+    };
+    let fixed = catalog("public async int total() => await this.count();");
+    let broken = catalog("public int total() => await this.count();");
+    let shop = "namespace Tests.Feature;\n\nimport App.Store.Catalog;\n\npublic class ShopTest\n{\n    public async int run(Catalog catalog) => await catalog.total();\n}\n";
+    let catalog_id = FileId::new(b"src/App/Store/Catalog.sharp");
+    let missing = |service: &IncrementalAnalysisService| {
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("non-existent-class-like"))
+            .map(|issue| issue.message.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let mut db = make_database(vec![
+        ("src/App/Store/Catalog.sharp", fixed.as_str()),
+        ("src/Tests/Feature/ShopTest.sharp", shop),
+    ]);
+    let mut service = make_library_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    assert_eq!(missing(&service), Vec::<String>::new());
+
+    for (contents, context) in [(broken.as_str(), "Catalog breaks"), (fixed.as_str(), "Catalog compiles again")] {
+        db.update(catalog_id, Cow::Owned(contents.as_bytes().to_vec()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(Some(&[catalog_id])).expect("Incremental analysis failed.");
+        assert_matches_full_with(&service, &db, context, make_library_watch_service);
+    }
+    assert_eq!(missing(&service), Vec::<String>::new());
+}
