@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 98f81ad22fac86a37a9a9fa7788f8e138acf88de */
+ * Stub hash: 5a7a393aa3f29223a051e425bfdd50b4f3e20572 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -353,13 +353,14 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_runFront, 0, 2, I
 	ZEND_ARG_TYPE_INFO(0, context, IS_OBJECT, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_runScoped, 0, 1, IS_MIXED, 0)
-	ZEND_ARG_OBJ_INFO(0, body, Closure, 0)
+#define arginfo_Sharp_Internal_openScope arginfo_Sharp_Internal_processorCount
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_openScopeWith, 0, 1, IS_LONG, 0)
+	ZEND_ARG_TYPE_INFO(0, value, IS_OBJECT, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_runScopedWith, 0, 2, IS_MIXED, 0)
-	ZEND_ARG_TYPE_INFO(0, value, IS_OBJECT, 0)
-	ZEND_ARG_OBJ_INFO(0, body, Closure, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_closeScope, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, scope, IS_LONG, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_mcpTools, 0, 1, IS_ARRAY, 0)
@@ -413,6 +414,16 @@ ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_request, 0, 1, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, request, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_configureLogExport, 0, 3, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, endpoint, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, headers, IS_STRING, 0)
+	ZEND_ARG_TYPE_INFO(0, serviceName, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_exportLog, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, record, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_building, 0, 1, _IS_BOOL, 0)
@@ -774,8 +785,9 @@ ZEND_FUNCTION(Sharp_Internal_endTest);
 ZEND_FUNCTION(Sharp_Internal_startProgram);
 ZEND_FUNCTION(Sharp_Internal_runProgram);
 ZEND_FUNCTION(Sharp_Internal_runFront);
-ZEND_FUNCTION(Sharp_Internal_runScoped);
-ZEND_FUNCTION(Sharp_Internal_runScopedWith);
+ZEND_FUNCTION(Sharp_Internal_openScope);
+ZEND_FUNCTION(Sharp_Internal_openScopeWith);
+ZEND_FUNCTION(Sharp_Internal_closeScope);
 ZEND_FUNCTION(Sharp_Internal_mcpTools);
 ZEND_FUNCTION(Sharp_Internal_callTool);
 ZEND_FUNCTION(Sharp_Internal_endpoint);
@@ -788,6 +800,8 @@ ZEND_FUNCTION(Sharp_Internal_expire);
 ZEND_FUNCTION(Sharp_Internal_scoped);
 ZEND_FUNCTION(Sharp_Internal_scopeValue);
 ZEND_FUNCTION(Sharp_Internal_request);
+ZEND_FUNCTION(Sharp_Internal_configureLogExport);
+ZEND_FUNCTION(Sharp_Internal_exportLog);
 ZEND_FUNCTION(Sharp_Internal_building);
 ZEND_FUNCTION(Sharp_Internal_build);
 ZEND_FUNCTION(Sharp_Internal_emit);
@@ -936,8 +950,9 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "startProgram"), zif_Sharp_Internal_startProgram, arginfo_Sharp_Internal_startProgram, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runProgram"), zif_Sharp_Internal_runProgram, arginfo_Sharp_Internal_runProgram, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runFront"), zif_Sharp_Internal_runFront, arginfo_Sharp_Internal_runFront, 0, NULL, NULL)
-	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runScoped"), zif_Sharp_Internal_runScoped, arginfo_Sharp_Internal_runScoped, 0, NULL, NULL)
-	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "runScopedWith"), zif_Sharp_Internal_runScopedWith, arginfo_Sharp_Internal_runScopedWith, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openScope"), zif_Sharp_Internal_openScope, arginfo_Sharp_Internal_openScope, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openScopeWith"), zif_Sharp_Internal_openScopeWith, arginfo_Sharp_Internal_openScopeWith, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeScope"), zif_Sharp_Internal_closeScope, arginfo_Sharp_Internal_closeScope, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "mcpTools"), zif_Sharp_Internal_mcpTools, arginfo_Sharp_Internal_mcpTools, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
@@ -950,6 +965,8 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scoped"), zif_Sharp_Internal_scoped, arginfo_Sharp_Internal_scoped, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "scopeValue"), zif_Sharp_Internal_scopeValue, arginfo_Sharp_Internal_scopeValue, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "request"), zif_Sharp_Internal_request, arginfo_Sharp_Internal_request, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "configureLogExport"), zif_Sharp_Internal_configureLogExport, arginfo_Sharp_Internal_configureLogExport, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "exportLog"), zif_Sharp_Internal_exportLog, arginfo_Sharp_Internal_exportLog, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "building"), zif_Sharp_Internal_building, arginfo_Sharp_Internal_building, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "build"), zif_Sharp_Internal_build, arginfo_Sharp_Internal_build, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "emit"), zif_Sharp_Internal_emit, arginfo_Sharp_Internal_emit, 0, NULL, NULL)

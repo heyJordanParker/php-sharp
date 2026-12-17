@@ -655,6 +655,7 @@ unsafe extern "C" {
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
     fn http_take_build(r#ref: *const c_char, length: usize);
+    fn sharp_io_drain(milliseconds: u64);
 }
 
 /// The peer of one connection, and the port of the listener that accepted it, as `$_SERVER` holds them, and the
@@ -2556,8 +2557,14 @@ fn main() -> ExitCode {
     };
     let _ = std::net::TcpStream::connect(wake);
     let _ = accepting.join();
-    // A stop that let every request finish shuts the engine down. A stop that cut a request exits at once.
-    let code = finish_in_flight(Instant::now(), settings.shutdown_timeout);
+    // A stop that let every request finish shuts the engine down. A stop that cut a request exits at once. Either way
+    // the log records the app's logger queued for OTLP go first, within what is left of `shutdown-timeout`, 10 s at
+    // most.
+    let stop = Instant::now();
+    let code = finish_in_flight(stop, settings.shutdown_timeout);
+    let left = settings.shutdown_timeout.saturating_sub(stop.elapsed()).min(Duration::from_secs(10));
+    // SAFETY: the engine's I/O thread takes the call from any thread, and waits for nothing past `left`.
+    unsafe { sharp_io_drain(u64::try_from(left.as_millis()).unwrap_or(u64::MAX)) };
     if code == 0 {
         drop(control);
         shut_down();

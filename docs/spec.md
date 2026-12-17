@@ -9873,7 +9873,7 @@ module
 
 **A request's scope holds its `HttpContext`.** The standard library binds `scoped HttpContext`, and php-http puts each request's context in the scope it opens for the request before the container builds the front controller, so a `scoped` or `transient` service takes the request in its constructor, as `scoped CurrentUser(HttpContext context) = new CurrentUser(context);`. A `singleton` that takes it is the captive-service error, and a scope outside a request holds no context, so building one there throws `Sharp\ContainerError`. An app that serves tenants by host binds a `TenantStore<Tenant>`, an effect whose `find(host)` gives the tenant or null, and its tenant type as a scoped service through `Tenants.require`, so each scoped service that takes the tenant serves that tenant alone. A host no tenant serves throws `BadHttpRequestException`, which php-http answers with 404. Code outside a request, as a job, runs its work for one tenant in `Tenants.run(tenant, body)`, a new scope that already holds `tenant` as its type's scoped service. A module binds `scoped Tenant(HttpContext context, TenantStore<Tenant> tenants) = Tenants.require(tenants, context);` and `scoped Database(Tenant tenant) = new SystemPostgresDatabase(tenant.connection);`.
 
-**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` returns what `body` returns, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`.
+**A host starts and ends each scope with `Scope.run(body)`.** While `body` runs, each `scoped` service it builds lives until `body` returns or throws, and is then disposed if it is `Disposable`, newest first. `Scope.run` awaits `body` in a new scope and returns its result, and has `body`'s effects (section 29). PHP's own request is the default scope, so the CLI needs no call. php-http runs each HTTP request in a scope of its own, and a long-running process wraps each other unit of work in it, such as a queued job, as `Jobs.work` does (section 15). Plain PHP calls it as `\Sharp\Scope::run(fn () => …)`, and the call runs to its end.
 
 <!-- example host-scope -->
 ```csharp
@@ -9943,7 +9943,7 @@ module
 }
 ```
 
-**A scope follows the fiber that runs in it.** A fiber started inside `Scope.run` belongs to that scope, and a `Scope.run` inside a fiber is that fiber's own, so code on another fiber never builds from it. A `scoped` service resolved after its scope ended throws `Sharp\ContainerError`.
+**A scope follows the call chain that opened it: everything `body` awaits, and every call it starts under `Async.parallel`, builds from it, and no other chain does.** A fiber started inside `Scope.run` belongs to that scope, and a `Scope.run` inside a fiber is that fiber's own, so code on another fiber never builds from it. A `scoped` service resolved after its scope ended throws `Sharp\ContainerError`.
 
 <!-- example scope-fibers -->
 ```csharp

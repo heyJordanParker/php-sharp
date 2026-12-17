@@ -525,6 +525,14 @@ zend_result sharp_read_stored_form(zend_class_entry *ce, zval *stored, const zva
 /* Spec section 32: a scope, which keeps the scoped services built in it. */
 typedef struct sharp_scope sharp_scope;
 
+/* The scope the running fiber builds scoped services in, and the setter a driver's task step swaps its own in with. */
+sharp_scope *sharp_scope_current(void);
+void sharp_scope_set_current(sharp_scope *scope);
+
+/* Holds `scope` until the matching sharp_scope_release, which frees it once nothing holds it. */
+void sharp_scope_retain(sharp_scope *scope);
+void sharp_scope_release(sharp_scope *scope);
+
 /* A scope a host opened around one unit of work, such as one HTTP request, and the scope of the running fiber it took
  * the place of. */
 typedef struct {

@@ -6899,7 +6899,7 @@ fn a_lambda_parameter_keeps_its_declared_type_where_the_function_type_passes_a_n
 /// below a `?.` in a chain, and a function value's and a collection member's call alike, while a class value calls no
 /// static, spec section 25. A
 /// lambda gives a value only where its function type's result is no `Any?` and holds no type parameter, as Kotlin's
-/// `() -> Any?` takes a `Unit` lambda, so `Scope.run(() => box.save())` compiles, and so do a lambda for a `void`
+/// `() -> Any?` takes a `Unit` lambda, so `await Scope.run(async () => box.save())` compiles, and so do a lambda for a `void`
 /// function type, a lambda without a function type, and the call as a statement of its own. A `?.` call is a value
 /// where a part of its receiver runs a method that returns one, and a `never` method's call is no `void` one.
 #[test]
@@ -6912,7 +6912,7 @@ fn a_void_call_through_null_safe_access_gives_no_value() {
         ("src/Demo/Counter.sharp", "namespace Demo;\n\nclass Counter\n{\n    public void count() { }\n}\n"),
         ("src/Demo/Holder.sharp", "namespace Demo;\n\nclass Holder\n{\n    public Box box { get; } = new Box();\n}\n"),
     ];
-    let sharp = "namespace Demo;\n\nimport Sharp.Scope;\n\nclass Report\n{\n    private Box box = new Box();\n\n    public Any? saved => this.box.save();\n\n    public Any? held { get { return this.box.save(); } }\n\n    public static void log(Any? value) { }\n\n    public Any? sure(Box box)\n    {\n        return box.save();\n    }\n\n    public Any? maybe(Box? maybe)\n    {\n        return maybe?.save();\n    }\n\n    public Any? sureArrow(Box box) => box.save();\n\n    public Any? maybeArrow(Box? maybe) => maybe?.save();\n\n    public Any? stops(Box box) => box.fail();\n\n    public Any? maybeStops(Box? maybe) => maybe?.fail();\n\n    public void lambdas(Box box, Box? maybe)\n    {\n        Function<void()> a = () => box.save();\n        Function<void()> b = () => maybe?.save();\n        Function<Any?()> c = () => box.save();\n        Function<Any?()> d = () => maybe?.save();\n        const e = () => box.save();\n        const f = () => maybe?.save();\n        Function<int()> g = () => box.save();\n        Function<int?()> h = () => maybe?.save();\n        Scope.run(() => box.save());\n        Scope.run(() => maybe?.save());\n        int i = Scope.run(() => box.save());\n    }\n\n    public void run(Box box, Box? maybe, Holder held, Holder? holder, Function<void()> done, Function<void()>? hook, bool flag, (List<int>|Counter)? counted)\n    {\n        List<int> kept = [1];\n        List<int>? seen = flag ? [2] : null;\n        const a = box.save();\n        const b = maybe?.save();\n        Report.log(box.save());\n        Report.log(maybe?.save());\n        const c = box.save() ?? 1;\n        const d = maybe?.save() ?? 1;\n        const e = `${box.save()}`;\n        const f = `${maybe?.save()}`;\n        const g = held.box.save();\n        const h = holder?.box.save();\n        const i = done();\n        const j = hook?.();\n        const k = kept.clear();\n        const l = seen?.clear();\n        const m = Box.make();\n        const type = flag ? typeof(Box) : null;\n        const n = type?.make();\n        const o = counted?.count();\n        maybe?.save();\n        holder?.box.save();\n        hook?.();\n        seen?.clear();\n        type?.make();\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Sharp.Scope;\n\nclass Report\n{\n    private Box box = new Box();\n\n    public Any? saved => this.box.save();\n\n    public Any? held { get { return this.box.save(); } }\n\n    public static void log(Any? value) { }\n\n    public Any? sure(Box box)\n    {\n        return box.save();\n    }\n\n    public Any? maybe(Box? maybe)\n    {\n        return maybe?.save();\n    }\n\n    public Any? sureArrow(Box box) => box.save();\n\n    public Any? maybeArrow(Box? maybe) => maybe?.save();\n\n    public Any? stops(Box box) => box.fail();\n\n    public Any? maybeStops(Box? maybe) => maybe?.fail();\n\n    public async void lambdas(Box box, Box? maybe)\n    {\n        Function<void()> a = () => box.save();\n        Function<void()> b = () => maybe?.save();\n        Function<Any?()> c = () => box.save();\n        Function<Any?()> d = () => maybe?.save();\n        const e = () => box.save();\n        const f = () => maybe?.save();\n        Function<int()> g = () => box.save();\n        Function<int?()> h = () => maybe?.save();\n        await Scope.run(async () => box.save());\n        await Scope.run(async () => maybe?.save());\n        int i = await Scope.run(async () => box.save());\n    }\n\n    public void run(Box box, Box? maybe, Holder held, Holder? holder, Function<void()> done, Function<void()>? hook, bool flag, (List<int>|Counter)? counted)\n    {\n        List<int> kept = [1];\n        List<int>? seen = flag ? [2] : null;\n        const a = box.save();\n        const b = maybe?.save();\n        Report.log(box.save());\n        Report.log(maybe?.save());\n        const c = box.save() ?? 1;\n        const d = maybe?.save() ?? 1;\n        const e = `${box.save()}`;\n        const f = `${maybe?.save()}`;\n        const g = held.box.save();\n        const h = holder?.box.save();\n        const i = done();\n        const j = hook?.();\n        const k = kept.clear();\n        const l = seen?.clear();\n        const m = Box.make();\n        const type = flag ? typeof(Box) : null;\n        const n = type?.make();\n        const o = counted?.count();\n        maybe?.save();\n        holder?.box.save();\n        hook?.();\n        seen?.clear();\n        type?.make();\n    }\n}\n";
     let no_value = |at: &str, call: &str| {
         format!(
             "{at} no-value: `{call}` returns nothing, so it has no value to use: call it as a statement of its own."
@@ -6928,7 +6928,7 @@ fn a_void_call_through_null_safe_access_gives_no_value() {
         no_value("27:43", "maybe?.save()"),
         no_value("41:35", "box.save()"),
         no_value("42:36", "maybe?.save()"),
-        no_value("45:33", "box.save()"),
+        "45:17 invalid-local-assignment-value: Invalid assignment to `i`: it is declared as `int`.".to_owned(),
         no_value("52:19", "box.save()"),
         no_value("53:19", "maybe?.save()"),
         no_value("54:20", "box.save()"),
@@ -27002,22 +27002,27 @@ const SCOPE: (&str, &str) = (
     include_str!("../../../../composer/library/Sharp/Scope.sharp"),
 );
 
-/// Spec section 32: the standard library's `Scope` analyzes clean, `Scope.run` returns what its body returns with no
-/// cast, and has its body's effects, so a pure body keeps its caller pure and a body that reads the environment does
-/// not.
+/// Spec section 32: the standard library's `Scope` analyzes clean, `Scope.run` awaits its body and returns its result
+/// with no cast, and has its body's effects, so a pure body keeps its caller pure and a body that reads the environment
+/// does not.
 #[test]
 fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
     let worker = (
         "app/Jobs/Worker.sharp",
-        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker\n{\n    public Worker(private Environment environment) { }\n\n    public int counted => Scope.run(() => 1);\n\n    public string home() => Scope.run(() => this.environment.require(\"HOME\"));\n\n    law pure(Worker worker) => worker.counted > 0;\n\n    law reads(Worker worker) => worker.home().isNotEmpty();\n}\n",
+        "namespace App.Jobs;\n\nimport Sharp.Scope;\nimport Sharp.System.Environment;\n\npublic class Worker : Counts\n{\n    public Worker(private Environment environment) { }\n\n    public async int counted() => await Scope.run(async () => 1);\n\n    public async string home() => await Scope.run(async () => this.environment.require(\"HOME\"));\n}\n",
+    );
+
+    let counts = (
+        "app/Jobs/Counts.sharp",
+        "namespace App.Jobs;\n\npublic interface Counts\n{\n    async int counted() uses none;\n\n    async string home() uses none;\n}\n",
     );
 
     assert_eq!(worded(SCOPE, &[]), Vec::<String>::new());
-    assert_eq!(issues(worker, &[SCOPE]), Vec::<String>::new());
+    assert_eq!(issues(worker, &[SCOPE, counts]), Vec::<String>::new());
     assert_eq!(
-        effect_issues(&[worker, SCOPE]),
+        effect_issues(&[worker, counts, SCOPE]),
         [
-            "app/Jobs/Worker.sharp:16:33 impure-law: Law `reads` reaches `Worker.home`, which calls `Environment.require` with the effect `Environment`. Laws hold only over pure code.",
+            "app/Jobs/Worker.sharp:12:63 incompatible-effects: `Worker.home` calls `Environment.require`, which has the effect `Environment`, so `uses none` on `Counts.home` cannot accept it.",
         ]
     );
 }

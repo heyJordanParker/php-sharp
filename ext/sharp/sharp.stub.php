@@ -258,9 +258,11 @@ function runProgram(string $class): void {}
 
 function runFront(string $class, object $context): void {}
 
-function runScoped(\Closure $body): mixed {}
+function openScope(): int {}
 
-function runScopedWith(object $value, \Closure $body): mixed {}
+function openScopeWith(object $value): int {}
+
+function closeScope(int $scope): void {}
 
 function mcpTools(object $tools): array {}
 
@@ -285,6 +287,10 @@ function scoped(string $key, mixed $value, \Generator $call): \Generator {}
 function scopeValue(string $key): mixed {}
 
 function request(string $request): string {}
+
+function configureLogExport(string $endpoint, string $headers, string $serviceName): void {}
+
+function exportLog(string $record): void {}
 
 function building(object $object): bool {}
 
