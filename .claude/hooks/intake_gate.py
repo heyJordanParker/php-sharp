@@ -1217,8 +1217,10 @@ def require_proposal_system(event: dict, path: str) -> None:
         # One system, no second witness: on 12-09 #2212's section cited .NET's line and Rust as more evidence (retro
         # 13:2xZ, finding 8). A second line of precedents.md quoted beside the issue's is refused. A precedent's bare
         # name can't be told from a fact about it, as "Kotlin's withTimeout" under Kotlin on the JVM, so names aren't.
+        # A section that says `system changed:` cites the new system in place of the issue's: on 12-17 #531's design
+        # moved from speed measurement to the type checker's and was refused for quoting Roslyn's line.
         others = [line for line in lines.values() if line not in cited and line.lower() in section.lower()]
-        if cited and others:
+        if cited and (len(others) > 1 if "system changed:" in section else others):
             deny(f"{Path(path).name}'s `## Precedent` quotes `{others[0][:80]}` beside #{issue}'s system. Cite its one "
                  "system and copy only it (precedents.md).")
 
