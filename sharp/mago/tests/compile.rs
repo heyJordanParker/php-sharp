@@ -6382,7 +6382,11 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
         };
 
         let refused = printed(&build());
-        assert_eq!(refused.matches("error[project-shape]").count(), 1, "{refused}");
+        let refusals = refused
+            .lines()
+            .filter(|line| line.starts_with("error[project-shape]") || line.contains("title=project-shape::"))
+            .count();
+        assert_eq!(refusals, 1, "{refused}");
         assert!(refused.contains(refusal), "{refused}");
 
         std::fs::remove_file(root.join("public/Index.sharp")).unwrap();
