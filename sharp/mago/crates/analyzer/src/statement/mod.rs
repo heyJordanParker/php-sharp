@@ -370,7 +370,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
             if let Statement::Expression(expression) = self {
                 report_discarded_result(expression.expression, context, artifacts);
                 if !crate::async_call::in_old_migration_up(context, block_context) {
-                    crate::async_call::report_dropped(context, artifacts, expression.expression);
+                    crate::async_call::report_dropped(context, block_context, artifacts, expression.expression);
                 }
             }
 

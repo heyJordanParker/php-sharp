@@ -906,6 +906,7 @@ fn is_mismatch(issue: &Issue) -> bool {
 /// The never-awaited error for the statement `expression`, an `Async<T>` its statement drops.
 pub(crate) fn report_dropped<'arena>(
     context: &mut Context<'_, 'arena>,
+    block_context: &BlockContext<'_>,
     artifacts: &crate::artifacts::AnalysisArtifacts,
     expression: &mago_syntax::cst::Expression<'arena>,
 ) {
@@ -926,15 +927,20 @@ pub(crate) fn report_dropped<'arena>(
         }
         _ => expression,
     };
-    let call = text(context, expression.span());
+    // A local holds the `Async` its call made, so the `await` goes on that call, once, and not on each read of the local,
+    // which a loop would run again.
+    let origin = get_direct_variable_id(expression, context.resolved_names)
+        .and_then(|variable| block_context.async_origins.get(&variable).copied());
+    let span = origin.unwrap_or_else(|| expression.span());
+    let call = text(context, span);
     let value = display_type(context, &value);
-    let compound = is_compound(expression);
+    let compound =
+        origin.map_or_else(|| is_compound(expression), |origin| context.compound_async_origins.contains(&origin));
     let awaited = awaited_text(&call, compound);
     let issue = Issue::error(format!(
         "`{call}` is an Async<{value}> that is never awaited, so it never runs. Write `{awaited}`."
     ))
     .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs."));
-    let span = expression.span();
 
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
         edits.extend(await_edits(span, compound, false));
