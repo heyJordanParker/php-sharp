@@ -29076,6 +29076,8 @@ fn a_test_modules_store_of_the_same_tenant_type_builds() {
     );
 
     assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, TEST_CASE]), Vec::<String>::new());
+}
+
 /// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.
 #[test]
 fn a_dropped_scope_run_in_a_sharp_file_is_refused() {
