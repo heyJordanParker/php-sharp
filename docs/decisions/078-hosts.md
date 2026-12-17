@@ -22,11 +22,11 @@ public class Worker
 {
     public Worker(private JobQueue queue) { }
 
-    public void work()
+    public async void work()
     {
         for (const job of this.queue.pending())
         {
-            Scope.run(() => job.handle());     // each job gets its own scoped services
+            await Scope.run(async () => job.handle());     // each job gets its own scoped services
         }
     }
 }
