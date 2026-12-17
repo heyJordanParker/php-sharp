@@ -1325,6 +1325,80 @@ jobs:
         with:
           end: true
 
+  # php-http of each Linux platform, built against the engine mago links, as soon as that engine is built. The runtime
+  # image copies the php-http as it is, and release.yml's archive takes it from the staging run, kept as long as a
+  # release can read it, so the two hold one binary, as they hold one sharp (#2825). IMAGE and ARCHIVE download it,
+  # so neither waits on the other's job.
+  PHP_HTTP:
+    name: PHP_HTTP (${{ matrix.architecture }})
+    needs: [CHANGES, BUILD_MAGO_ENGINE]
+    if: *checked
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, architecture: x86_64 }
+          - { runner: ubuntu-24.04-arm, architecture: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # As CHANGES' checkout explains: php-http's and ext/sharp's sources, and the scripts that check it.
+      - name: git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/mago/
+            /sapi/http/
+            /ext/sharp/
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ needs.CHANGES.outputs.rust }}
+      - name: Download and unpack the engine mago links
+        run: |
+          sharp/bin/download-artifact mago-engine-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
+          tar --zstd -xf "$RUNNER_TEMP/mago-engine.tar.zst"
+      # php-http's build.rs links with its architecture's sapi/http/text-order-<architecture>.txt through lld, since GNU ld cannot read it, so the runner has lld.
+      - name: Install lld
+        run: sudo apt-get install -y --no-install-recommends lld
+      - name: Build php-http against the engine
+        working-directory: sapi/http
+        run: |
+          engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
+          MAGO_ENGINE="$engine/install" cargo build --release --locked \
+            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
+            --target-dir "$engine/sapi/http/target"
+          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
+      # The link fails on a name of the architecture's order file that php-http lacks, and the check names each.
+      - name: Check that php-http holds every symbol its order file names
+        run: sharp/bin/check text-order
+      - name: Upload php-http
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: php-http-linux-${{ matrix.architecture }}
+          path: ${{ env.PHP_HTTP }}
+          compression-level: 0
+          if-no-files-found: error
+      - *cancel-failed-run
+      - name: Write the job's CPU-seconds and peak memory
+        if: always()
+        uses: ./.github/actions/usage
+        with:
+          end: true
+
   # The install an archive unpacks, started on a clean Debian with nothing but the install on the machine: the archive
   # action lays out bin/sharp, the engine, php-http, Composer and the standard library's code from what this run built, and
   # the container restores a hand-made project's packages with the bundled Composer, builds it with the install's sharp,
@@ -1333,7 +1407,7 @@ jobs:
   # release.yml's BOOT boots the release's. The Mac's check runs in MAC_TESTS, since a pull request's run has no Mac.
   ARCHIVE:
     name: ARCHIVE (${{ matrix.architecture }})
-    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS, LIBRARY_CODE]
+    needs: [CHANGES, BUILD_MAGO_ENGINE, MAGO_CHECKS, LIBRARY_CODE, PHP_HTTP]
     if: *checked
     strategy:
       fail-fast: false
@@ -1351,7 +1425,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # As CHANGES' checkout explains: the action, php-http's and ext/sharp's sources, and the library the install builds.
+      # As CHANGES' checkout explains: the action and the library the install builds.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1359,19 +1433,12 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
-            /rust-toolchain.toml
             /sharp/bin/
             /sharp/composer/
             /sharp/harness/
             /sharp/mago/
-            /sapi/http/
-            /ext/sharp/
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ needs.CHANGES.outputs.rust }}
       - name: Download and unpack the engine mago links
         run: |
           sharp/bin/download-artifact mago-engine-linux-${{ matrix.architecture }} "$RUNNER_TEMP"
@@ -1382,37 +1449,16 @@ jobs:
         run: |
           sharp/bin/download-artifact "$SHARP_ARTIFACT" "$RUNNER_TEMP/test-run"
           chmod +x "$RUNNER_TEMP/test-run/sharp"
-      # php-http's build.rs links with its architecture's sapi/http/text-order-<architecture>.txt through lld, since GNU ld cannot read it, so the runner has lld.
-      - name: Install lld
-        run: sudo apt-get install -y --no-install-recommends lld
-      - name: Build php-http against the engine
-        working-directory: sapi/http
+      - name: Download the php-http PHP_HTTP built
         run: |
-          engine="$GITHUB_WORKSPACE/sharp/build/linux-${{ matrix.architecture }}-engine"
-          MAGO_ENGINE="$engine/install" cargo build --release --locked \
-            --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
-            --target-dir "$engine/sapi/http/target"
-          echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
-          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
-      # The link fails on a name of the architecture's order file that php-http lacks, and the check names each.
-      - name: Check that php-http holds every symbol its order file names
-        run: sharp/bin/check text-order
-      # The php-http this job builds is the one every platform ships: the runtime image copies it as it is, and release.yml's
-      # archive takes it from the staging run, kept as long as a release can read it, so the two hold one binary, as they
-      # hold one sharp (#2825).
-      - name: Upload php-http
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: php-http-linux-${{ matrix.architecture }}
-          path: ${{ env.PHP_HTTP }}
-          compression-level: 0
-          if-no-files-found: error
+          sharp/bin/download-artifact php-http-linux-${{ matrix.architecture }} "$RUNNER_TEMP/php-http"
+          chmod +x "$RUNNER_TEMP/php-http/php-http"
       - name: Lay out the install
         uses: ./.github/actions/archive
         with:
           sharp: ${{ runner.temp }}/test-run/sharp
-          php: ${{ env.ENGINE_PHP }}
-          php-http: ${{ env.PHP_HTTP }}
+          php: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/php
+          php-http: ${{ runner.temp }}/php-http/php-http
           folder: ${{ runner.temp }}/install
       - name: Pack the install as an archive, for BOOT_IMAGE
         run: |
@@ -1800,6 +1846,7 @@ jobs:
       - SPEC
       - WORKFLOWS
       - BOOT_IMAGE
+      - PHP_HTTP
       - ARCHIVE
       - MAC_TESTS
       - IMAGE
@@ -2024,7 +2071,7 @@ jobs:
   # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
   # it built.
   IMAGE:
-    needs: [CHANGES, BUILD_MAGO_ENGINE, LIBRARY_CODE, MAGO_CHECKS, ARCHIVE]
+    needs: [CHANGES, BUILD_MAGO_ENGINE, LIBRARY_CODE, MAGO_CHECKS, PHP_HTTP]
     if: *staging
     uses: ./.github/workflows/image.yml
     permissions:

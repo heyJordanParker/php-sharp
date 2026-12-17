@@ -94,6 +94,7 @@ pub struct Context<'ctx, 'arena> {
     /// Each PHP# expression of the type `Async<T>`, by its span, which an error there explains as the missing `await`.
     pub(crate) async_reads: HashMap<Span, crate::async_call::AsyncRead>,
     pub(crate) async_list_reads: HashMap<Span, crate::async_call::AsyncListRead>,
+    pub(crate) async_arm_reads: HashMap<Span, Vec<crate::async_call::AsyncRead>>,
     /// Each PHP# local that holds the `Async<T>` a call made.
     pub(crate) async_stored: Vec<crate::async_call::AsyncStored>,
     /// The calls whose `Async<T>` some code reads through a local.
@@ -146,6 +147,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             local_changes: HashSet::default(),
             async_reads: HashMap::default(),
             async_list_reads: HashMap::default(),
+            async_arm_reads: HashMap::default(),
             async_stored: Vec::new(),
             async_read_origins: HashSet::default(),
             compound_async_origins: HashSet::default(),
@@ -320,6 +322,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
         let issues = crate::async_call::explain_async_issues(
             issues,
             &self.async_reads,
+            &self.async_arm_reads,
             &self.async_list_reads,
             &self.async_stored,
             &self.async_read_origins,
