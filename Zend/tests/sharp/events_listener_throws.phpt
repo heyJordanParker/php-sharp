@@ -9,8 +9,6 @@ $root = container_project('events-listener-throws', [
     'app/Thrown/Hears.sharp' => <<<'SHARP'
         namespace App.Thrown;
 
-        import RuntimeException;
-
         public class Hears
         {
             public static List<string> log { get; set; } = [];
@@ -20,7 +18,7 @@ $root = container_project('events-listener-throws', [
             {
                 Hears.log.add(`first ${e.orderId}`);
                 if (Hears.failing) {
-                    throw new RuntimeException(`first failed on ${e.orderId}`);
+                    throw new IOException(`first failed on ${e.orderId}`);
                 }
             }
 
@@ -33,8 +31,6 @@ $root = container_project('events-listener-throws', [
     'app/Thrown/Payer.sharp' => <<<'SHARP'
         namespace App.Thrown;
 
-        import RuntimeException;
-
         public class Payer
         {
             public static List<string> after { get; set; } = [];
@@ -44,7 +40,7 @@ $root = container_project('events-listener-throws', [
                 try {
                     await emit new Paid(orderId);
                     Payer.after.add("emit returned");
-                } catch (RuntimeException failure) {
+                } catch (IOException failure) {
                     Payer.after.add(`caught: ${failure.getMessage()}`);
                 }
             }

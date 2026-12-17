@@ -417,6 +417,7 @@ final class AnalyzerCodeModuleGenerator
         'test-method-parameter',
         'discarded-result',
         'invalid-parse',
+        'php-exception-name',
     ];
 
     /**

@@ -23,5 +23,5 @@ string(3) "Ada"
 string(17) "StoredValues\Link"
 string(14) "https://a.test"
 bool(true)
-LogicException: title: expected string, got int 5; author: missing; attachment: missing
-LogicException: title: expected string, got int 5; author: missing; attachment: missing
+Sharp\InvalidOperationException: title: expected string, got int 5; author: missing; attachment: missing
+Sharp\InvalidOperationException: title: expected string, got int 5; author: missing; attachment: missing

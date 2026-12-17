@@ -10,7 +10,7 @@ use Calls\Repository;
 foreach ([1, 2] as $round) {
     echo Repository::caughtUnexpected(Repository::numberFailure()), "\n";
     echo Repository::caughtUnexpected(Repository::textFailure()), "\n";
-    echo Repository::caughtUnexpected(new UnexpectedValueException('four')), "\n";
+    echo Repository::caughtUnexpected(new Sharp\FormatException('four')), "\n";
     try {
         Repository::caughtUnexpected(Repository::flagFailure());
     } catch (RuntimeException $rethrown) {

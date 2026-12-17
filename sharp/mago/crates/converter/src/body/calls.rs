@@ -12,6 +12,7 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::union::TUnion;
+use mago_names::HOST_EXCEPTIONS;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Argument;
@@ -883,12 +884,20 @@ impl<'input> Converter<'input, '_> {
         expected: Option<&TUnion>,
     ) {
         // PHP# always writes a call's parentheses.
-        let parentheses = if instantiation.argument_list.is_none() { "()" } else { "" };
+        let mut parentheses = if instantiation.argument_list.is_none() { "()" } else { "" };
         match instantiation.class {
             Expression::Identifier(identifier) => {
                 let Some(name) = self.class_name(identifier) else {
                     return;
                 };
+                match self.host_exception_arguments(expression, self.input.names.get(identifier), instantiation) {
+                    Some(missing_message) => {
+                        if missing_message && parentheses == "()" {
+                            parentheses = "(\"\")";
+                        }
+                    }
+                    None => return,
+                }
                 let mut written = Vec::new();
                 if let Some(class) = self.input.codebase.get_class_like(word(self.input.names.get(identifier)))
                     && !class.template_types.is_empty()
@@ -976,6 +985,74 @@ impl<'input> Converter<'input, '_> {
         }
         if let Some(arguments) = &instantiation.argument_list {
             self.arguments(arguments, constructor);
+        }
+    }
+
+    /// Fits the arguments of `new` of the PHP exception class `class` to the constructor of the type of `Sharp` that
+    /// takes its place, spec section 23: PHP's message defaults to "", so a `new` without one passes `""`, and the
+    /// code `0` goes, as `new \\RuntimeException($m, 0, $previous)` is `new IOException(m, previous)`. Refuses a code
+    /// other than the literal `0`, which the type takes none of, a previous throwable a type takes none of, and a `new`
+    /// of `OutOfRangeException`, whose parameter `ArgumentOutOfRangeException` takes first. Returns whether a `new` with
+    /// no argument list needs the message, or `None` when it refused.
+    fn host_exception_arguments(
+        &mut self,
+        expression: &Expression<'_>,
+        class: &[u8],
+        instantiation: &Instantiation<'_>,
+    ) -> Option<bool> {
+        let Some((host, Some(sharp))) =
+            HOST_EXCEPTIONS.iter().find(|(host, _)| host.as_bytes().eq_ignore_ascii_case(class)).copied()
+        else {
+            return Some(false);
+        };
+        let refuse = |converter: &mut Self, reason: String| {
+            converter.refuse(expression.span(), reason);
+            None
+        };
+        if sharp == "ArgumentOutOfRangeException" {
+            return refuse(
+                self,
+                format!(
+                    "`new {host}(…)` names no parameter, and `ArgumentOutOfRangeException` takes the parameter the argument is out of range for before the message (spec section 23)"
+                ),
+            );
+        }
+        let Some(list) = &instantiation.argument_list else {
+            return Some(true);
+        };
+        let arguments: Vec<&Argument<'_>> = list.arguments.iter().collect();
+        if arguments.iter().any(|argument| matches!(argument, Argument::Named(_))) {
+            return refuse(
+                self,
+                format!(
+                    "`new {host}(…)` names its arguments, and `{sharp}`'s constructor names its own (spec section 23)"
+                ),
+            );
+        }
+        match arguments.as_slice() {
+            [] => {
+                self.edits.insert(list.left_parenthesis.end.offset, "\"\"");
+                Some(false)
+            }
+            [_] => Some(false),
+            [message, code, rest @ ..] if rest.len() <= 1 => {
+                if self.text(code.value().span()) != b"0" {
+                    let shown = self.shown(code.value());
+                    return refuse(
+                        self,
+                        format!(
+                            "`new {host}(…)` passes the code `{shown}`, and `{sharp}` takes none: write it into the message (spec section 23)"
+                        ),
+                    );
+                }
+                match rest {
+                    [] => self.edits.delete(message.span().end.offset, code.span().end.offset),
+                    [_] if sharp == "ArgumentException" => self.edits.replace(code.span(), "null"),
+                    _ => self.edits.delete(code.span().start.offset, rest[0].span().start.offset),
+                }
+                Some(false)
+            }
+            _ => refuse(self, format!("`new {host}(…)` passes more arguments than `{sharp}` takes (spec section 23)")),
         }
     }
 

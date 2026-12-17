@@ -36,4 +36,4 @@ string(4) "ACME"
 int(2)
 string(13) "page for ACME"
 string(12) "shop.example"
-RuntimeException: PhpGlobals.include: "/nonexistent/legacy-page.php" cannot be read
+Sharp\IOException: PhpGlobals.include: "/nonexistent/legacy-page.php" cannot be read

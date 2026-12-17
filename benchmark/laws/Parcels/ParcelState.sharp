@@ -32,7 +32,7 @@ public machine ParcelState
         public ParcelState.PartlyReturned|ParcelState.Returned refund(int cents, int amount)
         {
             if (cents <= 0 || cents > amount) {
-                throw new ValueError("A refund takes between 1 and the amount the parcel settled.");
+                throw new ArgumentException("A refund takes between 1 and the amount the parcel settled.");
             }
 
             return cents == amount

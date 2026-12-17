@@ -33,8 +33,8 @@ $root = program_project('program-exit-codes', 'vendor', [
     'app/Console/Done.sharp' => $program('Done', 'ExitCode', '        return ExitCode.success;'),
     'app/Console/ImportError.sharp' => "namespace App.Console;\n\nimport Sharp.Error;\n\ninternal class ImportError : Error\n{\n    public ImportError(public string message { get; }) { }\n}\n",
     'app/Console/Load.sharp' => $program('Load', 'Result<ExitCode, ImportError>', '        return this.environment.arguments().count() < 2 ? Result.Err(new ImportError("file missing")) : Result.Ok(ExitCode.success);'),
-    'app/Console/Crash.sharp' => $program('Crash', 'void', '        throw new RuntimeException("import broke");'),
-    'app/Console/Hungry.sharp' => $program('Hungry', 'void', "        let text = \"x\";\n        let doubled = 0;\n        while (doubled < 40) {\n            text = `\${text}\${text}`;\n            doubled += 1;\n        }\n        if (this.environment.variable(text) is string) {\n            throw new LogicException(\"a variable has that name\");\n        }"),
+    'app/Console/Crash.sharp' => $program('Crash', 'void', '        throw new IOException("import broke");'),
+    'app/Console/Hungry.sharp' => $program('Hungry', 'void', "        let text = \"x\";\n        let doubled = 0;\n        while (doubled < 40) {\n            text = `\${text}\${text}`;\n            doubled += 1;\n        }\n        if (this.environment.variable(text) is string) {\n            throw new InvalidOperationException(\"a variable has that name\");\n        }"),
     'app/Console/Stop.sharp' => $program('Stop', 'ExitCode', "        this.process.exit(new ExitCode(2));"),
     'handler.php' => "<?php\nset_exception_handler(static function (Throwable \$error): void { echo 'handled: ', \$error->getMessage(), \"\\n\"; });\n",
 ]);

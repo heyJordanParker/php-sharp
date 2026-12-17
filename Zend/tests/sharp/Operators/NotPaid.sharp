@@ -1,8 +1,6 @@
 namespace Billing;
 
-import Exception;
-
-public class NotPaid : Exception
+public class NotPaid : InvalidOperationException
 {
     public NotPaid(
         internal Any? result { get; },

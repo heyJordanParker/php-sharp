@@ -51,7 +51,7 @@ foreach ([1, 2] as $round) {
     foreach (range(0, 5) as $use) {
         try {
             echo Repository::fragileUse($use), "\n";
-        } catch (Error $error) {
+        } catch (Error|LogicException $error) {
             echo $error::class, ': ', $error->getMessage(), "\n";
         }
     }
@@ -70,7 +70,7 @@ made App\Order | label App\Order 0 | next 3 | 22 4 2 | once App\Order | label Ap
 made App\SharedOrder | label App\SharedOrder 0 | next 3 | 22 4 2 | once App\SharedOrder | label App\SharedOrder 2
 100 4 | label App\SharedOrder 2 | 22
 10
-RuntimeException: broken
+Sharp\IOException: broken
 3
 made App\Order, once App\Order, made App\SharedOrder, once App\SharedOrder, made App\DatabaseEntity, broken
 made App\Order | label App\Order 2 | next 3 | 22 4 4 | once App\Order | label App\Order 4
@@ -82,16 +82,16 @@ made App\SharedOrder | label App\SharedOrder 2 | next 3 | 22 4 4 | once App\Shar
 made App\Order, once App\Order, made App\SharedOrder, once App\SharedOrder, made App\DatabaseEntity, broken
 2
 7, 7, 11, 11
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$after must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$watched must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$watched must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$after must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$broken must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$watched must not be accessed before initialization
-Error: Typed static property Calls\Fragile::$watched must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$after must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$watched must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$watched must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$after must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$broken must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$watched must not be accessed before initialization
+Sharp\InvalidOperationException: Typed static property Calls\Fragile::$watched must not be accessed before initialization
 5 12 5 12

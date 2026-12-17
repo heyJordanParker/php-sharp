@@ -33,7 +33,7 @@ bool(true)
 string(2) "61"
 string(2) "61"
 bool(true)
-LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
-LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
-LogicException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
-LogicException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads URL-safe base64 text, such as "aGk", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.

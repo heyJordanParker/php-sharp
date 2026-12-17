@@ -41,6 +41,6 @@ Json.encode of Paid: {"status":"paid","cents":7}
 Json.encode of Shipped: {"status":"shipped"}
 Shipped reads back as the one Shipped: true
 Paid reads back: Machines\OrderStatus\Paid 7
-{"status":"refunded"}: LogicException: status: expected cancelled, draft, paid or shipped, got string 'refunded'
-{"status":"paid","cents":"seven"}: LogicException: cents: expected int, got string 'seven'
-{"status":"paid","cents":0}: ValueError: OrderStatus.Paid breaks paidIsPositive.
+{"status":"refunded"}: Sharp\InvalidOperationException: status: expected cancelled, draft, paid or shipped, got string 'refunded'
+{"status":"paid","cents":"seven"}: Sharp\InvalidOperationException: cents: expected int, got string 'seven'
+{"status":"paid","cents":0}: Sharp\ArgumentException: OrderStatus.Paid breaks paidIsPositive.

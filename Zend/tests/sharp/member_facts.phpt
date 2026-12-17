@@ -12,7 +12,7 @@ foreach ([App\Facts\Facts::journal(), App\Facts\Facts::tag(), App\Facts\Facts::p
 var_dump(App\Facts\Facts::hookedRefusals());
 var_dump(\App\Facts\Reach::stat(\App\Facts\Facts::class, 'refusedDefaults'));try {
     App\Facts\Facts::required()->defaultValue();
-} catch (OutOfRangeException $error) {
+} catch (LogicException|ValueError $error) {
     echo $error->getMessage(), "\n";
 }
 
@@ -22,7 +22,7 @@ var_dump($total->isPublic(), (new ReflectionProperty(App\Facts\Ledger::class, 'c
 var_dump($total->getAttributes());
 try {
     App\Facts\Ledger::open()->total();
-} catch (Error $error) {
+} catch (Error|LogicException $error) {
     echo $error->getMessage(), "\n";
 }
 ?>
@@ -51,9 +51,9 @@ method Lib.PlainLedger.reset(depth) Protected
 method Lib.PlainLedger.total(limit = 2, tag runs code, ...notes) Private
 array(2) {
   [0]=>
-  string(123) "Error: `get` reads the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `get` never runs"
+  string(149) "Sharp.InvalidOperationException: `get` reads the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `get` never runs"
   [1]=>
-  string(124) "Error: `set` writes the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `set` never runs"
+  string(150) "Sharp.InvalidOperationException: `set` writes the storage of Lib\PlainLedger::$code, and Lib\HookedLedger gives it an accessor, which `set` never runs"
 }
 array(3) {
   [0]=>

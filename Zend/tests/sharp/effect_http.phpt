@@ -81,8 +81,8 @@ int(0)
 int(404)
 string(4) "gone"
 bool(false)
-ValueError: Http.send: "not a url" is not a valid URL
-ValueError: HttpRequest: a header name holds a line break
-ValueError: HttpRequest: the value of the header "X-Token" holds a line break
-RuntimeException: names the URL and the failure
-RuntimeException: names the URL and the failure
+Sharp\ArgumentException: Http.send: "not a url" is not a valid URL
+Sharp\ArgumentException: HttpRequest: a header name holds a line break
+Sharp\ArgumentException: HttpRequest: the value of the header "X-Token" holds a line break
+Sharp\IOException: names the URL and the failure
+Sharp\IOException: names the URL and the failure

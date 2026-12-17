@@ -1,7 +1,5 @@
 namespace App.Probe;
 
-import InvalidArgumentException;
-
 // Builds each through `createInstance`, and the first through `parse`, as a storage layer builds what it reads.
 public static class PlainParents
 {
@@ -17,7 +15,7 @@ public static class PlainParents
         try {
             PlainParents.withheld().createInstance([]);
             return "built";
-        } catch (InvalidArgumentException error) {
+        } catch (ArgumentException error) {
             return error.getMessage();
         }
     }

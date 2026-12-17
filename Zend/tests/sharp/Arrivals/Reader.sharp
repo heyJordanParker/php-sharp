@@ -79,7 +79,7 @@ public class Reader
                 .methods()
                 .first(method => method.name == "made")
                 .createInvoker<Function<Any?(List<Any?>)>>()([]) as Map<string, string>)?.get(keyStatus);
-        } catch (ValueError refused) {
+        } catch (ArgumentException refused) {
             return refused.getMessage();
         }
     }

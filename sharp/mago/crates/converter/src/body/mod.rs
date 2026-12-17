@@ -492,7 +492,7 @@ impl<'input> Converter<'input, '_> {
     }
 
     /// `read`, the read of the `Map` `access` names at a key it may lack, as `(sizes[name] ?? throw new
-    /// OutOfRangeException("Undefined array key \"small\""))`. PHP warns on a missing key and gives null, and PHP#
+    /// ArgumentOutOfRangeException("key", "Undefined array key \"small\""))`. PHP warns on a missing key and gives null, and PHP#
     /// throws there instead, as a converted file may where PHP warns (spec section 12). It converts where the `Map`'s
     /// values are never null, so `??` throws for a missing key alone, and refuses where a stored null would throw too.
     fn key_read(&mut self, read: &Expression<'_>, access: &ArrayAccess<'_>) {
@@ -524,7 +524,7 @@ impl<'input> Converter<'input, '_> {
         };
         let message = message.replace('\\', "\\\\").replace('"', "\\\"");
         let rendered = self.render(read);
-        self.edits.replace(read.span(), format!("({rendered} ?? throw new {error}(\"{message}\"))"));
+        self.edits.replace(read.span(), format!("({rendered} ?? throw new {error}(\"key\", \"{message}\"))"));
     }
 
     /// The analysis's type of `expression`, as a refusal names it.

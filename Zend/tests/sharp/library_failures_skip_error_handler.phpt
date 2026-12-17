@@ -48,14 +48,14 @@ rmdir($folder);
 ?>
 --EXPECTF--
 NULL
-LogicException: Regex.parse: "([" does not compile: No ending matching delimiter ')' found
-ValueError: Compression.uncompress: the data is not zlib-compressed
+Sharp\InvalidOperationException: Regex.parse: "([" does not compile: No ending matching delimiter ')' found
+Sharp\ArgumentException: Compression.uncompress: the data is not zlib-compressed
 NULL
 NULL
-RuntimeException: Files.copy: "%s/missing" cannot be copied to "%s/copy"
-RuntimeException: Files.move: "%s/missing" cannot be moved to "%s/moved"
-RuntimeException: Files.createDirectory: "%s/file/below" cannot be created
-RuntimeException: Files.deleteDirectory: "%s/missing" cannot be deleted
-RuntimeException: Files.write: "%s/missing/file" cannot be written
-RuntimeException: Environment.changeDirectory: the directory "%s/missing" cannot be entered
+Sharp\IOException: Files.copy: "%s/missing" cannot be copied to "%s/copy"
+Sharp\IOException: Files.move: "%s/missing" cannot be moved to "%s/moved"
+Sharp\IOException: Files.createDirectory: "%s/file/below" cannot be created
+Sharp\IOException: Files.deleteDirectory: "%s/missing" cannot be deleted
+Sharp\IOException: Files.write: "%s/missing/file" cannot be written
+Sharp\IOException: Environment.changeDirectory: the directory "%s/missing" cannot be entered
 ErrorException: hex2bin(): Hexadecimal input string must have an even length

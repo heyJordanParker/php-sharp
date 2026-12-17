@@ -4,7 +4,7 @@ import Demo.Overflow;
 import Sharp.IO.Console;
 import Sharp.IO.Path;
 
-// PHP# throws ArithmeticError when +=, -=, *= or **= overflows, even when its result is never read.
+// PHP# throws OverflowException when +=, -=, *= or **= overflows, even when its result is never read.
 public class OverflowAssignOp
 {
     public OverflowAssignOp(

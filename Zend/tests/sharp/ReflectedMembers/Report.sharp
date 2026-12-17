@@ -31,12 +31,12 @@ public static class Report
         List<Any?> facts = [account.owner, account.balance];
         try {
             typeof(Account).createInstance([]);
-        } catch (InvalidArgumentException failure) {
+        } catch (ArgumentException failure) {
             facts.add(failure.getMessage());
         }
         try {
             typeof(Account).createInstance([7]);
-        } catch (InvalidArgumentException failure) {
+        } catch (ArgumentException failure) {
             facts.add(failure.getMessage());
         }
         return facts;
@@ -63,8 +63,8 @@ public static class Report
         const doubled = Report.property(typeof(Account), "doubled");
         const note = Report.property(typeof(Account), "note");
         const balance = Report.property(typeof(Account), "balance");
-        const getter = doubled.getter() ?? throw new ValueError("none");
-        const setter = note.setter() ?? throw new ValueError("none");
+        const getter = doubled.getter() ?? throw new ArgumentException("none");
+        const setter = note.setter() ?? throw new ArgumentException("none");
         setter.createInvoker<Function<void(Account, List<Any?>)>>()(account, ["seen"]);
         return [
             getter.name,
@@ -110,7 +110,7 @@ public static class Report
         const count = Report.property(typeof(Counter), "count");
         const label = Report.property(typeof(Counter), "label");
         const limit = Report.property(typeof(Counter), "limit");
-        const getter = limit.getter() ?? throw new ValueError("none");
+        const getter = limit.getter() ?? throw new ArgumentException("none");
         limit.set(null, 5);
         List<Any?> facts =
             [

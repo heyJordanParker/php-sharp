@@ -7,7 +7,7 @@ internal final class Guard
     {
         try {
             return 'ok';
-        } catch (RuntimeException|LogicException e) {
+        } catch (IOException|InvalidOperationException e) {
             return e.getMessage();
         }
     }

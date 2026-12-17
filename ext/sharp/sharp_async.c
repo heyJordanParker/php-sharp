@@ -9,6 +9,7 @@
 #include "zend_hrtime.h"
 #include "php_sharp.h"
 #include "sharp_async.h"
+#include "sharp_exceptions.h"
 
 /* Whether `generator` has run nothing yet. A generator that has yielded, runs now, waits in a `yield from` or has ended
  * has run, so a second `await` of it is the program's mistake. */
@@ -43,7 +44,7 @@ ZEND_FUNCTION(Sharp_Internal_claim)
 		return;
 	}
 	if (!sharp_async_unstarted((zend_generator *) Z_OBJ_P(async))) {
-		zend_throw_exception(spl_ce_LogicException, "An Async runs once, and this one has run or is running.", 0);
+		sharp_throw_invalid_operation("%s", "An Async runs once, and this one has run or is running.");
 		RETURN_THROWS();
 	}
 
@@ -587,7 +588,7 @@ static void sharp_task_child_done(sharp_scheduler *scheduler, sharp_task *child)
 /* Answers a request nothing serves with the error that says so, in the task. */
 static void sharp_task_refuse(sharp_task *task, const char *message)
 {
-	zend_throw_exception(spl_ce_LogicException, message, 0);
+	sharp_throw_invalid_operation("%s", message);
 	zend_object *failure = EG(exception);
 	GC_ADDREF(failure);
 	zend_clear_exception();
@@ -680,17 +681,11 @@ static void sharp_task_deadlock(sharp_scheduler *scheduler, sharp_task *task, sh
 			break;
 		}
 	}
-	zend_string *name = zend_string_init(ZEND_STRL("Sharp\\DeadlockError"), false);
-	zend_class_entry *error = zend_lookup_class(name);
-	zend_string_release(name);
-	if (error == NULL) {
-		error = spl_ce_RuntimeException;
-	}
 	if (held != NULL) {
-		zend_throw_exception_ex(error, 0, "Deadlock: `%s` waits for `%s`, which is held by a call that waits for `%s`.",
+		sharp_throw_exception(ZEND_STRL("DeadlockError"), spl_ce_LogicException, "Deadlock: `%s` waits for `%s`, which is held by a call that waits for `%s`.",
 			sharp_object_name(held), sharp_object_name(monitor->object), sharp_object_name(held));
 	} else {
-		zend_throw_exception_ex(error, 0,
+		sharp_throw_exception(ZEND_STRL("DeadlockError"), spl_ce_LogicException,
 			"Deadlock: `%s` is held by a call that waits for the call that enters it.", sharp_object_name(monitor->object));
 	}
 	zend_object *failure = EG(exception);
@@ -956,7 +951,7 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
 				ZVAL_STR(&sent, text);
 				sharp_task_resume_value(task, &sent);
 			} else {
-				zend_throw_exception(spl_ce_RuntimeException, ZSTR_VAL(text), 0);
+				sharp_throw_io("%s", ZSTR_VAL(text));
 				zend_object *failure = EG(exception);
 				GC_ADDREF(failure);
 				zend_clear_exception();
@@ -1015,7 +1010,7 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 			continue;
 		}
 		if (!waits) {
-			zend_throw_exception(spl_ce_LogicException, "Every call waits for another call, so none can run.", 0);
+			sharp_throw_invalid_operation("%s", "Every call waits for another call, so none can run.");
 			break;
 		}
 		sharp_scheduler_wait(&scheduler);
@@ -1114,7 +1109,7 @@ ZEND_FUNCTION(Sharp_Internal_request)
 	sharp_io_str payload = { ZSTR_VAL(request), ZSTR_LEN(request) };
 	void *exchange = sharp_io_start(payload, &read_end);
 	if (exchange == NULL) {
-		zend_throw_exception(spl_ce_RuntimeException, "The I/O thread could not take the request.", 0);
+		sharp_throw_io("%s", "The I/O thread could not take the request.");
 		RETURN_THROWS();
 	}
 	/* The wait returns each 50 milliseconds, since the timer of PHP's own limit raises no signal on every platform. */
@@ -1136,7 +1131,7 @@ ZEND_FUNCTION(Sharp_Internal_request)
 	zend_string *text = zend_string_init(answer.ptr, answer.len, false);
 	sharp_native_str_free(answer);
 	if (!ok) {
-		zend_throw_exception(spl_ce_RuntimeException, ZSTR_VAL(text), 0);
+		sharp_throw_io("%s", ZSTR_VAL(text));
 		zend_string_release(text);
 		RETURN_THROWS();
 	}
@@ -1161,7 +1156,7 @@ ZEND_FUNCTION(Sharp_Internal_configureLogExport)
 	sharp_io_str headers_str = { ZSTR_VAL(headers), ZSTR_LEN(headers) };
 	sharp_io_str service_str = { ZSTR_VAL(service), ZSTR_LEN(service) };
 	if (!sharp_io_configure_log_export(endpoint_str, headers_str, service_str)) {
-		zend_throw_exception(spl_ce_RuntimeException, "The I/O thread could not take the log export.", 0);
+		sharp_throw_io("%s", "The I/O thread could not take the log export.");
 		RETURN_THROWS();
 	}
 }
@@ -1229,7 +1224,7 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 
 	sharp_deadline *ended = sharp_async_frame(levels);
 	if (ended == NULL) {
-		zend_throw_exception(spl_ce_LogicException, "A fake clock ended a timeout that no call runs under.", 0);
+		sharp_throw_invalid_operation("%s", "A fake clock ended a timeout that no call runs under.");
 		RETURN_THROWS();
 	}
 	ended->expired = true;

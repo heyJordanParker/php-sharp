@@ -20,4 +20,4 @@ string(8) "SGVsbG8="
 string(5) "Hello"
 string(0) ""
 string(0) ""
-LogicException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.

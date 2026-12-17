@@ -56,7 +56,7 @@ attempt('a function result', fn () => \App\Delegates\Reach::stat(\App\Delegates\
 attempt('the function a function result gives', fn () => $order->counter()());
 attempt('a closure of a function result is its result', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'isCounter', $order->counter(...)));
 attempt('the function a function result gives is its type', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'isCounter', $order->counter()));
-attempt('declared pure', fn () => Walk::declaredPure()(new RuntimeException('boom')));
+attempt('declared pure', fn () => Walk::declaredPure()(new Sharp\IOException('boom')));
 attempt('declared effect', fn () => \App\Delegates\Reach::stat(\App\Delegates\Walk::class, 'declaredEffect'));
 attempt('declared effect allowed', fn () => Walk::declaredEffectAllowed()(new Sharp\Psr\Container(), 'mailer'));
 ?>
@@ -69,7 +69,7 @@ add: 6
 add "2": TypeError: App\Delegates\Order::add(): Argument #1 ($amount) must be of type int, string given
 unit: 1
 count on an order: 1
-count on a rush: ValueError: `App.Delegates.Rush.count` has the effect `App.Delegates.Mailer`, and `Function<int(App.Delegates.Order)>` allows none.
+count on a rush: Sharp\ArgumentException: `App.Delegates.Rush.count` has the effect `App.Delegates.Mailer`, and `Function<int(App.Delegates.Order)>` allows none.
 doubled: 8
 total 5: NULL
 doubled after: 10
@@ -78,21 +78,21 @@ total with no value: ArgumentCountError: `App.Delegates.Order.total.set` takes 1
 stock: 5
 rows on another class: TypeError: `App.Delegates.Order.rows` takes a receiver of `App\Delegates\Order`, and was given stdClass.
 rows with no receiver: TypeError: `App.Delegates.Order.rows` takes a receiver of `App\Delegates\Order`, and was given none.
-wrong parameter: ValueError: `App.Delegates.Order.add` takes `int` as `amount`, and `Function<int(App.Delegates.Order, string)>` passes `string`.
-wrong result: ValueError: `App.Delegates.Order.add` returns `int`, and `Function<string(App.Delegates.Order, int)>` returns `string`.
-effect not allowed: ValueError: `App.Delegates.Order.notify` has the effect `App.Delegates.Mailer`, and `Function<int(App.Delegates.Order) uses App.Delegates.Database>` allows only `App.Delegates.Database`.
-no receiver: ValueError: `App.Delegates.Order.add` takes a receiver of `App.Delegates.Order` first, and `Function<int()>` passes nothing.
-other receiver: ValueError: `App.Delegates.Order.add` takes a receiver of `App.Delegates.Order` first, and `Function<int(string, int)>` passes `string`.
-too few: ValueError: `App.Delegates.Order.add` takes 1 argument, and `Function<int(App.Delegates.Order)>` passes 0.
-no function: ValueError: `createDelegate` makes a value of a function type, and was given `int`.
-plain PHP: ValueError: `Psr.Container.ContainerInterface.get` may have every effect, and `Function<Any?(Psr.Container.ContainerInterface, string)>` allows none.
+wrong parameter: Sharp\ArgumentException: `App.Delegates.Order.add` takes `int` as `amount`, and `Function<int(App.Delegates.Order, string)>` passes `string`.
+wrong result: Sharp\ArgumentException: `App.Delegates.Order.add` returns `int`, and `Function<string(App.Delegates.Order, int)>` returns `string`.
+effect not allowed: Sharp\ArgumentException: `App.Delegates.Order.notify` has the effect `App.Delegates.Mailer`, and `Function<int(App.Delegates.Order) uses App.Delegates.Database>` allows only `App.Delegates.Database`.
+no receiver: Sharp\ArgumentException: `App.Delegates.Order.add` takes a receiver of `App.Delegates.Order` first, and `Function<int()>` passes nothing.
+other receiver: Sharp\ArgumentException: `App.Delegates.Order.add` takes a receiver of `App.Delegates.Order` first, and `Function<int(string, int)>` passes `string`.
+too few: Sharp\ArgumentException: `App.Delegates.Order.add` takes 1 argument, and `Function<int(App.Delegates.Order)>` passes 0.
+no function: Sharp\ArgumentException: `createDelegate` makes a value of a function type, and was given `int`.
+plain PHP: Sharp\ArgumentException: `Psr.Container.ContainerInterface.get` may have every effect, and `Function<Any?(Psr.Container.ContainerInterface, string)>` allows none.
 rows of any object: 3
 rows of any object on another class: TypeError: `App.Delegates.Order.rows` takes a receiver of `App\Delegates\Order`, and was given stdClass.
 itself: true
-a function result: ValueError: `App.Delegates.Order.counter` may have every effect, and `Function<Function<int()>(App.Delegates.Order)>` allows none.
+a function result: Sharp\ArgumentException: `App.Delegates.Order.counter` may have every effect, and `Function<Function<int()>(App.Delegates.Order)>` allows none.
 the function a function result gives: 1
 a closure of a function result is its result: false
 the function a function result gives is its type: true
 declared pure: 'boom'
-declared effect: ValueError: `Sharp.Psr.Container.has` has the effect `App.Delegates.Database`, and `Function<bool(Sharp.Psr.Container, string)>` allows none.
+declared effect: Sharp\ArgumentException: `Sharp.Psr.Container.has` has the effect `App.Delegates.Database`, and `Function<bool(Sharp.Psr.Container, string)>` allows none.
 declared effect allowed: false

@@ -1,8 +1,6 @@
 namespace Demo;
 
-import Exception;
-
-public class InactiveTenant : Exception
+public class InactiveTenant : InvalidOperationException
 {
     public InactiveTenant(
         public Tenant tenant { get; },

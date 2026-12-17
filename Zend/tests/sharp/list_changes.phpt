@@ -74,7 +74,7 @@ for ($round = 0; $round < 3; $round++) {
     ] as $refused) {
         try {
             $refused();
-        } catch (OutOfRangeException $error) {
+        } catch (LogicException|ValueError $error) {
             echo get_class($error), ': ', $error->getMessage(), "\n";
         }
     }
@@ -101,7 +101,7 @@ int(1)
 [1,2,3]
 TypeError: Reference held by property ListChanges\Ledger::$counts of type List<int> holds array: [3] expected int, got string 'z'
 [1,2,3]
-OutOfRangeException: The list is empty.
-OutOfRangeException: The list is empty.
-OutOfRangeException: Undefined array key 3
-OutOfRangeException: The list is empty.
+Sharp\InvalidOperationException: The list is empty.
+Sharp\InvalidOperationException: The list is empty.
+Sharp\ArgumentOutOfRangeException: Undefined array key 3
+Sharp\InvalidOperationException: The list is empty.

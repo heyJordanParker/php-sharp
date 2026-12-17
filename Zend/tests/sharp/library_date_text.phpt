@@ -41,4 +41,4 @@ bool(false)
 2026-10-22 24:00:00 => null
 2026-02-30 10:00:00 => null
 2026-10-22 => null
-LogicException: `DateTime.parseLocal` reads a date and a time of day, such as "2026-10-22 21:30:00", and "yesterday" is not.
+Sharp\InvalidOperationException: `DateTime.parseLocal` reads a date and a time of day, such as "2026-10-22 21:30:00", and "yesterday" is not.

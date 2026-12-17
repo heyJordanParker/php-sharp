@@ -12,7 +12,7 @@ public class Import
 
     public static Iterable<List<string>> rows(List<string>? read, string path)
     {
-        const lines = read ?? throw new RuntimeException(`${path} does not exist`);
+        const lines = read ?? throw new IOException(`${path} does not exist`);
         for (const text of lines) {
             if (text.isNotEmpty()) {
                 yield text.split(",");

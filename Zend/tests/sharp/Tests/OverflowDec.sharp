@@ -4,7 +4,7 @@ import Demo.Overflow;
 import Sharp.IO.Console;
 import Sharp.IO.Path;
 
-// PHP# throws ArithmeticError when -- overflows.
+// PHP# throws OverflowException when -- overflows.
 public class OverflowDec
 {
     public OverflowDec(

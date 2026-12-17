@@ -192,12 +192,12 @@ string(24) "1969-12-31T23:59:59.500Z"
 DateTimeImmutable 2026-10-22 21:30:00.250000 Europe/Sofia +03:00
 DateTimeImmutable 2026-10-22 18:30:00.000000 UTC +00:00
 Refused
-ValueError: `Date` takes a day of the calendar, and 2026-2-29 is not one.
-ValueError: `Date` takes a day of the calendar, and 2026-0-1 is not one.
-LogicException: `Date.parse` reads an ISO-8601 day, such as "2026-10-22", and "2026-1-1" is not.
-LogicException: `Instant.parse` reads ISO-8601 with an offset, such as "2026-10-22T18:30:00Z", and "yesterday" is not.
-ValueError: `Instant` takes a nanosecond from 0 to 999999999, and it is outside that range.
-ValueError: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "Nowhere/City" is neither. `TimeZone.parse` gives an `Err` for it instead.
-LogicException: `DateTime.parse` reads ISO-8601 with an offset and a zone, such as "2026-10-22T21:30:00+03:00[Europe/Sofia]", and "2026-10-22T21:30:00+02:00[Europe/Sofia]" is not.
-LogicException: `Duration.parse` reads ISO-8601, such as "PT1H30M", and "one hour" is not.
-ValueError: `toDateTime` needs a zone such as "Europe/Sofia" or an offset such as "+03:00", and "EEST" is an abbreviation, not a zone of the time zone database. `toInstant()` keeps the instant without a zone.
+Sharp\ArgumentException: `Date` takes a day of the calendar, and 2026-2-29 is not one.
+Sharp\ArgumentException: `Date` takes a day of the calendar, and 2026-0-1 is not one.
+Sharp\InvalidOperationException: `Date.parse` reads an ISO-8601 day, such as "2026-10-22", and "2026-1-1" is not.
+Sharp\InvalidOperationException: `Instant.parse` reads ISO-8601 with an offset, such as "2026-10-22T18:30:00Z", and "yesterday" is not.
+Sharp\ArgumentException: `Instant` takes a nanosecond from 0 to 999999999, and it is outside that range.
+Sharp\ArgumentException: `TimeZone` takes a name from the time zone database, such as "Europe/Sofia", or an offset from -18:00 to +18:00, such as "+03:00", and "Nowhere/City" is neither. `TimeZone.parse` gives an `Err` for it instead.
+Sharp\InvalidOperationException: `DateTime.parse` reads ISO-8601 with an offset and a zone, such as "2026-10-22T21:30:00+03:00[Europe/Sofia]", and "2026-10-22T21:30:00+02:00[Europe/Sofia]" is not.
+Sharp\InvalidOperationException: `Duration.parse` reads ISO-8601, such as "PT1H30M", and "one hour" is not.
+Sharp\ArgumentException: `toDateTime` needs a zone such as "Europe/Sofia" or an offset such as "+03:00", and "EEST" is an abbreviation, not a zone of the time zone database. `toInstant()` keeps the instant without a zone.

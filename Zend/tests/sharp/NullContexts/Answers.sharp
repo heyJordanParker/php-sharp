@@ -13,6 +13,6 @@ public static class Answers
 
     private static T answered<T>(Result<T, ParseError> parsed) => match (parsed) {
             Result.Ok(T value) => value,
-            Result.Err(ParseError error) => throw new UnexpectedValueException(error.message),
+            Result.Err(ParseError error) => throw new FormatException(error.message),
         };
 }

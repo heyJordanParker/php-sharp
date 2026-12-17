@@ -121,4 +121,4 @@ first: a@x.com has 3 posts: a1,a2,a3
 count: 4
 a user with no posts: lone@x.com has 0 posts: 
 authors: a1 by a@x.com, a2 by a@x.com, a3 by a@x.com, b1 by b@x.com
-unloaded posts throw Error
+unloaded posts throw Sharp\InvalidOperationException

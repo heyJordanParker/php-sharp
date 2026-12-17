@@ -33,7 +33,9 @@ use crate::ExternNamespace;
 use crate::Library;
 use crate::Undeclared;
 use crate::library::short;
-use mago_names::default_root_classes;
+use mago_names::BARE_ROOT_CLASSES;
+use mago_names::HOST_EXCEPTIONS;
+use mago_names::STANDARD_ROOT_CLASSES;
 use mago_word::Word;
 
 /// The names a file reaches classes and library namespaces by: its namespace, its `import` lines, the imports the
@@ -136,11 +138,12 @@ impl<'input> Imports<'input> {
         self.taken.insert(alias.to_ascii_lowercase(), (alias, name.to_owned()));
     }
 
-    /// Whether `class`, a full PHP name, is one a `.sharp` file names bare with no import: a root class of
-    /// `Builtins.sharp`, as `Throwable` and `Attribute` (spec section 23), or a class declared directly in `Sharp`.
+    /// Whether `class`, a full PHP name, is one a `.sharp` file names bare with no import: one of the
+    /// [bare root classes](BARE_ROOT_CLASSES), as `Throwable` and `Attribute` (spec section 23), or a class declared
+    /// directly in `Sharp`.
     pub fn is_default(class: &str) -> bool {
         let class = class.trim_start_matches('\\');
-        default_root_classes().any(|root| root.eq_ignore_ascii_case(class))
+        BARE_ROOT_CLASSES.iter().any(|root| root.eq_ignore_ascii_case(class))
             || class.rsplit_once('\\').is_some_and(|(namespace, _)| namespace == "Sharp")
     }
 
@@ -167,6 +170,18 @@ impl<'input> Imports<'input> {
             return Ok(short.to_owned());
         }
         if namespace.is_empty() {
+            // PHP# throws its own exception types, so PHP's exception class takes the name of `Sharp`'s that takes its
+            // place, and any other standard root class its import (spec section 23).
+            if let Some((_, replacement)) = HOST_EXCEPTIONS.iter().find(|(host, _)| host.eq_ignore_ascii_case(class)) {
+                return replacement.map(str::to_owned).ok_or_else(|| {
+                    format!(
+                        "`{class}` is PHP's base exception class, and PHP# code extends or throws one of `Sharp`'s exception types (spec section 23)"
+                    )
+                });
+            }
+            if STANDARD_ROOT_CLASSES.iter().any(|root| root.eq_ignore_ascii_case(class)) {
+                return Ok(self.import(class));
+            }
             if let Some(declared) = self.library_root_class(class) {
                 let namespace = self.root_namespace(class, declared)?;
                 return Ok(self.import(&format!("{namespace}\\{class}")));

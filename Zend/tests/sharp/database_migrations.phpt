@@ -54,7 +54,6 @@ $root = container_project('database-migrations', [
     'app/Migrations/Breaks.sharp' => <<<'SHARP'
         namespace App.Migrations;
 
-        import RuntimeException;
         import Sharp.Data.MigrationBuilder;
         import Sharp.Data.Migration;
 
@@ -70,7 +69,7 @@ $root = container_project('database-migrations', [
             {
                 schema.sql("CREATE TABLE broken (id INTEGER)");
 
-                throw new RuntimeException("no way");
+                throw new IOException("no way");
             }
         }
         SHARP,

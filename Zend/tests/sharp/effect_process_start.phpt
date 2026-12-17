@@ -43,7 +43,7 @@ string(8) "out xxx
 "
 int(3)
 int(0)
-RuntimeException: ChildProcess.writeInput: the input is closed
+Sharp\IOException: ChildProcess.writeInput: the input is closed
 int(-1)
 bool(true)
 bool(true)

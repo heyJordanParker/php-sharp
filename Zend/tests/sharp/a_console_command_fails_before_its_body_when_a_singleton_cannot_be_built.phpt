@@ -14,7 +14,7 @@ public class Courier
     {
         List<string> known = ["Information"];
         if (known.indexOf(level) == null) {
-            throw new ValueError(`Courier: the courier level "${level}" is not Information`);
+            throw new ArgumentException(`Courier: the courier level "${level}" is not Information`);
         }
 
         return new Courier();
@@ -62,7 +62,7 @@ foreach (['info', 'Information'] as $level) {
     echo $status === 0 ? "  exits 0\n" : "  exits non-zero\n";
     echo str_contains($text, 'the body ran') ? "  runs the body\n" : "  runs no body\n";
     echo str_contains($text, 'The singleton') && str_contains(strtolower($text), 'courier') ? "  names the singleton\n" : "  names no singleton\n";
-    echo str_contains($text, 'ValueError') && str_contains($text, 'the courier level "info" is not Information') ? "  names the ValueError\n" : "  names no ValueError\n";
+    echo str_contains($text, 'ArgumentException') && str_contains($text, 'the courier level "info" is not Information') ? "  names the ArgumentException\n" : "  names no ArgumentException\n";
 }
 
 remove_project($root);
@@ -72,9 +72,9 @@ COURIER_LEVEL=info
   exits non-zero
   runs no body
   names the singleton
-  names the ValueError
+  names the ArgumentException
 COURIER_LEVEL=Information
   exits 0
   runs the body
   names no singleton
-  names no ValueError
+  names no ArgumentException

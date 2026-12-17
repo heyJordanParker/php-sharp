@@ -83,4 +83,4 @@ down: -2
 SystemCache: Cache.increment: the value of "text" is no number, kept: abc
 FakeCache: FakeCache.increment: the value of "text" is no number, kept: abc
 FakeCache: 1,3,4, get: 4
-ValueError: Cache.increment: the key is empty
+Sharp\ArgumentException: Cache.increment: the key is empty

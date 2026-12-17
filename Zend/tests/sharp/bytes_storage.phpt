@@ -26,4 +26,4 @@ array(4) {
   int(97)
 }
 string(19) "{"data":"+/8AYQ=="}"
-LogicException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.
+Sharp\InvalidOperationException: `Base64.decode` reads base64 text, such as "aGk=", and the text is not.

@@ -14,7 +14,7 @@ int|string id = 1;
 ```csharp
 List<string> items = ["a", "b", "c"];
 items[0];                         // "a"
-items[-1];                        // throws OutOfRangeException: a List has no index -1
+items[-1];                        // throws ArgumentOutOfRangeException: a List has no index -1
 items.last();                     // "c"
 items[id];                        // compile error when id is int|string: a List index is an int
 ```

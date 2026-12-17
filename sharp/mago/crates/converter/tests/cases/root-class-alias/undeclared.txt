@@ -1,1 +1,1 @@
-App.Errors.OutOfRangeException
+App.Errors.Throwable

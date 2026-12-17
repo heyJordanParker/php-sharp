@@ -2,7 +2,6 @@ namespace Demo;
 
 import Illuminate.Container.Container;
 import Lib.Probe;
-import OutOfRangeException;
 
 public class Lambdas
 {
@@ -69,12 +68,12 @@ public class Lambdas
         List<string> messages = [];
         try {
             numbers.first(n => n > 100);
-        } catch (OutOfRangeException missing) {
+        } catch (InvalidOperationException missing) {
             messages.add(missing.getMessage());
         }
         try {
-            numbers.map(n => n > 2 ? throw new OutOfRangeException((string) n) : n);
-        } catch (OutOfRangeException stopped) {
+            numbers.map(n => n > 2 ? throw new InvalidOperationException((string) n) : n);
+        } catch (InvalidOperationException stopped) {
             messages.add(stopped.getMessage());
         }
         return messages;

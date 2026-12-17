@@ -57,18 +57,18 @@ the first use of a static: [92,100,100]
 initial values, then the static constructor: ["initial value","static constructor"]
 it ran once: [92,1]
 setup that fills no static: [0,["initial value","static constructor","registered"]]
-use 1 of a class whose static constructor threw: RuntimeException: rates are down
-use 2 of a class whose static constructor threw: Error: The static constructor of StaticConstructors.Flaky threw RuntimeException: rates are down (previous RuntimeException: rates are down)
-use 3 of a class whose static constructor threw: Error: The static constructor of StaticConstructors.Flaky threw RuntimeException: rates are down (previous RuntimeException: rates are down)
-a write after it threw: Error: The static constructor of StaticConstructors.Flaky threw RuntimeException: rates are down (previous RuntimeException: rates are down)
+use 1 of a class whose static constructor threw: Sharp\IOException: rates are down
+use 2 of a class whose static constructor threw: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Flaky threw Sharp.IOException: rates are down (previous Sharp\IOException: rates are down)
+use 3 of a class whose static constructor threw: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Flaky threw Sharp.IOException: rates are down (previous Sharp\IOException: rates are down)
+a write after it threw: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Flaky threw Sharp.IOException: rates are down (previous Sharp\IOException: rates are down)
 each type argument runs it once: [1,1,1,["initial value","static constructor","registered","pool","pool"]]
-a type argument whose static constructor threw: RuntimeException: pool is full
-a later use of it: Error: The static constructor of StaticConstructors.Pool<float> threw RuntimeException: pool is full (previous RuntimeException: pool is full)
+a type argument whose static constructor threw: Sharp\IOException: pool is full
+a later use of it: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Pool<float> threw Sharp.IOException: pool is full (previous Sharp\IOException: pool is full)
 another type argument still runs: 1
 new, a computed constant and a field default run no static constructor: [4,5,4,["pool"]]
 the first use of a static runs it: [0,["ticket"]]
-a derived class runs its base class's static constructor first: RuntimeException: broken
+a derived class runs its base class's static constructor first: Sharp\IOException: broken
 in that order: ["base","broken"]
-use 1 of an inherited static after the static constructor threw: Error: The static constructor of StaticConstructors.Broken threw RuntimeException: broken (previous RuntimeException: broken)
-use 2 of an inherited static after the static constructor threw: Error: The static constructor of StaticConstructors.Broken threw RuntimeException: broken (previous RuntimeException: broken)
+use 1 of an inherited static after the static constructor threw: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Broken threw Sharp.IOException: broken (previous Sharp\IOException: broken)
+use 2 of an inherited static after the static constructor threw: Sharp\InvalidOperationException: The static constructor of StaticConstructors.Broken threw Sharp.IOException: broken (previous Sharp\IOException: broken)
 the base class keeps its own statics: 1
