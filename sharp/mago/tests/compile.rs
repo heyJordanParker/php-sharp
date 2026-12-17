@@ -6788,6 +6788,36 @@ fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
     );
 }
 
+/// A `List` method's lambda made `async` gives a `List` of `Async`s, and one `sharp format` turns the call into the loop
+/// the error names, which awaits each call in turn as the `map` ran them, so the method compiles.
+#[test]
+fn format_awaits_each_call_of_a_list_lambda_in_turn() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int total(List<int> ids)\n    {\n        return this.sum(ids.map(async (int id) => this.twice(await this.price(id))));\n    }\n\n    private int sum(List<int> prices) => prices.count();\n\n    private int twice(int value) => value * 2;\n\n    private async int price(int id) => id;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains(
+            "List<int> results = [];\n        for (const id of ids) {\n            results.add(this.twice(await this.price(id)));\n        }\n        return this.sum(results);"
+        ),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is

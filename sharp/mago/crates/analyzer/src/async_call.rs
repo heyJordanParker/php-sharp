@@ -404,6 +404,59 @@ fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
 pub(crate) struct AsyncListRead {
     pub(crate) list: String,
     pub(crate) value: String,
+    /// The edits that turn the `list.map(lambda)` into a loop that awaits each call in turn, as the `map` ran them.
+    pub(crate) awaited_in_turn: Option<Vec<TextEdit>>,
+}
+
+/// The edits that turn `expression`, a `list.map(lambda)` whose one-parameter arrow lambda gives an `Async<value>`, into
+/// a loop before its statement that awaits each call in turn and adds its value to `results`, which then takes the
+/// expression's place: `List<value> results = []; for (const item of list) { results.add(await …); }`.
+fn awaited_in_turn(
+    context: &Context<'_, '_>,
+    expression: &mago_syntax::cst::Expression<'_>,
+    value: &str,
+) -> Option<Vec<TextEdit>> {
+    use mago_syntax::cst::Call;
+    use mago_syntax::cst::ClassLikeMemberSelector;
+    use mago_syntax::cst::Expression;
+
+    let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(method) = &call.method else {
+        return None;
+    };
+    let arguments: Vec<_> = call.argument_list.arguments.iter().collect();
+    let ([argument], b"map") = (arguments.as_slice(), method.value) else {
+        return None;
+    };
+    let Expression::ArrowFunction(lambda) = argument.value().unparenthesized() else {
+        return None;
+    };
+    let parameters: Vec<_> = lambda.parameter_list.parameters.iter().collect();
+    let [parameter] = parameters.as_slice() else {
+        return None;
+    };
+    let enclosing = context.statement_span();
+    if enclosing.start.offset > expression.span().start.offset || enclosing.end.offset < expression.span().end.offset {
+        return None;
+    }
+    let statement = enclosing.start.offset as usize;
+    let contents = context.source_file.contents();
+    let line = contents.get(..statement)?.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let indent = String::from_utf8_lossy(contents.get(line..statement)?).into_owned();
+    if !indent.chars().all(char::is_whitespace) {
+        return None;
+    }
+    let item = text(context, parameter.variable.span());
+    let list = text(context, call.object.span());
+    let body = text(context, lambda.expression.span());
+    let added = if lambda.r#async.is_some() { body } else { format!("await {body}") };
+    let looped = format!(
+        "List<{value}> results = [];\n{indent}for (const {item} of {list}) {{\n{indent}    results.add({added});\n{indent}}}\n{indent}"
+    );
+
+    Some(vec![TextEdit::insert(statement as u32, looped), TextEdit::replace(expression.span(), "results")])
 }
 
 /// The `T` of `list` when it is a `List<Async<T>>`.
@@ -417,7 +470,7 @@ fn listed_async_value(codebase: &CodebaseMetadata, list: &TUnion) -> Option<TUni
 
 /// The error for `read`, a `List<Async<T>>` where {position} needs a `List<T>`, naming both ways to await its calls.
 fn needed_list_await(read: &AsyncListRead, position: &str) -> String {
-    let AsyncListRead { list, value } = read;
+    let AsyncListRead { list, value, .. } = read;
 
     format!(
         "`{list}` is a List<Async<{value}>>, and {position} needs the List<{value}>. Await its calls all at once with `await Async.parallel(...{list})`, or one at a time in a loop: `List<{value}> results = []; for (const call of {list}) {{ results.add(await call); }}`."
@@ -466,7 +519,9 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
             context.async_arm_reads.insert(expression.span(), arms);
         }
         if let Some(element) = listed_async_value(context.codebase, read_type) {
-            let read = AsyncListRead { list: text(context, expression.span()), value: display_type(context, &element) };
+            let value = display_type(context, &element);
+            let awaited_in_turn = awaited_in_turn(context, expression, &value);
+            let read = AsyncListRead { list: text(context, expression.span()), value, awaited_in_turn };
             context.async_list_reads.insert(expression.span(), read);
         }
 
@@ -727,6 +782,11 @@ pub(crate) fn explain_async_issues(
                 issue.message = needed_list_await(listed, position_of(issue.code.as_deref().unwrap_or_default()));
                 issue.notes.clear();
                 issue.help = None;
+                if let Some(edits) = listed.awaited_in_turn.clone() {
+                    issue.code = Some(IssueCode::AsyncNeedsAwait.to_string());
+                    result.push(issue.with_file_edits(file, edits));
+                    continue;
+                }
             }
             result.push(issue);
             continue;

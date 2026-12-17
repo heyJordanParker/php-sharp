@@ -108,6 +108,11 @@ pub struct Context<'ctx, 'arena> {
 }
 
 impl<'ctx, 'arena> Context<'ctx, 'arena> {
+    /// The span of the statement the analysis is in.
+    pub(crate) fn statement_span(&self) -> Span {
+        self.statement_span
+    }
+
     pub fn new(
         arena: &'arena LocalArena,
         codebase: &'ctx CodebaseMetadata,
