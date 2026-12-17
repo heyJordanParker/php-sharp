@@ -42,6 +42,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use mago_allocator::LocalArena;
+use mago_analyzer::code::IssueCode;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -2738,13 +2739,27 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
 ///
 /// Returns `failure` when the compile reported no error.
 fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
-    if !matches!(failure, Error::Orchestrator(_) | Error::Analysis(_)) || outcome.issues.is_empty() {
+    let host_failure = crate::commands::fix::host_failure(&failure);
+    if !matches!(failure, Error::Orchestrator(_) | Error::Analysis(_))
+        || (outcome.issues.is_empty() && host_failure.is_none())
+    {
         return Err(failure);
     }
-    tracing::error!("{failure}");
-    let failed_host = crate::commands::fix::failed_host(&failure);
+    let Some(host_failure) = host_failure else {
+        tracing::error!("{failure}");
+        let failed_host = crate::commands::fix::failed_host(&failure);
 
-    Ok(Outcome { failed: true, refused: true, failed_host, ..outcome })
+        return Ok(Outcome { failed: true, refused: true, failed_host, ..outcome });
+    };
+    let mut issues = outcome.issues;
+    issues.push(
+        Issue::error(format!("The extension host `{}` failed: {}", host_failure.host, host_failure.why))
+            .with_code(IssueCode::FailedExtensionHost.as_str()),
+    );
+    let (failed_host, refused_host) =
+        if host_failure.refused_by_engine { (None, Some(host_failure.host)) } else { (Some(host_failure.host), None) };
+
+    Ok(Outcome { issues, failed: true, refused: true, failed_host, refused_host, ..outcome })
 }
 
 /// The server that analyzes the project as a compile does, with the settings and the extension hosts of
@@ -3821,6 +3836,44 @@ fn outside_the_shape<'a>(
     workspace: &Path,
     hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
 ) -> Option<Outcome> {
+    let issues: Vec<Issue> = shape_refusals(database, workspace, hosts).into_iter().map(|(issue, _)| issue).collect();
+    let refused = match issues.len() {
+        0 => return None,
+        1 => "1 PHP# file was refused".to_string(),
+        count => format!("{count} PHP# files were refused"),
+    };
+    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+
+    Some(Outcome {
+        refused: true,
+        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
+    })
+}
+
+/// The fixes `sharp format` applies to bring the project of `configuration` to its shape, spec section 35: those of each
+/// `project-shape` error the build gives it, in the order of the errors.
+///
+/// # Errors
+///
+/// Returns the error of loading the project's files.
+pub(crate) fn project_shape_fixes(configuration: &Configuration) -> Result<Vec<project_shape::ShapeFix>, Error> {
+    let orchestrator = create_orchestrator(configuration, ColorChoice::Never, false, false);
+    let workspace = &configuration.source.workspace;
+    let (database, _) = project_database(&orchestrator, workspace)?;
+
+    Ok(shape_refusals(&database, workspace, configuration.extension_hosts.values())
+        .into_iter()
+        .flat_map(|(_, fixes)| fixes)
+        .collect())
+}
+
+/// The `project-shape` error of each part of the project in `database` outside its shape, with the fixes of each.
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+fn shape_refusals<'a>(
+    database: &impl DatabaseReader,
+    workspace: &Path,
+    hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
+) -> Vec<(Issue, Vec<project_shape::ShapeFix>)> {
     let hosts: Vec<String> = hosts
         .map(|host| {
             let file = workspace.join(&host.file);
@@ -3862,18 +3915,14 @@ fn outside_the_shape<'a>(
         .map(str::to_owned)
         .collect();
     let autoload = project_shape::Autoload { listed, psr4_folders };
-    let issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
-    let refused = match issues.len() {
-        0 => return None,
-        1 => "1 PHP# file was refused".to_string(),
-        count => format!("{count} PHP# files were refused"),
-    };
-    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+    let mut refusals = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
+    // A library's tests/ may hold files of another kind of test, as a crate's fixtures, so only a project, the type
+    // sharp new writes, has its tests/ checked.
+    if manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
+        refusals.extend(project_shape::unlisted_tests(workspace, &autoload));
+    }
 
-    Some(Outcome {
-        refused: true,
-        ..Outcome::new(IssueCollection::from_iter(issues), database, Vec::new(), summary, true)
-    })
+    refusals
 }
 
 /// Keeps `record` at `path`, the record of a compile whose `outcome` it prints again while every input and output is as
@@ -3925,6 +3974,9 @@ pub(crate) struct Outcome {
     /// The extension host whose failure refused the run, which a fix pass leaves out to fix what made it fail.
     #[serde(skip)]
     failed_host: Option<String>,
+    /// The extension host the engine refused to load, which no fix in the project changes, so a fix pass stops.
+    #[serde(skip)]
+    refused_host: Option<String>,
 }
 
 impl Outcome {
@@ -3946,7 +3998,7 @@ impl Outcome {
             .into_iter()
             .collect();
 
-        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None }
+        Self { issues, issue_files, errors, summary, failed, refused: false, failed_host: None, refused_host: None }
     }
 
     /// Whether the compile refused the project before any analysis, which the run reports alone.
@@ -3957,6 +4009,11 @@ impl Outcome {
     /// The extension host whose failure refused the run, when a host's failure did.
     pub(crate) fn failed_host(&self) -> Option<&str> {
         self.failed_host.as_deref()
+    }
+
+    /// The extension host the engine refused to load, when it refused one.
+    pub(crate) fn refused_host(&self) -> Option<&str> {
+        self.refused_host.as_deref()
     }
 
     /// Prints a refusal, which the files named by its issues are in `root`, and gives the run's exit status.

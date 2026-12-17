@@ -103,12 +103,14 @@ ZEND_STATIC_ASSERT(sizeof(sharp_generation_header) == 76, "a generation's header
 ZEND_STATIC_ASSERT(sizeof(sharp_input) == 56, "a .sharpc input is 56 bytes");
 ZEND_STATIC_ASSERT(sizeof(sharp_node) == 56, "a .sharpc node is 56 bytes");
 
-/* Spec section 32: a scope keeps the scoped services built in it, by binding row. Sharp\Internal\runScoped starts one
- * and ends it when its body returns or throws, so it is empty and ended from then on, and is freed once nothing holds
- * it: each fiber holds the scope it started in. */
+/* Spec section 32: a scope keeps the scoped services built in it, by binding row. Sharp\Internal\openScope starts one
+ * as a child of the running call's scope, its parent, which it holds, and Sharp\Internal\closeScope ends it when
+ * Scope.run's body ends, so it is empty and ended from then on, and is freed once nothing holds it: each fiber holds the
+ * scope it started in, and each task of a driver the scope its call chain runs in. */
 struct sharp_scope {
 	uint32_t references;
 	bool ended;
+	sharp_scope *parent;
 	HashTable services;
 };
 
@@ -127,6 +129,9 @@ typedef struct {
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable folder_roots;
 	HashTable request_stamps;
+	/* For the request: each scope openScope and openScopeWith opened and closeScope has not ended, by its address, so
+	 * closeScope ends only a scope they gave. */
+	HashTable open_scopes;
 	/* For the request: the generation it reads each project's compiled files from, with the name of the entry of the
 	 * generations folder it chose it by, by the project's root. See sharp_request_generation. */
 	HashTable request_generations;
@@ -14816,6 +14821,7 @@ static sharp_scope *sharp_scope_start(void)
 
 	scope->references = 1;
 	scope->ended = false;
+	scope->parent = NULL;
 	zend_hash_init(&scope->services, 8, NULL, ZVAL_PTR_DTOR, false);
 
 	return scope;
@@ -14936,9 +14942,17 @@ static void sharp_container_kept(const zval *service)
 	SHARP_G(container_disposes) = sharp_container_dispose_last();
 }
 
-static void sharp_scope_release(sharp_scope *scope)
+void sharp_scope_retain(sharp_scope *scope)
+{
+	scope->references++;
+}
+
+void sharp_scope_release(sharp_scope *scope)
 {
 	if (--scope->references == 0) {
+		if (scope->parent != NULL) {
+			sharp_scope_release(scope->parent);
+		}
 		zend_hash_destroy(&scope->services);
 		efree(scope);
 	}
@@ -14948,6 +14962,16 @@ static void sharp_scope_release(sharp_scope *scope)
 static sharp_fiber_scopes *sharp_running_fiber_scopes(void)
 {
 	return EG(current_fiber_context)->reserved[sharp_fiber_slot];
+}
+
+sharp_scope *sharp_scope_current(void)
+{
+	return sharp_running_fiber_scopes()->current;
+}
+
+void sharp_scope_set_current(sharp_scope *scope)
+{
+	sharp_running_fiber_scopes()->current = scope;
 }
 
 ZEND_API sharp_opened_scope sharp_scope_open(void)
@@ -15842,60 +15866,85 @@ ZEND_FUNCTION(Sharp_Internal_runFront)
 	sharp_scope_close(opened);
 }
 
-/* Spec section 32: Scope.run runs body in a new scope of the running fiber, and ends the scope when body returns or
- * throws, disposing each Disposable service it built, newest first. A fatal error leaves it to the request's end. */
-ZEND_FUNCTION(Sharp_Internal_runScoped)
+/* Spec section 32: Scope.run's scope, a child of the scope the running call chain builds in, which the chain builds in
+ * from then on, as .NET's AsyncLocal flows with the ExecutionContext: the task that runs the chain carries it, and each
+ * call the chain starts under Async.parallel or Clock.timeout inherits it. */
+static sharp_scope *sharp_scope_open_child(void)
 {
-	zend_fcall_info fci;
-	zend_fcall_info_cache fcc;
+	sharp_scope *parent = sharp_scope_current();
+	sharp_scope *scope = sharp_scope_start();
 
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_FUNC(fci, fcc)
-	ZEND_PARSE_PARAMETERS_END();
+	sharp_scope_retain(parent);
+	scope->parent = parent;
+	sharp_scope_set_current(scope);
+	sharp_task_scope_replace(parent, scope);
+	zend_hash_index_add_empty_element(&SHARP_G(open_scopes), (zend_ulong) (uintptr_t) scope);
 
-	sharp_opened_scope opened = sharp_scope_open();
-	fci.retval = return_value;
-	zend_try {
-		zend_call_function(&fci, &fcc);
-	} zend_catch {
-		sharp_running_fiber_scopes()->current = opened.outer;
-		zend_bailout();
-	} zend_end_try();
+	return scope;
+}
 
-	sharp_scope_close(opened);
+/* Ends `scope`, which openScope opened: the running chain builds in its parent again, and each Disposable service it
+ * built disposes, newest first. A scope ended already ends nothing. */
+static void sharp_scope_shut(sharp_scope *scope)
+{
+	zend_hash_index_del(&SHARP_G(open_scopes), (zend_ulong) (uintptr_t) scope);
+	if (scope->ended) {
+		return;
+	}
+	if (sharp_scope_current() == scope) {
+		sharp_scope_set_current(scope->parent);
+	}
+	sharp_task_scope_replace(scope, scope->parent);
+	sharp_scope_end(scope, true);
+	sharp_scope_release(scope);
+}
+
+/* `Sharp\Internal\openScope(): int`: opens Scope.run's scope on the running call chain and gives the handle
+ * closeScope ends it by. */
+ZEND_FUNCTION(Sharp_Internal_openScope)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	RETURN_LONG((zend_long) (uintptr_t) sharp_scope_open_child());
 }
 
 static bool sharp_scope_holds(const char *type, size_t length, const zend_class_entry *requester, zval *value);
 
-/* Spec section 32: Tenants.run runs body as Scope.run does, in a new scope that holds value as the service of the scoped
- * binding of value's class, read from the modules of that class's namespace, as a request's scope holds its
- * HttpContext. */
-ZEND_FUNCTION(Sharp_Internal_runScopedWith)
+/* `Sharp\Internal\openScopeWith(object $value): int`: opens a scope as openScope does, which holds value as the
+ * service of the scoped binding of value's class, read from the modules of that class's namespace, as a request's scope
+ * holds its HttpContext. Tenants.run opens it. */
+ZEND_FUNCTION(Sharp_Internal_openScopeWith)
 {
 	zval *value;
-	zend_fcall_info fci;
-	zend_fcall_info_cache fcc;
 
-	ZEND_PARSE_PARAMETERS_START(2, 2)
+	ZEND_PARSE_PARAMETERS_START(1, 1)
 		Z_PARAM_OBJECT(value)
-		Z_PARAM_FUNC(fci, fcc)
 	ZEND_PARSE_PARAMETERS_END();
 
-	sharp_opened_scope opened = sharp_scope_open();
+	sharp_scope *scope = sharp_scope_open_child();
 	zend_class_entry *ce = Z_OBJCE_P(value);
 	if (!sharp_scope_holds(ZSTR_VAL(ce->name), ZSTR_LEN(ce->name), ce, value)) {
-		sharp_scope_close(opened);
-		return;
+		sharp_scope_shut(scope);
+		RETURN_THROWS();
 	}
-	fci.retval = return_value;
-	zend_try {
-		zend_call_function(&fci, &fcc);
-	} zend_catch {
-		sharp_running_fiber_scopes()->current = opened.outer;
-		zend_bailout();
-	} zend_end_try();
+	RETURN_LONG((zend_long) (uintptr_t) scope);
+}
 
-	sharp_scope_close(opened);
+/* `Sharp\Internal\closeScope(int $scope): void`: ends the scope openScope or openScopeWith gave, in Scope.run's
+ * finally, so it ends on every exit of the body: its end, a throw, and a stop. */
+ZEND_FUNCTION(Sharp_Internal_closeScope)
+{
+	zend_long handle;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(handle)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (!zend_hash_index_exists(&SHARP_G(open_scopes), (zend_ulong) handle)) {
+		zend_value_error("closeScope() takes a scope openScope() or openScopeWith() gave, which no closeScope() ended");
+		RETURN_THROWS();
+	}
+	sharp_scope_shut((sharp_scope *) (uintptr_t) handle);
 }
 
 /* Spec section 32: the standard library's autoloader names the library's module, whose file is at path. The container
@@ -22624,6 +22673,7 @@ static PHP_GSHUTDOWN_FUNCTION(sharp)
 static PHP_RINIT_FUNCTION(sharp)
 {
 	zend_hash_init(&SHARP_G(request_stamps), 8, NULL, sharp_free_pointer, false);
+	zend_hash_init(&SHARP_G(open_scopes), 8, NULL, NULL, false);
 	zend_hash_init(&SHARP_G(request_generations), 1, NULL, sharp_free_pointer, false);
 	zend_hash_init(&SHARP_G(listener_tables), 0, NULL, ZVAL_PTR_DTOR, false);
 	zend_hash_init(&SHARP_G(event_listeners), 0, NULL, ZVAL_PTR_DTOR, false);
@@ -22681,6 +22731,15 @@ static PHP_RSHUTDOWN_FUNCTION(sharp)
 	ZVAL_UNDEF(&SHARP_G(route_groups));
 	ZVAL_UNDEF(&SHARP_G(route_endpoint));
 	zend_hash_destroy(&SHARP_G(request_stamps));
+	zend_ulong open;
+	ZEND_HASH_FOREACH_NUM_KEY(&SHARP_G(open_scopes), open) {
+		sharp_scope *scope = (sharp_scope *) (uintptr_t) open;
+		if (!scope->ended) {
+			sharp_scope_end(scope, false);
+		}
+		sharp_scope_release(scope);
+	} ZEND_HASH_FOREACH_END();
+	zend_hash_destroy(&SHARP_G(open_scopes));
 	if (sharp_effect_report) {
 		sharp_write_effect_report();
 		zend_hash_destroy(&SHARP_G(effect_runs));

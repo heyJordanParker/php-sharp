@@ -1946,6 +1946,52 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
 
+/// One `sharp format` makes the change the refusal of host code outside the app's namespace names: it moves
+/// `tools/mago/` to `app/Mago/`, renames its lowercase folder, renames the namespace in its PHP# files and in the host's
+/// file, drops the classmap entry PSR-4 now covers and sets the host's `file`, and the build after it passes, the host
+/// loading its code.
+#[test]
+fn format_moves_a_hosts_code_outside_the_apps_namespace_into_the_app_and_the_host_starts() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "Acme\\Tools\\Rules\\Naming::message()")
+        .replace("'App\\\\' => '/app/'", "'Acme\\\\Tools\\\\Rules\\\\' => '/'")
+        .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
+    let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
+    let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
+    let directory = library_project(&[
+        ("tools/mago/Naming.sharp", naming),
+        ("tools/mago/words/Words.sharp", words),
+        ("tools/mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "composer.json",
+        r#"{"type": "project", "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["tools/mago/"]},
+            "extra": {"sharp": {"extension-hosts": {"rules": {"file": "tools/mago/worker.php"}}}}}"#,
+    );
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", tempfile::tempdir().unwrap().path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let moved = std::fs::read_to_string(root.join("app/Mago/Words/Words.sharp")).unwrap_or_default();
+    assert!(moved.contains("namespace App.Mago.Words;"), "{moved}\n{}", printed(&formatted));
+    assert!(built.status.success(), "{}\n{}", printed(&formatted), printed(&built));
+    let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
+    assert!(log.ends_with("first\n"), "{log}\n{}", printed(&built));
+}
+
 /// The `extern` lines of a file nothing names apply to every file, as an analysis of the whole project applies them, so
 /// a rule a host asks as it loads that calls a Composer `files` helper an `extern` line declares compiles before the
 /// hosts start, and the first compile with the host passes.
@@ -6165,6 +6211,97 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n", "{}", printed(&built));
 }
 
+/// A host that fails on the project's own code, as one that loads a file the compile refuses, fails the build with an
+/// error naming the host and why, beside the refusal of that file.
+#[test]
+fn a_build_errs_naming_a_host_that_fails_on_the_projects_code() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("App\\Rules\\Naming::message()", "App\\Mago\\Naming::message()")
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
+    let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
+                  internal void raise()\n    {\n        emit new Happened(1);\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
+        ("app/Mago/Naming.sharp", naming),
+        ("app/Mago/worker.php", &host),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/Mago/worker.php\"\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built)
+            .lines()
+            .any(|line| line.contains("failed-extension-host") && line.contains("The extension host `rules` failed:")),
+        "{}",
+        printed(&built)
+    );
+}
+
+/// A host the engine refuses to load, as one whose project was compiled against a standard library built for other
+/// native bodies, stops `sharp format`, since no fix in the project changes that, and `sharp build` prints the refusal
+/// as the host's error.
+#[test]
+fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let naming =
+        "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
+    let directory =
+        library_project(&[("app/Rules/Naming.sharp", naming), ("tools/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
+    let root = directory.path();
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/worker.php\"\n",
+    );
+    write(
+        root,
+        "vendor/heyjordanparker/php-sharp-composer/native.php",
+        "<?php return ['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => []];\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |command: &str| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap()
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(!formatted.status.success(), "{}", printed(&formatted));
+    assert!(!printed(&formatted).contains("Fixing without the extension host"), "{}", printed(&formatted));
+    assert!(printed(&formatted).contains("This project's PHP# library "), "{}", printed(&formatted));
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).lines().any(|line| line.contains("failed-extension-host")
+            && line.contains("The extension host `rules` failed:")
+            && line.contains("This project's PHP# library ")),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// A `mago.toml` holding a key this release no longer reads refuses the build, naming the key, its line and what
 /// replaces it, so no project believes its `[analyzer] ignore` still silences a check.
 #[test]
@@ -6319,6 +6456,99 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
         let built = printed(&build());
         assert!(!built.contains("project-shape"), "{built}");
     }
+}
+
+/// A `tests/` folder of PHP# files that `composer.json`'s `autoload-dev` doesn't list refuses the build of a project, the
+/// type `sharp new` writes, naming the entry to add, since the build reads only the folders the autoload names and would
+/// skip the tests without a word. With the entry added, the build reads them. A library's `tests/` may hold files of
+/// another kind of test, as a crate's fixtures, so a library builds as it is.
+#[test]
+fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        (
+            "tests/Broken.sharp",
+            "namespace Tests;\n\ninternal class Broken\n{\n    internal int wrong() => \"text\";\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let build = || {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let library = build();
+    assert!(!library.contains("project-shape"), "{library}");
+
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    manifest["type"] = serde_json::json!("project");
+    write(root, "composer.json", &manifest.to_string());
+    let refused = build();
+    assert!(
+        refused.contains(
+            "`tests/` holds PHP# files that composer.json's autoload-dev doesn't list, so the build never reads them. Add \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}} to composer.json."
+        ),
+        "{refused}"
+    );
+
+    manifest["autoload-dev"] = serde_json::json!({"psr-4": {"Tests\\": "tests/"}});
+    write(root, "composer.json", &manifest.to_string());
+
+    let built = build();
+    assert!(!built.contains("project-shape"), "{built}");
+    assert!(built.contains("tests/Broken.sharp"), "{built}");
+}
+
+/// One `sharp format` brings a project to its shape, as the build's refusals name it: it moves the web entry outside
+/// `app/` to `app/Web.sharp` and renames its class, moves a file outside `app/` under it, drops the classmap entries
+/// that named them, and lists `tests/` in `autoload-dev`. The build after it prints no `project-shape` error.
+#[test]
+fn one_format_brings_a_project_to_its_shape_and_it_builds() {
+    let directory = library_project(&[
+        ("app/Order.sharp", ORDER),
+        (
+            "public/Index.sharp",
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Index\n{\n    public void main(HttpContext context) { }\n}\n",
+        ),
+        ("src/Cart.sharp", "namespace App;\n\ninternal class Cart\n{\n}\n"),
+        ("tests/CartTest.sharp", "namespace Tests;\n\ninternal class CartTest\n{\n}\n"),
+    ]);
+    let root = directory.path();
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    manifest["type"] = serde_json::json!("project");
+    manifest["autoload"]["classmap"] = serde_json::json!(["public/Index.sharp", "src/Cart.sharp"]);
+    write(root, "composer.json", &manifest.to_string());
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    let web = std::fs::read_to_string(root.join("app/Web.sharp")).unwrap_or_default();
+    assert!(web.contains("public class Web"), "{web}\n{formatted}");
+    assert!(root.join("app/Cart.sharp").exists(), "{formatted}");
+    assert!(!root.join("public/Index.sharp").exists(), "{formatted}");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+    assert_eq!(manifest["autoload"].get("classmap"), None, "{manifest}");
+    assert_eq!(manifest["autoload-dev"]["psr-4"]["Tests\\"], "tests/", "{manifest}");
+    assert!(!built.contains("project-shape"), "{built}");
 }
 
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
@@ -6767,6 +6997,42 @@ fn format_awaits_a_local_an_assertion_reads() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A lambda an override of a plain PHP method passes on, whose `emit` waits, is made `async` by one `sharp format`, as a
+/// lambda that awaits is, so the build after it refuses no wait outside an `async` function.
+#[test]
+fn format_makes_an_override_of_a_plain_php_method_async_when_it_emits() {
+    let model = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    protected function boot(): void\n    {\n    }\n\n    protected function saved(callable $callback): void\n    {\n    }\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop : Report\n{\n    protected override void boot()\n    {\n        this.saved(() => {\n            emit new Booted(1);\n        });\n    }\n}\n";
+    let directory = dev_package_project(
+        "project",
+        &[
+            ("vendor/acme/report/src/Report.php", model),
+            ("app/Booted.sharp", "namespace App;\n\ninternal event Booted(int count);\n"),
+            ("app/Shop.sharp", shop),
+        ],
+    );
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("this.saved(async () => {"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(!printed(&compiled).contains("await-outside-async"), "{upgraded}\n{}", printed(&compiled));
+}
+
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
 /// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
 #[test]
@@ -6781,6 +7047,219 @@ fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
     assert!(shown.contains("Await its calls all at once with `await Async.parallel(...ids.map("), "{shown}");
     assert!(
         shown.contains("or one at a time in a loop: `List<int> results = []; for (const call of ids.map("),
+        "{shown}"
+    );
+}
+
+/// A `List` method's lambda made `async` gives a `List` of `Async`s, and one `sharp format` turns the call into the loop
+/// the error names, which awaits each call in turn as the `map` ran them, so the method compiles.
+#[test]
+fn format_awaits_each_call_of_a_list_lambda_in_turn() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int total(List<int> ids)\n    {\n        return this.sum(ids.map(async (int id) => this.twice(await this.price(id))));\n    }\n\n    private int sum(List<int> prices) => prices.count();\n\n    private int twice(int value) => value * 2;\n\n    private async int price(int id) => id;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains(
+            "List<int> results = [];\n        for (const id of ids) {\n            results.add(this.twice(await this.price(id)));\n        }\n        return this.sum(results);"
+        ),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
+/// The loop `sharp format` writes for a list lambda's `Async`s declares a `List` of a class its file doesn't import yet,
+/// so the same fix adds the `import` line, and the method compiles.
+#[test]
+fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
+    let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
+    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
+    let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Models/Catalog.sharp", catalog),
+        ("app/Models/Style.sharp", style),
+        ("app/Shop.sharp", shop),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("import App.Models.Style;"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(
+        upgraded.contains("List<Style> results = [];"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
+/// `sharp format` awaits the call whose type is `Async`, not the whole `??` around it, so the fallback after `??` still
+/// runs when the call gives null, and the build warns of no redundant `??`.
+#[test]
+fn format_awaits_the_call_a_null_coalesce_falls_back_from() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal void note(string email)\n    {\n        const id = this.subscriberId(email) ?? return;\n        this.log(id);\n    }\n\n    private async int? subscriberId(string email) => null;\n\n    private void log(int id) {}\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(
+        upgraded.contains("const id = await this.subscriberId(email) ?? return;"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+    assert!(!shown.contains("redundant-null-coalesce"), "{upgraded}\n{shown}");
+}
+
+/// `sharp format` awaits the call an assignment stores, not the whole assignment, so a map holds the call's result and
+/// not its pending `Async`.
+#[test]
+fn format_awaits_the_call_an_assignment_stores() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> publish(string slug)\n    {\n        Map<string, int> products = [:];\n        products[slug] = this.count();\n\n        return products;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("products[slug] = await this.count();"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
+/// A generic method that turns `async` in the same `sharp format` as the lambda passed to it gets one `await` on its
+/// call, and the build refuses no `await` of a value.
+#[test]
+fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => Transactions.committing(this, () => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            if (!row.closes()) {\n                return null;\n            }\n\n            return row.number();\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal bool closes() => await this.load();\n\n    internal int number() => 1;\n\n    private async bool load() => true;\n\n    private void release(int closed) {}\n}\n";
+    let transactions = "namespace App;\n\ninternal class Transactions\n{\n    internal static async T committing<T>(Store store, Function<T()> work) => work();\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store), ("app/Transactions.sharp", transactions)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(!upgraded.contains("await (await"), "{upgraded}\n{}\n{shown}", printed(&formatted));
+    assert!(!shown.contains("await-of-value"), "{upgraded}\n{shown}");
+    assert!(
+        upgraded.contains("await this.withLock(async (Store row) => {"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+}
+
+/// A local that holds an `Async` made before a loop and read in it is awaited where the loop reads it each time round,
+/// so `sharp format` awaits it once where it is made, and the build refuses no second `await` of it.
+#[test]
+fn format_awaits_an_async_made_before_a_loop_where_it_is_made() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> spread(List<string> terms)\n    {\n        Map<string, int> byTerm = [:];\n        const subscription = this.count();\n        for (const term of terms) {\n            byTerm[term] = subscription;\n        }\n\n        return byTerm;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(
+        upgraded.contains("const subscription = await this.count();"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{shown}", printed(&formatted));
+}
+
+/// `await` takes no `Async<T>|null`, so `sharp format` writes no `await` around a dropped nullsafe async call, and the
+/// build names the null check to write.
+#[test]
+fn format_writes_no_await_around_a_nullsafe_async_call() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    public Store(\n        private Jobs? jobs,\n    ) {}\n\n    internal void stop()\n    {\n        this.jobs?.run();\n    }\n}\n";
+    let jobs = "namespace App;\n\ninternal class Jobs\n{\n    internal async int run() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store), ("app/Jobs.sharp", jobs)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let shown = printed(&compile(root));
+    assert_eq!(upgraded, store, "{}\n{shown}", printed(&formatted));
+    assert!(
+        shown.contains(
+            "Check `this.jobs` for null, then await the call: `if (this.jobs != null) { await this.jobs.run(); }`."
+        ),
         "{shown}"
     );
 }

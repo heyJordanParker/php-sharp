@@ -136,17 +136,15 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     }
 
     let config_load_start = trace_enabled.then(Instant::now);
-    let configuration = match Configuration::load(
-        CliOverrides {
-            workspace,
-            php_version,
-            threads,
-            allow_unsupported_php_version,
-            no_version_check,
-            no_extensions,
-        },
-        process_environment(),
-    ) {
+    let overrides = CliOverrides {
+        workspace,
+        php_version,
+        threads,
+        allow_unsupported_php_version,
+        no_version_check,
+        no_extensions,
+    };
+    let mut configuration = match Configuration::load(overrides.clone(), process_environment()) {
         Err(refused @ Error::MagoTomlKeyDeleted(_)) => {
             eprintln!("error: {refused}");
 
@@ -181,6 +179,24 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         .stack_size(configuration.stack_size)
         .build_global()?;
     let rayon_init_duration = rayon_init_start.map(|s| s.elapsed()).unwrap_or_default();
+
+    // `sharp format` brings the project to its shape first, spec section 35, making each change a `project-shape` error
+    // names, as `cargo fix` applies the compiler's suggestions, and reads the settings again after each round. A change
+    // only a person can make stays the build's error.
+    if let SharpCommand::Format(_) = &command {
+        for _ in 0..4 {
+            let fixes = commands::compile::project_shape_fixes(&configuration)?;
+            let lines = commands::project_shape::apply(&configuration.source.workspace, &fixes)
+                .map_err(Error::WritingConfiguration)?;
+            if lines.is_empty() {
+                break;
+            }
+            for line in lines {
+                eprintln!("{line}");
+            }
+            configuration = Configuration::load(overrides.clone(), process_environment())?;
+        }
+    }
 
     if trace_enabled {
         trace!("Process startup (dyld and runtime init) took {:?}.", pre_logger_elapsed);

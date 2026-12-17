@@ -817,7 +817,7 @@ jobs:
           if [[ -z $VERSION ]]; then
             exit 0
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+          if "$GITHUB_WORKSPACE/sharp/bin/network" git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
             echo "heyJordanParker/php-sharp-composer already has tag v$VERSION."
             exit 0
           fi
@@ -858,7 +858,7 @@ jobs:
         if: env.VERSION
         working-directory: sharp/build/mago-sharp
         run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+          if "$GITHUB_WORKSPACE/sharp/bin/network" git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
             echo "heyJordanParker/mago-sharp already has tag v$VERSION."
             exit 0
           fi

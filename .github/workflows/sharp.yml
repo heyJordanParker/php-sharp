@@ -1249,7 +1249,7 @@ jobs:
             exit 0
           fi
           read -r commit run <<< "$found"
-          gh run download "$run" --name speed-request --dir sharp/build/request-baseline
+          sharp/bin/network gh run download "$run" --name speed-request --dir sharp/build/request-baseline
           echo "The baseline is run $run's, of commit $commit."
           echo "found=true" >> "$GITHUB_OUTPUT"
       - name: Count a request's instructions
@@ -1980,7 +1980,7 @@ jobs:
             exit 0
           fi
           ahead=$(jq .ahead_by <<< "$compare")
-          git fetch --quiet --no-tags --depth=$((ahead + 1)) origin "$GITHUB_SHA"
+          sharp/bin/network git fetch --quiet --no-tags --depth=$((ahead + 1)) origin "$GITHUB_SHA"
           sharp/bin/land-master "$GITHUB_SHA" "$(jq -r .merge_base_commit.sha <<< "$compare")"
       - name: Start queue.yml, as staging is free for the next batch
         run: gh workflow run queue.yml --ref master

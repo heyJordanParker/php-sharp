@@ -101,6 +101,9 @@ pub enum Error {
     /// The extension host of this name failed to start or failed while it ran, which the run already reported.
     FailedExtensionHost(String),
 
+    /// The engine refused to load the extension host of this name, which the run already reported.
+    RefusedExtensionHost(String),
+
     /// Failed to deserialize TOML configuration.
     ///
     /// This error occurs when parsing TOML fails due to
@@ -274,6 +277,7 @@ impl std::fmt::Display for Error {
             Self::InvalidExtensionHostConfiguration(message) => f.write_str(message),
             Self::InvalidServerConfiguration(message) => f.write_str(message),
             Self::FailedExtensionHost(host) => write!(f, "extension host `{host}` failed"),
+            Self::RefusedExtensionHost(host) => write!(f, "the PHP# engine refused to load extension host `{host}`"),
             Self::DeserializingToml(error) => write!(f, "Failed to deserialize TOML: {error}"),
             Self::SerializingToml(error) => write!(f, "Failed to serialize TOML: {error}"),
             Self::CanonicalizingPath(path, error) => write!(f, "Failed to canonicalize path `{path:?}`: {error}"),
@@ -345,6 +349,7 @@ impl std::error::Error for Error {
             Self::InvalidExtensionHostConfiguration(_) => None,
             Self::InvalidServerConfiguration(_) => None,
             Self::FailedExtensionHost(_) => None,
+            Self::RefusedExtensionHost(_) => None,
             Self::BuildingRuntime(error) => Some(error),
             Self::DeserializingToml(error) => Some(error),
             Self::SerializingToml(error) => Some(error),

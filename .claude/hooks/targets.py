@@ -875,7 +875,7 @@ def release_eta():
     landed_count = sum(1 for sha in carried.values() if sha in landed_since)
     # The run's batch waits on staging, so it carries issues before they land: the count is of every issue since the
     # last release, as the release's progress bar counts them.
-    return (f"  release ETA: {flight} {eta:%m-%d %H:%M}Z, its release run at {run["headSha"][:11]} carrying {carried_here} of the "
+    return (f"  release ETA: {flight} {eta:%m-%d %H:%M}Z, its release run carrying {carried_here} of the "
             f"{len(carried)} issues since {last}, {landed_count} landed ({left:.0f} min of Mac work left, another run's Mac job {ahead:.0f} min ahead{late})")
 
 
