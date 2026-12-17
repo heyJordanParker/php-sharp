@@ -189,12 +189,16 @@ pub(crate) fn default_classes() -> impl Iterator<Item = &'static str> {
     sharp_classes::SHARP_CLASSES.into_iter().chain(default_root_classes())
 }
 
-/// The [standard classes](STANDARD_ROOT_CLASSES) a bare name names by default, spec section 23.
-///
-/// Each is in PHP's root namespace. One of a namespace, as `Dom\HTMLDocument`, is named through its import.
+/// The [standard classes](STANDARD_ROOT_CLASSES) a bare name names by default, spec section 23: `Throwable`, which
+/// every exception is, `Attribute`, which makes a class an attribute, and `Countable` and `JsonSerializable`, which a
+/// plain PHP library asks a class to implement. PHP# throws its own exception types, so every other standard class is
+/// named through its import.
 pub fn default_root_classes() -> impl Iterator<Item = &'static str> {
-    STANDARD_ROOT_CLASSES.into_iter().filter(|class| !class.contains('\\'))
+    BARE_ROOT_CLASSES.into_iter()
 }
+
+/// The standard root classes of [`default_root_classes`].
+const BARE_ROOT_CLASSES: [&str; 4] = ["Attribute", "Countable", "JsonSerializable", "Throwable"];
 
 /// Whether the standard library's files reach the root class `name` of PHP, in any case, which no `extern namespace` line
 /// gives a namespace, spec section 23.

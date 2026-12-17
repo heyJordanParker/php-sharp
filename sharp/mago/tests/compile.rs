@@ -7394,3 +7394,36 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
         assert!(upgraded.contains(fixed), "{upgraded}\n{}", printed(&formatted));
     }
 }
+
+/// Spec section 23: PHP# throws its own exception types, so a bare PHP exception name in PHP# code is refused as
+/// `php-exception-name`, naming the type to write, and `sharp format` writes it.
+#[test]
+fn a_bare_php_exception_name_is_refused_naming_the_php_sharp_type() {
+    let directory = library_project(&[(
+        "app/Gauge.sharp",
+        "namespace App;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"x\");\n}\n",
+    )]);
+    let root = directory.path();
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(
+        refused.contains("error[php-exception-name]: `ValueError` is no PHP# exception type. Write `ArgumentException`."),
+        "{refused}"
+    );
+    let gauge = std::fs::read_to_string(root.join("app/Gauge.sharp")).unwrap();
+    assert!(gauge.contains("throw new ArgumentException(\"x\");"), "{gauge}\n{formatted}");
+    assert!(!built.contains("php-exception-name"), "{built}");
+}

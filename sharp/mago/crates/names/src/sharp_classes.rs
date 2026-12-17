@@ -4,7 +4,9 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 51] = [
+pub(crate) const SHARP_CLASSES: [&str; 58] = [
+    "Sharp\\ArgumentException",
+    "Sharp\\ArgumentOutOfRangeException",
     "Sharp\\Async",
     "Sharp\\AttributeData",
     "Sharp\\Behavior",
@@ -22,6 +24,7 @@ pub(crate) const SHARP_CLASSES: [&str; 51] = [
     "Sharp\\Decimal",
     "Sharp\\Dispatcher",
     "Sharp\\Disposable",
+    "Sharp\\DivideByZeroException",
     "Sharp\\DynamicallyAccessed",
     "Sharp\\EnumCase",
     "Sharp\\Equatable",
@@ -29,8 +32,11 @@ pub(crate) const SHARP_CLASSES: [&str; 51] = [
     "Sharp\\Events",
     "Sharp\\Field",
     "Sharp\\Float",
+    "Sharp\\FormatException",
+    "Sharp\\IOException",
     "Sharp\\ImmediateDispatcher",
     "Sharp\\Int",
+    "Sharp\\InvalidOperationException",
     "Sharp\\IterableMembers",
     "Sharp\\Key",
     "Sharp\\List",
@@ -40,6 +46,7 @@ pub(crate) const SHARP_CLASSES: [&str; 51] = [
     "Sharp\\MapMembers",
     "Sharp\\Math",
     "Sharp\\Method",
+    "Sharp\\OverflowException",
     "Sharp\\Parameter",
     "Sharp\\ParseError",
     "Sharp\\Position",
@@ -139,7 +146,7 @@ pub const STANDARD_ROOT_CLASSES: [&str; 70] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 18] = [
     "ArithmeticError",
     "Attribute",
     "DateTimeImmutable",
@@ -149,8 +156,6 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
     "JsonException",
     "JsonSerializable",
     "LogicException",
-    "OutOfBoundsException",
-    "OutOfRangeException",
     "PDOException",
     "ReflectionClass",
     "ReflectionFunction",
@@ -158,7 +163,6 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 21] = [
     "RuntimeException",
     "SplFileObject",
     "Throwable",
-    "UnderflowException",
     "UnexpectedValueException",
     "ValueError",
 ];
