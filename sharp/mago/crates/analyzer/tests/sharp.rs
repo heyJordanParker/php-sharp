@@ -26708,7 +26708,7 @@ fn enqueue_takes_only_an_event() {
 fn only_the_apps_top_module_binds_the_dispatcher() {
     let recorder = (
         "app/Recorder.sharp",
-        "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n",
+        "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners) { }\n}\n",
     );
     let module = |path: &'static str, namespace: &str, header: &str| {
         (
