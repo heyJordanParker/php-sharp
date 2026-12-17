@@ -938,6 +938,31 @@ pub(crate) fn report_dropped<'arena>(
         }
         _ => {}
     }
+    // `await` takes only an `Async`, so a value that may be `null` or another value instead gets no `await`: a nullsafe
+    // call is awaited after a check of its receiver for null.
+    let partial = artifacts
+        .get_expression_type(expression)
+        .is_some_and(|dropped| async_value(context.codebase, dropped).is_none());
+    if partial {
+        let call = text(context, expression.span());
+        let message = match expression {
+            mago_syntax::cst::Expression::Call(mago_syntax::cst::Call::NullSafeMethod(nullsafe)) => {
+                let receiver = text(context, nullsafe.object.span());
+                let rest = text(context, Span::between(nullsafe.method.span(), expression.span()));
+                format!(
+                    "`{call}` gives an Async that nothing awaits, and it never runs. Check `{receiver}` for null, then await the call: `if ({receiver} != null) {{ await {receiver}.{rest}; }}`."
+                )
+            }
+            _ => format!("`{call}` gives an Async that nothing awaits, and it never runs. Await the Async it gives."),
+        };
+        context.collector.report_with_code(
+            IssueCode::AsyncNotAwaited,
+            Issue::error(message)
+                .with_annotation(Annotation::primary(expression.span()).with_message("This `Async` never runs.")),
+        );
+
+        return;
+    }
     // A local holds the `Async` its call made, so the `await` goes on that call, once, and not on each read of the local,
     // which a loop would run again.
     let origin = get_direct_variable_id(expression, context.resolved_names)
