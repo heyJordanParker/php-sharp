@@ -638,12 +638,29 @@ def require_frozen_build(head: str) -> None:
     if not any(FROZEN_BUILD.search(comment["body"]) for comment in comments[last:]
                if "## Agent Brief" in comment["body"] or is_update(comment)):
         return
-    boxes = [line for line in (entry_for(built.group(1)) or "").splitlines() if head[:11] in line]
-    if not any(re.search(r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen", span)
-               for line in boxes for span in re.findall(r"`([^`]+)`", line)):
+    entry = (entry_for(built.group(1)) or "").splitlines()
+    runs = r"measure-release|SHARP_FROZEN|speed\.php\b.*--project|\bssh\b.*frozen"
+    ran = {sha for line in entry if any(re.search(runs, span) for span in re.findall(r"`([^`]+)`", line))
+           for sha in re.findall(r"\b[0-9a-f]{11}\b", line)}
+    if head[:11] not in ran and not any(only_unbuilt_since(sha, head) for sha in ran):
         deny(f"#{built.group(1)}'s brief asks for a build of the frozen project, and no intake line naming {head[:11]} "
-             "quotes that build's command on this head. Run it, or have the lane run it, and quote the command and what "
-             "it printed in the diff box before REVIEW (loop.md section 7).")
+             "quotes that build's command on this head or on an earlier one whose diff to it changes only tests, CI and "
+             "image files. Run it, or have the lane run it, and quote the command and what it printed in the diff box "
+             "before REVIEW (loop.md section 7).")
+
+
+# Files no sharp binary is built from, beside UNBUILT: tests, CI and the images. A frozen run on an earlier head stands
+# for a later one that changes only these: on 12-17 PR #3044's head moved by one test line after its frozen run, and
+# PR #3043's by its image's version source, and this gate asked for a fresh 5-minute run of each.
+NOT_IN_SHARP = UNBUILT + ("sharp/mago/tests/", "Zend/tests/", ".github/", "sharp/docker/")
+
+
+def only_unbuilt_since(earlier: str, head: str) -> bool:
+    """Whether every file `earlier..head` changes is one no sharp binary is built from."""
+    files = subprocess.run(["gh", "api", f"repos/heyJordanParker/php-sharp/compare/{earlier}...{head}", "--jq",
+                            "if .status == \"ahead\" then .files[].filename else empty end"],
+                           capture_output=True, text=True, timeout=30).stdout.split()
+    return bool(files) and all(path.startswith(NOT_IN_SHARP) for path in files)
 
 
 def require_breaking_title(number: str, title: str) -> None:
