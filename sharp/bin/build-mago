@@ -699,7 +699,9 @@ build_engine() {
   # writes into php-config, each library static_library built with its .built key, and the content of each
   # tracked file configure reads, such as an extension's Makefile.frag, which configure copies into the Makefile. The
   # content counts, not the time, since a checkout gives every file it rewrites a new time.
-  inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp')
+  # configure reads no test folder, which the build jobs' sparse checkouts leave out, as the headers' key below does.
+  inputs=(configure.ac '*.m4' '*.in' '*Makefile.frag' '*Makefile.global' Zend/zend_modules.h ':(exclude)sharp'
+    ':(exclude)Zend/tests/*' ':(exclude)ext/*/tests/*')
   configured_settings="$(
     printf '%s\n' "${options[@]}" CONFIG_SHELL=/bin/dash "CC=${CC:-}" "CXX=${CXX:-}" "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-}" \
       "PHP_UNAME=$php_uname" "LIBS=${LIBS:-}" "${dependencies[@]}"
