@@ -974,13 +974,14 @@ function run_all(array $commands, string $work): array
     return $results;
 }
 
-/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of a mago compile's JSON report, with lines counted from 0 as mago counts them, each with whether it carries the RULE_MARKER */
+/** @return list<array{name: string, line: int, message: string, code: string, rule: bool}> the errors of sharp build's JSON reports, one for each stage that ran, with lines counted from 0 as sharp counts them, each with whether it carries the RULE_MARKER */
 function compile_errors(string $stdout): array
 {
     $start = strpos($stdout, '{');
-    $report = $start === false ? ['issues' => []] : json_decode(substr($stdout, $start), true, 512, JSON_THROW_ON_ERROR);
+    $reports = $start === false ? [] : preg_split('/(?<=\})\s*(?=\{\s*"issues")/', substr($stdout, $start));
+    $issues = array_merge([], ...array_map(static fn (string $report): array => json_decode($report, true, 512, JSON_THROW_ON_ERROR)['issues'], $reports));
     $errors = [];
-    foreach ($report['issues'] as $issue) {
+    foreach ($issues as $issue) {
         if ($issue['level'] !== 'Error') {
             continue;
         }
