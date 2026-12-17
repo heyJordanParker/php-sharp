@@ -7070,6 +7070,102 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// The loop `sharp format` writes for a list lambda's `Async`s declares a `List` of a class its file doesn't import yet,
+/// so the same fix adds the `import` line, and the method compiles.
+#[test]
+fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
+    let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
+    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
+    let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Models/Catalog.sharp", catalog),
+        ("app/Models/Style.sharp", style),
+        ("app/Shop.sharp", shop),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("import App.Models.Style;"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(
+        upgraded.contains("List<Style> results = [];"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
+/// `sharp format` awaits the call whose type is `Async`, not the whole `??` around it, so the fallback after `??` still
+/// runs when the call gives null, and the build warns of no redundant `??`.
+#[test]
+fn format_awaits_the_call_a_null_coalesce_falls_back_from() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal void note(string email)\n    {\n        const id = this.subscriberId(email) ?? return;\n        this.log(id);\n    }\n\n    private async int? subscriberId(string email) => null;\n\n    private void log(int id) {}\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    let shown = printed(&compiled);
+    assert!(
+        upgraded.contains("const id = await this.subscriberId(email) ?? return;"),
+        "{upgraded}\n{}\n{shown}",
+        printed(&formatted)
+    );
+    assert!(!shown.contains("redundant-null-coalesce"), "{upgraded}\n{shown}");
+}
+
+/// `sharp format` awaits the call an assignment stores, not the whole assignment, so a map holds the call's result and
+/// not its pending `Async`.
+#[test]
+fn format_awaits_the_call_an_assignment_stores() {
+    let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> publish(string slug)\n    {\n        Map<string, int> products = [:];\n        products[slug] = this.count();\n\n        return products;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Store.sharp", store)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Store.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("products[slug] = await this.count();"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
 /// A generic method that turns `async` in the same `sharp format` as the lambda passed to it gets one `await` on its
 /// call, and the build refuses no `await` of a value.
 #[test]

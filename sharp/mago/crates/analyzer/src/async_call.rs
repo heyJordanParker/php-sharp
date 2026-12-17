@@ -449,9 +449,22 @@ fn awaited_in_turn(
         TAtomic::Object(TObject::Named(named)) => Some(named.name),
         _ => None,
     });
-    if crate::utils::names::display_missing_imports(context, named).is_some() {
-        return None;
-    }
+    let named: Vec<_> = named.collect();
+    let imports = named
+        .iter()
+        .filter_map(|class| crate::utils::names::display_missing_imports(context, [*class]))
+        .map(|sentence| import_line(context, &sentence))
+        .collect::<Option<Vec<TextEdit>>>()?;
+    let short;
+    let value = match (imports.is_empty(), named.as_slice(), element.types.len()) {
+        (false, [class], 1) => {
+            let name = context.codebase.get_class_like(*class).map_or(*class, |class| class.original_name);
+            short = String::from_utf8_lossy(name.as_bytes().rsplit(|byte| *byte == b'\\').next()?).into_owned();
+            short.as_str()
+        }
+        (false, _, _) => return None,
+        (true, _, _) => value,
+    };
     let enclosing = context.statement_span();
     if enclosing.start.offset > expression.span().start.offset || enclosing.end.offset < expression.span().end.offset {
         return None;
@@ -471,7 +484,37 @@ fn awaited_in_turn(
         "List<{value}> results = [];\n{indent}for (const {item} of {list}) {{\n{indent}    results.add({added});\n{indent}}}\n{indent}"
     );
 
-    Some(vec![TextEdit::insert(statement as u32, looped), TextEdit::replace(expression.span(), "results")])
+    let mut edits = imports;
+    edits.push(TextEdit::insert(statement as u32, looped));
+    edits.push(TextEdit::replace(expression.span(), "results"));
+
+    Some(edits)
+}
+
+/// The edit that adds the one `import` line `sentence` names, as `Add `import App.Style;` to the file.`, after the
+/// file's last `import` line, or else after its `namespace` line. A sentence that names more or other than one plain
+/// line gives none.
+fn import_line(context: &Context<'_, '_>, sentence: &str) -> Option<TextEdit> {
+    let line = sentence.strip_prefix("Add `")?.strip_suffix("` to the file.")?;
+    if !line.starts_with("import ") || line.contains('`') || line.contains(" as ") {
+        return None;
+    }
+    let contents = context.source_file.contents();
+    let mut offset = 0;
+    let mut after = None;
+    for text in contents.split(|byte| *byte == b'\n') {
+        let end = offset + text.len();
+        let trimmed = text.trim_ascii_start();
+        if trimmed.starts_with(b"import ") {
+            after = Some((end, format!("\n{line}")));
+        } else if trimmed.starts_with(b"namespace ") && after.is_none() {
+            after = Some((end, format!("\n\n{line}")));
+        }
+        offset = end + 1;
+    }
+    let (at, text) = after?;
+
+    Some(TextEdit::insert(at as u32, text))
 }
 
 /// The `T` of `list` when it is a `List<Async<T>>`.
@@ -592,6 +635,20 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
 
         return;
     }
+    // The call a `??` falls back from is the `Async`, so its `await` goes on that call and the fallback still runs when
+    // the call gives null.
+    let value = match value.unparenthesized() {
+        mago_syntax::cst::Expression::Binary(binary)
+            if binary.operator.is_null_coalesce()
+                && artifacts
+                    .get_expression_type(binary.lhs)
+                    .and_then(|left| async_value(context.codebase, left))
+                    .is_some() =>
+        {
+            binary.lhs
+        }
+        _ => value,
+    };
     let origin = value.span();
     block_context.async_origins.insert(variable, origin);
     let compound = is_compound(value);
@@ -856,6 +913,18 @@ pub(crate) fn report_dropped<'arena>(
         artifacts.get_expression_type(expression).and_then(|dropped| async_value(context.codebase, dropped))
     else {
         return;
+    };
+    // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
+    let expression = match expression.unparenthesized() {
+        mago_syntax::cst::Expression::Assignment(assignment)
+            if artifacts
+                .get_expression_type(assignment.rhs)
+                .and_then(|stored| async_value(context.codebase, stored))
+                .is_some() =>
+        {
+            assignment.rhs
+        }
+        _ => expression,
     };
     let call = text(context, expression.span());
     let value = display_type(context, &value);
