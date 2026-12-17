@@ -28,9 +28,9 @@
 # peak_rss_bytes is the server's memory: each php-http process's VmHWM, from /proc/<pid>/status after the 3 rounds' load, summed.
 #
 # With --built, the same count comes from the engine a run just built, in place of a release's image, so a commit's
-# change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <mago> <oha>
+# change to what a request costs is counted when it merges (#2505): `benchmark/runtime.sh --built <install> <sharp> <oha>
 # [--baseline <file>] [--write <file>]`, inside the sharp/docker image, which carries valgrind, Composer and PHP. <install>
-# is the engine's install folder, whose bin/php-http it serves with, <mago> the release mago that compiles the project,
+# is the engine's install folder, whose bin/php-http it serves with, <sharp> the sharp that compiles the project,
 # which requires this checkout's sharp/composer as a path repository, and <oha> the load generator's binary. php-http
 # runs under callgrind on the first CPU and oha on the second, at full speed on one connection. A run answers 200
 # requests, dumps callgrind's counts, answers 3,000 more and dumps again, and a count is the second dump's instructions
@@ -62,9 +62,9 @@ median_and_spread() {
 
 if [ "${1:-}" = --built ]; then
     shift
-    usage='usage: benchmark/runtime.sh --built <install> <mago> <oha> [--routes <n>] [--baseline <file>] [--write <file>]'
+    usage='usage: benchmark/runtime.sh --built <install> <sharp> <oha> [--routes <n>] [--baseline <file>] [--write <file>]'
     install=${1:?$usage}
-    mago=${2:?$usage}
+    sharp=${2:?$usage}
     oha=${3:?$usage}
     shift 3
     baseline=
@@ -100,7 +100,7 @@ if [ "${1:-}" = --built ]; then
         cd "$work"
         composer config --json repositories.library "{\"type\":\"path\",\"url\":\"$here/../sharp/composer\",\"options\":{\"symlink\":false}}"
         composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
-        "$mago" --no-version-check compile >&2
+        "$sharp" --no-version-check build >&2
     )
     # The instructions a request retires, from one php-http under callgrind on the first CPU: 200 requests on one connection
     # start it, callgrind_control dumps its counts, 3,000 more requests follow, and a second dump holds only what those

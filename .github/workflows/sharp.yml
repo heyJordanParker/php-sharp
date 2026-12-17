@@ -188,7 +188,8 @@ jobs:
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
       # version. build-mago hashes every tracked file configure reads, win32's three templates among them, to decide
       # whether to configure again, and its make reads .gdbinit and run-tests.php. sharp builds with the whole sharp/mago
-      # workspace, whose tests include sharp/composer's library and a benchmark/laws program. Cargo lists the root
+      # workspace, whose tests include sharp/composer's library and a benchmark/laws program, and sharp build of
+      # sharp/composer reads the sharp/harness interfaces its mago.toml includes. Cargo lists the root
       # package's files through git, which reads each .gitignore above sharp/mago. sharp/docker/run hashes the two
       # Dockerfiles. No step reads PHP's test folders, the suites' own checkouts hold them: leaving out ext/*/tests and
       # Zend/tests leaves 24,408 of ext's and Zend's 26,914 files, 46.5 of their 136.8 MB, unfetched (#1638). sapi's
@@ -221,6 +222,7 @@ jobs:
             /sharp/.cargo/
             /sharp/mago/
             /sharp/composer/
+            /sharp/harness/
             /benchmark/laws/
             /buildconf
             /configure.ac
@@ -301,7 +303,7 @@ jobs:
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
-            "$build/sapi/http/library-code" "$build/mago/debug/sharp" "$build/mago/debug/mago" sharp/composer/.sharp
+            "$build/sapi/http/library-code" "$build/mago/debug/sharp" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -321,7 +323,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/mago" "$build/debug/library-code" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
@@ -1114,7 +1116,7 @@ jobs:
       - name: Check sharp/bin/spec's rules on sharp/spec-self-test.md
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --self-test
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/sharp" "$build/sapi/cli/php" sharp/bin/spec --self-test
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1156,7 +1158,7 @@ jobs:
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/mago" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/sharp" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # sharp downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.
@@ -1257,7 +1259,7 @@ jobs:
           fi
           mkdir -p sharp/build/request
           sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/runtime.sh --built /src/sharp/build/linux-x86_64/install \
-            /src/sharp/build/linux-x86_64/mago/debug/mago /src/sharp/build/oha "${baseline[@]}" \
+            /src/sharp/build/linux-x86_64/mago/debug/sharp /src/sharp/build/oha "${baseline[@]}" \
             --write /src/sharp/build/request/request.json
       - name: Read each rise the count printed
         id: rises

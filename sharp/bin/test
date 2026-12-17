@@ -1227,13 +1227,10 @@ if $build && ! $mago; then
   "$root/sharp/bin/build-mago" --bin --quiet
 fi
 sharp_executable="$build_dir/mago/debug/sharp"
-mago_executable="$build_dir/mago/debug/mago"
-for executable in "$sharp_executable" "$mago_executable"; do
-  if [[ ! -x $executable ]]; then
-    echo "$executable is missing. Run sharp/bin/build-mago first." >&2
-    exit 1
-  fi
-done
+if [[ ! -x $sharp_executable ]]; then
+  echo "$sharp_executable is missing. Run sharp/bin/build-mago first." >&2
+  exit 1
+fi
 
 # sharp/bin/spec's examples, one for each id its markers name, as its blocks() reads them, run in slices of 10, each on
 # one slot: sharp/bin/spec runs as many compiles at once as sharp/bin/jobs prints, which CARGO_BUILD_JOBS=1 makes 1.
@@ -1302,7 +1299,7 @@ add_examples() {
 
 # The code examples alone need neither the PHP# suite's Composer packages nor its compiled fixtures.
 if $examples; then
-  export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$mago_executable"
+  export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$sharp_executable"
   add_examples
   run_pool
   finish
@@ -1376,7 +1373,7 @@ if ! "$sharp_executable" --no-version-check --colors never --threads "$jobs" --w
   exit 1
 fi
 
-export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$mago_executable"
+export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$sharp_executable"
 
 # The PHP# suite runs in the four ways production runs the engine: without opcache, in opcache shared memory with each
 # test twice in one process, under the function JIT, which compiles each function of a file as the file loads, and
