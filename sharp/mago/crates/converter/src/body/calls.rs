@@ -1047,17 +1047,8 @@ impl<'input> Converter<'input, '_> {
                 }
                 match rest {
                     [] => self.edits.delete(message.span().end.offset, code.span().end.offset),
-                    [_] if sharp == "IOException" => {
-                        self.edits.delete(code.span().start.offset, rest[0].span().start.offset)
-                    }
-                    _ => {
-                        return refuse(
-                            self,
-                            format!(
-                                "`new {host}(…)` passes a previous throwable, and `{sharp}` takes none (spec section 23)"
-                            ),
-                        );
-                    }
+                    [_] if sharp == "ArgumentException" => self.edits.replace(code.span(), "null"),
+                    _ => self.edits.delete(code.span().start.offset, rest[0].span().start.offset),
                 }
                 Some(false)
             }
