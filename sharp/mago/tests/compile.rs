@@ -6734,6 +6734,42 @@ fn format_awaits_a_local_an_assertion_reads() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A lambda an override of a plain PHP method passes on, whose `emit` waits, is made `async` by one `sharp format`, as a
+/// lambda that awaits is, so the build after it refuses no wait outside an `async` function.
+#[test]
+fn format_makes_an_override_of_a_plain_php_method_async_when_it_emits() {
+    let model = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    protected function boot(): void\n    {\n    }\n\n    protected function saved(callable $callback): void\n    {\n    }\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop : Report\n{\n    protected override void boot()\n    {\n        this.saved(() => {\n            emit new Booted(1);\n        });\n    }\n}\n";
+    let directory = dev_package_project(
+        "project",
+        &[
+            ("vendor/acme/report/src/Report.php", model),
+            ("app/Booted.sharp", "namespace App;\n\ninternal event Booted(int count);\n"),
+            ("app/Shop.sharp", shop),
+        ],
+    );
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("this.saved(async () => {"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(!printed(&compiled).contains("await-outside-async"), "{upgraded}\n{}", printed(&compiled));
+}
+
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
 /// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
 #[test]

@@ -796,9 +796,12 @@ fn analyze_emit<'ctx, 'arena>(
         Some(_) => {
             if let Some(function) = block_context.scope.get_function_like()
                 && !function.is_async
-                && function.kind == FunctionLikeKind::Method
             {
-                report_await_outside_async(context, emit.span(), function);
+                if function.kind == FunctionLikeKind::Method {
+                    report_await_outside_async(context, emit.span(), function);
+                } else if matches!(function.kind, FunctionLikeKind::Closure | FunctionLikeKind::ArrowFunction) {
+                    crate::async_call::report_wait_in_lambda(context, emit.span(), function);
+                }
             }
         }
     }

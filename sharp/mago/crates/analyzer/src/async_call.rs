@@ -240,9 +240,14 @@ pub(crate) fn overrides_plain_php(
 
 /// Reports the `await` in `lambda`, which isn't `async`, with the fix that writes `async` before it.
 fn report_await_in_lambda(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_>, lambda: &FunctionLikeMetadata) {
-    let issue = Issue::error("This lambda awaits. Write `async` before it.").with_annotation(
-        Annotation::primary(unary.span()).with_message("This `await` is in a lambda that isn't async."),
-    );
+    report_wait_in_lambda(context, unary.span(), lambda);
+}
+
+/// Reports the `await` or awaited `emit` at `span` in `lambda`, which isn't `async`, with the fix that writes `async`
+/// before it.
+pub(crate) fn report_wait_in_lambda(context: &mut Context<'_, '_>, span: Span, lambda: &FunctionLikeMetadata) {
+    let issue = Issue::error("This lambda awaits. Write `async` before it.")
+        .with_annotation(Annotation::primary(span).with_message("This `await` is in a lambda that isn't async."));
 
     context.collector.propose_with_code(IssueCode::AwaitOutsideAsync, issue, |edits| {
         edits.push(TextEdit::insert(lambda.span.start.offset, "async "));
