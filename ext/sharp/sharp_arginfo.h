@@ -355,8 +355,9 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_openScope arginfo_Sharp_Internal_processorCount
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_openScopeWith, 0, 1, IS_LONG, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_openScopeWith, 0, 2, IS_LONG, 0)
 	ZEND_ARG_TYPE_INFO(0, value, IS_OBJECT, 0)
+	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_closeScope, 0, 1, IS_VOID, 0)
