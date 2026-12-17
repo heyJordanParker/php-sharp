@@ -26719,7 +26719,7 @@ fn enqueue_takes_only_an_event() {
 fn only_the_apps_top_module_binds_the_dispatcher() {
     let recorder = (
         "app/Recorder.sharp",
-        "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n",
+        "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners) { }\n}\n",
     );
     let module = |path: &'static str, namespace: &str, header: &str| {
         (
@@ -26796,7 +26796,7 @@ const TEST_CASE: (&str, &str) = (
 fn a_dispatcher_may_reach_any_effect_and_a_call_of_dispatch_has_the_effect_events() {
     let retrying = (
         "app/Shop/Retrying.sharp",
-        "namespace App.Shop;\n\nimport Acme.Remote;\nimport Sharp.Dispatcher;\n\npublic class Retrying : Dispatcher\n{\n    public void dispatch(Any emitted, List<Function<void(Any)>> listeners)\n    {\n        Remote.fetch(listeners.count());\n        for (const listener of listeners)\n        {\n            listener(emitted);\n        }\n    }\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Remote;\nimport Sharp.Dispatcher;\n\npublic class Retrying : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners)\n    {\n        Remote.fetch(listeners.count());\n        for (const listener of listeners)\n        {\n            await listener(emitted);\n        }\n    }\n}\n",
     );
     let rates = (
         "app/Shop/Rates.sharp",
@@ -28839,6 +28839,92 @@ fn a_generic_attribute_read_through_two_helpers_stays_pure() {
     assert_eq!(effect_issues(&[forward, renders, marker, a, b, c, d, e, f, g]), Vec::<String>::new());
 }
 
+const MAILER: (&str, &str) =
+    ("src/Shop/Mailer.sharp", "namespace Shop;\n\npublic interface Mailer\n{\n    void stop(string domain);\n}\n");
+
+const ASYNC_MAILER: (&str, &str) = (
+    "src/Shop/Mailer.sharp",
+    "namespace Shop;\n\npublic interface Mailer\n{\n    async void stop(string domain);\n}\n",
+);
+
+/// Decision 102 lets an `async` method implement a synchronous one only where that one is plain PHP, so an `async`
+/// implementation of a synchronous PHP# interface method is refused, naming both.
+#[test]
+fn an_async_implementation_of_a_synchronous_sharp_method_is_refused() {
+    let shop = (
+        "src/Shop/ShopMailer.sharp",
+        "namespace Shop;\n\ninternal class ShopMailer : Mailer\n{\n    public async void stop(string domain)\n    {\n        await this.one();\n    }\n\n    private async int one() => 1;\n}\n",
+    );
+
+    assert_eq!(
+        compile_errors(shop, &[MAILER]),
+        ["`ShopMailer.stop` is async, and `Mailer.stop`, which it implements, is not. Make both async, or neither."]
+    );
+}
+
+/// An `async` override of a synchronous PHP# parent method is refused, naming both.
+#[test]
+fn an_async_override_of_a_synchronous_sharp_method_is_refused() {
+    let base = (
+        "src/Shop/Base.sharp",
+        "namespace Shop;\n\npublic class Base\n{\n    public virtual void stop(string domain) {}\n}\n",
+    );
+    let shop = (
+        "src/Shop/ShopMailer.sharp",
+        "namespace Shop;\n\ninternal class ShopMailer : Base\n{\n    public override async void stop(string domain)\n    {\n        await this.one();\n    }\n\n    private async int one() => 1;\n}\n",
+    );
+
+    assert_eq!(
+        compile_errors(shop, &[base]),
+        ["`ShopMailer.stop` is async, and `Base.stop`, which it overrides, is not. Make both async, or neither."]
+    );
+}
+
+/// A synchronous override of an `async` PHP# parent method, and a synchronous implementation of an `async` interface
+/// method, are refused, naming both.
+#[test]
+fn a_synchronous_member_over_an_async_sharp_method_is_refused() {
+    let base = (
+        "src/Shop/Base.sharp",
+        "namespace Shop;\n\npublic class Base\n{\n    public virtual async void stop(string domain) {}\n}\n",
+    );
+    let overriding = (
+        "src/Shop/ShopMailer.sharp",
+        "namespace Shop;\n\ninternal class ShopMailer : Base\n{\n    public override void stop(string domain) {}\n}\n",
+    );
+    let implementing = (
+        "src/Shop/ShopMailer.sharp",
+        "namespace Shop;\n\ninternal class ShopMailer : Mailer\n{\n    public void stop(string domain) {}\n}\n",
+    );
+
+    assert_eq!(
+        (compile_errors(overriding, &[base]), compile_errors(implementing, &[ASYNC_MAILER])),
+        (
+            vec![String::from(
+                "`ShopMailer.stop` is not async, and `Base.stop`, which it overrides, is. Make both async, or neither."
+            )],
+            vec![String::from(
+                "`ShopMailer.stop` is not async, and `Mailer.stop`, which it implements, is. Make both async, or neither."
+            )],
+        )
+    );
+}
+
+/// Decision 102: an `async` implementation of a plain PHP interface method still builds.
+#[test]
+fn an_async_implementation_of_a_plain_php_method_builds() {
+    let mailer = (
+        "vendor/acme/mail/src/Mailer.php",
+        "<?php\n\nnamespace Acme;\n\ninterface Mailer\n{\n    public function stop(string $domain): void;\n}\n",
+    );
+    let shop = (
+        "src/Shop/ShopMailer.sharp",
+        "namespace Shop;\n\nimport Acme.Mailer;\n\ninternal class ShopMailer : Mailer\n{\n    public async void stop(string domain)\n    {\n        await this.one();\n    }\n\n    private async int one() => 1;\n}\n",
+    );
+
+    assert_eq!(compile_errors(shop, &[mailer]), Vec::<String>::new());
+}
+
 const JOBS: (&str, &str) =
     ("src/Shop/Jobs.sharp", "namespace Shop;\n\npublic class Jobs\n{\n    public async int run() => 1;\n}\n");
 
@@ -28885,4 +28971,15 @@ fn an_awaited_call_and_an_async_given_as_an_async_build() {
     );
 
     assert_eq!(errors(shop, &[JOBS]), Vec::<String>::new());
+}
+
+/// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.
+#[test]
+fn a_dropped_scope_run_in_a_sharp_file_is_refused() {
+    let shop = (
+        "src/Shop/Shop.sharp",
+        "namespace Shop;\n\nimport Sharp.Scope;\n\ninternal class Shop\n{\n    public void close()\n    {\n        Scope.run(() => this.inner());\n    }\n\n    private void inner() {}\n}\n",
+    );
+
+    assert!(errors(shop, &[]).contains(&"9:9 async-not-awaited".to_string()), "{:?}", errors(shop, &[]));
 }

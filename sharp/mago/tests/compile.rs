@@ -4675,7 +4675,7 @@ fn dispatcher_module(namespace: &str) -> String {
 /// below the top one is refused, and the table still names the top one.
 #[test]
 fn compile_names_the_app_module_that_binds_the_dispatcher() {
-    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n";
+    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n";
     let shop = dispatcher_module("App.Shop");
     let [composer, dispatcher] = LIBRARY_DISPATCHER;
     let directory =
@@ -7346,6 +7346,48 @@ fn format_writes_no_await_around_a_nullsafe_async_call() {
         ),
         "{shown}"
     );
+}
+
+/// The plain PHP call of `Scope.run` spec section 32 shows, as the engine runs it to its end.
+const SERVE_PHP: &str = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Support;\n\nuse Sharp\\Scope;\n\nfinal class Serve\n{\n    public static function handle(string $name): void\n    {\n        Scope::run(static fn() => self::inner($name));\n    }\n\n    private static function inner(string $name): void\n    {\n        echo $name;\n    }\n}\n";
+
+/// Spec section 34: plain PHP's call of an `async` PHP# member runs it to its end, so a plain PHP file's
+/// `Scope::run(static fn () => …)` builds, its closure's value taken as the `T` the body gives.
+#[test]
+fn a_plain_php_call_of_scope_run_with_a_closure_builds() {
+    let directory = library_project(&[("app/Support/Serve.php", SERVE_PHP)]);
+    let cache = tempfile::tempdir().unwrap();
+
+    let built = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--threads", "2", "build"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(directory.path()),
+    )
+    .unwrap();
+
+    let shown = printed(&built);
+    assert!(built.status.success() && !shown.contains("error["), "{shown}");
+}
+
+/// PHP has no `await`, so `sharp format` writes none into a plain PHP file.
+#[test]
+fn sharp_format_writes_no_await_into_a_plain_php_file() {
+    let directory = library_project(&[("app/Support/Serve.php", SERVE_PHP)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let shown = printed(&formatted);
+    assert_eq!(std::fs::read_to_string(root.join("app/Support/Serve.php")).unwrap(), SERVE_PHP, "{shown}");
+    assert!(!shown.contains("invalid PHP syntax"), "{shown}");
 }
 
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a

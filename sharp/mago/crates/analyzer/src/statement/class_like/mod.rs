@@ -4969,6 +4969,21 @@ fn report_signature_compatibility_issue<'ctx>(
                 .with_note("A call through a readonly value runs any override, so every override keeps `this` readonly."),
             );
         }
+        SignatureCompatibilityIssue::AsyncMismatch { child_is_async } => {
+            let relation = if parent_class.kind.is_interface() { "implements" } else { "overrides" };
+            let (child_is, parent_is) = if child_is_async { ("is", "is not") } else { ("is not", "is") };
+            context.collector.report_with_code(
+                IssueCode::IncompatibleAsyncModifier,
+                Issue::error(format!(
+                    "`{child_display}` {child_is} async, and `{parent_display}`, which it {relation}, {parent_is}. Make both async, or neither."
+                ))
+                .with_annotation(Annotation::primary(primary_span))
+                .with_annotation(
+                    Annotation::secondary(parent_class_span).with_message(format!("`{parent_display}` is declared here.")),
+                )
+                .with_note("A caller of the method it implements or overrides runs any override, so both are async or neither is."),
+            );
+        }
         SignatureCompatibilityIssue::StaticModifierMismatch { child_is_static, parent_is_static: _ } => {
             let (child_modifier, parent_modifier) =
                 if child_is_static { ("static", "non-static") } else { ("non-static", "static") };
