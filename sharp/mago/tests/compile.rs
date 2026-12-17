@@ -6342,6 +6342,65 @@ fn format_moves_a_mago_toml_whose_sources_name_a_php_sharp_file() {
     assert!(!root.join("mago.toml").exists(), "{formatted}");
 }
 
+/// A web entry outside `app/` and `tests/` is refused once, with the one change that leaves the app a single web entry,
+/// `app/Web.sharp`: deleted when the app has that file, which already holds the entry, and moved to it otherwise. After
+/// that change the project builds with no `project-shape` error.
+#[test]
+fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
+    let entry = |class: &str| {
+        format!(
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class {class}\n{{\n    public void main(HttpContext context) {{ }}\n}}\n"
+        )
+    };
+    let index = entry("Index");
+    let web = entry("Web");
+    let cases: [(&[(&str, &str)], &str); 2] = [
+        (
+            &[("app/Web.sharp", &web), ("public/Index.sharp", &index)],
+            "`public/Index.sharp` is a second web entry. The app has one, app/Web.sharp. Move what its main does into app/Web.sharp's, delete it, and delete `public/Index.sharp` from composer.json's autoload.classmap.",
+        ),
+        (
+            &[("public/Index.sharp", &index)],
+            "`public/Index.sharp` is the web entry, outside app/ and tests/. Move it to app/Web.sharp, rename its class Index to Web, and delete `public/Index.sharp` from composer.json's autoload.classmap.",
+        ),
+    ];
+    for (files, refusal) in cases {
+        let directory = library_project(files);
+        let root = directory.path();
+        let mut manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
+        manifest["type"] = serde_json::json!("project");
+        manifest["autoload"]["classmap"] = serde_json::json!(["public/Index.sharp"]);
+        write(root, "composer.json", &manifest.to_string());
+        let build = || {
+            process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                    .current_dir(root),
+            )
+            .unwrap()
+        };
+
+        let refused = printed(&build());
+        let refusals = refused
+            .lines()
+            .filter(|line| line.starts_with("error[project-shape]") || line.contains("title=project-shape::"))
+            .count();
+        assert_eq!(refusals, 1, "{refused}");
+        assert!(refused.contains(refusal), "{refused}");
+
+        std::fs::remove_file(root.join("public/Index.sharp")).unwrap();
+        if !files.iter().any(|(file, _)| *file == "app/Web.sharp") {
+            write(root, "app/Web.sharp", &web);
+        }
+        manifest["autoload"].as_object_mut().unwrap().remove("classmap");
+        write(root, "composer.json", &manifest.to_string());
+
+        let built = printed(&build());
+        assert!(!built.contains("project-shape"), "{built}");
+    }
+}
+
 /// A `mago.toml` whose `[source]` lists `extensions` refuses the build, naming the key and its line: PHP# reads every
 /// `.php`, `.sharp` and `.sharphtml` file of the sources.
 #[test]
