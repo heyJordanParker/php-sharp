@@ -1299,7 +1299,7 @@ add_examples() {
 
 # The code examples alone need neither the PHP# suite's Composer packages nor its compiled fixtures.
 if $examples; then
-  export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$sharp_executable"
+  export TEST_SHARP_EXECUTABLE="$sharp_executable"
   add_examples
   run_pool
   finish
@@ -1373,7 +1373,7 @@ if ! "$sharp_executable" --no-version-check --colors never --threads "$jobs" --w
   exit 1
 fi
 
-export TEST_SHARP_EXECUTABLE="$sharp_executable" TEST_MAGO_EXECUTABLE="$sharp_executable"
+export TEST_SHARP_EXECUTABLE="$sharp_executable"
 
 # The PHP# suite runs in the four ways production runs the engine: without opcache, in opcache shared memory with each
 # test twice in one process, under the function JIT, which compiles each function of a file as the file loads, and

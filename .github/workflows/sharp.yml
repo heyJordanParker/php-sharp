@@ -722,9 +722,12 @@ jobs:
       # cargo hakari's check of the workspace-hack crate, the PHP SDK's tests, the fuzz crate's Cargo.lock, no
       # file watcher in the bridge, the PHP SDK's generated NodeKind and rustfmt, then the debug sharp, which
       # builds a copy of the standard library and checks each tracked .sharp file's format, with the issues as annotations.
+      # The debug sharp links the engine's shared libphp.so by a RUNPATH inside the sharp/docker container, so the step
+      # names the archive's own install/lib on the runner.
       - name: Mago's checks, and the build and format check on the debug sharp
         env:
           MAGO_REPORTING_FORMAT: github
+          LD_LIBRARY_PATH: ${{ github.workspace }}/sharp/build/linux-x86_64/install/lib
         run: sharp/bin/check mago-checks
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
@@ -1116,7 +1119,7 @@ jobs:
       - name: Check sharp/bin/spec's rules on sharp/spec-self-test.md
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/sharp" "$build/sapi/cli/php" sharp/bin/spec --self-test
+          sharp/docker/run "$build/sapi/cli/php" sharp/bin/spec --self-test
       - *cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
@@ -1158,7 +1161,7 @@ jobs:
       - name: Check the examples of docs/spec.md, README.md and docs/decisions/
         run: |
           build="sharp/build/linux-$(uname -m)"
-          sharp/docker/run env TEST_MAGO_EXECUTABLE="/src/$build/mago/debug/sharp" "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
+          sharp/docker/run "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
       # sharp downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
       # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
       # Lean, as sharp/docker/Dockerfile explains.
