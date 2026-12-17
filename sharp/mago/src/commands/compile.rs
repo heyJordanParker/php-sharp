@@ -3878,7 +3878,11 @@ fn outside_the_shape<'a>(
         .collect();
     let autoload = project_shape::Autoload { listed, psr4_folders };
     let mut issues = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
-    issues.extend(project_shape::unlisted_tests(workspace, &autoload));
+    // A library's tests/ may hold files of another kind of test, as a crate's fixtures, so only a project, the type
+    // sharp new writes, has its tests/ checked.
+    if manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
+        issues.extend(project_shape::unlisted_tests(workspace, &autoload));
+    }
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),
