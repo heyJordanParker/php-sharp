@@ -5,8 +5,10 @@ A thread's first message is the issue's title and body, each reply becomes a com
 `stage:<stage>` label, a blocked task carries `blocked`, and a completed or cancelled task closes its issue as completed
 or not planned. An open issue no thread copies, one CI or a person filed, gets a thread at triage whose `Source:` line
 links it, as /board files work that came from a GitHub issue, and that thread copies into the same issue, so every issue
-keeps its number. `$SHARP_LOOP/board-sync.json` records each thread's issue and the replies already copied, so a run that
-stops halfway copies nothing twice when it runs again. One run holds the record at a time, as cron's `flock -n` guards a
+keeps its number. `$SHARP_LOOP/board-sync.json` records each thread's issue and the replies already copied, and is saved
+after each thread, as a database commits each transaction, so a run its caller's `timeout` stops halfway copies nothing
+twice when it runs again: on 12-17 a run stopped by the timeout before its one save at the end, and the next five runs
+each filed GitHub issue #3025 as a new thread. One run holds the record at a time, as cron's `flock -n` guards a
 job: a run that starts while another holds it exits, since on 12-16 two runs at once each filed what the other had just
 filed and the thread for #2940 got a second issue, #2941.
 
@@ -108,6 +110,12 @@ def copy(message: dict, record: dict) -> None:
         github("PATCH", f"issues/{entry['issue']}", {"state": "closed", "state_reason": closed})
 
 
+def save(record: dict) -> None:
+    written = RECORD.with_suffix(".tmp")
+    written.write_text(json.dumps(record, indent=1) + "\n")
+    written.replace(RECORD)
+
+
 def file_issues(record: dict) -> None:
     copied = {entry["issue"] for entry in record.values()}
     due = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%MZ")
@@ -124,6 +132,7 @@ def file_issues(record: dict) -> None:
         thread = (made.get("task") or made)["id"]
         run("cmod", "board", "label", thread, f"wake={OWNER}")
         record[thread] = {"issue": issue["number"], "revision": None, "replies": []}
+        save(record)
 
 
 def main() -> None:
@@ -134,13 +143,11 @@ def main() -> None:
         print("another run holds the record")
         return
     record = json.loads(RECORD.read_text()) if RECORD.exists() else {}
-    try:
-        file_issues(record)
-        for message in records.threads():
-            copy(message, record)
-            archive(message, record)
-    finally:
-        RECORD.write_text(json.dumps(record, indent=1) + "\n")
+    file_issues(record)
+    for message in records.threads():
+        copy(message, record)
+        archive(message, record)
+        save(record)
 
 
 main()
