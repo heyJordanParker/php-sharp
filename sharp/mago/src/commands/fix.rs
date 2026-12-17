@@ -13,13 +13,14 @@ use mago_hash::HashSetExt;
 use strum::Display;
 
 use crate::commands::analyze::AnalyzeCommand;
-use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::format::FormatCommand;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::config::Configuration;
+use crate::consts::MARKUP_EXTENSION;
+use crate::consts::SHARP_EXTENSION;
 use crate::error::Error;
 
 #[derive(Clone, Copy, Debug, Display)]
@@ -60,14 +61,6 @@ pub struct FixCommand {
     #[arg(long)]
     pub r#unsafe: bool,
 
-    /// Ignore each tool's baseline when applying fixes.
-    #[arg(long)]
-    pub ignore_baseline: bool,
-
-    /// Exit with code 1 if issues remain after all available fixes have been applied.
-    #[arg(long)]
-    pub fail_on_remaining: bool,
-
     /// Stop with an error if fixes do not settle within this many passes (1-256).
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=256))]
     pub max_passes: u32,
@@ -84,8 +77,6 @@ impl FixCommand {
             no_fmt: false,
             potentially_unsafe: false,
             r#unsafe: false,
-            ignore_baseline: false,
-            fail_on_remaining: false,
             max_passes: 10,
         }
     }
@@ -96,17 +87,15 @@ impl FixCommand {
             return Ok(ExitCode::SUCCESS);
         }
 
-        let baseline_reporting = BaselineReportingArgs {
-            ignore_baseline: self.ignore_baseline,
-            reporting: ReportingArgs {
-                fix: true,
-                r#unsafe: self.r#unsafe,
-                potentially_unsafe: self.potentially_unsafe,
-                fail_on_remaining: self.fail_on_remaining,
-                ..ReportingArgs::default()
-            },
-            ..BaselineReportingArgs::default()
+        let reporting = ReportingArgs {
+            fix: true,
+            r#unsafe: self.r#unsafe,
+            potentially_unsafe: self.potentially_unsafe,
+            ..ReportingArgs::default()
         };
+
+        let plain_php: Vec<PathBuf> = self.path.iter().filter(|path| !is_sharp_file(path)).cloned().collect();
+        let names_only_sharp_files = !self.path.is_empty() && plain_php.is_empty();
 
         let mut configuration = configuration;
         run_until_stable(self.max_passes, |pass| {
@@ -117,21 +106,22 @@ impl FixCommand {
                 (FixTool::Lint, self.no_lint),
                 (FixTool::Format, self.no_fmt),
             ] {
-                if disabled {
+                let reads_only_php = matches!(tool, FixTool::Guard | FixTool::Lint);
+                if disabled || (reads_only_php && names_only_sharp_files) {
                     continue;
                 }
 
                 tracing::info!("Running {tool} (fix pass {pass}).");
 
                 let result = without_failed_hosts(&mut configuration, |configuration| {
-                    let path = self.path.clone();
-                    let baseline_reporting = baseline_reporting.clone();
+                    let path = if reads_only_php { plain_php.clone() } else { self.path.clone() };
+                    let reporting = reporting.clone();
                     match tool {
-                        FixTool::Guard => GuardCommand { path, baseline_reporting, ..GuardCommand::default() }
+                        FixTool::Guard => GuardCommand { path, reporting, ..GuardCommand::default() }
                             .execute(configuration, color_choice),
-                        FixTool::Analyze => AnalyzeCommand { path, baseline_reporting, ..AnalyzeCommand::default() }
+                        FixTool::Analyze => AnalyzeCommand { path, reporting, ..AnalyzeCommand::default() }
                             .execute(configuration, color_choice),
-                        FixTool::Lint => LintCommand { path, baseline_reporting, ..LintCommand::default() }
+                        FixTool::Lint => LintCommand { path, reporting, ..LintCommand::default() }
                             .execute(configuration, color_choice),
                         FixTool::Format => {
                             FormatCommand { path, ..FormatCommand::default() }.execute(configuration, color_choice)
@@ -149,6 +139,11 @@ impl FixCommand {
             Ok(outcome)
         })
     }
+}
+
+/// Whether `path` names a PHP# file, a `.sharp` file or a `.sharphtml` view.
+fn is_sharp_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION)
 }
 
 /// Runs one tool of a fix pass, `run`, with every extension host of `configuration` that starts. A host that fails to
