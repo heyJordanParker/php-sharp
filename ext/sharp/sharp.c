@@ -16035,7 +16035,7 @@ ZEND_FUNCTION(Sharp_Internal_openScopeWith)
 
 	zend_class_entry *ce = zend_lookup_class(type);
 	if (!ce) {
-		zend_value_error("openScopeWith() takes the name of a class, and no class is named %s", ZSTR_VAL(type));
+		sharp_throw_argument("type", "openScopeWith() takes the name of a class, and no class is named %s", ZSTR_VAL(type));
 		RETURN_THROWS();
 	}
 	sharp_scope *scope = sharp_scope_open_child();
