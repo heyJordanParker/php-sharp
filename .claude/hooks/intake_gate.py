@@ -458,7 +458,11 @@ def main(event: dict) -> None:
             require_work(issue)
             require_speed_lane(builder, f"#{issue}@")
         else:
-            if re.search(r"^Brief update:", body, re.MULTILINE) and (handed.get(thread) or wake_of(thread)) not in builders:
+            # A post that @mentions a session reaches it, and rulebook refuses a `wake` label beside it (12-17), so a
+            # builder named in the post is handed the update as one set by `wake` is.
+            mentioned = re.findall(r"@\[person\+([0-9a-f]{8})|@([0-9a-f]{8})\b", body)
+            reached = {handed.get(thread), wake_of(thread), *(a or b for a, b in mentioned)}
+            if re.search(r"^Brief update:", body, re.MULTILINE) and not reached & set(builders):
                 deny(BRIEF_UPDATE_WAKE.format(thread=thread))
             check(event, "comment", issue, body)
     for _, _, result in re.findall(r"\bcmod board tasks complete (\S+) ([\"'])(.*?)\2", command, re.DOTALL):
@@ -492,9 +496,8 @@ def main(event: dict) -> None:
 
 # A thread's posts reach only the session its `wake` names: on 12-16 two `Brief update:` posts in #2703's thread went
 # out while `wake` named the orchestrator, so the laws builder never read them and its push waited an hour.
-BRIEF_UPDATE_WAKE = ("Thread {thread}'s `wake` names no builder, so this Brief update reaches no one. Set it in the same "
-                     "command: `cmod board label {thread} wake=<builder session id>`, then the post, then "
-                     "`cmod board reply {thread} /implement`.")
+BRIEF_UPDATE_WAKE = ("Thread {thread}'s `wake` names no builder and the post @mentions none, so this Brief update "
+                     "reaches no one. End the post with `@[person+<builder session id>]`.")
 HAND_THREAD = ("Hand a builder its work in the work's Board thread: `cmod board label <thread> wake=<builder session id>`, "
                "then `cmod board reply <thread> /implement` (loop.md section 6). A ruling or correction is a "
                "`Brief update:` posted in the thread, which reaches the builder that holds its `wake`.")
