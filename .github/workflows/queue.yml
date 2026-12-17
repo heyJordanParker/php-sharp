@@ -161,8 +161,8 @@ jobs:
           # not yet landed, and 18 of the day's 40 merges waited over 10 minutes for their release (#1454).
           release() {
             local master tags failed newest commit since run head landings needed found branch landing
-            master=$(git ls-remote origin refs/heads/master | cut -f 1)
-            tags=$(git ls-remote --tags origin 'refs/tags/v*')
+            master=$(sharp/bin/network git ls-remote origin refs/heads/master | cut -f 1)
+            tags=$(sharp/bin/network git ls-remote --tags origin 'refs/tags/v*')
             if grep -q "^$master" <<< "$tags"; then
               echo "A tag names master's tip $master, so it is released."
               return
@@ -251,7 +251,7 @@ jobs:
             # sharp/bin/check --release reads HEAD's version and pull requests. A tip with no version releases nothing,
             # as sharp/bin/check explains.
             # The run's checkout fetched master once, when it started, so a tip that landed since is fetched first.
-            git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master"
+            sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master"
             git checkout --quiet --detach "$master"
             found=$(sharp/bin/check --release --since "$commit")
             if [[ -z $(sed -n 's/^version=//p' <<< "$found") ]]; then
@@ -287,8 +287,8 @@ jobs:
           # missed staging run 47058413596's LAND, which pushed it from 07:50:21 to 07:50:38 while queue run
           # 47061210527 read it at 07:50:32, so the next batch merged onto the old master, passed, and its LAND's push
           # was rejected (#1560).
-          master=$(git ls-remote origin refs/heads/master | cut -f 1)
-          staging=$(git ls-remote origin refs/heads/staging | cut -f 1)
+          master=$(sharp/bin/network git ls-remote origin refs/heads/master | cut -f 1)
+          staging=$(sharp/bin/network git ls-remote origin refs/heads/staging | cut -f 1)
           only=
           retry=false
           if [[ -n $staging ]]; then
@@ -447,7 +447,7 @@ jobs:
             # merge in the 03:27 batch found 8255a3ea51f and 59d1d960acb, where full history has 8255a3ea51f alone,
             # and it conflicted in files no other pull request of the batch changed (#1002).
             base=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$master...$head" --jq .merge_base_commit.sha)
-            git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
+            sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "+$master:refs/remotes/origin/master" \
               "+refs/pull/$number/head:refs/queue/$number" "$base"
             if [[ $(git rev-parse "refs/queue/$number") != "$head" ]]; then
               leaves_out "#$number's head moved past $head, the commit its checks passed on, so it waits for its new checks."
