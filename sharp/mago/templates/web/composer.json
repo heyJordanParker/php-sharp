@@ -16,5 +16,10 @@
         "psr-4": {
             "Tests\\": "tests/"
         }
+    },
+    "config": {
+        "allow-plugins": {
+            "heyjordanparker/php-sharp-composer": true
+        }
     }
 }
