@@ -6895,6 +6895,42 @@ fn format_awaits_a_local_an_assertion_reads() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// A lambda an override of a plain PHP method passes on, whose `emit` waits, is made `async` by one `sharp format`, as a
+/// lambda that awaits is, so the build after it refuses no wait outside an `async` function.
+#[test]
+fn format_makes_an_override_of_a_plain_php_method_async_when_it_emits() {
+    let model = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    protected function boot(): void\n    {\n    }\n\n    protected function saved(callable $callback): void\n    {\n    }\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop : Report\n{\n    protected override void boot()\n    {\n        this.saved(() => {\n            emit new Booted(1);\n        });\n    }\n}\n";
+    let directory = dev_package_project(
+        "project",
+        &[
+            ("vendor/acme/report/src/Report.php", model),
+            ("app/Booted.sharp", "namespace App;\n\ninternal event Booted(int count);\n"),
+            ("app/Shop.sharp", shop),
+        ],
+    );
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("this.saved(async () => {"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(!printed(&compiled).contains("await-outside-async"), "{upgraded}\n{}", printed(&compiled));
+}
+
 /// A `List` method's lambda that calls an async method gives a `List` of `Async`s, which can't be awaited in place, so
 /// the error names both ways to await its calls: all at once with `Async.parallel`, or one at a time in a loop.
 #[test]
@@ -6911,6 +6947,36 @@ fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
         shown.contains("or one at a time in a loop: `List<int> results = []; for (const call of ids.map("),
         "{shown}"
     );
+}
+
+/// A `List` method's lambda made `async` gives a `List` of `Async`s, and one `sharp format` turns the call into the loop
+/// the error names, which awaits each call in turn as the `map` ran them, so the method compiles.
+#[test]
+fn format_awaits_each_call_of_a_list_lambda_in_turn() {
+    let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int total(List<int> ids)\n    {\n        return this.sum(ids.map(async (int id) => this.twice(await this.price(id))));\n    }\n\n    private int sum(List<int> prices) => prices.count();\n\n    private int twice(int value) => value * 2;\n\n    private async int price(int id) => id;\n}\n";
+    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains(
+            "List<int> results = [];\n        for (const id of ids) {\n            results.add(this.twice(await this.price(id)));\n        }\n        return this.sum(results);"
+        ),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
