@@ -6709,7 +6709,7 @@ fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
 #[test]
 fn format_awaits_a_local_an_assertion_reads() {
     let report = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    /**\n     * @template ExpectedType\n     * @param ExpectedType $expected\n     * @psalm-assert =ExpectedType $actual\n     */\n    final public static function assertSame(mixed $expected, mixed $actual, string $message = ''): void\n    {\n    }\n}\n";
-    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop\n{\n    internal void check()\n    {\n        const seen = this.count();\n\n        Report.assertSame(1, seen);\n    }\n\n    private async int count() => 1;\n}\n";
+    let shop = "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Shop\n{\n    internal void check()\n    {\n        const seen = this.count();\n\n        Report.assertSame(1, seen);\n    }\n\n    internal void compare()\n    {\n        const one = this.count();\n        const many = this.count();\n\n        Report.assertSame(one, many, `one ran ${one}, and many ran ${many}.`);\n    }\n\n    private async int count() => 1;\n}\n";
     let directory =
         dev_package_project("library", &[("vendor/acme/report/src/Report.php", report), ("app/Shop.sharp", shop)]);
     let root = directory.path();
