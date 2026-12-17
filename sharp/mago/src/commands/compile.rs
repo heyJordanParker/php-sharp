@@ -1880,7 +1880,7 @@ fn refusal_report(database: ReadDatabase, refused: IssueCollection) -> Result<Ve
             tool_version: VERSION,
         },
     )
-    .report(refused, None)?;
+    .report(refused)?;
 
     Ok(report.lock().unwrap_or_else(PoisonError::into_inner).clone())
 }
@@ -4113,7 +4113,7 @@ impl Outcome {
                     tool_version: VERSION,
                 },
             );
-            reporter.report(self.issues, None)?;
+            reporter.report(self.issues)?;
         }
         for error in &self.errors {
             tracing::error!("{error}");

@@ -74,17 +74,13 @@ use mago_prelude::Prelude;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
-use mago_reporting::baseline::BaselineVariant;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
-use crate::commands::args::baseline_reporting::BaselineReportingArgs;
-use crate::commands::args::substitution::Substitution;
-use crate::commands::args::substitution::SubstitutionArgs;
-use crate::commands::args::substitution::substitute;
+use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::compile::HostsChange;
 use crate::commands::compile::HostsCompile;
 use crate::commands::compile::Loaded;
@@ -105,7 +101,7 @@ use crate::extensions::host_source_files;
 use crate::extensions::initialize_external_analyzer;
 use crate::extensions::is_code_file;
 use crate::extensions::start_external_analyzer;
-use crate::service::BaselineIssueProcessor;
+use crate::service::IssueProcessor;
 use crate::utils::create_orchestrator;
 use crate::utils::git;
 
@@ -175,7 +171,7 @@ pub struct AnalyzeCommand {
     /// with the updated configuration.
     ///
     /// Press Ctrl+C to stop watching.
-    #[arg(long, default_value_t = false, conflicts_with = "substitutions")]
+    #[arg(long, default_value_t = false)]
     pub watch: bool,
 
     /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
@@ -195,7 +191,7 @@ pub struct AnalyzeCommand {
     /// currently staged for commit and analyze only those files.
     ///
     /// Fails if not in a git repository.
-    #[arg(long, conflicts_with_all = ["path", "list_codes", "watch", "substitutions"])]
+    #[arg(long, conflicts_with_all = ["path", "list_codes", "watch"])]
     pub staged: bool,
 
     /// Read the file content from stdin and use the given path for baseline and reporting.
@@ -205,24 +201,13 @@ pub struct AnalyzeCommand {
     #[arg(long, conflicts_with_all = ["list_codes", "watch", "staged"])]
     pub stdin_input: bool,
 
-    /// Build the codebase and run the extensions' before-analysis hooks, then analyze no file.
-    ///
-    /// Reports only the issues those hooks raise and each file's parse errors, without the baseline. Useful for extensions
-    /// that write what they read from the codebase, such as a discovery manifest.
-    #[arg(long, conflicts_with_all = ["list_codes", "watch", "staged", "stdin_input"])]
-    pub scan_only: bool,
-
     /// Hidden flag to catch `--only` usage and show a helpful error.
     #[arg(long, hide = true, num_args = 1..)]
     pub only: Vec<String>,
 
-    /// Arguments related to reporting issues with baseline support.
+    /// Arguments related to reporting and fixing issues.
     #[clap(flatten)]
-    pub baseline_reporting: BaselineReportingArgs,
-
-    /// File-content substitutions (`--substitute ORIG=TEMP`).
-    #[clap(flatten)]
-    pub substitution: SubstitutionArgs,
+    pub reporting: ReportingArgs,
 }
 
 impl AnalyzeCommand {
@@ -292,7 +277,6 @@ impl AnalyzeCommand {
         let command_start = trace_enabled.then(Instant::now);
 
         let orchestrator_init_start = trace_enabled.then(Instant::now);
-        let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
@@ -309,13 +293,13 @@ impl AnalyzeCommand {
                 return Ok(ExitCode::SUCCESS.into());
             }
 
-            if self.baseline_reporting.reporting.fix {
+            if self.reporting.fix {
                 git::ensure_staged_files_are_clean(workspace, &staged_paths)?;
             }
 
-            scope = Some(scope_to(&mut orchestrator, workspace, &staged_paths, &substitutions)?);
+            scope = Some(scope_to(&mut orchestrator, workspace, &staged_paths)?);
         } else if !self.path.is_empty() {
-            scope = Some(scope_to(&mut orchestrator, workspace, &self.path, &substitutions)?);
+            scope = Some(scope_to(&mut orchestrator, workspace, &self.path)?);
         }
         orchestrator.autoload_vendor(workspace)?;
 
@@ -325,11 +309,11 @@ impl AnalyzeCommand {
         let mut load_database_duration = None;
         // A run over the whole project compiles it too, as an agent's save needs: into the `.sharp` folder and the
         // hosts' folder, from one analysis and one lowering. With no host enabled, a run that reads the files as the
-        // compile reads them, without `--no-stubs` or `--substitute`, reports that analysis. Otherwise the hosts start
+        // compile reads them, without `--no-stubs`, reports that analysis. Otherwise the hosts start
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
-        // files or standard input, or one that only scans, compiles only the hosts' folder.
+        // files or standard input compiles only the hosts' folder.
         let mut compile_summary = None;
-        let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input || self.scan_only {
+        let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
             let extension_hosts = compile_for_hosts(&configuration)?.0;
             let external_analyzer = start_external_analyzer(
                 &extension_hosts,
@@ -340,11 +324,11 @@ impl AnalyzeCommand {
             );
             (external_analyzer, None, Loaded::Nothing)
         } else {
-            let analysis = !self.no_stubs && substitutions.is_empty();
+            let analysis = !self.no_stubs;
             let (external_analyzer, outcome, loaded) =
                 compile_with_hosts(&configuration, color_choice, analysis, self.keeps_hosts_run)?;
             // A fix pass goes on without a host that failed, so the fix of what made it fail still runs.
-            if let Some(host) = outcome.failed_host().filter(|_| self.baseline_reporting.reporting.fix) {
+            if let Some(host) = outcome.failed_host().filter(|_| self.reporting.fix) {
                 return Err(Error::FailedExtensionHost(host.to_owned()));
             }
             if outcome.refused() {
@@ -369,16 +353,13 @@ impl AnalyzeCommand {
             // A run over the whole project that reads the files as the compile reads them takes its analysis from the
             // one the last compile left, so it rechecks only what changed since.
             loaded @ (Loaded::Nothing | Loaded::Unchanged(_))
-                if scope.is_none() && !self.stdin_input && !self.no_stubs && substitutions.is_empty() =>
+                if scope.is_none() && !self.stdin_input && !self.no_stubs =>
             {
                 let load = Phase::start("load");
                 let mut server = match loaded {
                     Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
                     _ => restored_server(&configuration, &orchestrator, None)?,
                 };
-                if self.scan_only {
-                    server = server.scan_only();
-                }
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
                 service_run_start = trace_enabled.then(Instant::now);
@@ -390,10 +371,7 @@ impl AnalyzeCommand {
             // keeps nothing of it, so content that is not saved never reaches the stored analysis. It reports nothing in
             // a Composer package's files, which that analysis holds as the compile's own.
             Loaded::Nothing
-                if (scope.is_some() || self.stdin_input)
-                    && !self.scan_only
-                    && !self.no_stubs
-                    && substitutions.is_empty() =>
+                if (scope.is_some() || self.stdin_input) && !self.no_stubs =>
             {
                 let load = Phase::start("load");
                 let hosts = configuration
@@ -477,7 +455,6 @@ impl AnalyzeCommand {
                 );
 
                 let mut database = database?;
-                substitute(&substitutions, &mut database, workspace)?;
                 database.merge_base(prelude_database);
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
@@ -491,14 +468,11 @@ impl AnalyzeCommand {
                 service_run_start = trace_enabled.then(Instant::now);
                 let mut server = Server::new(database.into_static(), self.prelude(), server_settings(&orchestrator))
                     .with_scans(scans);
-                if self.scan_only {
-                    server = server.scan_only();
-                }
                 let issues = server.analyze()?.issues;
                 (server, issues)
             }
         };
-        let awaited_files = if self.baseline_reporting.reporting.fix {
+        let awaited_files = if self.reporting.fix {
             self.await_whole_chains(
                 &orchestrator,
                 &configuration,
@@ -535,13 +509,10 @@ impl AnalyzeCommand {
             issues = fixes_only_in(scope, database, issues);
         }
 
-        let processor = self.baseline_reporting.get_processor(
+        let processor = self.reporting.get_processor(
             color_choice,
-            None,
-            BaselineVariant::default(),
             configuration.editor_url.clone(),
             Level::Error,
-            self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
 
@@ -643,7 +614,7 @@ impl AnalyzeCommand {
         let scope = if self.path.is_empty() {
             None
         } else {
-            Some(scope_to(&mut orchestrator, &configuration.source.workspace, &self.path, &[])?)
+            Some(scope_to(&mut orchestrator, &configuration.source.workspace, &self.path)?)
         };
         orchestrator.autoload_vendor(&configuration.source.workspace)?;
 
@@ -700,13 +671,10 @@ impl AnalyzeCommand {
         let mut issues = server.analyze()?.issues;
         issues.extend(server.law_refusals()?);
 
-        let processor = self.baseline_reporting.get_processor(
+        let processor = self.reporting.get_processor(
             color_choice,
-            None,
-            BaselineVariant::default(),
             configuration.editor_url.clone(),
             Level::Error,
-            self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
 
@@ -772,7 +740,7 @@ fn declared_classes(codebase: &CodebaseMetadata, in_file: impl Fn(FileId) -> boo
 /// deleted after the analysis read it, is left out, and the round that analyzes the file again reports it. A report that
 /// fails is logged, and the watch goes on to the next change.
 fn report(
-    processor: &BaselineIssueProcessor,
+    processor: &IssueProcessor,
     orchestrator: &Orchestrator<'_>,
     server: &mut Server,
     issues: IssueCollection,
@@ -817,26 +785,9 @@ pub(crate) fn analyze_the_whole_workspace_without_paths(orchestrator: &mut Orche
 /// Adds the `named` files to the host paths and returns the scope that reports only their issues.
 ///
 /// The rest of the workspace stays loaded, so rules that judge files against each other still see
-/// it. A named file that `--substitute` replaces is loaded, for its replacement to take its place,
-/// and scoped by its replacement's disk path, which the replacement keeps.
-fn scope_to(
-    orchestrator: &mut Orchestrator<'_>,
-    workspace: &Path,
-    named: &[PathBuf],
-    substitutions: &[Substitution],
-) -> Result<WorkspaceMatcher, Error> {
-    let paths = named
-        .iter()
-        .map(|path| {
-            let substituted = workspace.join(path).canonicalize().ok().and_then(|named| {
-                substitutions
-                    .iter()
-                    .find(|substitution| substitution.original.canonicalize().is_ok_and(|original| original == named))
-            });
-
-            substituted.map_or(path, |substitution| &substitution.temporary).to_string_lossy().into_owned()
-        })
-        .collect::<Vec<_>>();
+/// it.
+fn scope_to(orchestrator: &mut Orchestrator<'_>, workspace: &Path, named: &[PathBuf]) -> Result<WorkspaceMatcher, Error> {
+    let paths = named.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
 
     let scope = WorkspaceMatcher::from_configuration(&DatabaseConfiguration {
         workspace: Cow::Borrowed(workspace),
@@ -885,13 +836,10 @@ impl AnalyzeCommand {
         scope: Option<&WorkspaceMatcher>,
     ) -> Result<Vec<FileId>, Error> {
         let codes = CHAIN_CODES.map(|code| code.to_string());
-        let processor = self.baseline_reporting.get_processor(
+        let processor = self.reporting.get_processor(
             color_choice,
-            None,
-            BaselineVariant::default(),
             configuration.editor_url.clone(),
             Level::Error,
-            self.staged || !self.path.is_empty() || self.stdin_input,
             &configuration.source.workspace,
         );
         let mut changed = Vec::new();

@@ -1,4 +1,4 @@
-//! Runs `mago compile` and `mago analyze` on projects whose laws the law checker proves or refuses. A law's outcome is
+//! Runs `sharp build` and `sharp build` on projects whose laws the law checker proves or refuses. A law's outcome is
 //! Lean's kernel judging a theorem under a deterministic heartbeat budget, which reads nothing that differs by
 //! platform, so these tests are a test binary of their own, which Linux's MAGO slices and the Mac's job both run. The
 //! tests of Lean's install, its runner, its process handling and its paths, which can fail on one platform alone, are
@@ -2299,7 +2299,7 @@ fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
     assert!(output.status.success(), "{}", printed(&output));
 }
 
-/// `mago analyze` refuses a law that reaches a construct the law translation does not model with the issue `mago
+/// `sharp build` refuses a law that reaches a construct the law translation does not model with the issue `mago
 /// compile` refuses it with, once, though both its analysis and its compile refuse it, and compiles no file it refuses.
 #[test]
 fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_does() {
@@ -2314,8 +2314,8 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     let refusal = "Law shapeIsShape reaches a type test of the interface Figure in Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` sealed.";
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -2342,7 +2342,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     );
 }
 
-/// `mago analyze` translates each PHP# file a law reaches, a package's in `includes` too, as `mago compile` does, so a
+/// `sharp build` translates each PHP# file a law reaches, a package's in `includes` too, as `sharp build` does, so a
 /// law that reaches the standard library is refused for nothing, where it once was refused for errors no file had.
 #[test]
 fn analyze_proves_a_law_that_reaches_the_standard_library() {
@@ -2357,7 +2357,7 @@ fn analyze_proves_a_law_that_reaches_the_standard_library() {
     assert!(printed(&analyzed).contains("No issues found."), "{}", printed(&analyzed));
 }
 
-/// `mago analyze` refuses a law that reaches a file of the project whose analysis reported an error, for those errors.
+/// `sharp build` refuses a law that reaches a file of the project whose analysis reported an error, for those errors.
 #[test]
 fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     let money = LAWFUL_MONEY
@@ -4425,7 +4425,7 @@ fn refunding_machine(variants: usize) -> [(String, String); 2] {
     [("app/M.sharp".to_owned(), machine), ("app/Note.sharp".to_owned(), note.to_owned())]
 }
 
-/// The thousands of heartbeats `mago compile`'s log gives the law `refundKeepsNote` of a machine of `variants` cases.
+/// The thousands of heartbeats `sharp build`'s log gives the law `refundKeepsNote` of a machine of `variants` cases.
 fn refund_law_heartbeats(variants: usize) -> u64 {
     let files = refunding_machine(variants);
     let directory = library_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);

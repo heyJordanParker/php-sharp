@@ -7,7 +7,6 @@ use clap::Parser;
 use mago_reporting::ReportingFormat;
 
 use crate::commands::analyze::AnalyzeCommand;
-use crate::commands::args::baseline_reporting::BaselineReportingArgs;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::guard::GuardCommand;
@@ -46,10 +45,7 @@ pub struct BuildCommand {
 
 impl BuildCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
-        let baseline_reporting = BaselineReportingArgs {
-            reporting: ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() },
-            ..BaselineReportingArgs::default()
-        };
+        let reporting = ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() };
         let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().collect();
         let stdin_input = self.stdin_input.is_some();
         let whole_project = !self.staged && !stdin_input;
@@ -60,7 +56,7 @@ impl BuildCommand {
             stdin_input,
             watch: self.watch,
             keeps_hosts_run: true,
-            baseline_reporting: baseline_reporting.clone(),
+            reporting: reporting.clone(),
             ..AnalyzeCommand::default()
         };
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
@@ -74,7 +70,7 @@ impl BuildCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
-            baseline_reporting: baseline_reporting.clone(),
+            reporting: reporting.clone(),
             hosts_compiled: whole_project,
             files: files.clone(),
             ..LintCommand::default()
@@ -87,7 +83,7 @@ impl BuildCommand {
         let guard = GuardCommand {
             path,
             stdin_input,
-            baseline_reporting,
+            reporting,
             ends_without_rules: true,
             files,
             ..GuardCommand::default()

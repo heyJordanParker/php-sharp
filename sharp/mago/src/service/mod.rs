@@ -1,19 +1,15 @@
 //! Issue processing services for reporting and fixing.
 //!
 //! This module provides the core services for handling analysis issues in the Mago CLI.
-//! It contains two main processors that work together to provide flexible issue management:
-//!
-//! - [`IssueProcessor`]: Core processor for reporting and fixing issues
-//! - [`BaselineIssueProcessor`]: Wrapper that adds baseline functionality to issue processing
+//! Its [`IssueProcessor`] reports or fixes the issues a command found.
 //!
 //! # Issue Processing Workflow
 //!
 //! The issue processing workflow follows these general steps:
 //!
 //! 1. **Issue Collection**: Issues are gathered from linter, analyzer, or other sources
-//! 2. **Baseline Filtering** (optional): Issues are filtered against a baseline file
-//! 3. **Processing**: Issues are either fixed automatically or reported to the user
-//! 4. **Exit Code**: Appropriate exit code is returned based on results
+//! 2. **Processing**: Issues are either fixed automatically or reported to the user
+//! 3. **Exit Code**: Appropriate exit code is returned based on results
 //!
 //! # Processor Types
 //!
@@ -30,15 +26,6 @@
 //! Fix mode applies code transformations in parallel with safety checks, optional
 //! formatting, and dry-run preview capabilities.
 //!
-//! ## BaselineIssueProcessor
-//!
-//! Adds baseline management capabilities on top of IssueProcessor:
-//!
-//! - **Baseline Loading**: Reads existing baseline files to filter known issues
-//! - **Baseline Generation**: Creates new baseline files from current issues
-//! - **Baseline Verification**: Validates that baseline files are up-to-date
-//! - **Synchronization Checks**: Optionally fails when baseline is out of sync
-//!
 //! # Safety Classifications
 //!
 //! Automatic fixes are categorized by safety:
@@ -52,13 +39,10 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use mago_reporting::baseline::BaselineChangeEntry;
-use serde::Serialize;
 
 use clap::ColorChoice;
 use mago_allocator::LocalArena;
@@ -72,7 +56,6 @@ use rayon::iter::ParallelIterator;
 
 use mago_database::Database;
 use mago_database::DatabaseReader;
-use mago_database::ReadDatabase;
 use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_orchestrator::Orchestrator;
@@ -83,16 +66,12 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_reporting::ReportingFormat;
 use mago_reporting::ReportingTarget;
-use mago_reporting::baseline::Baseline;
-use mago_reporting::baseline::BaselineVariant;
 use mago_reporting::reporter::Reporter;
 use mago_reporting::reporter::ReporterConfig;
 use mago_text_edit::ApplyResult;
 use mago_text_edit::Safety;
 use mago_text_edit::TextEditor;
 
-use crate::baseline;
-use crate::baseline::unserialize_baseline;
 use crate::consts::ISSUE_URL;
 use crate::consts::VERSION;
 use crate::error::Error;
@@ -169,13 +148,6 @@ pub struct IssueProcessor {
     /// Useful for reviewing fixes before applying them. Only applies in fix mode.
     pub dry_run: bool,
 
-    /// Exit with failure if there are remaining unfixed issues after applying fixes.
-    ///
-    /// When `true`, the command exits with a non-zero status code if any issues
-    /// could not be automatically fixed and require manual attention.
-    /// Only applies in fix mode.
-    pub fail_on_remaining: bool,
-
     /// Output target for issue reports (stdout or stderr).
     ///
     /// Determines where the reporter sends its output. Only applies in report mode.
@@ -217,112 +189,9 @@ pub struct IssueProcessor {
     /// terminals that support OSC 8 hyperlinks.
     pub editor_url: Option<String>,
 
-    pub scoped_analysis: bool,
 
     /// The project's folder, whose first PSR-4 folder holds the declarations file a fix writes `extern` lines to.
     pub workspace: PathBuf,
-}
-
-#[derive(Serialize)]
-struct VerifyBaselineOutput<'a> {
-    new_issues: &'a [BaselineChangeEntry],
-    removed_issues: &'a [BaselineChangeEntry],
-}
-
-/// Baseline-aware issue processor for incremental issue adoption.
-///
-/// This processor wraps [`IssueProcessor`] with baseline management capabilities,
-/// enabling teams to establish a snapshot of existing issues and focus on preventing
-/// new issues from being introduced.
-///
-/// # Baseline Workflow
-///
-/// The baseline functionality supports three primary operations:
-///
-/// 1. **Filtering** (default): Filter reported issues against an existing baseline,
-///    suppressing known issues and reporting only new ones.
-/// 2. **Generation** (`generate_baseline = true`): Create or update a baseline file
-///    from the current set of issues.
-/// 3. **Verification** (`verify_baseline = true`): Check if the baseline is up-to-date
-///    with current issues, failing if there are discrepancies.
-///
-/// # Incremental Adoption
-///
-/// Baselines are particularly useful when introducing linting or analysis to existing
-/// codebases. Teams can:
-///
-/// - Generate a baseline of all existing issues
-/// - Focus on preventing new issues in code reviews
-/// - Gradually fix old issues and regenerate the baseline
-/// - Use `--verify-baseline` in CI to ensure baselines stay current
-///
-/// # Lifecycle
-///
-/// The processor is typically created from `BaselineReportingArgs` via the `get_processor`
-/// method and consumed by calling [`process_issues`](Self::process_issues).
-#[derive(Debug)]
-pub struct BaselineIssueProcessor {
-    /// Optional path to the baseline file.
-    ///
-    /// Can be specified via CLI argument (`--baseline`) or configuration file.
-    /// Uses `Cow` to avoid cloning paths from configuration while allowing
-    /// owned paths from CLI arguments.
-    ///
-    /// When `None`, baseline operations are disabled and issues are processed
-    /// without filtering.
-    pub baseline_path: Option<Cow<'static, Path>>,
-
-    /// Generate a new baseline file from current issues.
-    ///
-    /// When `true`, instead of processing issues normally, generates a baseline
-    /// file and exits. Requires `baseline_path` to be set.
-    pub generate_baseline: bool,
-
-    /// Create a backup of the existing baseline before regenerating.
-    ///
-    /// When `true` and `generate_baseline` is enabled, the existing baseline
-    /// file (if any) is renamed with a `.bkp` extension before the new baseline
-    /// is written. Only applies when generating baselines.
-    pub backup_baseline: bool,
-
-    /// Verify that the baseline is synchronized with current issues.
-    ///
-    /// When `true`, instead of processing issues normally, compares the baseline
-    /// against current issues and reports discrepancies. Exits with failure if
-    /// the baseline is out of sync. Requires `baseline_path` to be set.
-    pub verify_baseline: bool,
-
-    /// Remove outdated entries from the baseline file without adding new ones.
-    ///
-    /// When `true`, instead of processing issues normally, the baseline file is
-    /// rewritten with stale entries removed. Entries for issues that no longer
-    /// exist are dropped, while issues introduced since the baseline was created
-    /// are left unsuppressed. Requires `baseline_path` to be set.
-    pub remove_outdated_baseline_entries: bool,
-
-    /// Fail even when only the baseline is out of sync.
-    ///
-    /// Normally, if there are no new issues to report, the command succeeds even
-    /// if the baseline contains issues that no longer exist. When `true`, the
-    /// command fails whenever the baseline is out of sync, ensuring baselines
-    /// stay clean and up-to-date.
-    pub fail_on_out_of_sync_baseline: bool,
-
-    /// The baseline variant to use when generating new baselines.
-    ///
-    /// This determines the format of generated baseline files:
-    /// - `Strict`: Exact line matching with start/end line numbers
-    /// - `Loose`: Count-based matching by (file, code, message) tuple
-    ///
-    /// When loading existing baselines, the variant is determined by the file's
-    /// `variant` header, not this setting.
-    pub baseline_variant: BaselineVariant,
-
-    /// Wrapped issue processor for actual issue processing.
-    ///
-    /// After baseline operations (loading, generation, or verification), this
-    /// processor handles the actual reporting or fixing of issues.
-    pub issue_processor: IssueProcessor,
 }
 
 impl IssueProcessor {
@@ -343,8 +212,6 @@ impl IssueProcessor {
         orchestrator: &Orchestrator<'_>,
         database: &mut Database<'_>,
         mut issues: IssueCollection,
-        baseline: Option<Baseline>,
-        fail_on_out_of_sync_baseline: bool,
     ) -> Result<(ExitCode, Vec<FileId>), Error> {
         if !self.retain_code.is_empty() {
             let total_before_filter = issues.len();
@@ -367,9 +234,9 @@ impl IssueProcessor {
         }
 
         if self.fix {
-            self.handle_fix_mode(orchestrator, database, issues, baseline)
+            self.handle_fix_mode(orchestrator, database, issues)
         } else {
-            self.handle_report_mode(database, issues, baseline, fail_on_out_of_sync_baseline)
+            self.handle_report_mode(database, issues)
                 .map(|code| (code, Vec::new()))
         }
     }
@@ -386,17 +253,12 @@ impl IssueProcessor {
         orchestrator: &Orchestrator<'_>,
         database: &mut Database<'_>,
         issues: IssueCollection,
-        baseline: Option<Baseline>,
     ) -> Result<(ExitCode, Vec<FileId>), Error> {
-        let issues =
-            if let Some(baseline) = baseline { baseline.filter_issues(issues, &database.read_only()) } else { issues };
-
         let root = if (&issues).into_iter().any(|issue| extern_line_class(issue, true).is_some()) {
             psr4_roots(&self.workspace)?.into_iter().next()
         } else {
             None
         };
-        let unfixable_count = (&issues).into_iter().filter(|issue| !is_fixable(issue, root.is_some())).count();
 
         let dry_run = self.dry_run;
         let (applied_fixes, skipped_unsafe, skipped_potentially_unsafe, bugs, changed_file_ids) =
@@ -434,34 +296,13 @@ impl IssueProcessor {
             return Ok((ExitCode::FAILURE, changed_file_ids));
         }
 
-        if success && self.fail_on_remaining {
-            let skipped_safety = skipped_unsafe + skipped_potentially_unsafe;
-            let remaining = unfixable_count + skipped_safety;
-            if remaining > 0 {
-                if unfixable_count > 0 {
-                    tracing::warn!(
-                        "{unfixable_count} issues require manual attention and cannot be fixed automatically."
-                    );
-                }
-
-                if skipped_safety > 0 {
-                    tracing::warn!(
-                        "{skipped_safety} issues were skipped due to safety level. Use `--potentially-unsafe` or `--unsafe` to apply them.",
-                    );
-                }
-
-                return Ok((ExitCode::FAILURE, changed_file_ids));
-            }
-        }
-
         Ok((if success { ExitCode::SUCCESS } else { ExitCode::FAILURE }, changed_file_ids))
     }
 
     /// Reports issues to the configured output target when `--fix` is not enabled.
     ///
     /// This method creates a reporter with the configured settings and outputs
-    /// issues according to the specified format. It applies baseline filtering
-    /// if a baseline is provided, filters by severity level if configured, and
+    /// issues according to the specified format. It filters by severity level if configured, and
     /// can optionally filter to show only fixable issues or sort issues for
     /// better readability.
     ///
@@ -471,8 +312,6 @@ impl IssueProcessor {
         &self,
         database: &'d Database<'d>,
         issues: IssueCollection,
-        baseline: Option<Baseline>,
-        fail_on_out_of_sync_baseline: bool,
     ) -> Result<ExitCode, Error> {
         let read_database = database.read_only();
 
@@ -494,30 +333,7 @@ impl IssueProcessor {
         };
 
         let reporter = Reporter::new(read_database, reporter_configuration);
-        let status = reporter.report(issues_to_report, baseline)?;
-
-        if status.baseline_dead_issues > 0 {
-            let dead = status.baseline_dead_issues;
-            let noun = if dead == 1 { "entry" } else { "entries" };
-
-            if self.scoped_analysis {
-                tracing::info!(
-                    "Your baseline file contains {dead} {noun} not seen in this run. This was a scoped run, so they may simply be outside the analyzed set. Re-run an unscoped check before regenerating with `--generate-baseline`."
-                );
-            } else {
-                tracing::warn!(
-                    "Your baseline file contains {dead} {noun} for issues that no longer exist. Consider regenerating it with `--generate-baseline`."
-                );
-
-                if fail_on_out_of_sync_baseline {
-                    return Ok(ExitCode::FAILURE);
-                }
-            }
-        }
-
-        if status.baseline_filtered_issues > 0 {
-            tracing::info!("Filtered out {} issues based on the baseline file.", status.baseline_filtered_issues);
-        }
+        let status = reporter.report(issues_to_report)?;
 
         if let Some(highest_reported_level) = status.highest_reported_level
             && self.minimum_fail_level <= highest_reported_level
@@ -721,366 +537,12 @@ impl IssueProcessor {
     }
 }
 
-impl BaselineIssueProcessor {
-    /// Processes issues with baseline awareness.
-    ///
-    /// This method orchestrates the complete baseline-aware issue processing workflow.
-    /// Depending on the configured flags, it either generates a baseline, verifies a
-    /// baseline, or processes issues normally with optional baseline filtering.
-    ///
-    /// # Workflow
-    ///
-    /// The method follows this decision tree:
-    ///
-    /// 1. **Baseline Path Provided**:
-    ///    - If `generate_baseline` is `true`: Generate new baseline and exit with success
-    ///    - If `verify_baseline` is `true`: Verify baseline and exit with success/failure
-    ///    - Otherwise: Load baseline and pass to wrapped processor for filtering
-    /// 2. **No Baseline Path**:
-    ///    - Validate that baseline-related flags are consistent
-    ///    - Process issues normally without baseline filtering
-    ///
-    /// # Arguments
-    ///
-    /// * `orchestrator` - The orchestrator for formatting fixed files
-    /// * `database` - The database containing source files
-    /// * `issues` - The collection of issues to process
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(ExitCode::SUCCESS)` - Operation completed successfully
-    /// - `Ok(ExitCode::FAILURE)` - Issues found above fail threshold, baseline out of sync,
-    ///   or validation failed
-    /// - `Err(Error)` - Baseline I/O error or issue processing error
-    pub fn process_issues(
-        &self,
-        orchestrator: &Orchestrator<'_>,
-        database: &mut Database<'_>,
-        issues: IssueCollection,
-    ) -> Result<(ExitCode, Vec<FileId>), Error> {
-        // Extract baseline_path before consuming self
-        let baseline = if let Some(baseline_path_cow) = self.baseline_path.as_ref() {
-            let baseline_path = baseline_path_cow.as_ref();
-            if self.generate_baseline {
-                let read_database = database.read_only();
-                self.generate_baseline(baseline_path, &read_database, issues)?;
-
-                return Ok((ExitCode::SUCCESS, Vec::new()));
-            }
-
-            if self.verify_baseline {
-                let read_database = database.read_only();
-                let success = self.verify_baseline(baseline_path, &read_database, issues)?;
-
-                return Ok((if success { ExitCode::SUCCESS } else { ExitCode::FAILURE }, Vec::new()));
-            }
-
-            if self.remove_outdated_baseline_entries {
-                let read_database = database.read_only();
-                self.remove_outdated_baseline_entries(baseline_path, &read_database, issues)?;
-
-                return Ok((ExitCode::SUCCESS, Vec::new()));
-            }
-
-            self.get_baseline(Some(baseline_path))
-        } else {
-            if !self.validate_baseline_parameters() {
-                return Ok((ExitCode::FAILURE, Vec::new()));
-            }
-
-            None
-        };
-
-        self.issue_processor.process_issues(orchestrator, database, issues, baseline, self.fail_on_out_of_sync_baseline)
-    }
-
-    /// Loads an existing baseline file from disk.
-    ///
-    /// This method attempts to read and deserialize a baseline file from the specified
-    /// path. If the file doesn't exist or cannot be read, appropriate warnings or
-    /// errors are logged and `None` is returned.
-    ///
-    /// # Arguments
-    ///
-    /// * `baseline_path` - Optional path to the baseline file
-    ///
-    /// # Returns
-    ///
-    /// - `Some(Baseline)` if the file exists and was successfully deserialized
-    /// - `None` if no path was provided, the file doesn't exist, or deserialization failed
-    fn get_baseline(&self, baseline_path: Option<&Path>) -> Option<Baseline> {
-        let path = baseline_path?;
-        if !path.exists() {
-            tracing::warn!("Baseline file `{}` does not exist.", path.display());
-
-            return None;
-        }
-
-        match unserialize_baseline(path) {
-            Ok((baseline, needs_warning)) => {
-                if needs_warning {
-                    tracing::warn!(
-                        "Baseline file does not specify a variant, assuming 'strict'. \
-                         Regenerate the baseline with `--generate-baseline` to update the format."
-                    );
-                }
-                Some(baseline)
-            }
-            Err(err) => {
-                tracing::error!("Failed to read baseline file at `{}`: {}", path.display(), err);
-
-                None
-            }
-        }
-    }
-
-    /// Generates a new baseline file from the provided issues.
-    ///
-    /// This method creates a baseline containing all issues in the provided collection,
-    /// writes it to the specified path, and optionally creates a backup of any existing
-    /// baseline file.
-    ///
-    /// # Arguments
-    ///
-    /// * `baseline_path` - Path where the baseline file should be written
-    /// * `read_database` - Read-only database access for file metadata
-    /// * `issues` - Collection of issues to include in the baseline
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(())` if the baseline was successfully generated and written
-    /// - `Err(Error)` if file I/O operations failed
-    ///
-    /// # Side Effects
-    ///
-    /// - Creates or overwrites the baseline file at `baseline_path`
-    /// - If `backup_baseline` is `true` and a baseline already exists, creates a backup
-    ///   with a `.bkp` extension
-    /// - Logs informational messages about the generation process
-    fn generate_baseline(
-        &self,
-        baseline_path: &Path,
-        read_database: &ReadDatabase,
-        issues: IssueCollection,
-    ) -> Result<(), Error> {
-        tracing::info!("Generating {:?} baseline file...", self.baseline_variant);
-        let baseline = Baseline::generate_from_issues(&issues, read_database, self.baseline_variant);
-        baseline::serialize_baseline(baseline_path, &baseline, self.backup_baseline)?;
-        tracing::info!("Baseline file successfully generated at `{}`.", baseline_path.display());
-
-        Ok(())
-    }
-
-    /// Verifies that an existing baseline is synchronized with current issues.
-    ///
-    /// This method loads the baseline file, compares it against the current set of issues,
-    /// and reports any discrepancies. Discrepancies include new issues not in the baseline
-    /// and baseline entries for issues that no longer exist.
-    ///
-    /// # Arguments
-    ///
-    /// * `baseline_path` - Path to the baseline file to verify
-    /// * `read_database` - Read-only database access for file metadata
-    /// * `issues` - Current collection of issues to compare against the baseline
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(true)` if the baseline is up-to-date with no discrepancies
-    /// - `Ok(false)` if the baseline is out of sync (new issues, removed issues, or file changes)
-    /// - `Err(Error)` if the baseline file cannot be read or deserialized
-    ///
-    /// # Side Effects
-    ///
-    /// Logs informational messages, warnings, and errors about the verification results:
-    /// - Info: Whether verification is starting or if baseline is up-to-date
-    /// - Warning: Counts of new issues and removed issues
-    /// - Error: Overall summary of files with changes and suggestion to regenerate
-    fn verify_baseline(
-        &self,
-        baseline_path: &Path,
-        read_database: &ReadDatabase,
-        issues: IssueCollection,
-    ) -> Result<bool, Error> {
-        if !baseline_path.exists() {
-            tracing::info!("Baseline file `{}` does not exist.", baseline_path.display());
-            return Ok(false);
-        }
-
-        tracing::info!("Verifying baseline file at `{}`...", baseline_path.display());
-
-        let (baseline, needs_warning) = unserialize_baseline(baseline_path)?;
-        if needs_warning {
-            tracing::warn!(
-                "Baseline file does not specify a variant, assuming 'strict'. \
-                 Regenerate the baseline with `--generate-baseline` to update the format."
-            );
-        }
-        let comparison = baseline.compare_with_issues(&issues, read_database);
-        let scoped_with_no_new_issues = self.issue_processor.scoped_analysis && comparison.new_issues.is_empty();
-
-        if comparison.is_up_to_date {
-            tracing::info!("Baseline is up to date.");
-
-            if self.issue_processor.reporting_format == ReportingFormat::Json {
-                let output = VerifyBaselineOutput { new_issues: &[], removed_issues: &[] };
-                println!(
-                    "{}",
-                    serde_json::to_string(&output).expect("failed to serialize baseline verification output")
-                );
-            }
-
-            Ok(true)
-        } else if scoped_with_no_new_issues {
-            if !comparison.removed_issues.is_empty() {
-                let removed = comparison.removed_issues.len();
-                let noun = if removed == 1 { "entry" } else { "entries" };
-                tracing::info!(
-                    "{removed} baseline {noun} were not seen in this scoped run; they may simply be outside the analyzed set. Re-run an unscoped check before regenerating the baseline."
-                );
-            }
-
-            if self.issue_processor.reporting_format == ReportingFormat::Json {
-                let output = VerifyBaselineOutput { new_issues: &[], removed_issues: &comparison.removed_issues };
-                println!(
-                    "{}",
-                    serde_json::to_string(&output).expect("failed to serialize baseline verification output")
-                );
-            }
-
-            Ok(true)
-        } else {
-            if !comparison.new_issues.is_empty() {
-                tracing::warn!("Found {} new issues not in the baseline.", comparison.new_issues.len());
-            }
-
-            if !comparison.removed_issues.is_empty() {
-                tracing::warn!(
-                    "Found {} issues in the baseline that no longer exist.",
-                    comparison.removed_issues.len()
-                );
-            }
-
-            tracing::error!("Baseline is outdated. {} files have changes.", comparison.files_with_changes_count);
-            tracing::error!("Run with `--generate-baseline` to update the baseline file.");
-
-            if self.issue_processor.reporting_format == ReportingFormat::Json {
-                let output = VerifyBaselineOutput {
-                    new_issues: &comparison.new_issues,
-                    removed_issues: &comparison.removed_issues,
-                };
-                println!(
-                    "{}",
-                    serde_json::to_string(&output).expect("failed to serialize baseline verification output")
-                );
-            }
-
-            Ok(false)
-        }
-    }
-
-    /// Removes outdated entries from an existing baseline file.
-    fn remove_outdated_baseline_entries(
-        &self,
-        baseline_path: &Path,
-        read_database: &ReadDatabase,
-        issues: IssueCollection,
-    ) -> Result<(), Error> {
-        if !baseline_path.exists() {
-            tracing::warn!(
-                "Baseline file `{}` does not exist; there are no outdated entries to remove.",
-                baseline_path.display()
-            );
-
-            return Ok(());
-        }
-
-        tracing::info!("Removing outdated entries from baseline file at `{}`...", baseline_path.display());
-
-        let (baseline, needs_warning) = unserialize_baseline(baseline_path)?;
-        if needs_warning {
-            tracing::warn!(
-                "Baseline file does not specify a variant, assuming 'strict'. \
-                 Regenerate the baseline with `--generate-baseline` to update the format."
-            );
-        }
-
-        let (pruned_baseline, removed_count) = baseline.prune_outdated_entries(&issues, read_database);
-
-        if removed_count == 0 {
-            tracing::info!("No outdated entries found; the baseline file is already up to date.");
-
-            return Ok(());
-        }
-
-        baseline::serialize_baseline(baseline_path, &pruned_baseline, self.backup_baseline)?;
-
-        let noun = if removed_count == 1 { "entry" } else { "entries" };
-        tracing::info!(
-            "Removed {removed_count} outdated {noun} from the baseline file at `{}`.",
-            baseline_path.display()
-        );
-
-        Ok(())
-    }
-
-    /// Validates that baseline-related flags are consistent with the absence of a baseline path.
-    ///
-    /// This method checks whether baseline operations were requested (`generate_baseline`,
-    /// `verify_baseline`, or `fail_on_out_of_sync_baseline`) without providing a baseline
-    /// path. It logs appropriate warnings when invalid combinations are detected.
-    ///
-    /// # Returns
-    ///
-    /// - `true` if the configuration is valid (no baseline operations requested, or only
-    ///   `fail_on_out_of_sync_baseline` is set)
-    /// - `false` if `generate_baseline` or `verify_baseline` is set without a baseline path
-    ///
-    /// # Side Effects
-    ///
-    /// Logs warnings when invalid configurations are detected, guiding the user to either:
-    /// - Use the `--baseline <PATH>` CLI option
-    /// - Set a default baseline path in the configuration file
-    fn validate_baseline_parameters(&self) -> bool {
-        if self.generate_baseline {
-            tracing::warn!("Cannot generate baseline file because no baseline path was specified.");
-            tracing::warn!("Use the `--baseline <PATH>` option to specify where to save the baseline file.");
-            tracing::warn!("Or set a default baseline path in the configuration file.");
-
-            false
-        } else if self.verify_baseline {
-            tracing::warn!("Cannot verify baseline file because no baseline path was specified.");
-            tracing::warn!("Use the `--baseline <PATH>` option to specify the baseline file to verify.");
-            tracing::warn!("Or set a default baseline path in the configuration file.");
-
-            false
-        } else if self.remove_outdated_baseline_entries {
-            tracing::warn!("Cannot remove outdated baseline entries because no baseline path was specified.");
-            tracing::warn!("Use the `--baseline <PATH>` option to specify the baseline file to update.");
-            tracing::warn!("Or set a default baseline path in the configuration file.");
-
-            false
-        } else if self.fail_on_out_of_sync_baseline {
-            tracing::warn!("Cannot fail on out-of-sync baseline because no baseline path was specified.");
-            tracing::warn!("Use the `--baseline <PATH>` option to specify the baseline file.");
-            tracing::warn!("Or set a default baseline path in the configuration file.");
-            true
-        } else {
-            true
-        }
-    }
-}
-
 /// Whether `code`, the text of `file` once a fix is applied, parses in the file's own dialect: PHP# for a `.sharp` file,
 /// PHP for every other file.
 fn parses_in_its_dialect(arena: &LocalArena, file: &File, code: &[u8], parser_settings: ParserSettings) -> bool {
     let fixed = File::ephemeral(file.name.clone(), Cow::Owned(code.to_vec()));
 
     !parse_file_with_dialect(arena, &fixed, Dialect::of(file), parser_settings).has_errors()
-}
-
-/// Whether a fix resolves `issue`: its text edits do, or the `extern` line [`extern_line_class`] names does.
-fn is_fixable(issue: &Issue, has_declarations: bool) -> bool {
-    !issue.edits.is_empty() || extern_line_class(issue, has_declarations).is_some()
 }
 
 /// The class whose `extern` line resolves `issue`: a `missing-extern` refusal's data, the class's full name, when the

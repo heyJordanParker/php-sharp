@@ -551,22 +551,6 @@ impl Configuration {
 }
 
 impl Configuration {
-    /// Returns the configuration in the form `mago config` displays it.
-    #[must_use]
-    pub fn to_filtered_value(&self) -> Value {
-        serde_json::json!({
-            "threads": self.threads,
-            "stack-size": self.stack_size,
-            "php-version": self.php_version,
-            "allow-unsupported-php-version": self.allow_unsupported_php_version,
-            "no-version-check": self.no_version_check,
-            "source": self.source,
-            "extension-hosts": self.extension_hosts,
-            "parser": self.parser,
-            "server": self.server,
-        })
-    }
-
     /// Normalizes and validates configuration values.
     ///
     /// This method ensures that all configuration values are within acceptable ranges

@@ -9,7 +9,6 @@
 //! - **Command Layer** ([`commands`]): Command-line interface and argument parsing
 //! - **Configuration Layer** ([`config`]): Loading and merging configuration from files and environment
 //! - **Service Layer** ([`service`]): Business logic for analysis, linting, formatting, and guarding
-//! - **Baseline Layer** ([`baseline`]): Issue baseline management for incremental adoption
 //!
 //! # Commands
 //!
@@ -34,7 +33,6 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
-use clap::CommandFactory;
 use clap::Parser;
 use tracing::Level;
 use tracing::enabled;
@@ -57,7 +55,6 @@ use crate::consts::CURRENT_DIR;
 use crate::utils::configure_colors;
 use crate::utils::logger::initialize_logger;
 
-mod baseline;
 mod commands;
 mod config;
 mod consts;
@@ -66,7 +63,6 @@ mod extensions;
 mod externs;
 mod macros;
 mod service;
-mod updater;
 mod utils;
 mod version_check;
 

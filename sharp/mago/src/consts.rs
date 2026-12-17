@@ -5,12 +5,6 @@ use tracing::error;
 
 use mago_php_version::PHPVersion;
 
-/// Targets for which official pre-built binaries are provided.
-///
-/// This list must match the build matrix in `.github/workflows/release.yml`.
-pub const SUPPORTED_TARGETS: &[&str] =
-    &["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
-
 /// The current version of mago.
 pub const VERSION: &str = env!("MAGO_RELEASE");
 
@@ -18,18 +12,6 @@ pub const VERSION: &str = env!("MAGO_RELEASE");
 /// package reads `mago_build_id`, which a change to any crate changes, so the crates below it get the ID as a value
 /// and compile again only when their own code changes.
 pub const BUILD_ID: [u8; 16] = mago_build_id::BUILD_ID.to_be_bytes();
-
-/// The target triple for the current build.
-pub const TARGET: &str = env!("TARGET");
-
-/// The name of the binary.
-pub const BIN: &str = env!("CARGO_PKG_NAME");
-
-/// The extension for the archive file for the current platform.
-#[cfg(target_os = "windows")]
-pub const ARCHIVE_EXTENSION: &str = "zip";
-#[cfg(not(target_os = "windows"))]
-pub const ARCHIVE_EXTENSION: &str = "tar.gz";
 
 /// The extension for PHP files.
 pub const PHP_EXTENSION: &str = "php";
@@ -39,12 +21,6 @@ pub const SHARP_EXTENSION: &str = "sharp";
 
 /// The extension for PHP# views, which compile to PHP# classes.
 pub const MARKUP_EXTENSION: &str = "sharphtml";
-
-/// The name of the repository owner.
-pub const REPO_OWNER: &str = "heyJordanParker";
-
-/// The name of the repository.
-pub const REPO_NAME: &str = "php-sharp";
 
 /// The URL for creating new issues.
 pub const ISSUE_URL: &str = "https://github.com/heyJordanParker/php-sharp/issues/new";

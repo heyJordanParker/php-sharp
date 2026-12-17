@@ -1,4 +1,4 @@
-//! Runs `mago compile` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
+//! Runs `sharp build` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -369,7 +369,7 @@ fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argu
 }
 
 /// The compile checks a plain PHP file only where its class meets a PHP# type, as kotlinc checks a Java type only
-/// where it meets a Kotlin declaration. Every other error there stays `mago analyze`'s, as in a plain PHP project.
+/// where it meets a Kotlin declaration. Every other error there stays `sharp build`'s, as in a plain PHP project.
 #[test]
 fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
     let directory = project(ORDER, MONEY);
@@ -435,7 +435,7 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 
 /// A Roslyn source generator sees the compilation's symbols, and a Kotlin compiler plugin sees the module's own
 /// classes, so a host sees each PHP# file compiled from its current source, on a fresh tree and after an edit. The
-/// hosts' compile lives outside the project, and `mago analyze` compiles the project's `.sharp` folder from the same
+/// hosts' compile lives outside the project, and `sharp build` compiles the project's `.sharp` folder from the same
 /// lowering, as `mago --no-extensions compile` writes it.
 #[test]
 fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
@@ -536,7 +536,7 @@ fn project_with_a_host_counting_word_methods(word: &str) -> tempfile::TempDir {
     directory
 }
 
-/// `mago compile` in `root` with `MAGO_LOG=debug`: its issue lines, and the number of files each analysis it ran
+/// `sharp build` in `root` with `MAGO_LOG=debug`: its issue lines, and the number of files each analysis it ran
 /// analyzed, from its `Analyzed <n> of <m> files.` lines.
 fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
     let output =
@@ -611,7 +611,7 @@ fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_non
     assert_eq!(hosted, alone);
 }
 
-/// `mago analyze` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
+/// `sharp build` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     let output = process::output(
@@ -638,7 +638,7 @@ fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     (issue_lines(&output), analyzed)
 }
 
-/// The extension hosts run only on the sources: `mago analyze` counts the two files under `app` and the host's own
+/// The extension hosts run only on the sources: `sharp build` counts the two files under `app` and the host's own
 /// file, which is a source of the project that runs it, and no `.sharp` file of a Composer package, and the host's hook sees only those three, though the compile checks and compiles every
 /// one.
 #[test]
@@ -673,7 +673,7 @@ fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_
 }
 
 /// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
-/// `app/Word.sharp` and `mago --no-extensions compile`, the next `mago analyze` runs the hosts on that file alone, and
+/// `app/Word.sharp` and `mago --no-extensions compile`, the next `sharp build` runs the hosts on that file alone, and
 /// reports what an analyze of the same tree from an empty store reports.
 #[test]
 fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_change() {
@@ -714,7 +714,7 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
     assert_eq!(reported, from_scratch);
 }
 
-/// `mago analyze` in `root` with `MAGO_LOG=debug`, as the compile before it keeps its analysis: the debug log it prints
+/// `sharp build` in `root` with `MAGO_LOG=debug`, as the compile before it keeps its analysis: the debug log it prints
 /// and the issues it reports.
 fn analyze_logged(root: &Path) -> (String, String) {
     let output = process::output(
@@ -730,7 +730,7 @@ fn analyze_logged(root: &Path) -> (String, String) {
     (String::from_utf8_lossy(&output.stderr).into_owned(), String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// A `mago analyze` after a compile with no change between them takes the analysis the compile kept, with the files of
+/// A `sharp build` after a compile with no change between them takes the analysis the compile kept, with the files of
 /// plain PHP in it, and reports what an analyze from an empty store reports.
 #[test]
 fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_reports_as_from_scratch() {
@@ -747,7 +747,7 @@ fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_rep
     assert_eq!(reported, from_scratch);
 }
 
-/// A `mago analyze` after a compile reads no file whose status the compile recorded, and one whose bytes changed to
+/// A `sharp build` after a compile reads no file whose status the compile recorded, and one whose bytes changed to
 /// others of the same length is read and analyzed again: its new issue is reported, as an analyze from an empty store
 /// reports it.
 #[test]
@@ -1493,7 +1493,7 @@ const SYSTEM_FILES: &str =
     "vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/IO/SystemFiles.sharpc";
 
 /// A host that constructs a standard library class as it loads starts on a tree no compile ran on, in one
-/// `mago compile`, and the next compile of that tree writes nothing.
+/// `sharp build`, and the next compile of that tree writes nothing.
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1578,7 +1578,7 @@ fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
     directory
 }
 
-/// `mago analyze` of the project at `root`, with mago's cache in `cache`.
+/// `sharp build` of the project at `root`, with mago's cache in `cache`.
 fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
     process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -2029,7 +2029,7 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
     }
 }
 
-/// An editor's `mago analyze` and a terminal's start together after an edit, and each compiles the project into the one
+/// An editor's `sharp build` and a terminal's start together after an edit, and each compiles the project into the one
 /// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host reads
 /// the file compiled from the current source. Each round edits every source first, so every run finds the folder
 /// stale, and 60 more files keep each compile writing long enough for three runs to meet in the folder.
@@ -2620,7 +2620,7 @@ final class ReadsTheCompiledFile implements Rule
 (new Worker(new Extension('reader', 'Reader', '0.0.0', linterRules: [new ReadsTheCompiledFile()])))->run();
 "#;
 
-/// `mago lint` starts its hosts as `mago analyze` does, so a linter host loads the project's classes on a fresh tree.
+/// `sharp build` starts its hosts, so a linter host loads the project's classes on a fresh tree.
 #[test]
 fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2693,7 +2693,7 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsItsProcess()])))->run();
 "#;
 
-/// A host's worker keeps each class it loaded, as PHP declares a class once, so `mago analyze --watch` starts a host's
+/// A host's worker keeps each class it loaded, as PHP declares a class once, so `sharp build --watch` starts a host's
 /// worker again when the compiled file of a class it loaded changes.
 #[test]
 fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
@@ -2774,7 +2774,7 @@ final class LogsEachFile implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('rule', 'Rule', '0.0.0', analyzerPlugins: [new LogsEachFile()])))->run();
 "#;
 
-/// A worker that never loaded an app class keeps running through an edit of one: `mago analyze --watch` checks the
+/// A worker that never loaded an app class keeps running through an edit of one: `sharp build --watch` checks the
 /// edit as any other edit, with no restart of the watch and no new worker, so its hooks run again on the edited file
 /// alone, in the same process.
 #[test]
@@ -2817,7 +2817,7 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     assert_eq!(recheck, [edited.as_str()], "the same worker checks the edited file alone: {failure}");
 }
 
-/// `mago analyze --watch` keeps reporting the issues that point into a vendor file Composer's autoload maps served, round
+/// `sharp build --watch` keeps reporting the issues that point into a vendor file Composer's autoload maps served, round
 /// after round, while files are deleted, created, renamed and edited, as agents change a tree. Deleting a class's file
 /// analyzes the project from scratch inside the round, and the next release's watch then lost the served files and stopped with
 /// "Files error: file missing". Each round's report is the one-shot command's on the same tree.
@@ -2890,7 +2890,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     }
 }
 
-/// A batch of changes that holds a deleted file removes it from the watch's tree: `mago analyze --watch`, with a host
+/// A batch of changes that holds a deleted file removes it from the watch's tree: `sharp build --watch`, with a host
 /// whose compile reads the tree, reports the error of the file that used the deleted one and keeps watching, so it
 /// analyzes the next change too.
 #[test]
@@ -3323,7 +3323,7 @@ fn runner(in_loop: &str, after: &str) -> String {
     )
 }
 
-/// `mago compile` at the debug level of a library with `runner` as `app/Runner.sharp` and the extension host of
+/// `sharp build` at the debug level of a library with `runner` as `app/Runner.sharp` and the extension host of
 /// [`HOST_LOOKING_FOR_THE_COMPILED_RUNNER`], and what the host found in the hosts' folder.
 fn compile_runner_with_a_host(runner: &str) -> (Output, String) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -4466,7 +4466,7 @@ fn compile_warns_again_until_the_cause_of_its_warning_is_gone() {
 /// `app/OrderNotices.sharp`, whose two listeners run in their place in the class, not in name order.
 const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void refresh() on OrderPaid, OrderEvent { }\n}\n";
 
-/// The registry `mago compile` wrote in the current generation of the project at `root`.
+/// The registry `sharp build` wrote in the current generation of the project at `root`.
 fn registry(root: &Path) -> serde_json::Value {
     serde_json::from_slice(&generation_file(&newest_generation(root).join("registry.json")).unwrap()).unwrap()
 }
@@ -4501,7 +4501,7 @@ fn listener_table(
     })
 }
 
-/// Spec section 15: `mago compile` lists every listener of an accepted file in `.sharp/registry.json`, the table the
+/// Spec section 15: `sharp build` lists every listener of an accepted file in `.sharp/registry.json`, the table the
 /// engine runs them from, by its class's full name, then by its place in its class. A refused file's listeners leave
 /// the table, and the table stays once no listener is left. Its inputs are every PHP# file, which an `on` clause may
 /// join, and the listing of the folder of each and of each folder above it, which a file or a namespace folder joining
@@ -5331,7 +5331,7 @@ fn compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law() {
 const RECEIPTS: &str = "namespace App.Tenant.Store;\n\npublic class Receipts\n{\n    public static int refundable(int paid, int refunded) => paid - refunded;\n}\n";
 
 /// Spec section 32's `imports` line: `App.Tenant.Store` imports only from the namespaces its `Module.sharp` lists, so
-/// `mago compile` refuses `StoreService.sharp` at its import outside the list and writes every other file. Lists that
+/// `sharp build` refuses `StoreService.sharp` at its import outside the list and writes every other file. Lists that
 /// name each other refuse each module of the cycle at its `imports` line, and so does a listed name that names no
 /// namespace. Each row is the `Module.sharp` files beside the classes the store reaches.
 #[test]
@@ -5385,7 +5385,7 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     }
 }
 
-/// `mago compile` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
+/// `sharp build` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
 /// processor-time limit of `seconds`, which each Lean process it starts inherits, so a row reaches the limit long before
 /// 120 seconds and the deadline long before 480 seconds, and the processor seconds it and every process it waited for
 /// used. The limit is soft, as `ulimit -S -t` sets it. The runner runs under it as Mago does.

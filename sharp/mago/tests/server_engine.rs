@@ -82,23 +82,6 @@ fn codes(issues: &IssueCollection) -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
-fn a_scan_only_server_reports_only_the_before_analysis_issues() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let files = [
-        ("src/marker.php", "<?php\nconst PROOF_BEFORE = 1;\n"),
-        ("src/broken.php", "<?php\nfunction broken(): int { return 'text'; }\n"),
-    ];
-
-    let full = codes(&server(repository, database(&files)).analyze().expect("full analysis").issues);
-    assert!(full.contains_key("invalid-return-statement"), "a full analysis analyzes files: {full:#?}");
-
-    let scanned = codes(&server(repository, database(&files)).scan_only().analyze().expect("scan").issues);
-    assert_eq!(scanned.keys().collect::<Vec<_>>(), ["server-proof/before"], "{scanned:#?}");
-}
-
-#[test]
 fn a_failed_analysis_resets_the_server_so_the_next_answers_like_a_fresh_one() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
@@ -136,7 +119,7 @@ fn a_failed_analysis_resets_the_server_so_the_next_answers_like_a_fresh_one() {
 }
 
 /// Declaring `PROOF_REFERENCE` gives the before-analysis hook a new reference, so the warm pass analyzes every file
-/// again, the unchanged `Broken` too. Under `diff`, as `mago analyze --watch` analyzes, `Broken` keeps its issue.
+/// again, the unchanged `Broken` too. Under `diff`, as `sharp build --watch` analyzes, `Broken` keeps its issue.
 #[test]
 fn a_warm_pass_whose_before_analysis_references_changed_reports_what_a_fresh_pass_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -173,7 +156,7 @@ fn a_warm_pass_whose_before_analysis_references_changed_reports_what_a_fresh_pas
 /// A whole-run rule's errors stay in each warm pass that edits one file, as the watch runs one: a body edit, a signature
 /// edit, and a write that reverts both. One rule reports a route two other files declare, and one reports each class
 /// whose code reaches the module class `Settings`, the edited `PhoneFunction` and the unedited `DateFunction` among
-/// them. Each pass reports what a fresh pass of the same tree reports, under `diff`, as `mago analyze --watch` analyzes.
+/// them. Each pass reports what a fresh pass of the same tree reports, under `diff`, as `sharp build --watch` analyzes.
 #[test]
 fn a_warm_pass_that_edits_one_file_keeps_every_whole_run_rule_s_errors() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -239,7 +222,7 @@ fn a_warm_pass_that_edits_one_file_keeps_every_whole_run_rule_s_errors() {
 /// An after-file hook's error in another file stays while its hook's file stays: the hook of `src/audit.php` reports
 /// in `src/date.php`, and each warm pass analyzes one of the two files again, an edit of `src/date.php` alone, one of
 /// `src/audit.php` that keeps the mark, and `src/date.php` again, until an edit of `src/audit.php` drops the mark and
-/// its error. Each pass reports what a fresh pass of the same tree reports, under `diff`, as `mago analyze --watch`
+/// its error. Each pass reports what a fresh pass of the same tree reports, under `diff`, as `sharp build --watch`
 /// analyzes.
 #[test]
 fn an_after_file_error_in_another_file_stays_until_its_hook_s_file_drops_it() {
@@ -776,7 +759,7 @@ fn a_sharp_file_whose_type_a_provider_answered_from_a_method_search_lists_the_cl
 const REPORT: &str = "namespace App;\n\npublic class Report\n{\n    // owners: Invoice\n}\n";
 
 /// The inputs and the key of `app/Report.sharp`, and the owners hook's reports, from a server whose node hooks run in
-/// `app/Report.sharp` alone, as `mago compile` runs them in its PHP# files, with `invoice` before `Invoice::account`.
+/// `app/Report.sharp` alone, as `sharp build` runs them in its PHP# files, with `invoice` before `Invoice::account`.
 fn compiled_report(repository: &Path, invoice: &str) -> (Vec<String>, [u8; 16], Vec<String>) {
     let files = [
         ("app/owner.php", OWNER.to_owned()),

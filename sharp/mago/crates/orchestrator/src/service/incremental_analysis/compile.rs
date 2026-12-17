@@ -2917,7 +2917,7 @@ impl IncrementalAnalysisService {
     /// Lean process starts. A law file's last check holds until it or a file its laws reach is analyzed again, so only
     /// the law files with no check that holds are checked: each PHP# file their laws reach is translated, a package's
     /// too, as `compile` translates it, but a file with an error the analysis reported, as `compile` leaves a file its
-    /// errors refuse, so a law that reaches one is refused for it. A scan analyzes no method body, so it refuses no law.
+    /// errors refuse, so a law that reaches one is refused for it.
     ///
     /// # Errors
     ///
@@ -2926,10 +2926,6 @@ impl IncrementalAnalysisService {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before law_refusals()".to_string()));
         }
-        if self.scan_only {
-            return Ok(HashMap::default());
-        }
-
         let laws = Phase::start("laws");
         let reach = self.reach(self.declarations_name());
         let (law_files, _) = self.law_reach(&reach);

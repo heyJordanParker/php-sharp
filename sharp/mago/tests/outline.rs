@@ -17,7 +17,7 @@ fn repository_file(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
 }
 
-/// Runs `mago outline --json --stdin-input <label> < <file>`, as a shell runs it, in an empty folder with no `mago.toml`, so a
+/// Runs `sharp debug outline --json --stdin-input <label> < <file>`, as a shell runs it, in an empty folder with no `mago.toml`, so a
 /// run that read a project's configuration fails.
 fn outline_stdin(label: &str, file: &Path) -> Output {
     let folder = tempfile::tempdir().unwrap();
@@ -40,7 +40,7 @@ fn outline_of_source(label: &str, source: &str) -> (Output, Value) {
     (output, outline)
 }
 
-/// `mago outline --json <path>` in the project at `root`, with the cache its compile used, so it reads that compile's
+/// `sharp debug outline --json <path>` in the project at `root`, with the cache its compile used, so it reads that compile's
 /// analysis.
 fn outline_in(root: &Path, path: &str) -> Value {
     let output = process::output(

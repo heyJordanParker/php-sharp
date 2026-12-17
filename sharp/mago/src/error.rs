@@ -43,7 +43,6 @@ use mago_php_version::error::ParsingError;
 use mago_reporting::error::ReportingError;
 use mago_server::ServerError;
 
-use crate::version_check::VersionPinParseError;
 
 /// The main error type for all Mago CLI operations.
 ///
@@ -104,7 +103,7 @@ pub enum Error {
 
     /// Failed to deserialize TOML configuration.
     ///
-    /// This error occurs when parsing a baseline file fails due to
+    /// This error occurs when parsing TOML fails due to
     /// syntax errors, type mismatches, or invalid TOML structure.
     DeserializingToml(toml::de::Error),
 
@@ -131,13 +130,6 @@ pub enum Error {
     /// generating JSON output for analysis results. Common causes include malformed JSON,
     /// unexpected data types, or serialization failures.
     Json(serde_json::Error),
-
-    /// Failed to perform self-update operation.
-    ///
-    /// This error occurs during the `mago self-update` command when the update process
-    /// fails due to network issues, missing release assets, permission errors when
-    /// replacing the binary, or version comparison failures.
-    SelfUpdate(crate::updater::error::UpdateError),
 
     /// The configured PHP version is too old and not supported.
     ///
@@ -191,18 +183,6 @@ pub enum Error {
     /// The project's `mago.toml` holds a key this release no longer reads, and this line names it, its line and what
     /// replaces it.
     MagoTomlKeyDeleted(String),
-
-    /// Failed to read the baseline file at `path`.
-    ///
-    /// This error occurs when loading an existing baseline file for incremental issue
-    /// tracking fails due to missing file, permission errors, or I/O failures.
-    ReadingBaselineFile { path: PathBuf, source: std::io::Error },
-
-    /// Failed to create or write the baseline file at `path`, or to move the file already there aside.
-    ///
-    /// This error occurs when generating a new baseline file fails due to permission
-    /// errors, disk full, or I/O failures.
-    CreatingBaselineFile { path: PathBuf, source: std::io::Error },
 
     /// Failed to read the standard input, which a command reads as a file's contents.
     ReadingStdin(std::io::Error),
@@ -261,25 +241,10 @@ pub enum Error {
     /// An unknown formatter preset was requested.
     UnknownFormatterPreset(String),
 
-    /// The project's pin could not be parsed, or the
-    /// installed mago binary's own version string could not be parsed.
-    /// The wrapped error carries both the offending string and the reason.
-    InvalidProjectVersionPin(VersionPinParseError),
-
-    /// The `self-update --to-project-version` flag was used, but the project's
-    /// `composer.lock` pins no `heyjordanparker/php-sharp-composer` release.
-    NoPinnedProjectVersion,
-
-    /// The `self-update --to-project-version` flag was used with a non-exact
-    /// pin (e.g. `"1"` or `"1.19"`), and the latest available release does
-    /// not satisfy it. The first field is the pin; the second is the latest
-    /// release version we found.
-    LatestReleaseDoesNotSatisfyPin(String, String),
-
     /// A command-line argument failed surface-level validation (shape or content).
     ///
     /// Used for flags whose values are not a clap-level enum or type and need bespoke parsing,
-    /// such as `--substitute ORIG=TEMP`. Semantic validation that depends on filesystem state
+    /// such as `sharp move`'s class names. Semantic validation that depends on filesystem state
     /// or orchestrator context surfaces through [`Orchestrator`](Self::Orchestrator) instead.
     InvalidArgument(String),
 }
@@ -313,7 +278,6 @@ impl std::fmt::Display for Error {
             Self::SerializingToml(error) => write!(f, "Failed to serialize TOML: {error}"),
             Self::CanonicalizingPath(path, error) => write!(f, "Failed to canonicalize path `{path:?}`: {error}"),
             Self::Json(error) => write!(f, "Failed to parse JSON: {error}"),
-            Self::SelfUpdate(error) => write!(f, "Failed to self update: {error}"),
             Self::PHPVersionIsTooOld(minimum, actual) => {
                 write!(f, "PHP version {actual} is not supported, minimum supported version is {minimum}")
             }
@@ -329,12 +293,6 @@ impl std::fmt::Display for Error {
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
             Self::MagoTomlKeyDeleted(line) => write!(f, "{line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
-            Self::ReadingBaselineFile { path, source } => {
-                write!(f, "Failed to read the baseline file `{}`: {source}", path.display())
-            }
-            Self::CreatingBaselineFile { path, source } => {
-                write!(f, "Failed to create the baseline file `{}`: {source}", path.display())
-            }
             Self::ReadingStdin(error) => write!(f, "Failed to read the standard input: {error}"),
             Self::RunningGit { command, source } if source.kind() == std::io::ErrorKind::NotFound => {
                 write!(f, "Failed to run `git {command}`: git isn't installed or isn't on PATH")
@@ -343,10 +301,9 @@ impl std::fmt::Display for Error {
             Self::GitFailed { command, status, reason } => write!(f, "`git {command}` failed ({status}): {reason}"),
             Self::GitFolderMissing { file, target } => write!(
                 f,
-                "{} names the git folder {}, which doesn't exist here, as in a container that mounts a git worktree alone. {program} convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run {program} convert in a plain clone.",
+                "{} names the git folder {}, which doesn't exist here, as in a container that mounts a git worktree alone. sharp convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run sharp convert in a plain clone.",
                 file.display(),
                 target.display(),
-                program = program_name(),
             ),
             Self::Analysis(error) => write!(f, "Failed to analyze the source code: {error}"),
             Self::ThreadPoolBuildError(error) => {
@@ -361,19 +318,6 @@ impl std::fmt::Display for Error {
                 write!(f, "Unknown formatter preset: `{preset}`. Available presets are: laravel, psr12, default")
             }
             Self::InvalidArgument(message) => write!(f, "{message}"),
-            Self::InvalidProjectVersionPin(error) => write!(f, "{error}"),
-            Self::NoPinnedProjectVersion => {
-                write!(
-                    f,
-                    "`self-update --to-project-version` reads the project's pin from composer.lock's heyjordanparker/php-sharp-composer, and it pins none"
-                )
-            }
-            Self::LatestReleaseDoesNotSatisfyPin(pinned, latest) => {
-                write!(
-                    f,
-                    "No published release satisfies the pin `{pinned}` composer.lock holds for heyjordanparker/php-sharp-composer (most recent: `{latest}`)."
-                )
-            }
         }
     }
 }
@@ -406,21 +350,17 @@ impl std::error::Error for Error {
             Self::SerializingToml(error) => Some(error),
             Self::CanonicalizingPath(_, error) => Some(error),
             Self::Json(error) => Some(error),
-            Self::SelfUpdate(error) => Some(error),
             Self::InvalidPHPVersion(_, error) => Some(error),
             Self::Dialoguer(error) => Some(error),
             Self::WritingConfiguration(error) => Some(error),
             Self::Sdk(error) => Some(error),
             Self::ReadingComposerJson(error) => Some(error),
             Self::ParsingComposerJson(error) => Some(error),
-            Self::ReadingBaselineFile { source, .. } => Some(source),
-            Self::CreatingBaselineFile { source, .. } => Some(source),
             Self::ReadingStdin(error) => Some(error),
             Self::RunningGit { source, .. } => Some(source),
             Self::Analysis(error) => Some(error),
             Self::ThreadPoolBuildError(error) => Some(error),
             Self::Orchestrator(error) => Some(error),
-            Self::InvalidProjectVersionPin(error) => Some(error),
             _ => None,
         }
     }
@@ -476,16 +416,6 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-/// Converts self-update errors into CLI errors.
-///
-/// This enables the `?` operator to automatically convert [`UpdateError`](crate::updater::error::UpdateError)
-/// into [`Error`] when propagating errors from the `mago self-update` command.
-impl From<crate::updater::error::UpdateError> for Error {
-    fn from(error: crate::updater::error::UpdateError) -> Self {
-        Self::SelfUpdate(error)
-    }
-}
-
 /// Converts dialoguer interaction errors into CLI errors.
 ///
 /// This enables the `?` operator to automatically convert [`DialoguerError`]
@@ -536,20 +466,4 @@ impl From<ServerError> for Error {
             ServerError::Orchestrator(error) => Self::Orchestrator(error),
         }
     }
-}
-
-/// Converts [`VersionPinParseError`] into CLI errors, enabling `?`-based
-/// propagation through `VersionPin::parse` / `VersionPin::check`.
-impl From<VersionPinParseError> for Error {
-    fn from(error: VersionPinParseError) -> Self {
-        Self::InvalidProjectVersionPin(error)
-    }
-}
-
-/// The name this process runs as, `sharp` or `mago`, which a message that names the command a user typed prints.
-fn program_name() -> String {
-    let argument = std::env::args_os().next().unwrap_or_default();
-    let name = std::path::Path::new(&argument).file_stem();
-
-    name.map_or_else(|| "sharp".to_owned(), |name| name.to_string_lossy().into_owned())
 }

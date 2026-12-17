@@ -1,4 +1,4 @@
-//! A project that mixes PHP# and PHP files, with a PHP# package in `vendor/`, and `mago compile` on it, as the tests of
+//! A project that mixes PHP# and PHP files, with a PHP# package in `vendor/`, and `sharp build` on it, as the tests of
 //! `tests/compile.rs` and `tests/laws.rs` both run it.
 
 use std::path::Path;
@@ -288,12 +288,12 @@ pub fn money_and_wallet() -> tempfile::TempDir {
     ])
 }
 
-/// `mago compile` with each issue on one line, as `file:line:column:level - code: message`.
+/// `sharp build` with each issue on one line, as `file:line:column:level - code: message`.
 pub fn compile_lines(root: &Path) -> Output {
     process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
 }
 
-/// Each issue line `mago compile` printed, in its order.
+/// Each issue line `sharp build` printed, in its order.
 pub fn issue_lines(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -321,7 +321,7 @@ pub fn unwritable_cache() -> PathBuf {
     cache
 }
 
-/// `mago compile` with no elan folder, no other program on the `PATH`, and a cache folder Mago cannot install Lean into.
+/// `sharp build` with no elan folder, no other program on the `PATH`, and a cache folder Mago cannot install Lean into.
 pub fn compile_without_lean(root: &Path) -> Output {
     let empty = tempfile::tempdir().unwrap();
     process::output(
