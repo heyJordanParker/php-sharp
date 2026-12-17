@@ -6872,6 +6872,46 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
     assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
 }
 
+/// The loop `sharp format` writes for a list lambda's `Async`s declares a `List` of a class its file doesn't import yet,
+/// so the same fix adds the `import` line, and the method compiles.
+#[test]
+fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
+    let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
+    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
+    let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
+    let directory = library_project(&[
+        ("app/Models/Catalog.sharp", catalog),
+        ("app/Models/Style.sharp", style),
+        ("app/Shop.sharp", shop),
+    ]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let formatted = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "format"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap();
+
+    let upgraded = std::fs::read_to_string(root.join("app/Shop.sharp")).unwrap();
+    let compiled = compile(root);
+    assert!(
+        upgraded.contains("import App.Models.Style;"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(
+        upgraded.contains("List<Style> results = [];"),
+        "{upgraded}\n{}\n{}",
+        printed(&formatted),
+        printed(&compiled)
+    );
+    assert!(compiled.status.success(), "{upgraded}\n{}\n{}", printed(&formatted), printed(&compiled));
+}
+
 /// Each async fix `sharp format` writes leaves code that parses and awaits what the analysis asked for: a `match` or a
 /// conditional whose arms give an `Async` is awaited whole in parentheses, a call chain whose every call gives an `Async`
 /// awaits each call, and a call that takes a lambda or starts at `Self` is awaited as a statement, so no edit is
