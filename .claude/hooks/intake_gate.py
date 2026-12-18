@@ -199,7 +199,7 @@ def entries() -> str:
 
 
 def record_home(issue: str) -> str:
-    thread = thread_of(issue)
+    thread = RECORDS.record_thread(issue)
     return f"the `## Triage record` of its Board thread {thread}" if thread else "$SHARP_LOOP/intake.md"
 
 
@@ -286,7 +286,7 @@ def require_threadless(before: str, after: str) -> None:
     issue's description holds its checklist (the language owner, 12-16: nothing waits only in a queue or loop file)."""
     added = collections.Counter(RECORDS.ISSUE.findall(after)) - collections.Counter(RECORDS.ISSUE.findall(before))
     for issue in sorted(added):
-        thread = thread_of(issue)
+        thread = RECORDS.record_thread(issue)
         if thread:
             deny(f"#{issue}'s record is the `## Triage record` of its Board thread {thread}: change it with "
                  f"`cmod board edit {thread} --file <file>`.")

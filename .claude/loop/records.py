@@ -86,6 +86,16 @@ def thread_of(issue: str) -> str | None:
     return next((thread for thread, entry in synced().items() if str(entry["issue"]) == str(issue)), None)
 
 
+def record_thread(issue: str) -> str | None:
+    """The thread whose first message holds `issue`'s record: its Board thread, when this session wrote that message.
+    cmod lets only a message's author edit it, so a thread another session filed keeps its record in intake.md: on
+    12-18 the CLI goal's threads, filed by the session that planned the goal, refused every record edit."""
+    thread = thread_of(issue)
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID", "")[:8]
+    written = next((message for message in threads() if message["id"] == thread), None)
+    return thread if written and written.get("author", {}).get("handle") == me else None
+
+
 def is_open(message: dict) -> bool:
     return message["labels"].get("board.task") not in CLOSED
 
