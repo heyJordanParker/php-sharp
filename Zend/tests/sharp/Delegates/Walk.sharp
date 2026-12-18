@@ -1,9 +1,8 @@
 namespace App.Delegates;
 
 import Psr.Container.ContainerInterface;
-import Sharp.Psr.Container;
 
-extern Container.has uses Database;
+extern ContainerInterface.has uses Database;
 
 // Delegates of `Order`'s members and of plain PHP methods, each of the function type its member fits or of one it
 // doesn't.
@@ -75,14 +74,14 @@ public static class Walk
             .createDelegate<Function<string(IOException)>>();
 
     internal static Any? declaredEffect() =>
-        typeof(Container)
+        typeof(ContainerInterface)
             .methods()
             .first(method => method.name == "has")
-            .createDelegate<Function<bool(Container, string)>>();
+            .createDelegate<Function<bool(ContainerInterface, string)>>();
 
-    public static Function<bool(Container, string) uses Database> declaredEffectAllowed() =>
-        typeof(Container)
+    public static Function<bool(ContainerInterface, string) uses Database> declaredEffectAllowed() =>
+        typeof(ContainerInterface)
             .methods()
             .first(method => method.name == "has")
-            .createDelegate<Function<bool(Container, string) uses Database>>();
+            .createDelegate<Function<bool(ContainerInterface, string) uses Database>>();
 }
