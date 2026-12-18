@@ -1,6 +1,5 @@
 namespace Sharp.Analysis;
 
-import Sharp.Analysis.Analyzer.Metadata.FunctionLikeKind;
 import Sharp.Analysis.Analyzer.Type;
 import Sharp.Analysis.Analyzer.Types.AliasType;
 import Sharp.Analysis.Analyzer.Types.AnyObjectType;
@@ -22,6 +21,7 @@ import Sharp.Analysis.Analyzer.Types.EnumType;
 import Sharp.Analysis.Analyzer.Types.FloatType;
 import Sharp.Analysis.Analyzer.Types.FloatTypeKind;
 import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
+import Sharp.Analysis.Analyzer.Types.FunctionLikeKind;
 import Sharp.Analysis.Analyzer.Types.GenericParameterType;
 import Sharp.Analysis.Analyzer.Types.GenericParent;
 import Sharp.Analysis.Analyzer.Types.GenericParentKind;
