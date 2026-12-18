@@ -41,7 +41,7 @@ Type::union(Type::null(), Type::namedObject(User::class));
 
 `namedObject()` accepts generic parameters. `union()` requires at least two members. Use `fromAtomic()` or `fromAtomics()` when constructing richer types directly, and `withFlags()` to preserve or replace union-level `TypeFlags`.
 
-`getLiteralInt()`, `getLiteralString()`, `getLiteralClassString()`, and `getLiteralBool()` return a value only when the union represents exactly that literal. Casting a type to string is useful for diagnostics and debugging, not semantic comparison.
+`literalIntValue`, `literalStringValue`, `literalClassStringValue`, and `literalBoolValue` hold a value only when the union represents exactly that literal. Casting a type to string is useful for diagnostics and debugging, not semantic comparison.
 
 ## Complete atomic representation
 
