@@ -2,21 +2,20 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Syntax;
+namespace Sharp\Analysis\Tests\Unit\Syntax;
 
-use Mago\Sdk\Exception\ProtocolException;
-use Mago\Sdk\Internal\Protocol\ValueReader;
-use Mago\Sdk\Internal\Syntax\NodeStore;
-use Mago\Sdk\Internal\Syntax\ResolvedNameStore;
-use Mago\Sdk\Internal\Syntax\SourceFileCodec;
-use Mago\Sdk\Internal\Syntax\TriviaStore;
-use Mago\Sdk\PHPVersion;
-use Mago\Sdk\Syntax\Binding;
-use Mago\Sdk\Syntax\Node;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Syntax\SourceFile;
-use Mago\Sdk\Syntax\TriviaKind;
+use Sharp\Analysis\ValueReader;
+use Sharp\Analysis\NodeStore;
+use Sharp\Analysis\ResolvedNameStore;
+use Sharp\Analysis\SourceFileCodec;
+use Sharp\Analysis\TriviaStore;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\PHPVersion;
+use Sharp\Analysis\Syntax\Binding;
+use Sharp\Analysis\Syntax\Node;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Syntax\SourceFile;
+use Sharp\Analysis\Syntax\TriviaKind;
 
 use function array_fill;
 use function array_filter;
@@ -24,6 +23,7 @@ use function array_map;
 use function array_values;
 use function pack;
 use function strlen;
+use Sharp\Analysis\ProtocolViolationException;
 
 final class SourceFileTest extends TestCase
 {
@@ -45,24 +45,27 @@ final class SourceFileTest extends TestCase
             'fixture.php',
             '0123456789',
             [1, 2],
-            $nodeStore,
-            $nameStore,
-            $triviaStore,
+            $nodeStore->node(...),
+            $nodeStore->all(...),
+            $nodeStore->children(...),
+            $nameStore->find(...),
+            $nameStore->all(...),
+            $triviaStore->all(...),
         );
 
-        $targets = $sourceFile->getTargetNodes();
+        $targets = $sourceFile->targetNodes();
         self::assertCount(2, $targets);
         self::assertSame(NodeKind::FunctionCall, $targets[0]->kind);
-        self::assertCount(3, $sourceFile->getNodes());
-        self::assertSame($targets, $sourceFile->getNodes(NodeKind::FunctionCall));
-        self::assertSame($targets, $sourceFile->getChildren($sourceFile->getNode(0)));
-        self::assertSame(1, $sourceFile->getFirstDescendant($sourceFile->getNode(0), NodeKind::FunctionCall)?->id);
-        self::assertNull($sourceFile->getFirstDescendant($sourceFile->getNode(0), NodeKind::LiteralString));
-        self::assertSame(0, $sourceFile->getParent($targets[0])?->id);
-        self::assertSame('123', $sourceFile->getText($targets[0]));
-        self::assertSame($resolvedName, $sourceFile->getResolvedName($targets[0])?->name);
-        self::assertSame(Binding::ClassName, $sourceFile->getResolvedName($targets[0])?->binding);
-        self::assertSame(TriviaKind::DocBlockComment, $sourceFile->getTrivia()[0]->kind);
+        self::assertCount(3, $sourceFile->nodes());
+        self::assertSame($targets, $sourceFile->nodes(NodeKind::FunctionCall));
+        self::assertSame($targets, $sourceFile->children($sourceFile->node(0)));
+        self::assertSame(1, $sourceFile->firstDescendant($sourceFile->node(0), NodeKind::FunctionCall)?->id);
+        self::assertNull($sourceFile->firstDescendant($sourceFile->node(0), NodeKind::LiteralString));
+        self::assertSame(0, $sourceFile->parent($targets[0])?->id);
+        self::assertSame('123', $sourceFile->text($targets[0]));
+        self::assertSame($resolvedName, $sourceFile->resolvedName($targets[0])?->name);
+        self::assertSame(Binding::ClassName, $sourceFile->resolvedName($targets[0])?->binding);
+        self::assertSame(TriviaKind::DocBlockComment, $sourceFile->trivia()[0]->kind);
     }
 
     public function testANodeKindAboveTwoHundredFiftyFiveIsDecoded(): void
@@ -73,15 +76,15 @@ final class SourceFileTest extends TestCase
         $nodeRecords = pack('nNNNNN', 0, 0, 10, $noNode, 1, $noNode) . pack('nNNNNN', 299, 1, 4, 0, $noNode, $noNode);
 
         $indexed = new NodeStore($kinds, $nodeRecords, 2);
-        $call = $indexed->getAll(NodeKind::FunctionCall)[0];
+        $call = $indexed->all(NodeKind::FunctionCall)[0];
         self::assertSame(NodeKind::FunctionCall, $call->kind);
         self::assertSame(1, $call->span->start);
         self::assertSame(4, $call->span->end);
         self::assertSame(0, $call->parentId);
-        self::assertSame([$call], $indexed->getChildren($indexed->get(0)));
+        self::assertSame([$call], $indexed->children($indexed->get(0)));
 
         $looked = new NodeStore($kinds, $nodeRecords, 2);
-        self::assertSame(NodeKind::FunctionCall, $looked->getMany([1])[0]->kind);
+        self::assertSame(NodeKind::FunctionCall, $looked->many([1])[0]->kind);
     }
 
     /** A snapshot whose node records hold fewer nodes than it counts is refused, as any malformed message is. */
@@ -90,7 +93,7 @@ final class SourceFileTest extends TestCase
         $noNode = 4_294_967_295;
         $nodes = pack('nNNNNN', 0, 0, 10, $noNode, $noNode, $noNode);
 
-        $this->expectException(ProtocolException::class);
+        $this->expectException(ProtocolViolationException::class);
 
         SourceFileCodec::readValues(
             new ValueReader([0, 2, $nodes]),
@@ -114,21 +117,21 @@ final class SourceFileTest extends TestCase
             $nodeRecords .= pack('nNNNNN', $kind, $id, $id + 1, $id === 0 ? $noNode : 0, $noNode, $noNode);
         }
 
-        $scanned = (new NodeStore($kinds, $nodeRecords, 9))->getAll();
+        $scanned = new NodeStore($kinds, $nodeRecords, 9)->all();
         $indexed = new NodeStore($kinds, $nodeRecords, 9);
         foreach ([NodeKind::Program, NodeKind::FunctionCall, NodeKind::LiteralString, NodeKind::MethodCall] as $kind) {
             $ofKind = array_values(array_filter($scanned, static fn(Node $node): bool => $node->kind === $kind));
 
-            self::assertEquals($ofKind, $indexed->getAll($kind), $kind->value);
+            self::assertEquals($ofKind, $indexed->all($kind), $kind->value);
         }
         self::assertSame(
             [1, 3, 5, 7, 8],
-            array_map(static fn(Node $node): int => $node->id, $indexed->getAll(NodeKind::FunctionCall)),
+            array_map(static fn(Node $node): int => $node->id, $indexed->all(NodeKind::FunctionCall)),
         );
         self::assertSame(
-            $indexed->getAll(NodeKind::FunctionCall),
+            $indexed->all(NodeKind::FunctionCall),
             array_values(array_filter(
-                $indexed->getAll(),
+                $indexed->all(),
                 static fn(Node $node): bool => $node->kind === NodeKind::FunctionCall,
             )),
         );
