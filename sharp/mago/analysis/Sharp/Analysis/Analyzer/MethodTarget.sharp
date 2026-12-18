@@ -11,7 +11,7 @@ public struct MethodTarget
         }
         for (const pattern of [className, method]) {
             const wildcard = pattern.indexOf("*");
-            if (wildcard != null && wildcard != pattern.length - 1) {
+            if (wildcard != null && wildcard != pattern.length() - 1) {
                 throw new ArgumentException("Analyzer method target wildcards are only allowed at the end.");
             }
         }
