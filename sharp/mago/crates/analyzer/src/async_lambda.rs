@@ -354,7 +354,11 @@ fn refuses_async_escaping_finally(
     callee: &FunctionLikeMetadata,
     argument_offset: usize,
 ) -> bool {
-    let marked = !callee.is_async && callee.called_before_finally.contains(&argument_offset);
+    let marked = !callee.is_async
+        && callee
+            .parameters
+            .get(argument_offset)
+            .is_some_and(|parameter| parameter.flags.contains(MetadataFlags::CALLED_BEFORE_FINALLY));
     let Some(given) = result_of(input_type).filter(|given| marked && async_value(context.codebase, given).is_some())
     else {
         return false;
