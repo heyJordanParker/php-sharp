@@ -88,7 +88,7 @@ public class SymbolReferences
     }
 
     private static string symbolKey(string|MemberIdentifier symbol) =>
-        symbol is MemberIdentifier member ? `m\0${member.class}\0${member.member}` : `s\0${symbol}`;
+        symbol is MemberIdentifier member ? `m\0${member.className}\0${member.member}` : `s\0${symbol}`;
 
     private static string originKey(ReferenceOrigin origin) =>
         origin.file is string file ? `f\0${file}` : SymbolReferences.symbolKey(origin.symbol ?? "");
