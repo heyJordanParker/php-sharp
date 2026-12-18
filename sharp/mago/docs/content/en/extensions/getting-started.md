@@ -6,17 +6,16 @@ nav_section = "Extensions"
 +++
 # Getting started
 
-This guide uses Mago's bundled PHP SDK to create an extension containing one linter rule that reports `eval` expressions. Extensions may use another language by implementing the same worker protocol.
+This guide uses the analysis SDK that ships inside `sharp`, `Sharp\Analysis`, to create an extension containing one linter rule that reports `eval` expressions. Extensions may use another language by implementing the same worker protocol.
 
-Start from a plain Composer package that requires `heyjordanparker/mago-sharp` and maps the `Acme\Mago\` namespace to `src/Mago/`:
+Start from a plain Composer package that maps the `Acme\Mago\` namespace to `src/Mago/`:
 
 ```json
 {
   "name": "acme/mago-extension",
   "type": "library",
   "require": {
-    "php": "^8.1",
-    "heyjordanparker/mago-sharp": "^0.6"
+    "php": "^8.1"
   },
   "autoload": {
     "psr-4": {
@@ -26,12 +25,12 @@ Start from a plain Composer package that requires `heyjordanparker/mago-sharp` a
 }
 ```
 
-[Packaging and compatibility](/extensions/development/packaging-and-compatibility/) explains this layout and the version constraint.
+[Packaging and compatibility](/extensions/development/packaging-and-compatibility/) explains this layout.
 
 ## Requirements
 
-- A Composer project using `heyjordanparker/mago-sharp`.
-- A PHP version allowed by the installed `heyjordanparker/mago-sharp` package, PHP 8.1 through PHP 8.6.
+- A Composer project.
+- `sharp` installed, which runs the extension host on its own PHP# engine.
 - A Mago configuration file in the project root.
 
 The Mago Composer package contains both the executable installer and the version-matched PHP SDK, so extension packages should use it as their SDK dependency.
@@ -47,25 +46,26 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Linter\Rules;
 
-use Mago\Sdk\Linter\LintContext;
-use Mago\Sdk\Linter\Rule;
-use Mago\Sdk\Linter\RuleDefinition;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Syntax\NodeKind;
+use Sharp\Analysis\Linter\LintContext;
+use Sharp\Analysis\Linter\Rule;
+use Sharp\Analysis\Linter\RuleDefinition;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Syntax\NodeKind;
 
 final class NoEvalRule implements Rule
 {
-    public function getDefinition(): RuleDefinition
-    {
-        return new RuleDefinition(
-            code: 'acme/no-eval',
-            name: 'No eval',
-            description: 'Disallows evaluating dynamically generated PHP code.',
-            defaultLevel: Level::Error,
-            defaultEnabled: true,
-            targets: [NodeKind::EvalConstruct],
-        );
+    public RuleDefinition $definition {
+        get {
+            return new RuleDefinition(
+                code: 'acme/no-eval',
+                name: 'No eval',
+                description: 'Disallows evaluating dynamically generated PHP code.',
+                defaultLevel: Level::Error,
+                defaultEnabled: true,
+                targets: [NodeKind::EvalConstruct],
+            );
+        }
     }
 
     public function lint(LintContext $context): void
@@ -92,7 +92,7 @@ declare(strict_types=1);
 namespace Acme\Mago;
 
 use Acme\Mago\Linter\Rules\NoEvalRule;
-use Mago\Sdk\Extension;
+use Sharp\Analysis\Extension;
 
 final class AcmeExtension
 {
@@ -124,7 +124,7 @@ Create `.mago/acme-worker.php`:
 declare(strict_types=1);
 
 use Acme\Mago\AcmeExtension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Worker;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -188,4 +188,4 @@ public static function create(): Extension
 }
 ```
 
-The plugin implements `Mago\Sdk\Analyzer\Plugin` and registers its hooks and providers through `PluginRegistry`. Continue with [Analyzer plugins](/extensions/analyzer/overview/).
+The plugin implements `Sharp\Analysis\Analyzer\Plugin` and registers its hooks and providers through `PluginRegistry`. Continue with [Analyzer plugins](/extensions/analyzer/overview/).
