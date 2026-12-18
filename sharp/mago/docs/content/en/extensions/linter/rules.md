@@ -7,12 +7,12 @@ nav_subsection = "Linter"
 +++
 # Writing linter rules
 
-A rule implements `Mago\Sdk\Linter\Rule`:
+A rule implements `Sharp\Analysis\Linter\Rule`:
 
 ```php
 interface Rule
 {
-    public function getDefinition(): RuleDefinition;
+    public RuleDefinition $definition { get; }
 
     public function lint(LintContext $context): void;
 }
@@ -21,16 +21,17 @@ interface Rule
 ## Rule definition
 
 ```php
-public function getDefinition(): RuleDefinition
-{
-    return new RuleDefinition(
-        code: 'acme/prefer-array-any',
-        name: 'Prefer array_any',
-        description: 'Suggests array_any instead of Psl\\Iter\\any.',
-        defaultLevel: Level::Help,
-        defaultEnabled: true,
-        targets: [NodeKind::FunctionCall],
-    );
+public RuleDefinition $definition {
+    get {
+        return new RuleDefinition(
+            code: 'acme/prefer-array-any',
+            name: 'Prefer array_any',
+            description: 'Suggests array_any instead of Psl\\Iter\\any.',
+            defaultLevel: Level::Help,
+            defaultEnabled: true,
+            targets: [NodeKind::FunctionCall],
+        );
+    }
 }
 ```
 
@@ -43,7 +44,7 @@ public function getDefinition(): RuleDefinition
 | `defaultEnabled` | Whether normal lint runs activate the rule. `--only` can select it explicitly. |
 | `targets` | Non-empty, duplicate-free list of exact `NodeKind` cases. |
 
-`getDefinition()` runs during worker construction and registration. Return stable metadata; do not derive it from the current source file.
+The `$definition` hook runs during worker construction and registration. Return stable metadata; do not derive it from the current source file.
 
 ## Lint context
 
@@ -54,10 +55,10 @@ For each matching node, `lint()` receives:
 | `file` | Filtered immutable `SourceFile`. |
 | `node` | Current target node. |
 | `report(Issue)` | Adds an issue under this rule's code and level. |
-| `getParent()` | Parent node, when available. |
-| `getChildren()` | Direct children of the target. |
-| `getText()` | Exact target source text. |
-| `getResolvedName()` | Resolved name beginning at the target, when one exists. |
+| `parent()` | Parent node, when available. |
+| `children()` | Direct children of the target. |
+| `text()` | Exact target source text. |
+| `resolvedName()` | Resolved name beginning at the target, when one exists. |
 
 Do not retain a `LintContext` after `lint()` returns. Retaining immutable values for an interpreter-local cache is possible, but account for memory use and changing in-memory file contents.
 
@@ -72,33 +73,34 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Linter\Rules;
 
-use Mago\Sdk\Linter\LintContext;
-use Mago\Sdk\Linter\Rule;
-use Mago\Sdk\Linter\RuleDefinition;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Reporting\TextEdit;
-use Mago\Sdk\Syntax\NodeKind;
+use Sharp\Analysis\Linter\LintContext;
+use Sharp\Analysis\Linter\Rule;
+use Sharp\Analysis\Linter\RuleDefinition;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Reporting\TextEdit;
+use Sharp\Analysis\Syntax\NodeKind;
 
 use function strcasecmp;
 
 final class PreferArrayAnyRule implements Rule
 {
-    public function getDefinition(): RuleDefinition
-    {
-        return new RuleDefinition(
-            code: 'acme/prefer-array-any',
-            name: 'Prefer array_any',
-            description: 'Suggests array_any instead of Psl\\Iter\\any.',
-            defaultLevel: Level::Help,
-            defaultEnabled: true,
-            targets: [NodeKind::FunctionCall],
-        );
+    public RuleDefinition $definition {
+        get {
+            return new RuleDefinition(
+                code: 'acme/prefer-array-any',
+                name: 'Prefer array_any',
+                description: 'Suggests array_any instead of Psl\\Iter\\any.',
+                defaultLevel: Level::Help,
+                defaultEnabled: true,
+                targets: [NodeKind::FunctionCall],
+            );
+        }
     }
 
     public function lint(LintContext $context): void
     {
-        $resolved = $context->getResolvedName();
+        $resolved = $context->resolvedName();
         if ($resolved === null || strcasecmp($resolved->name, 'Psl\\Iter\\any') !== 0) {
             return;
         }
@@ -135,7 +137,7 @@ Mago rejects duplicate targets. One syntax node may be visited by several rules,
 
 ## Traversal
 
-Use `$context->getChildren()` when the check depends on the grammar immediately below the target. For a deeper walk, use `$context->file->getDescendants($context->node)` sparingly: the same descendant may also be delivered as its own target, and repeated subtree walks can create quadratic work.
+Use `$context->children()` when the check depends on the grammar immediately below the target. For a deeper walk, use `$context->file->descendants($context->node)` sparingly: the same descendant may also be delivered as its own target, and repeated subtree walks can create quadratic work.
 
 `CallExpression::fromNode($context->file, $context->node)` provides call structure, named arguments, unpacking, receivers, and member names for a known call target. It throws for a non-call node; use `fromExpression()` when the input may not be a call. Resolved names remain the preferred way to identify functions and classes.
 
