@@ -3,5 +3,5 @@ namespace Sharp.Analysis.Analyzer;
 // Gives the flow-sensitive assertions of targeted method and static method calls.
 public interface MethodAssertionProvider : TargetedProvider<MethodTarget>
 {
-    InvocationAssertions? getAssertions(AssertionProviderContext context);
+    InvocationAssertions? assertions(AssertionProviderContext context);
 }
