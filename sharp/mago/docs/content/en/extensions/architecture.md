@@ -26,7 +26,7 @@ The three terms have distinct meanings:
 
 - A **host** is one `[extension-hosts.NAME]` configuration entry and its file.
 - A **worker** is what a host's file registers. Each analysis thread's interpreter runs its own copy of every host's worker.
-- An **extension** is one logical bundle of rules and plugins a worker advertises. The PHP SDK represents it as `Mago\Sdk\Extension`.
+- An **extension** is one logical bundle of rules and plugins a worker advertises. The PHP SDK represents it as `Sharp\Analysis\Extension`.
 
 One worker may host multiple extensions. Every interpreter runs the same files, so every copy of a worker constructs equivalent extensions, rules, plugins, targets, and capabilities.
 
