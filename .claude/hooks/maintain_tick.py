@@ -676,7 +676,7 @@ def targets():
 
 # The speed targets, by the name targets.py prints. The language owner set speed as a standing priority on 11-24,
 # triaged like any other problem: each one off its goal is an intake entry headed `## Speed: <name>` (loop.md section 2).
-SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, pull request", "CI run, staging",
+SPEED_TARGETS = ("edit to feedback", "edit peak memory", "CI run, land",
                  "longest local loop, last 24 h", "build folders on the test host")
 
 
