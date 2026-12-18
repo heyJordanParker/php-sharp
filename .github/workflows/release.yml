@@ -7,8 +7,8 @@ name: Release
 # rather than build them again (#1454). VERSION reads it, and the build job sets it as MAGO_RELEASE, which
 # sharp/mago/build.rs builds into sharp and ext/sharp/Makefile.frag into the engine's sharp_version.h, as rustc's
 # release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its symbols, so the release's
-# symbols are its profile's wherever their code is the same (#1164). The notes are the ## Changelog sections of the pull requests the release merges since the last
-# release, so the list of releases on GitHub is the changelog.
+# symbols are its profile's wherever their code is the same (#1164). The notes are the ## Changelog sections of the commits since the previous
+# Version trailer, so the list of releases on GitHub is the changelog.
 #
 # landed.yml starts this workflow on master after each builder's push of a land commit whose land run passed, so each
 # landing releases. A release builds its binaries once, and its images once in the land run, as Humble and Farley's
@@ -44,19 +44,16 @@ defaults:
 
 jobs:
   # sharp/bin/check --release prints the version this run releases: its tag's, when a tag already names master's tip,
-  # or else its Version trailer's, the pull requests the tip holds since the version before it, and each part of
-  # the release not published yet, as sharp/bin/check --release explains. The `release` group runs one release at a
+  # or else its Version trailer's, and each part of the release not published yet, as sharp/bin/check --release explains. The `release` group runs one release at a
   # time, so the next run looks once this one has published. A tip whose release is whole releases nothing.
   VERSION:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
-      pull-requests: read
     outputs:
       bump: ${{ steps.version.outputs.bump }}
       missing: ${{ steps.version.outputs.missing }}
-      pulls: ${{ steps.version.outputs.pulls }}
       version: ${{ steps.version.outputs.version }}
     defaults:
       run:
@@ -84,9 +81,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
     steps:
+      # Every commit, with no tree but the tip's, so sharp/bin/release-notes reads the messages since the previous
+      # Version trailer: a shallow history ended a release's notes at its boundary (#966).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: tree:0
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: extract crate information
@@ -96,17 +97,12 @@ jobs:
           cargo metadata --no-deps --format-version 1 | jq -r '
             .packages[] | select(.name == "mago") | "msrv=" + (.rust_version // "")
           ' | tee -a "$GITHUB_OUTPUT"
-      # The notes are the ## Changelog sections of the pull requests the release merges, as sharp/bin/release-notes
-      # writes them (#1125).
-      - name: The release notes are the ## Changelog sections of the pull requests it merges
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PULLS: ${{ needs.VERSION.outputs.pulls }}
+      # The notes are the ## Changelog sections of the commits the release ships, as sharp/bin/release-notes writes them
+      # (#1125).
+      - name: The release notes are the ## Changelog sections of the commits it ships
         run: |
           notes="$RUNNER_TEMP/release-notes.md"
-          # shellcheck disable=SC2086 # PULLS is a list of pull request numbers.
-          ../bin/release-notes $PULLS > "$notes"
+          ../bin/release-notes > "$notes"
           cat "$notes"
       # RELEASE publishes them with the assets.
       - name: "Artifact upload: release notes"
