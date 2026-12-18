@@ -111,6 +111,7 @@ pub(crate) fn create_orchestrator<'a>(
             use_colors: should_use_colors(color_choice),
             diff: enable_diff,
             library_package: is_library_package(&configuration.source.workspace),
+            extension_host_files: configuration.host_files.clone(),
             ..AnalyzerSettings::new(configuration.php_version)
         },
         linter_settings,
