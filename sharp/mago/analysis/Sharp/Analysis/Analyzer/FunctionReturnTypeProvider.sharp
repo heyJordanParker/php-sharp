@@ -5,5 +5,5 @@ import Sharp.Analysis.Type;
 // Gives a more precise return type for targeted function calls.
 public interface FunctionReturnTypeProvider : TargetedProvider<FunctionTarget>
 {
-    Type? getReturnType(ReturnTypeProviderContext context);
+    Type? returnType(ReturnTypeProviderContext context);
 }
