@@ -4,47 +4,47 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\ClassLikeAnalysisHook;
-use Mago\Sdk\Analyzer\ClassLikeTarget;
-use Mago\Sdk\Analyzer\FileAnalysisRequirement;
-use Mago\Sdk\Analyzer\InitializationContext;
-use Mago\Sdk\Analyzer\InitializationHook;
-use Mago\Sdk\Analyzer\LifecycleContext;
-use Mago\Sdk\Analyzer\Metadata\ClassLikeMetadata;
-use Mago\Sdk\Analyzer\Metadata\FunctionLikeKind as MetadataFunctionLikeKind;
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\MethodCallAnalysisHook;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\NodeAnalysisContext;
-use Mago\Sdk\Analyzer\NodeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReferenceKind;
-use Mago\Sdk\Analyzer\ReferenceOrigin;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\CallableType;
-use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind as IdentifierKind;
-use Mago\Sdk\Analyzer\TypeComparison;
-use Mago\Sdk\Analyzer\VariableDefinedness;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Reporting\Safety;
-use Mago\Sdk\Reporting\TextEdit;
-use Mago\Sdk\Span;
-use Mago\Sdk\Syntax\CallExpression;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertion;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertionKind;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\ClassLikeAnalysisHook;
+use Sharp\Analysis\Analyzer\ClassLikeTarget;
+use Sharp\Analysis\Analyzer\FileAnalysisRequirement;
+use Sharp\Analysis\Analyzer\InitializationContext;
+use Sharp\Analysis\Analyzer\InitializationHook;
+use Sharp\Analysis\Analyzer\LifecycleContext;
+use Sharp\Analysis\Analyzer\Metadata\ClassLikeMetadata;
+use Sharp\Analysis\Analyzer\Metadata\FunctionLikeKind as MetadataFunctionLikeKind;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\MethodCallAnalysisHook;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\NodeAnalysisContext;
+use Sharp\Analysis\Analyzer\NodeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReferenceKind;
+use Sharp\Analysis\Analyzer\ReferenceOrigin;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\CallableType;
+use Sharp\Analysis\Types\FunctionLikeIdentifier;
+use Sharp\Analysis\Types\FunctionLikeKind as IdentifierKind;
+use Sharp\Analysis\Analyzer\TypeComparison;
+use Sharp\Analysis\Analyzer\VariableDefinedness;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Reporting\Safety;
+use Sharp\Analysis\Reporting\TextEdit;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Syntax\CallExpression;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
 use RuntimeException;
 
 use function array_values;
@@ -85,10 +85,10 @@ final class LifecycleProofPlugin implements
         private readonly string $auditLog,
     ) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition($this->plugin, $this->plugin, 'Exercises analyzer lifecycle hooks.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -101,7 +101,7 @@ final class LifecycleProofPlugin implements
         $registry->registerAfterAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [
             FileAnalysisRequirement::ExpressionTypes,
@@ -112,21 +112,21 @@ final class LifecycleProofPlugin implements
             FileAnalysisRequirement::SourceText,
             FileAnalysisRequirement::VariableDefinedness,
         ];
-    }
+    } }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [NodeKind::FunctionCall, NodeKind::MethodCall, NodeKind::For, NodeKind::Foreach];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
         if ($context->node->kind === NodeKind::For || $context->node->kind === NodeKind::Foreach) {
             if (
-                $context->getVariableDefinedness('definedBeforeLoop') !== VariableDefinedness::Defined
-                || $context->getVariableDefinedness('$possiblyDefinedBeforeLoop')
+                $context->variableDefinedness('definedBeforeLoop') !== VariableDefinedness::Defined
+                || $context->variableDefinedness('$possiblyDefinedBeforeLoop')
                     !== VariableDefinedness::PossiblyDefined
-                || $context->getVariableDefinedness('undefinedBeforeLoop') !== VariableDefinedness::Undefined
+                || $context->variableDefinedness('undefinedBeforeLoop') !== VariableDefinedness::Undefined
             ) {
                 throw new RuntimeException('A targeted loop hook received inconsistent variable definedness.');
             }
@@ -137,7 +137,7 @@ final class LifecycleProofPlugin implements
         }
 
         if (
-            $context->node->kind !== NodeKind::FunctionCall && $context->node->kind !== NodeKind::MethodCall
+             $context->node->kind !== NodeKind::MethodCall
             || $context->source->path !== $context->analysis->file
             || $context->source->contents === ''
         ) {
@@ -147,10 +147,10 @@ final class LifecycleProofPlugin implements
         $call = CallExpression::fromNode($context->source, $context->node);
         if (
             $context->targetType === null
-            || (string) $context->targetType !== (string) $context->analysis->getExpressionType($context->node)
+            || (string) $context->targetType !== (string) $context->analysis->expressionType($context->node)
             || count($context->argumentTypes) !== count($call->arguments)
             || $call->isFunction() && $context->receiverType !== null
-            || $call->isMethod() && $context->receiverType === null
+            || $call->isMethod() 
         ) {
             throw new RuntimeException('A targeted node hook received inconsistent fine-grained types.');
         }
@@ -214,10 +214,10 @@ final class LifecycleProofPlugin implements
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         $base = $this->verifySharedContext($context);
-        if ($this->plugin === 'lifecycle-one' && $context->codebase->getConstant('ENABLE_FRAMEWORK_ACTION') !== null) {
+        if ($this->plugin === 'lifecycle-one' && $context->codebase->constant('ENABLE_FRAMEWORK_ACTION') !== null) {
             $frameworkAction = new MemberIdentifier('LifecycleClass0', 'frameworkAction');
             $context->references->add('Symfony\Kernel', $frameworkAction);
-            $context->references->add(ReferenceOrigin::file('config/routes.php'), $frameworkAction);
+            $context->references->add(ReferenceOrigin::fromFile('config/routes.php'), $frameworkAction);
         }
         $this->record('before', null);
         $context->report(Level::Help, 'before', Issue::at('Before-analysis hook ran.', $base->location));
@@ -227,9 +227,9 @@ final class LifecycleProofPlugin implements
     {
         $this->verifySharedContext($context);
         $analysis = $context->analysis;
-        $source = $analysis->getSourceFile();
+        $source = $analysis->sourceFile();
         if (
-            $source !== $analysis->getSourceFile()
+            $source !== $analysis->sourceFile()
             || $source->path !== $analysis->file
             || strlen($source->contents) !== $analysis->size
             || !str_contains($source->contents, '/* exact-in-memory-source:')
@@ -240,7 +240,7 @@ final class LifecycleProofPlugin implements
         if (
             $this->plugin === 'lifecycle-one'
             && $analysis->file === 'src/file5.php'
-            && $context->codebase->getConstant('ENABLE_LATE_FRAMEWORK_ACTION') !== null
+            && $context->codebase->constant('ENABLE_LATE_FRAMEWORK_ACTION') !== null
         ) {
             $context->references->add(
                 new MemberIdentifier('LifecycleClass5', 'value'),
@@ -248,17 +248,17 @@ final class LifecycleProofPlugin implements
             );
         }
 
-        $programs = $source->getNodes(NodeKind::Program);
-        if (count($programs) !== 1 || $programs[0]->parentId !== null || $source->getChildren($programs[0]) === []) {
+        $programs = $source->nodes(NodeKind::Program);
+        if (count($programs) !== 1 || $programs[0]->parentId !== null || $source->children($programs[0]) === []) {
             throw new RuntimeException('The complete analyzed syntax tree did not round-trip.');
         }
 
-        $resolvedNames = $source->getResolvedNames();
-        if ($resolvedNames === [] || $source->getResolvedName($resolvedNames[0]->span) !== $resolvedNames[0]) {
+        $resolvedNames = $source->resolvedNames();
+        if ($resolvedNames === [] || $source->resolvedName($resolvedNames[0]->span) !== $resolvedNames[0]) {
             throw new RuntimeException('The analyzed source lost its resolved names.');
         }
 
-        $expressionTypes = $analysis->getAllExpressionTypes();
+        $expressionTypes = $analysis->allExpressionTypes();
         if (count($expressionTypes) !== $analysis->expressionCount) {
             throw new RuntimeException('The complete expression-type result has the wrong size.');
         }
@@ -266,7 +266,7 @@ final class LifecycleProofPlugin implements
         if ($expressionTypes !== []) {
             $first = $expressionTypes[0];
             $expressionNode = null;
-            foreach ($source->getNodes() as $node) {
+            foreach ($source->nodes() as $node) {
                 if ($node->span->start !== $first->span->start || $node->span->end !== $first->span->end) {
                     continue;
                 }
@@ -279,7 +279,7 @@ final class LifecycleProofPlugin implements
                 throw new RuntimeException('An analyzed expression has no matching syntax node.');
             }
 
-            $types = $analysis->getMultipleExpressionTypes([
+            $types = $analysis->multipleExpressionTypes([
                 $expressionNode,
                 new Span($analysis->size, $analysis->size),
             ]);
@@ -289,9 +289,9 @@ final class LifecycleProofPlugin implements
         }
 
         if (
-            count($analysis->getInferredReturnTypes()) !== $analysis->inferredReturnCount
-            || count($analysis->getInferredYieldKeyTypes()) !== $analysis->inferredYieldKeyCount
-            || count($analysis->getInferredYieldValueTypes()) !== $analysis->inferredYieldValueCount
+            count($analysis->inferredReturnTypes()) !== $analysis->inferredReturnCount
+            || count($analysis->inferredYieldKeyTypes()) !== $analysis->inferredYieldKeyCount
+            || count($analysis->inferredYieldValueTypes()) !== $analysis->inferredYieldValueCount
         ) {
             throw new RuntimeException('A lazy inferred-type result has the wrong size.');
         }
@@ -314,7 +314,7 @@ final class LifecycleProofPlugin implements
             }
 
             $identifiers = array_values($identifiers);
-            $functionLikes = $context->codebase->getMultipleFunctionLikes($identifiers);
+            $functionLikes = $context->codebase->multipleFunctionLikes($identifiers);
             $kinds = [];
             foreach ($functionLikes as $index => $functionLike) {
                 if ($functionLike === null) {
@@ -325,7 +325,7 @@ final class LifecycleProofPlugin implements
                 if (!$functionLike->identifier->equals($identifier)) {
                     throw new RuntimeException('Function-like metadata did not preserve its stable identifier.');
                 }
-                if ($context->codebase->getFunctionLike($identifier) !== $functionLike) {
+                if ($context->codebase->functionLike($identifier) !== $functionLike) {
                     throw new RuntimeException('Function-like metadata did not preserve cache identity.');
                 }
                 $kinds[$functionLike->kind->name] = true;
@@ -354,9 +354,9 @@ final class LifecycleProofPlugin implements
     public function afterAnalysis(AfterAnalysisContext $context): void
     {
         $base = $this->verifySharedContext($context);
-        $child = $context->codebase->getClass('LifecycleClass1');
-        $external = $context->codebase->getClass('ExtensionProvided');
-        $incomplete = $context->codebase->getClass('IncompleteLifecycleClass');
+        $child = $context->codebase->class('LifecycleClass1');
+        $external = $context->codebase->class('ExtensionProvided');
+        $incomplete = $context->codebase->class('IncompleteLifecycleClass');
         if ($child === null || $external === null || $incomplete === null) {
             throw new RuntimeException('The final hook cannot query project classes.');
         }
@@ -370,8 +370,8 @@ final class LifecycleProofPlugin implements
             throw new RuntimeException('Class-like metadata lost hierarchy completeness information.');
         }
 
-        $frameworkReferenceEnabled = $context->codebase->getConstant('ENABLE_FRAMEWORK_ACTION') !== null;
-        $lateReferenceEnabled = $context->codebase->getConstant('ENABLE_LATE_FRAMEWORK_ACTION') !== null;
+        $frameworkReferenceEnabled = $context->codebase->constant('ENABLE_FRAMEWORK_ACTION') !== null;
+        $lateReferenceEnabled = $context->codebase->constant('ENABLE_LATE_FRAMEWORK_ACTION') !== null;
         $project = $context->analysis;
         $expectedIssueCount =
             4
@@ -387,16 +387,16 @@ final class LifecycleProofPlugin implements
         $names = [];
         foreach ($project->files as $file) {
             $names[] = $file->file;
-            if (count($file->getAllExpressionTypes()) !== $file->expressionCount) {
+            if (count($file->allExpressionTypes()) !== $file->expressionCount) {
                 throw new RuntimeException('A retained file snapshot lost expression types.');
             }
 
-            $file->getInferredReturnTypes();
-            $file->getInferredYieldKeyTypes();
-            $file->getInferredYieldValueTypes();
+            $file->inferredReturnTypes();
+            $file->inferredYieldKeyTypes();
+            $file->inferredYieldValueTypes();
         }
 
-        $files = $project->getMultipleFiles($names);
+        $files = $project->multipleFiles($names);
         foreach ($files as $index => $file) {
             if ($file !== $project->files[$index]) {
                 throw new RuntimeException('Batched project file lookup lost object identity.');
@@ -411,16 +411,16 @@ final class LifecycleProofPlugin implements
         $closureTarget = new MemberIdentifier('LifecycleClass0', 'closureTarget');
         $fileClosureTarget = new MemberIdentifier('LifecycleClass0', 'fileClosureTarget');
         $fileArrowTarget = new MemberIdentifier('LifecycleClass0', 'fileArrowTarget');
-        $referencesToAction = $project->references->getReferencesTo($frameworkAction);
-        $referencesToLateAction = $project->references->getReferencesTo($lateFrameworkAction);
-        $referencesToTopLevelValue = $project->references->getReferencesTo($topLevelValue);
-        $referencesToTopLevelProperty = $project->references->getReferencesTo($topLevelProperty);
-        $referencesToClosureSource = $project->references->getReferencesTo($closureSource);
-        $referencesToClosureTarget = $project->references->getReferencesTo($closureTarget);
-        $referencesToFileClosureTarget = $project->references->getReferencesTo($fileClosureTarget);
-        $referencesToFileArrowTarget = $project->references->getReferencesTo($fileArrowTarget);
-        $referencesToTopLevelFunction = $project->references->getReferencesTo('lifecycle_function_0');
-        [$referencesFromKernel, $referencesFromConsumer] = $project->references->getMultipleReferencesFrom([
+        $referencesToAction = $project->references->referencesTo($frameworkAction);
+        $referencesToLateAction = $project->references->referencesTo($lateFrameworkAction);
+        $referencesToTopLevelValue = $project->references->referencesTo($topLevelValue);
+        $referencesToTopLevelProperty = $project->references->referencesTo($topLevelProperty);
+        $referencesToClosureSource = $project->references->referencesTo($closureSource);
+        $referencesToClosureTarget = $project->references->referencesTo($closureTarget);
+        $referencesToFileClosureTarget = $project->references->referencesTo($fileClosureTarget);
+        $referencesToFileArrowTarget = $project->references->referencesTo($fileArrowTarget);
+        $referencesToTopLevelFunction = $project->references->referencesTo('lifecycle_function_0');
+        [$referencesFromKernel, $referencesFromConsumer] = $project->references->multipleReferencesFrom([
             'Symfony\Kernel',
             'extension_consumer',
         ]);
@@ -470,11 +470,7 @@ final class LifecycleProofPlugin implements
             || !$consumerReferencesAnswer
             || count($referencesToLateAction) !== ($lateReferenceEnabled ? 1 : 0)
             || $lateReferenceEnabled
-            && (
-                !$referencesToLateAction[0]->source->symbol instanceof MemberIdentifier
-                || $referencesToLateAction[0]->source->symbol->class !== 'lifecycleclass5'
-                || $referencesToLateAction[0]->source->symbol->member !== 'value'
-            )
+            
         ) {
             throw new RuntimeException('The final merged native and synthetic references did not round-trip.');
         }
@@ -487,7 +483,7 @@ final class LifecycleProofPlugin implements
             || $referencesToClosureSource[0]->source->file !== 'src/file0.php'
             || count($referencesToClosureTarget) !== 1
             || !$referencesToClosureTarget[0]->source->symbol instanceof MemberIdentifier
-            || $referencesToClosureTarget[0]->source->symbol->class !== 'lifecycleclass0'
+            || $referencesToClosureTarget[0]->source->symbol->className !== 'lifecycleclass0'
             || $referencesToClosureTarget[0]->source->symbol->member !== 'closuresource'
             || count($referencesToFileClosureTarget) !== 1
             || $referencesToFileClosureTarget[0]->source->file !== 'src/file0.php'
@@ -517,11 +513,11 @@ final class LifecycleProofPlugin implements
         }
 
         $lowercasePair = new MemberIdentifier('LifecycleClass0', 'lowercasePair');
-        if ($project->references->getReferencesFrom($lowercasePair) !== []) {
+        if ($project->references->referencesFrom($lowercasePair) !== []) {
             throw new RuntimeException('A list of two lowercase strings referenced a class member.');
         }
 
-        [$knownReferences, $missingReferences] = $project->references->getMultipleReferencesTo([
+        [$knownReferences, $missingReferences] = $project->references->multipleReferencesTo([
             $frameworkAction,
             'DefinitelyMissing',
         ]);
@@ -542,13 +538,13 @@ final class LifecycleProofPlugin implements
 
     private function verifySharedContext(LifecycleContext $context): ClassLikeMetadata
     {
-        [$base, $missing] = $context->codebase->getMultipleClasses(['LifecycleClass0', 'DefinitelyMissing']);
-        $extensionClass = $context->codebase->getClass('ExtensionProvided');
-        $extensionFunction = $context->codebase->getFunction('extension_answer');
-        $extensionProperty = $context->codebase->getProperty('ExtensionProvided', '$value');
-        $inheritedAnswerMethod = $context->codebase->getDeclaringMethod('LifecycleClass0', 'answer');
-        [$assertingFunction, $answerMethod, $missingFunctionLike] = $context->codebase->getMultipleFunctionLikes([
-            new FunctionLikeIdentifier(IdentifierKind::Function_, 'lifecycle_assertions'),
+        [$base, $missing] = $context->codebase->multipleClasses(['LifecycleClass0', 'DefinitelyMissing']);
+        $extensionClass = $context->codebase->class('ExtensionProvided');
+        $extensionFunction = $context->codebase->function('extension_answer');
+        $extensionProperty = $context->codebase->property('ExtensionProvided', '$value');
+        $inheritedAnswerMethod = $context->codebase->declaringMethod('LifecycleClass0', 'answer');
+        [$assertingFunction, $answerMethod, $missingFunctionLike] = $context->codebase->multipleFunctionLikes([
+            new FunctionLikeIdentifier(IdentifierKind::Function, 'lifecycle_assertions'),
             new FunctionLikeIdentifier(IdentifierKind::Method, 'answer', 'ExtensionProvided'),
             new FunctionLikeIdentifier(IdentifierKind::Closure, '{closure:missing.php:1:1}'),
         ]);
@@ -585,9 +581,9 @@ final class LifecycleProofPlugin implements
         }
 
         if (
-            $context->codebase->getMethod('ExtensionProvided', 'answer') === null
-            || $context->codebase->getProperty('ExtensionProvided', '$value') === null
-            || $context->codebase->getClassConstant('ExtensionProvided', 'ANSWER') === null
+            $context->codebase->method('ExtensionProvided', 'answer') === null
+            || $context->codebase->property('ExtensionProvided', '$value') === null
+            || $context->codebase->classConstant('ExtensionProvided', 'ANSWER') === null
         ) {
             throw new RuntimeException('An external-stub class lost member metadata.');
         }
@@ -595,7 +591,7 @@ final class LifecycleProofPlugin implements
         if (
             $extensionFunction === null
             || count($extensionFunction->templates) !== 1
-            || $extensionFunction->identifier->kind !== IdentifierKind::Function_
+            || $extensionFunction->identifier->kind !== IdentifierKind::Function
             || $extensionFunction->identifier->name !== 'extension_answer'
         ) {
             throw new RuntimeException('A lifecycle hook cannot query an external-stub function.');
@@ -605,44 +601,44 @@ final class LifecycleProofPlugin implements
         $ifTrueAssertion = $assertingFunction?->ifTrueAssertions['$text'][0] ?? null;
         $ifFalseAssertion = $assertingFunction?->ifFalseAssertions['$fallback'][0] ?? null;
         $methodAttribute = $answerMethod?->attributes[0] ?? null;
-        $methodValue = $methodAttribute?->getArgument(0);
-        $methodEnabled = $methodAttribute?->getArgument(1, 'enabled');
+        $methodValue = $methodAttribute?->argument(0);
+        $methodEnabled = $methodAttribute?->argument(1, 'enabled');
         $propertyAttribute = $extensionProperty?->attributes[0] ?? null;
-        $propertyValue = $propertyAttribute?->getArgument(0);
+        $propertyValue = $propertyAttribute?->argument(0);
         if (
             $assertingFunction === null
             || $answerMethod === null
             || $answerMethod->kind !== MetadataFunctionLikeKind::Method
             || $answerMethod->identifier->kind !== IdentifierKind::Method
-            || $answerMethod->identifier->class !== 'ExtensionProvided'
-            || $answerMethod->identifier->name !== 'answer'
+            || $answerMethod->identifier->className !== 'ExtensionProvided'
+            || $answerMethod?->identifier->name !== 'answer'
             || $inheritedAnswerMethod === null
-            || !$inheritedAnswerMethod->identifier->equals($answerMethod->identifier)
+            || !$inheritedAnswerMethod->identifier->equals($answerMethod?->identifier)
             || $methodAttribute?->name !== 'ExtensionMarker'
             || $methodValue === null
-            || $methodValue->valueType?->getLiteralString() !== 'ExtensionProvided'
-            || $methodValue->valueLocation === null
+            || $methodValue->valueType?->literalString() !== 'ExtensionProvided'
+            || $methodValue?->valueLocation === null
             || $methodEnabled === null
-            || $methodEnabled->name !== 'enabled'
-            || $methodEnabled->nameLocation === null
-            || $methodEnabled->valueType?->getLiteralBool() !== false
-            || $propertyValue?->valueType?->getLiteralString() !== 'property'
+            || $methodEnabled?->name !== 'enabled'
+            || $methodEnabled?->nameLocation === null
+            || $methodEnabled?->valueType?->getLiteralBool() !== false
+            || $propertyValue?->valueType?->literalString() !== 'property'
             || $missingFunctionLike !== null
-            || $assertingFunction->assertionsInferred
+            || $assertingFunction?->assertionsInferred
             || !$assertion instanceof TypeAssertion
-            || $assertion->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($assertion->type, Type::int())
+            || $assertion?->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($assertion?->type, Type::int())
             || !$ifTrueAssertion instanceof TypeAssertion
-            || $ifTrueAssertion->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($ifTrueAssertion->type, Type::nonEmptyString())
+            || $ifTrueAssertion?->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($ifTrueAssertion?->type, Type::nonEmptyString())
             || !$ifFalseAssertion instanceof TypeAssertion
-            || $ifFalseAssertion->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($ifFalseAssertion->type, Type::null())
+            || $ifFalseAssertion?->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($ifFalseAssertion?->type, Type::null())
         ) {
             throw new RuntimeException('Function-like assertions or identifier lookup did not round-trip.');
         }
 
-        if ($context->codebase->getConstant('EXTENSION_ANSWER') === null) {
+        if ($context->codebase->constant('EXTENSION_ANSWER') === null) {
             throw new RuntimeException('A lifecycle hook cannot query an external-stub constant.');
         }
 
@@ -685,20 +681,20 @@ final class LifecycleMethodCallHook implements MethodCallAnalysisHook
         private readonly string $auditLog,
     ) {}
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('ExtensionProvided', 'answer')];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::ReceiverType, FileAnalysisRequirement::TargetSubtree];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
         $call = CallExpression::fromNode($context->source, $context->node);
-        if ($context->node->kind !== NodeKind::MethodCall || $call->getName($context->source) !== 'answer') {
+        if ($context->node->kind !== NodeKind::MethodCall || $call->name($context->source) !== 'answer') {
             throw new RuntimeException('A targeted method-call hook received an unrelated call.');
         }
         if ($context->receiverType === null || !str_contains((string) $context->receiverType, 'LifecycleClass0')) {
@@ -724,22 +720,22 @@ final class LifecycleClassLikeHook implements ClassLikeAnalysisHook
         private readonly string $auditLog,
     ) {}
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [ClassLikeTarget::descendantsOf('ExtensionProvided')];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
         if (
-            $context->node->kind !== NodeKind::Class_
-            || !str_contains($context->source->getText($context->node->span), 'class LifecycleClass0')
-            || $context->getVariableDefinedness('unrequested') !== null
+            $context->node->kind !== NodeKind::ClassDeclaration
+            || !str_contains($context->source->text($context->node->span), 'class LifecycleClass0')
+            || $context->variableDefinedness('unrequested') !== null
         ) {
             throw new RuntimeException('A descendant class-like hook received an unrelated declaration.');
         }
