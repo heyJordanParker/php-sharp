@@ -655,9 +655,10 @@ impl Configuration {
 }
 
 impl Configuration {
-    /// Reads the code of each enabled extension host, spec section 5. The project runs a host's file, so it is a source
-    /// of the analysis whatever `excludes` or `[source] paths` say: its calls are uses, and its issues report as any
-    /// source's do. The linter, the formatter and the guard leave it out. The analysis scans the SDK the hosts run on,
+    /// Reads the code of each enabled extension host, spec section 5. The project runs a host's file and each PHP# file
+    /// of its code folder, which the host's file requires, so each is a source of the analysis whatever `excludes` or
+    /// `[source] paths` say: its calls are uses, and its issues report as any source's do, and a PHP# one compiles for
+    /// the hosts before they start. The linter, the formatter and the guard leave them out. The analysis scans the SDK the hosts run on,
     /// the one mago writes to its cache, as vendored files, so a host's file finds `Mago\Sdk` with no Composer package.
     ///
     /// # Errors
@@ -674,13 +675,16 @@ impl Configuration {
         let workspace = self.source.workspace.clone();
         let files: Vec<String> = self
             .extension_hosts
-            .values()
-            .filter(|host| host.enabled)
-            .filter_map(|host| {
+            .iter()
+            .filter(|(_, host)| host.enabled)
+            .flat_map(|(name, host)| {
                 let file = host.directory().join(&host.file);
-                let relative = file.strip_prefix(&workspace).ok()?.to_string_lossy().replace('\\', "/");
-                file.is_file().then_some(relative)
+                let sharp = crate::extensions::host_source_files(name, host)
+                    .into_iter()
+                    .filter(|code| code.extension().is_some_and(|extension| extension == "sharp"));
+                file.is_file().then_some(file).into_iter().chain(sharp).collect::<Vec<_>>()
             })
+            .filter_map(|file| Some(file.strip_prefix(&workspace).ok()?.to_string_lossy().replace('\\', "/")))
             .collect();
         for file in files {
             self.source.excludes.retain(|excluded| excluded.trim_start_matches("./") != file);
