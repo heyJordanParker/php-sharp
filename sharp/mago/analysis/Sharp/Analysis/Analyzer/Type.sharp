@@ -19,6 +19,7 @@ import Sharp.Analysis.Analyzer.Types.StringCasing;
 import Sharp.Analysis.Analyzer.Types.StringLiteralKind;
 import Sharp.Analysis.Analyzer.Types.StringType;
 import Sharp.Analysis.Analyzer.Types.TypeFlags;
+import Sharp.Analysis.TypeCodec;
 
 // A type an analyzer provider gives or gets.
 public class Type
