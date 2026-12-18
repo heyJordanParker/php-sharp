@@ -4,12 +4,12 @@ namespace Sharp.Analysis.Analyzer;
 // subclasses and implementations, and a trailing `*` matches every name that starts with what comes before it.
 public struct MethodTarget
 {
-    public MethodTarget(public string class { get; }, public string method { get; })
+    public MethodTarget(public string className { get; }, public string method { get; })
     {
-        if (class.isEmpty() || method.isEmpty()) {
+        if (className.isEmpty() || method.isEmpty()) {
             throw new ArgumentException("Analyzer method target class and method cannot be empty.");
         }
-        for (const pattern of [class, method]) {
+        for (const pattern of [className, method]) {
             const wildcard = pattern.indexOf("*");
             if (wildcard != null && wildcard != pattern.length - 1) {
                 throw new ArgumentException("Analyzer method target wildcards are only allowed at the end.");
@@ -17,9 +17,9 @@ public struct MethodTarget
         }
     }
 
-    public static MethodTarget exact(string class, string method) => new MethodTarget(class, method);
+    public static MethodTarget exact(string className, string method) => new MethodTarget(className, method);
 
-    public static MethodTarget allMethods(string class) => new MethodTarget(class, "*");
+    public static MethodTarget allMethods(string className) => new MethodTarget(className, "*");
 
     public static MethodTarget anyClass(string method) => new MethodTarget("*", method);
 }
