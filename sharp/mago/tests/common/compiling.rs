@@ -54,6 +54,9 @@ pub fn sharp_settings(root: &Path, sharp: &str) {
 /// `sharp build` in `root`, which prints its issues in the medium format wherever it runs: sharp would pick another
 /// one under GitHub Actions or GitLab CI.
 pub fn command(root: &Path, colors: &str) -> Command {
+    if std::fs::read_to_string(root.join("composer.json")).is_ok_and(|manifest| manifest.contains("extension-hosts")) {
+        install_analysis_sdk(root);
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
         .args(["--no-version-check", "--colors", colors, "build"])
@@ -252,6 +255,19 @@ pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     install_standard_library(directory.path());
 
     directory
+}
+
+/// Installs php-sharp-composer in the project at `root`, as every project holds it, unless it is there, and gives the
+/// project a Composer autoloader that requires the repository's, which loads the package's classes, so the project's
+/// extension hosts reach `Sharp.Analysis`.
+pub fn install_analysis_sdk(root: &Path) {
+    if !root.join("vendor/heyjordanparker/php-sharp-composer").exists() {
+        install_standard_library(root);
+    }
+    if !root.join("vendor/autoload.php").exists() {
+        let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
+        write(root, "vendor/autoload.php", &format!("<?php\n\nrequire {autoload:?};\n"));
+    }
 }
 
 /// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
