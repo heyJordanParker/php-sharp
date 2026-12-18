@@ -40,8 +40,8 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Analyzer\Hooks;
 
-use Mago\Sdk\Analyzer\InitializationContext;
-use Mago\Sdk\Analyzer\InitializationHook;
+use Sharp\Analysis\Analyzer\InitializationContext;
+use Sharp\Analysis\Analyzer\InitializationHook;
 
 final class FrameworkStubs implements InitializationHook
 {
@@ -74,14 +74,15 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Analyzer\Hooks;
 
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
 
 final class RouteScanner implements CodebaseScanHook
 {
-    public function getTargets(): array
-    {
-        return ['src/**/*.php', 'routes/*.php'];
+    public array $targets {
+        get {
+            return ['src/**/*.php', 'routes/*.php'];
+        }
     }
 
     public function scan(CodebaseScanContext $context): void
@@ -105,9 +106,9 @@ final class RouteScanner implements CodebaseScanHook
 }
 ```
 
-`getTargets()` returns a non-empty list of path or glob patterns. Patterns containing `*`, `?`, `[`, or `{` use Mago's default glob settings. Other values are exact logical paths or directory prefixes: `src` matches both `src` and paths below `src/`. Only UTF-8 logical paths for host files are eligible; dependencies and in-memory stubs are excluded.
+`$targets` holds a non-empty list of path or glob patterns. Patterns containing `*`, `?`, `[`, or `{` use Mago's default glob settings. Other values are exact logical paths or directory prefixes: `src` matches both `src` and paths below `src/`. Only UTF-8 logical paths for host files are eligible; dependencies and in-memory stubs are excluded.
 
-Each batch contains one `CodebaseScanFile` per selected file and `firstBatch`/`lastBatch` markers. A `CodebaseScanFile` holds the file's `path`, its `classLikes`, their declared properties through `getProperties()`, and its `functionLikes`: every function, method, closure, and arrow function. Anonymous classes and closures are included. The metadata is the file's own scan, so inherited members and ancestors are not resolved yet; a before-analysis hook sees the populated codebase. Attribute arguments carry their evaluated `ConstantExpression`, and `AttributeMetadata::getArguments()` and `newInstance()` evaluate them as PHP's `ReflectionAttribute` does, reading constants and constructing nested `new` expressions in the worker. Files are delivered in deterministic path order, in one batch with both markers set, which an empty match sends too. Every interpreter receives the scan, and each one that starts later receives the latest one, so every worker can construct equivalent local state before providers run.
+Each batch contains one `CodebaseScanFile` per selected file and `firstBatch`/`lastBatch` markers. A `CodebaseScanFile` holds the file's `path`, its `classLikes`, their declared properties through `properties()`, and its `functionLikes`: every function, method, closure, and arrow function. Anonymous classes and closures are included. The metadata is the file's own scan, so inherited members and ancestors are not resolved yet; a before-analysis hook sees the populated codebase. Attribute arguments carry their evaluated `ConstantExpression`, and `AttributeMetadata::arguments` and `newInstance()` evaluate them as PHP's `ReflectionAttribute` does, reading constants and constructing nested `new` expressions in the worker. Files are delivered in deterministic path order, in one batch with both markers set, which an empty match sends too. Every interpreter receives the scan, and each one that starts later receives the latest one, so every worker can construct equivalent local state before providers run.
 
 Do not request every PHP file unless every file is genuinely relevant. Narrow scan targets are one of the most important extension performance controls.
 
@@ -120,7 +121,7 @@ Every before-analysis hook registered by an enabled plugin runs once before para
 - the common lifecycle services: `phpVersion`, `codebase`, `types`, and `report()`;
 - `references`, a project-wide `ReferenceRegistry` for framework-known symbol references.
 
-This stage is appropriate for validating a framework model built during codebase scanning, reporting project-level setup problems, and registering references that are not owned by one analyzed file. It cannot add or replace codebase symbols; declarations must be supplied as initialization stubs. It is not where per-interpreter state goes: what it keeps on its plugin's object stays in its one interpreter, and the other analysis threads' interpreters never see it. A file hook or a provider that needs codebase facts reads them when it is asked, as through `findMethods()` inside `getPropertyType()`, and the codebase answers the same read again from its cache for the rest of the analysis in that interpreter. A cache a plugin keeps on its own object is keyed by `$context->codebase->generation()`, and filled again when the generation changes. Mago counts what a before-analysis hook reads [as read by every file](/extensions/analyzer/codebase-metadata/#reads-and-incremental-analysis).
+This stage is appropriate for validating a framework model built during codebase scanning, reporting project-level setup problems, and registering references that are not owned by one analyzed file. It cannot add or replace codebase symbols; declarations must be supplied as initialization stubs. It is not where per-interpreter state goes: what it keeps on its plugin's object stays in its one interpreter, and the other analysis threads' interpreters never see it. A file hook or a provider that needs codebase facts reads them when it is asked, as through `findMethods()` inside `propertyType()`, and the codebase answers the same read again from its cache for the rest of the analysis in that interpreter. A cache a plugin keeps on its own object is keyed by `$context->codebase->generation()`, and filled again when the generation changes. Mago counts what a before-analysis hook reads [as read by every file](/extensions/analyzer/codebase-metadata/#reads-and-incremental-analysis).
 
 ## After each file
 
@@ -133,19 +134,20 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Analyzer\Hooks;
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
 
 final class FileMetrics implements AfterFileAnalysisHook
 {
-    public function getRequirements(): array
-    {
-        return [];
+    public array $requirements {
+        get {
+            return [];
+        }
     }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        foreach ($context->analysis->getAllExpressionTypes() as $expression) {
+        foreach ($context->analysis->allExpressionTypes() as $expression) {
             // Collect type-coverage information through one lazy request.
         }
     }
@@ -156,13 +158,13 @@ The context contains the file's `FileAnalysis` and a file-scoped `ReferenceRegis
 
 A hook answers a file only from what it asked through `codebase` or `types` while it analyzed that file. Mago records each file's reads apart, so an edit runs again only the hooks of the files whose own reads it changed. A plugin that keeps an answer on its own object or in a static while it analyzes one file, and uses it for another file, gives that other file a stale result after an edit, since the other file never read the answer. Ask `codebase` again for each file instead: its cache answers a repeated read without another request.
 
-For a plain after-file hook, `getRequirements()` currently recognizes one value:
+For a plain after-file hook, `$requirements` currently recognizes one value:
 
 | Requirement | Embedded data |
 | :--- | :--- |
 | `ExpressionTypes` | Every expression type in the file |
 
-The other `FileAnalysisRequirement` cases configure [targeted analysis hooks](/extensions/analyzer/targeted-analysis-hooks/); returning them from only an after-file hook does not add targeted data. Without embedded expression types, the hook can still use `FileAnalysis`'s lazy query methods, including `getSourceFile()` for a complete source snapshot.
+The other `FileAnalysisRequirement` cases configure [targeted analysis hooks](/extensions/analyzer/targeted-analysis-hooks/); returning them from only an after-file hook does not add targeted data. Without embedded expression types, the hook can still use `FileAnalysis`'s lazy query methods, including `sourceFile()` for a complete source snapshot.
 
 ## After the project
 
