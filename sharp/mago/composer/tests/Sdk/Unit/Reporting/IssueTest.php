@@ -2,21 +2,21 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Reporting;
+namespace Sharp\Analysis\Tests\Unit\Reporting;
 
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Safety;
-use Mago\Sdk\Reporting\TextEdit;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Safety;
+use Sharp\Analysis\Reporting\TextEdit;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\ArgumentException;
 
 final class IssueTest extends TestCase
 {
     public function testSourceLocationRejectsAnEmptyFileName(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new SourceLocation('', new Span(0, 0));
     }
@@ -51,7 +51,7 @@ final class IssueTest extends TestCase
 
     public function testEmptyEditFileIsRejected(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         TextEdit::delete(new Span(0, 1))->withFile('');
     }

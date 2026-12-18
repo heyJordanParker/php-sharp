@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit;
+namespace Sharp\Analysis\Tests\Unit;
 
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\PHPVersion;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\PHPVersion;
+use Sharp\ArgumentException;
 
 final class PHPVersionTest extends TestCase
 {
@@ -39,7 +39,7 @@ final class PHPVersionTest extends TestCase
     #[DataProvider('provideInvalidIdentifiers')]
     public function testInvalidIdentifiersAreRejected(int $identifier): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new PHPVersion($identifier);
     }
@@ -54,7 +54,7 @@ final class PHPVersionTest extends TestCase
     #[DataProvider('provideInvalidParts')]
     public function testInvalidPartsAreRejected(int $major, int $minor, int $patch): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         PHPVersion::fromParts($major, $minor, $patch);
     }
