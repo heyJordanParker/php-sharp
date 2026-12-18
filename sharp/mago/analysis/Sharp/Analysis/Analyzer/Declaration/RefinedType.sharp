@@ -1,7 +1,7 @@
 namespace Sharp.Analysis.Analyzer.Declaration;
 
-import Sharp.Analysis.Analyzer.Type;
 import Sharp.Analysis.Span;
+import Sharp.Analysis.Type;
 
 // A refined type and the source range that states it, where mago reports what it finds about it.
 public struct RefinedType

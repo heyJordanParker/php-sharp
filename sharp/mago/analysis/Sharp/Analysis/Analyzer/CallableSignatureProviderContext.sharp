@@ -6,7 +6,7 @@ import Sharp.Analysis.PHPVersion;
 // source text, names, flags and spans are there.
 public struct CallableSignatureProviderContext
 {
-    internal CallableSignatureProviderContext(
+    public CallableSignatureProviderContext(
         public PHPVersion phpVersion { get; },
         public Codebase codebase { get; },
         public Invocation invocation { get; },

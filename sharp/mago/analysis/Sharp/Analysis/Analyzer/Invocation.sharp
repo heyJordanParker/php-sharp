@@ -1,14 +1,15 @@
 namespace Sharp.Analysis.Analyzer;
 
-import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
 import Sharp.Analysis.Span;
+import Sharp.Analysis.Type;
+import Sharp.Analysis.Types.FunctionLikeIdentifier;
 
 // A call a provider is asked about: its kind, the function or method name, the class that declares the method, the
 // receiver's type, its span, its arguments, and the function-like whose body makes the call, which is null outside any
 // function-like and for a callable-signature request, which mago settles before it analyzes any body.
 public struct Invocation
 {
-    internal Invocation(
+    public Invocation(
         public InvocationKind kind { get; },
         public string name { get; },
         public string? declaringClass { get; },
@@ -33,7 +34,7 @@ public struct Invocation
     }
 
     // The positional argument at `index`, or else the named argument whose name is one of `names`.
-    public Argument? getArgument(int index, string ...names)
+    public Argument? argument(int index, string ...names)
     {
         const positional = this.arguments.getOrNull(index);
         if (positional != null && positional.name == null) {
