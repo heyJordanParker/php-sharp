@@ -27,7 +27,7 @@ public struct CallExpression
         ) {
             throw new ArgumentException("A call-expression view requires a call node.", "node");
         }
-        const children = source.children(node);
+        const children = source.getChildren(node);
         const function = node.kind == NodeKind.FunctionCall || node.kind == NodeKind.NullSafeFunctionCall;
         const callee = CallExpression.unwrapExpression(
             source,
@@ -49,7 +49,7 @@ public struct CallExpression
         const arguments = CallExpression.argumentsOf(source, argumentList);
         // Mago names a class at the member of `PaymentResult.Declined(…)`, which builds that enum case, spec section 20,
         // as `new PaymentResult\Declined(…)` does: no call of a function or a method.
-        const memberName = member == null ? null : source.resolvedName(member);
+        const memberName = member == null ? null : source.getResolvedName(member);
         const builds = memberName?.binding == Binding.ClassName;
         // A PHP# static call is a method call whose receiver is a bare name Mago bound to a class, `Calc.make()`, the
         // enclosing class, `Self.cap()`, as PHP's `static::cap()`, or its parent, `super.save()` or
@@ -60,9 +60,9 @@ public struct CallExpression
             && !builds
             && (
                 callee.kind == NodeKind.ConstantAccess
-                && source.resolvedName(callee)?.binding == Binding.ClassName
+                && source.getResolvedName(callee)?.binding == Binding.ClassName
                 || callee.kind == NodeKind.Keyword
-                && ["Self", "super"].contains(source.text(callee))
+                && ["Self", "super"].contains(source.getText(callee))
                 || callee.kind == NodeKind.SuperOf
             );
         // A PHP# call of a plain PHP function, `global.max()` or `Pdf.render()`, is a method call whose member Mago
@@ -87,7 +87,7 @@ public struct CallExpression
     {
         let current = CallExpression.unwrapExpression(source, node);
         while (current.kind == NodeKind.Call) {
-            const next = source.children(current).getOrNull(0);
+            const next = source.getChildren(current).getOrNull(0);
             if (next == null) {
                 break;
             }
@@ -115,13 +115,13 @@ public struct CallExpression
         && !this.functionCall
         && this.receiver != null;
 
-    public string? name(SourceFile source)
+    public string? getName(SourceFile source)
     {
         const member = this.member;
         if (member == null) {
             let callee = this.callee;
             while (callee.kind == NodeKind.ConstantAccess || callee.kind == NodeKind.Expression) {
-                const next = source.children(callee).getOrNull(0);
+                const next = source.getChildren(callee).getOrNull(0);
                 if (next == null) {
                     break;
                 }
@@ -137,23 +137,23 @@ public struct CallExpression
                 NodeKind.FullyQualifiedIdentifier,
             ].contains(callee.kind);
 
-            return named && source.resolvedName(callee) != null ? source.text(callee) : null;
+            return named && source.getResolvedName(callee) != null ? source.getText(callee) : null;
         }
-        const selector = source.children(member).getOrNull(0);
+        const selector = source.getChildren(member).getOrNull(0);
 
-        return selector == null || selector.kind != NodeKind.LocalIdentifier ? null : source.text(selector);
+        return selector == null || selector.kind != NodeKind.LocalIdentifier ? null : source.getText(selector);
     }
 
     // Each argument of `argumentList`, positional, named or spread, in order.
     private static List<CallArgument> argumentsOf(SourceFile source, Node argumentList)
     {
         List<CallArgument> found = [];
-        for (const argument of source.children(argumentList)) {
-            const variant = source.children(argument).getOrNull(0);
+        for (const argument of source.getChildren(argumentList)) {
+            const variant = source.getChildren(argument).getOrNull(0);
             if (variant == null) {
                 continue;
             }
-            const parts = source.children(variant);
+            const parts = source.getChildren(variant);
             const named = variant.kind == NodeKind.NamedArgument;
             const value = parts.getOrNull(named ? 1 : 0);
             if (value == null) {
@@ -164,8 +164,8 @@ public struct CallExpression
                     found.count(),
                     argument,
                     CallExpression.unwrapExpression(source, value),
-                    named ? source.text(parts[0]) : null,
-                    source.text(variant).startsWith("..."),
+                    named ? source.getText(parts[0]) : null,
+                    source.getText(variant).startsWith("..."),
                 ),
             );
         }
@@ -177,7 +177,7 @@ public struct CallExpression
     {
         let current = node;
         while (current.kind == NodeKind.Expression) {
-            const next = source.children(current).getOrNull(0);
+            const next = source.getChildren(current).getOrNull(0);
             if (next == null) {
                 break;
             }
