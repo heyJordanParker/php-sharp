@@ -1,0 +1,8 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+public enum StringLiteralKind
+{
+    case General;
+    case Unspecified;
+    case Value;
+}
