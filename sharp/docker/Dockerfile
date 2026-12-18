@@ -75,7 +75,9 @@ FROM base AS build
 # links from its archive, and sharp's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
 # The lib*-dev packages are the headers it builds against. actionlint checks each workflow's scripts with shellcheck when
 # it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
-# elan and rustup install the toolchains below.
+# elan and rustup install the toolchains below. linux-perf's perf samples where a run spends its CPU, with the software
+# cpu-clock event, since the VM a test host runs Docker in exposes no hardware counter, and strace -f -e futex counts
+# where a run's threads wait (#3081).
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
@@ -84,10 +86,12 @@ RUN apt-get update \
       cmake \
       elan \
       gh \
+      linux-perf \
       pkg-config \
       re2c \
       rustup \
       shellcheck \
+      strace \
       libargon2-dev \
       libcurl4-openssl-dev \
       libedit-dev \
