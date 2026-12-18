@@ -245,10 +245,10 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
 
         #[cfg(not(target_arch = "wasm32"))]
         let statements_start = trace_enabled.then(std::time::Instant::now);
-        analyze_statements(statements, &mut context, &mut block_context, &mut artifacts)?;
         if !context.source_file.is_standard_library {
             sdk_names::check_sdk_names(&mut context);
         }
+        analyze_statements(statements, &mut context, &mut block_context, &mut artifacts)?;
         if program.dialect.is_sharp() {
             statement::class_like::enum_case::report_dotted_types(program, &mut context);
             exception_names::check_host_exception_names(&mut context, program);
