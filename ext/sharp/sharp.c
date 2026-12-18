@@ -16499,6 +16499,8 @@ static bool sharp_start_singletons(const zend_class_entry *program_class, bool s
 	bool built = sharp_reach_class(program_class->name, &reached) && !EG(exception);
 	if (built && serves_requests) {
 		zend_string *logger = zend_string_init(ZEND_STRL("Sharp\\Logging\\Logger"), 0);
+		/* A class's service id is its declared name once it loads, as a constructor's parameter loads it. */
+		zend_lookup_class(logger);
 		zend_string *id = sharp_container_id(logger);
 		zend_string *namespace = sharp_container_namespace(program_class->name);
 		zval *row = sharp_container_binding(id, namespace, program_class);
