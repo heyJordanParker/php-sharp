@@ -5572,6 +5572,29 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     }
 }
 
+/// Spec section 32: a class in PHP's root namespace, as `PDOException` or `TypeError`, is imported with no entry, so a
+/// module whose `imports` line lists only `App.Shop` imports both and builds clean in a project with the standard
+/// library installed, which states their `extern` lines.
+#[test]
+fn a_module_with_an_imports_line_imports_a_php_root_class() {
+    let directory = library_project(&[
+        (
+            "app/Shop/Order.sharp",
+            "namespace App.Shop;\n\npublic class Order\n{\n    public static string number(string code) => code;\n}\n",
+        ),
+        ("app/Tenant/Module.sharp", "namespace App.Tenant;\n\nmodule\n{\n    imports App.Shop;\n}\n"),
+        (
+            "app/Tenant/Checkout.sharp",
+            "namespace App.Tenant;\n\nimport App.Shop.Order;\nimport PDOException;\nimport TypeError;\n\npublic class Checkout\n{\n    public static string place(string code)\n    {\n        try {\n            return Order.number(code);\n        } catch (PDOException error) {\n            throw new TypeError(error.getMessage());\n        }\n    }\n}\n",
+        ),
+    ]);
+
+    let output = compile_lines(directory.path());
+
+    assert_eq!(issue_lines(&output), Vec::<String>::new(), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
+}
+
 /// `sharp build` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
 /// processor-time limit of `seconds`, which each Lean process it starts inherits, so a row reaches the limit long before
 /// 120 seconds and the deadline long before 480 seconds, and the processor seconds it and every process it waited for

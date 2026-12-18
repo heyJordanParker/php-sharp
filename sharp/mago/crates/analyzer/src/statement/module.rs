@@ -1197,8 +1197,13 @@ pub(crate) fn enclosing_binding(codebase: &CodebaseMetadata, span: Span) -> Opti
 
 /// Spec section 32: whether the PHP# code of the analyzed file imports `name`, the full name of a class-like, of a
 /// namespace, or of a namespace's function or constant, past each list that covers its namespace. Reports at `span`,
-/// and returns false, when a [list refuses](list_refusing) it. No list refuses an import of a test file.
+/// and returns false, when a [list refuses](list_refusing) it. No list refuses an import of a test file, nor of a name
+/// in PHP's root namespace, which holds no PHP# code a list could order.
 pub(crate) fn check_listed_import(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
+    if !name.strip_prefix(b"\\").unwrap_or(name).contains(&b'\\') {
+        return true;
+    }
+
     let namespace = context.scope.namespace_name().unwrap_or_default();
     let Some(module) = list_refusing(context.codebase, context.source_file.id, namespace, name) else {
         return true;
