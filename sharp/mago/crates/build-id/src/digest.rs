@@ -21,10 +21,38 @@ pub fn digest(root: &Path, engine: &Path, toolchain: &str) -> u128 {
     collect(&root.join("src"), Some("rs"), &mut files);
     collect(&root.join("crates/prelude/assets"), Some("php"), &mut files);
     collect(&root.join("crates/sharp-lean/lean"), None, &mut files);
-    files.sort();
-    files.dedup();
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hash_files(root, files, &mut hasher);
+
+    if let Ok(archive) = std::fs::read(engine) {
+        hasher.update(&archive);
+    }
+    hasher.update(toolchain.as_bytes());
+    hasher.digest128()
+}
+
+/// Hashes the sources at `root` that define the layout of the entries a build stores.
+///
+/// They are every Rust source under `crates/codex/src/`, so every binary built from one tree shares the hash, and a
+/// change to a stored entry's type changes it.
+///
+/// # Panics
+///
+/// Panics when a directory or file under `root` cannot be read.
+#[must_use]
+pub fn layout_digest(root: &Path) -> u128 {
+    let mut files = Vec::new();
+    collect(&root.join("crates/codex/src"), Some("rs"), &mut files);
 
     let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hash_files(root, files, &mut hasher);
+    hasher.digest128()
+}
+
+/// Adds `files` to `hasher` in path order, each by its path under `root`, its length and its bytes.
+fn hash_files(root: &Path, mut files: Vec<PathBuf>, hasher: &mut xxhash_rust::xxh3::Xxh3) {
+    files.sort();
+    files.dedup();
     for file in files {
         let contents = std::fs::read(&file).unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
 
@@ -32,12 +60,6 @@ pub fn digest(root: &Path, engine: &Path, toolchain: &str) -> u128 {
         hasher.update(format!("{}\0{}\0", name.display(), contents.len()).as_bytes());
         hasher.update(&contents);
     }
-
-    if let Ok(archive) = std::fs::read(engine) {
-        hasher.update(&archive);
-    }
-    hasher.update(toolchain.as_bytes());
-    hasher.digest128()
 }
 
 /// Adds every file under `directory` with the extension `extension`, or every file when it is

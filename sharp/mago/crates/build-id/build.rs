@@ -29,4 +29,6 @@ fn main() {
     let output = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("build_id.rs");
     std::fs::write(output, format!("{:#034x}", digest(&root, Path::new(&engine), &toolchain)))
         .expect("OUT_DIR is writable");
+    let layout = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("layout_id.rs");
+    std::fs::write(layout, format!("{:#034x}", layout_digest(&root))).expect("OUT_DIR is writable");
 }

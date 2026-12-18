@@ -93,3 +93,23 @@ fn the_digest_names_a_source_it_cannot_read() {
 
     let _ = digest::digest(root.path(), &root.path().join("libphp.a"), "rustc 1.97.0");
 }
+
+// A library a build stores is read by every binary built from one tree, so the layout digest changes with the stored
+// entries' types alone, and never with another crate, the engine or the toolchain.
+#[test]
+fn the_layout_digest_changes_with_the_stored_entry_types_alone() {
+    let root = workspace();
+    write(root.path(), "crates/codex/src/metadata/function_like.rs", "pub struct FunctionLikeMetadata { a: u8 }\n");
+    let base = digest::layout_digest(root.path());
+
+    write(root.path(), "crates/a/src/lib.rs", "pub fn a() { }\n");
+    write(root.path(), "src/main.rs", "fn main() { }\n");
+    assert_eq!(base, digest::layout_digest(root.path()));
+
+    write(
+        root.path(),
+        "crates/codex/src/metadata/function_like.rs",
+        "pub struct FunctionLikeMetadata { a: u8, b: u8 }\n",
+    );
+    assert_ne!(base, digest::layout_digest(root.path()));
+}
