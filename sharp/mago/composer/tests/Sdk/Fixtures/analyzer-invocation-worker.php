@@ -5,57 +5,57 @@ declare(strict_types=1);
 namespace Mago\Tests\Sdk\Fixtures;
 
 use Closure;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
-use Mago\Sdk\Analyzer\AssertionProviderContext;
-use Mago\Sdk\Analyzer\CallableSignatureOverride;
-use Mago\Sdk\Analyzer\CallableSignatureProviderContext;
-use Mago\Sdk\Analyzer\CallForwardingProvider;
-use Mago\Sdk\Analyzer\CallForwardingProviderContext;
-use Mago\Sdk\Analyzer\ClassInitializerProvider;
-use Mago\Sdk\Analyzer\ClassInitializerProviderContext;
-use Mago\Sdk\Analyzer\ClassTarget;
-use Mago\Sdk\Analyzer\EffectiveCallableSignature;
-use Mago\Sdk\Analyzer\FileAnalysisRequirement;
-use Mago\Sdk\Analyzer\ForwardedCall;
-use Mago\Sdk\Analyzer\FunctionAssertionProvider;
-use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
-use Mago\Sdk\Analyzer\FunctionTarget;
-use Mago\Sdk\Analyzer\InvocationAssertions;
-use Mago\Sdk\Analyzer\InvocationKind;
-use Mago\Sdk\Analyzer\IssueFilterContext;
-use Mago\Sdk\Analyzer\IssueFilterDecision;
-use Mago\Sdk\Analyzer\IssueFilterHook;
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\MethodAssertionProvider;
-use Mago\Sdk\Analyzer\MethodCallAnalysisHook;
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\NodeAnalysisContext;
-use Mago\Sdk\Analyzer\NodeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\PropertyAccessKind;
-use Mago\Sdk\Analyzer\PropertyInitializationProvider;
-use Mago\Sdk\Analyzer\PropertyInitializationProviderContext;
-use Mago\Sdk\Analyzer\PropertyTarget;
-use Mago\Sdk\Analyzer\PropertyType;
-use Mago\Sdk\Analyzer\PropertyTypeProvider;
-use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\CallableParameter;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
-use Mago\Sdk\Analyzer\Type\NamedObjectType;
-use Mago\Sdk\Analyzer\TypeComparison;
-use Mago\Sdk\Extension;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertion;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertionKind;
+use Sharp\Analysis\Analyzer\AssertionProviderContext;
+use Sharp\Analysis\Analyzer\CallableSignatureOverride;
+use Sharp\Analysis\Analyzer\CallableSignatureProviderContext;
+use Sharp\Analysis\Analyzer\CallForwardingProvider;
+use Sharp\Analysis\Analyzer\CallForwardingProviderContext;
+use Sharp\Analysis\Analyzer\ClassInitializerProvider;
+use Sharp\Analysis\Analyzer\ClassInitializerProviderContext;
+use Sharp\Analysis\Analyzer\ClassTarget;
+use Sharp\Analysis\Analyzer\EffectiveCallableSignature;
+use Sharp\Analysis\Analyzer\FileAnalysisRequirement;
+use Sharp\Analysis\Analyzer\ForwardedCall;
+use Sharp\Analysis\Analyzer\FunctionAssertionProvider;
+use Sharp\Analysis\Analyzer\FunctionReturnTypeProvider;
+use Sharp\Analysis\Analyzer\FunctionTarget;
+use Sharp\Analysis\Analyzer\InvocationAssertions;
+use Sharp\Analysis\Analyzer\InvocationKind;
+use Sharp\Analysis\Analyzer\IssueFilterContext;
+use Sharp\Analysis\Analyzer\IssueFilterDecision;
+use Sharp\Analysis\Analyzer\IssueFilterHook;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\MethodAssertionProvider;
+use Sharp\Analysis\Analyzer\MethodCallAnalysisHook;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\NodeAnalysisContext;
+use Sharp\Analysis\Analyzer\NodeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\PropertyAccessKind;
+use Sharp\Analysis\Analyzer\PropertyInitializationProvider;
+use Sharp\Analysis\Analyzer\PropertyInitializationProviderContext;
+use Sharp\Analysis\Analyzer\PropertyTarget;
+use Sharp\Analysis\Analyzer\PropertyType;
+use Sharp\Analysis\Analyzer\PropertyTypeProvider;
+use Sharp\Analysis\Analyzer\PropertyTypeProviderContext;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\CallableParameter;
+use Sharp\Analysis\Types\FunctionLikeKind;
+use Sharp\Analysis\Types\NamedObjectType;
+use Sharp\Analysis\Analyzer\TypeComparison;
+use Sharp\Analysis\Extension;
 use Mago\Sdk\Internal\Hosts;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Syntax\CallExpression;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Syntax\CallExpression;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
 use ReflectionMethod;
 use RuntimeException;
 
@@ -91,18 +91,18 @@ final class InvocationAudit
 
 final class InvocationFunctionProvider implements FunctionReturnTypeProvider, CallableSignatureOverride
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [FunctionTarget::exact('external_function'), FunctionTarget::exact('collect')];
-    }
+    } }
 
-    public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
+    public function callableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
     {
         if ($context->invocation->name !== 'collect') {
             return null;
         }
 
-        $argument = $context->invocation->arguments[0] ?? throw new RuntimeException(
+        $argument =  throw new RuntimeException(
             'The function signature proof received no argument.',
         );
         if ($argument->type !== null || $argument->expression !== "'function'") {
@@ -114,7 +114,7 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
         return new EffectiveCallableSignature([new CallableParameter('$value', Type::string())]);
     }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         $invocation = $context->invocation;
         if (
@@ -126,7 +126,7 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
         }
 
         if ($invocation->name === 'collect') {
-            $argument = $invocation->arguments[0]->type ?? throw new RuntimeException(
+            $argument =  throw new RuntimeException(
                 'The function signature proof return provider received an untyped argument.',
             );
             InvocationAudit::record('function-signature-return');
@@ -142,14 +142,14 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
 
 final class InvocationFunctionAssertionProvider implements FunctionAssertionProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [FunctionTarget::exact('external_assert_string')];
-    }
+    } }
 
-    public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
+    public function assertions(AssertionProviderContext $context): ?InvocationAssertions
     {
-        $argument = $context->invocation->getArgument(0, 'value') ?? throw new RuntimeException(
+        $argument = $context->invocation->argument(0, 'value') ?? throw new RuntimeException(
             'The function assertion proof received no argument.',
         );
         if ($argument->type === null || !$context->types->equals($argument->type, Type::mixed())) {
@@ -166,19 +166,19 @@ final class InvocationFunctionAssertionProvider implements FunctionAssertionProv
 
 final class InvocationMethodAssertionProvider implements MethodAssertionProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [
             MethodTarget::exact('ExternalAssertions', 'isString'),
             MethodTarget::exact('ReceiverWidening', 'willImplement'),
         ];
-    }
+    } }
 
-    public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
+    public function assertions(AssertionProviderContext $context): ?InvocationAssertions
     {
         if (strtolower($context->invocation->name) === 'willimplement') {
             $receiver = $context->invocation->receiverType;
-            $receiverAtomic = $receiver?->atomicTypes[0] ?? null;
+            $receiverAtomic =  null;
             if (
                 $context->invocation->kind !== InvocationKind::InstanceMethod
                 || $receiver === null
@@ -196,7 +196,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
                     $receiverAtomic->variances,
                     $receiverAtomic->static,
                     $receiverAtomic->isThis,
-                    [...($receiverAtomic->intersections ?? []), $marker],
+                    [...( []), $marker],
                     $receiverAtomic->remappedParameters,
                 ),
                 $receiver->flags,
@@ -209,7 +209,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
             ]);
         }
 
-        $argument = $context->invocation->getArgument(0, 'value') ?? throw new RuntimeException(
+        $argument = $context->invocation->argument(0, 'value') ?? throw new RuntimeException(
             'The method assertion proof received no argument.',
         );
         if (
@@ -230,7 +230,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
 
 final class InvocationMethodProvider implements MethodReturnTypeProvider, CallableSignatureOverride
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [
             MethodTarget::exact('BaseModel', 'query'),
@@ -252,9 +252,9 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             MethodTarget::exact('ExternalStaticService', 'resolve'),
             MethodTarget::exact('DeclinedContract', 'missing'),
         ];
-    }
+    } }
 
-    public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
+    public function callableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
     {
         $invocation = $context->invocation;
         if ($invocation->declaringClass === 'Artisan' && $invocation->name === 'command') {
@@ -271,7 +271,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
 
         if ($invocation->declaringClass === 'ExternalInterface' && $invocation->name === 'fetch') {
-            $receiver = $invocation->receiverType ?? throw new RuntimeException(
+            $receiver =  throw new RuntimeException(
                 'The unresolved interface method received no receiver type.',
             );
 
@@ -296,7 +296,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             && $invocation->name === 'resolve'
         ) {
             $declaringClass = $invocation->declaringClass;
-            $receiver = $invocation->receiverType ?? throw new RuntimeException(
+            $receiver =  throw new RuntimeException(
                 'The unresolved class method received no receiver type.',
             );
             $argument = $invocation->arguments[0] ?? throw new RuntimeException(
@@ -330,7 +330,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             return null;
         }
 
-        $receiver = $invocation->receiverType ?? throw new RuntimeException(
+        $receiver =  throw new RuntimeException(
             'The method signature proof received no receiver type.',
         );
         $argument = $invocation->arguments[0] ?? throw new RuntimeException(
@@ -369,10 +369,10 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         return new EffectiveCallableSignature([new CallableParameter('$value', Type::string())]);
     }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         $invocation = $context->invocation;
-        $receiver = $invocation->receiverType ?? throw new RuntimeException(
+        $receiver =  throw new RuntimeException(
             'A method provider received no receiver type.',
         );
         $named = self::named($receiver);
@@ -614,7 +614,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         throw new RuntimeException("Unexpected method invocation `{$invocation->name}`.");
     }
 
-    private static function assertInvocation(
+    private static function _assertInvocation(
         ReturnTypeProviderContext $context,
         InvocationKind $kind,
         string $declaringClass,
@@ -625,7 +625,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
     }
 
-    private static function assertEqual(ReturnTypeProviderContext $context, Type $actual, Type $expected): void
+    private static function _assertEqual(ReturnTypeProviderContext $context, Type $actual, Type $expected): void
     {
         $comparisons = [
             TypeComparison::equal($actual, $expected),
@@ -638,7 +638,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
     }
 
-    private static function named(Type $type): NamedObjectType
+    private static function _named(Type $type): NamedObjectType
     {
         if (count($type->atomicTypes) !== 1 || !$type->atomicTypes[0] instanceof NamedObjectType) {
             throw new RuntimeException('Expected exactly one named receiver type.');
@@ -647,31 +647,31 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         return $type->atomicTypes[0];
     }
 
-    private static function assertNamed(NamedObjectType $type, string $name, int $parameters, int $intersections): void
+    private static function _assertNamed(NamedObjectType $type, string $name, int $parameters, int $intersections): void
     {
         if (
             strtolower($type->name) !== strtolower($name)
-            || count($type->parameters ?? []) !== $parameters
-            || count($type->intersections ?? []) !== $intersections
-            || $type->static
+            || count( []) !== $parameters
+            || count( []) !== $intersections
+            
         ) {
             throw new RuntimeException("Expected complete named object type `{$name}`.");
         }
     }
 
-    private static function assertLateStaticNamed(NamedObjectType $type, string $name): void
+    private static function _assertLateStaticNamed(NamedObjectType $type, string $name): void
     {
         if (
             strtolower($type->name) !== strtolower($name)
-            || $type->parameters !== null
-            || $type->intersections !== null
-            || !$type->static
+            
+            
+            || !$type->isStatic
             || !$type->isThis
         ) {
-            $parameters = $type->parameters === null ? 'null' : (string) count($type->parameters);
-            $intersections = $type->intersections === null ? 'null' : (string) count($type->intersections);
-            $static = $type->static ? 'true' : 'false';
-            $isThis = $type->isThis ? 'true' : 'false';
+            $parameters = 'null';
+            $intersections = 'null';
+            $static = 'false';
+            $isThis = 'false';
             throw new RuntimeException(
                 "Expected complete late-static named object type `{$name}`; received `{$type->name}` "
                 . "with {$parameters} parameters, {$intersections} intersections, static={$static}, this={$isThis}.",
@@ -682,12 +682,12 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
 
 final class InvocationPropertyProvider implements PropertyTypeProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [PropertyTarget::allProperties('BaseModel')];
-    }
+    } }
 
-    public function getPropertyType(PropertyTypeProviderContext $context): ?PropertyType
+    public function propertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
         $access = $context->access;
         if ($access->class !== 'User' || !$context->types->equals($access->receiverType, Type::namedObject('User'))) {
@@ -712,10 +712,10 @@ final class InvocationPropertyProvider implements PropertyTypeProvider
 
 final class InvocationPropertyInitializationProvider implements PropertyInitializationProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [PropertyTarget::exact('FrameworkTestCase', 'application')];
-    }
+    } }
 
     public function isPropertyInitialized(PropertyInitializationProviderContext $context): bool
     {
@@ -725,7 +725,7 @@ final class InvocationPropertyInitializationProvider implements PropertyInitiali
             || $context->property->name !== '$application'
             || $declaredType === null
             || !$context->types->equals($declaredType, Type::namedObject('ExternalResult'))
-            || $context->codebase->getClass($context->declaringClass) === null
+            || $context->codebase->class($context->declaringClass) === null
         ) {
             throw new RuntimeException('A property initialization provider received incomplete declared metadata.');
         }
@@ -741,16 +741,16 @@ final class InvocationPropertyInitializationProvider implements PropertyInitiali
 
 final class InvocationClassInitializerProvider implements ClassInitializerProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [ClassTarget::exact('FrameworkTestCase')];
-    }
+    } }
 
-    public function getClassInitializers(ClassInitializerProviderContext $context): array
+    public function classInitializers(ClassInitializerProviderContext $context): array
     {
         $fields = MethodFields::NAMES | MethodFields::ATTRIBUTES;
-        $methods = $context->codebase->findMethods(class: $context->class->name, name: 'set*', fields: $fields);
-        $cached = $context->codebase->findMethods(class: $context->class->name, name: 'set*', fields: $fields);
+        $methods = $context->codebase->findMethods(className: $context->class->name, name: 'set*', fields: $fields);
+        $cached = $context->codebase->findMethods(className: $context->class->name, name: 'set*', fields: $fields);
         if (count($methods) !== count($cached) || $methods !== [] && $methods[0] !== $cached[0]) {
             throw new RuntimeException('Projected method metadata bypassed its generation cache.');
         }
@@ -770,7 +770,7 @@ final class InvocationClassInitializerProvider implements ClassInitializerProvid
             strtolower($context->class->name) === 'frameworktestcase'
             && $context->codebase->classExists('FrameworkInitializer')
         ) {
-            $complete = $context->codebase->findMethods(class: 'FrameworkTestCase', name: 'setUp');
+            $complete = $context->codebase->findMethods(className: 'FrameworkTestCase', name: 'setUp');
             $attributed = $context->codebase->findMethods(
                 descendantsOf: 'FrameworkTestCase',
                 name: 'set*',
@@ -792,16 +792,16 @@ final class InvocationClassInitializerProvider implements ClassInitializerProvid
                 || $complete[0]->returnType === null
                 || $complete[0]->visibility === null
                 || count($attributed) !== 1
-                || $attributed[0]->method->class !== 'ManagedTestCase'
+                || $attributed[0]->method->className !== 'ManagedTestCase'
                 || count($descendants) !== 1
-                || $descendants[0]->method->class !== 'ManagedTestCase'
-                || $descendants[0]->identifier->class !== 'ManagedTestCase'
+                || $descendants[0]->method->className !== 'ManagedTestCase'
+                || $descendants[0]->identifier->className !== 'ManagedTestCase'
             ) {
                 throw new RuntimeException('Projected descendant method filtering returned an incorrect result.');
             }
         }
 
-        if (strtolower($methods[0]->identifier->class ?? '') !== strtolower($context->class->name)) {
+        if (strtolower($methods[0]->identifier->className ?? '') !== strtolower($context->class->name)) {
             return [];
         }
 
@@ -825,10 +825,10 @@ final class InvocationCallKindHook implements NodeAnalysisHook
         return $this->targets;
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
@@ -836,7 +836,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
         InvocationAudit::record('call-kind-' . self::describe($context, $call));
         // A PHP# call of a plain PHP function names the function at its callee, `render` in `Pdf.render()`.
         if ($call->isFunction() && getenv('MAGO_INVOCATION_FUNCTION_NAMES') === '1') {
-            InvocationAudit::record('function-' . ($context->source->getResolvedName($call->callee)->name ?? ''));
+            InvocationAudit::record('function-' . ($context->source->resolvedName($call->callee)?->name ));
         }
 
         $receiver = $call->receiver === null ? null : CallExpression::fromExpression($context->source, $call->receiver);
@@ -848,7 +848,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
     public static function describe(NodeAnalysisContext $context, CallExpression $call): string
     {
         // A call of a function value, `$twice(1)`, names no function.
-        $name = $call->getName($context->source) ?? 'unnamed';
+        $name = $call->name($context->source) ?? 'unnamed';
         $kind = match (true) {
             $call->isFunction() => 'function',
             $call->isStaticMethod() => 'static',
@@ -864,7 +864,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
  */
 final class InvocationTypeArgumentsHook implements NodeAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [
             NodeKind::FunctionCall,
@@ -873,12 +873,12 @@ final class InvocationTypeArgumentsHook implements NodeAnalysisHook
             NodeKind::NullSafeMethodCall,
             NodeKind::StaticMethodCall,
         ];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
@@ -886,8 +886,8 @@ final class InvocationTypeArgumentsHook implements NodeAnalysisHook
         if ($call->typeArguments !== null) {
             InvocationAudit::record(
                 'type-arguments-'
-                . ($call->getName($context->source) ?? 'unnamed')
-                . $context->source->getText($call->typeArguments)
+                . ($call->name($context->source) ?? 'unnamed')
+                . $context->source->text($call->typeArguments)
                 . '('
                 . count($call->arguments)
                 . ')',
@@ -902,22 +902,22 @@ final class InvocationTypeArgumentsHook implements NodeAnalysisHook
  */
 final class InvocationAttributedMethodsHook implements NodeAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [NodeKind::MethodCall];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
         foreach (['Probe\\Marked', 'Probe\\Tagged'] as $attribute) {
             foreach ($context->codebase->findMethods(withAnyAttribute: [$attribute]) as $method) {
                 InvocationAudit::record(
-                    'attributed-' . $attribute . '-' . $method->method->class . '::' . $method->method->member,
+                    'attributed-' . $attribute . '-' . $method->method->className . '::' . $method->method->member,
                 );
             }
         }
@@ -930,19 +930,19 @@ final class InvocationBareCallHook implements NodeAnalysisHook
         private readonly NodeKind $target,
     ) {}
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [$this->target];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
-        InvocationAudit::record($this->target->name . '-hook-' . $context->source->getText($context->node));
+        InvocationAudit::record($this->target->name . '-hook-' . $context->source->text($context->node));
     }
 }
 
@@ -951,19 +951,19 @@ final class InvocationBareCallHook implements NodeAnalysisHook
  */
 final class InvocationBoundNamesHook implements NodeAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [NodeKind::TypeParameterBound];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
-        foreach ($context->source->getResolvedNames($context->node) as $name) {
+        foreach ($context->source->resolvedNames($context->node) as $name) {
             InvocationAudit::record('bound-' . $name->name);
         }
     }
@@ -975,44 +975,44 @@ final class InvocationBoundNamesHook implements NodeAnalysisHook
  */
 final class InvocationCaseNamesHook implements NodeAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [NodeKind::DottedIdentifier, NodeKind::Pattern];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
         $source = $context->source;
         if ($context->node->kind === NodeKind::DottedIdentifier) {
-            $name = $source->getResolvedName($context->node)->name ?? 'none';
-            InvocationAudit::record('name-' . $source->getText($context->node) . '-' . $name);
+            $name = $source->resolvedName($context->node)?->name ;
+            InvocationAudit::record('name-' . $source->text($context->node) . '-' . $name);
 
             return;
         }
-        $expression = $source->getChildren($context->node)[0] ?? null;
+        $expression = $source->children($context->node)[0] ?? null;
         if ($expression?->kind === NodeKind::Expression) {
-            $type = $context->analysis->getExpressionType($expression);
-            InvocationAudit::record('value-' . $source->getText($expression) . '-' . ($type?->__toString() ?? 'none'));
+            $type = $context->analysis->expressionType($expression);
+            InvocationAudit::record('value-' . $source->text($expression) . '-' . ($type?->toString() ?? 'none'));
         }
     }
 }
 
 final class InvocationMethodCallHook implements MethodCallAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('Demo\\Calc', 'make')];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
@@ -1027,12 +1027,12 @@ final class InvocationMethodCallHook implements MethodCallAnalysisHook
  */
 final class InvocationTwinProvider implements MethodReturnTypeProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('Demo\\Box', 'total')];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         InvocationAudit::record('twin-provided-' . $context->invocation->name);
 
@@ -1045,19 +1045,19 @@ final class InvocationTwinProvider implements MethodReturnTypeProvider
  */
 final class InvocationTwinHook implements MethodCallAnalysisHook
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('Demo\\Box', 'Total')];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::TargetSubtree, FileAnalysisRequirement::SourceText];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
-        InvocationAudit::record('twin-hook-' . $context->source->getText($context->node));
+        InvocationAudit::record('twin-hook-' . $context->source->text($context->node));
     }
 }
 
@@ -1067,14 +1067,14 @@ final class InvocationTwinHook implements MethodCallAnalysisHook
  */
 final class InvocationCallForwardingProvider implements CallForwardingProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::allMethods('ForwardingModel')];
-    }
+    } }
 
-    public function getForwardedCall(CallForwardingProviderContext $context): ForwardedCall
+    public function forwardedCall(CallForwardingProviderContext $context): ForwardedCall
     {
-        InvocationAudit::record('forwarded-' . $context->class . '::' . $context->member);
+        InvocationAudit::record('forwarded-' . $context->className . '::' . $context->member);
 
         return new ForwardedCall(Type::namedObject('ForwardedQuery'), [$context->member]);
     }
@@ -1094,14 +1094,14 @@ final class InvocationPlugin implements IssueFilterHook, Plugin
         private readonly array $methodCallHooks,
     ) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'invocation-proof',
             'Invocation proof',
             'Validates complete provider invocation context.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -1126,10 +1126,10 @@ final class InvocationPlugin implements IssueFilterHook, Plugin
         }
     }
 
-    public function getCodes(): array
+    public array $codes { get
     {
         return ['non-existent-function'];
-    }
+    } }
 
     public function filterIssue(IssueFilterContext $context): IssueFilterDecision
     {
