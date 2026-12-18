@@ -773,7 +773,6 @@ ts_allocate_fast_id
 tsrm_update_active_threads
 zend_cpu_startup
 virtual_cwd_startup
-zend_copy_constants
 zend_hash_graceful_reverse_destroy
 zend_hash_real_init_mixed
 zend_new_interned_string_permanent
@@ -2113,7 +2112,6 @@ zend_finalize_system_id
 accel_copy_permanent_strings
 php_stream_get_url_stream_wrappers_hash_global
 auto_global_copy_ctor
-copy_zend_constant
 clear_last_error
 zend_init_rsrc_list
 zend_ptr_stack_init
