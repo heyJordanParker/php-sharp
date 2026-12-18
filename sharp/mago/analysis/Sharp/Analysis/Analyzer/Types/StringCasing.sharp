@@ -1,0 +1,8 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+public enum StringCasing
+{
+    case Unspecified;
+    case Lowercase;
+    case Uppercase;
+}
