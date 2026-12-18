@@ -1,0 +1,106 @@
+namespace Sharp.Analysis.Syntax;
+
+import Sharp.Analysis.PHPVersion;
+import Sharp.Analysis.Span;
+
+// An immutable syntax view of the exact source mago analyzed.
+public class SourceFile
+{
+    internal SourceFile(
+        public PHPVersion phpVersion { get; },
+        public string path { get; },
+        public string contents { get; },
+        private List<int> targetNodeIds { get; },
+        private NodeStore nodeStore { get; },
+        private ResolvedNameStore resolvedNameStore { get; },
+        private TriviaStore triviaStore { get; },
+    ) {}
+
+    // The nodes the active rules target.
+    public List<Node> targetNodes => this.nodeStore.many(this.targetNodeIds);
+
+    // Every available node, or only those of `kind`. A linter snapshot holds only the subtrees the active rules select;
+    // an analyzer snapshot holds the whole tree.
+    public List<Node> nodes(NodeKind? kind = null) => this.nodeStore.all(kind);
+
+    public Node node(int id) => this.nodeStore.node(id);
+
+    public Node? parent(Node node) => node.parentId is int id ? this.node(id) : null;
+
+    public List<Node> children(Node node) => this.nodeStore.children(node);
+
+    public List<Node> ancestors(Node node)
+    {
+        List<Node> found = [];
+        let current = this.parent(node);
+        while (current != null) {
+            found.add(current);
+            current = this.parent(current);
+        }
+
+        return found;
+    }
+
+    // The descendants of `node` in source order, or only those of `kind`.
+    public List<Node> descendants(Node node, NodeKind? kind = null)
+    {
+        List<Node> found = [];
+        List<Node> stack = [node];
+        while (stack.count() > 0) {
+            const current = stack.removeLast();
+            const children = this.children(current);
+            for (let index = children.count() - 1; index >= 0; index--) {
+                stack.add(children[index]);
+            }
+            if (current != node && (kind == null || current.kind == kind)) {
+                found.add(current);
+            }
+        }
+
+        return found;
+    }
+
+    // The first descendant of `node` of `kind`, depth first.
+    public Node? firstDescendant(Node node, NodeKind kind)
+    {
+        List<Node> stack = [];
+        const children = this.children(node);
+        for (let index = children.count() - 1; index >= 0; index--) {
+            stack.add(children[index]);
+        }
+        while (stack.count() > 0) {
+            const current = stack.removeLast();
+            if (current.kind == kind) {
+                return current;
+            }
+            const below = this.children(current);
+            for (let index = below.count() - 1; index >= 0; index--) {
+                stack.add(below[index]);
+            }
+        }
+
+        return null;
+    }
+
+    public string text(Node|Span selection)
+    {
+        const span = selection is Node node ? node.span : selection as Span;
+        if (span.end > global.strlen(this.contents)) {
+            throw new ArgumentOutOfRangeException("selection", "The requested span lies outside the source file.");
+        }
+
+        return global.substr(this.contents, span.start, span.length);
+    }
+
+    public ResolvedName? resolvedName(Node|Span selection)
+    {
+        const span = selection is Node node ? node.span : selection as Span;
+
+        return this.resolvedNameStore.find(span.start);
+    }
+
+    public List<ResolvedName> resolvedNames((Node|Span)? within = null) =>
+        this.resolvedNameStore.all(within is Node node ? node.span : within is Span span ? span : null);
+
+    public List<Trivia> trivia => this.triviaStore.all();
+}
