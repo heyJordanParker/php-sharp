@@ -382,6 +382,10 @@ pub struct Settings {
     /// The project is a package other projects install, as its `composer.json` `type` of `library` says, so the
     /// parameters of its public and protected members keep their types, spec section 34. Defaults to `false`.
     pub library_package: bool,
+
+    /// The files of the project's extension hosts, each its file and every file of its code folder, by its path under
+    /// the workspace: the files that may import `Sharp.Analysis`, which only a host loads.
+    pub extension_host_files: Vec<String>,
 }
 
 impl Default for Settings {
@@ -423,6 +427,7 @@ impl Settings {
             register_super_globals: true,
             diff: false,
             library_package: false,
+            extension_host_files: Vec::new(),
             trust_existence_checks: true,
             class_initializers: Vec::new(),
             check_property_initialization: false,
