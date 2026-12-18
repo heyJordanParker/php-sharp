@@ -281,6 +281,33 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
     compile_succeeds(root);
 }
 
+/// The PHP declaration of an `async` member is its `\Generator`, so a plain PHP class that implements one declares
+/// `\Generator`, spec section 22, or the compile refuses its file and names that declaration, where PHP refused the
+/// class only when it loaded it.
+#[test]
+fn a_plain_class_implements_an_async_member_with_its_php_declaration() {
+    let directory = library_project(&[(
+        "app/Greeter.sharp",
+        "namespace App;\n\ninternal interface Greeter\n{\n    async string greet();\n}\n",
+    )]);
+    let root = directory.path();
+    let greeter = |declared: &str, body: &str| {
+        format!(
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\nfinal class PlainGreeter implements Greeter\n{{\n    public function greet(): {declared}\n    {{\n{body}    }}\n}}\n"
+        )
+    };
+    write(root, "app/PlainGreeter.php", &greeter("string", "        return 'plain';\n"));
+
+    let refused = compile(root);
+
+    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
+    assert!(printed(&refused).contains("app/PlainGreeter.php:"), "{}", printed(&refused));
+    assert!(printed(&refused).contains("public function greet(): \\Generator"), "{}", printed(&refused));
+
+    write(root, "app/PlainGreeter.php", &greeter("\\Generator", "        yield;\n\n        return 'plain';\n"));
+    compile_succeeds(root);
+}
+
 /// A computed property's default body runs as the method `<property>@<Interface>` of the interface's `Defaults` trait,
 /// spec section 22, so a plain PHP class that uses the trait reads the body as that method, of the property's type.
 #[test]

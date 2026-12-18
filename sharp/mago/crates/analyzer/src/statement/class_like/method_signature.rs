@@ -12,6 +12,7 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::generic::TGenericParameter;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::declares_plain_form;
@@ -653,6 +654,7 @@ fn as_declared(method: &FunctionLikeMetadata) -> FunctionLikeMetadata {
 /// `get_php_plain_form` gives it, or untyped where it erases to `mixed`, as for `Any`, `Any?` and a type parameter
 /// without a bound, unless the method overrides a plain PHP method that declares a return type, which PHP requires it
 /// to keep. A result plain PHP gets in a plain PHP form, under such a method, is typed as that method declares it.
+/// The result of an `async` method is the `\Generator` its call gives plain PHP, spec section 22.
 fn as_lowered(codebase: &CodebaseMetadata, class: Word, method: &FunctionLikeMetadata) -> FunctionLikeMetadata {
     let method = codebase.get_method(class, method.name).unwrap_or(method);
     let with_plain_forms = |erased: TUnion| {
@@ -673,6 +675,13 @@ fn as_lowered(codebase: &CodebaseMetadata, class: Word, method: &FunctionLikeMet
         codebase.get_class_like(class).and_then(|class| codebase.get_overridden_php_result(class, method.name));
     lowered.return_type_declaration_metadata =
         lowered.return_type_declaration_metadata.take().and_then(|mut declared| {
+            if method.is_async {
+                declared.type_union = TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(word(
+                    "Generator",
+                )))));
+
+                return Some(declared);
+            }
             let erased = get_php_declared_type(&declared.type_union, codebase);
             if erased.types.iter().any(TAtomic::is_mixed) && overridden.is_none() {
                 return None;
