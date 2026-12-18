@@ -208,7 +208,7 @@ pub fn scan_method<'arena>(
             }
 
             if !metadata.is_async {
-                metadata.called_before_finally = called_before_finally(&metadata.parameters, block);
+                mark_called_before_finally(&mut metadata.parameters, block);
             }
 
             if utils::block_has_throws(block) {
@@ -1446,9 +1446,9 @@ fn collect_globals_from_statement(statement: &Statement, globals: &mut WordSet) 
     })
 }
 
-/// The offset of each of `parameters` that `body` calls inside a `try` that has a `finally`, as `work()` in
-/// `try { return work(); } finally { … }`, spec section 34.
-fn called_before_finally(parameters: &[FunctionLikeParameterMetadata], body: &Block<'_>) -> Vec<usize> {
+/// Marks each of `parameters` that `body` calls inside a `try` that has a `finally`, as `work()` in
+/// `try { return work(); } finally { … }`, with [`MetadataFlags::CALLED_BEFORE_FINALLY`], spec section 34.
+fn mark_called_before_finally(parameters: &mut [FunctionLikeParameterMetadata], body: &Block<'_>) {
     let guarded = Node::Block(body).filter_map(|node| match node {
         Node::Try(r#try) if r#try.finally_clause.is_some() => Some(&r#try.block),
         _ => None,
@@ -1466,13 +1466,10 @@ fn called_before_finally(parameters: &[FunctionLikeParameterMetadata], body: &Bl
         })
         .collect();
 
-    parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, parameter)| {
-            let name = parameter.get_name().0.as_bytes();
-            called.iter().any(|called| name.strip_prefix(b"$") == Some(called))
-        })
-        .map(|(offset, _)| offset)
-        .collect()
+    for parameter in parameters {
+        let name = parameter.get_name().0.as_bytes();
+        if called.iter().any(|called| name.strip_prefix(b"$") == Some(called)) {
+            parameter.flags |= MetadataFlags::CALLED_BEFORE_FINALLY;
+        }
+    }
 }
