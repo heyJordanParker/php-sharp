@@ -1,0 +1,29 @@
+namespace Sharp.Analysis.Analyzer;
+
+// Selects the properties a property type or initialization provider handles. An exact class also matches its subclasses
+// and implementations, a trailing `*` matches every name that starts with what comes before it, and a property name has
+// no leading `$`.
+public struct PropertyTarget
+{
+    public PropertyTarget(public string class { get; }, public string property { get; })
+    {
+        if (class.isEmpty() || property.isEmpty()) {
+            throw new ArgumentException("Analyzer property target class and property cannot be empty.");
+        }
+        if (property.startsWith("$")) {
+            throw new ArgumentException("Analyzer property target names must not begin with `$`.", "property");
+        }
+        for (const pattern of [class, property]) {
+            const wildcard = pattern.indexOf("*");
+            if (wildcard != null && wildcard != pattern.length - 1) {
+                throw new ArgumentException("Analyzer property target wildcards are only allowed at the end.");
+            }
+        }
+    }
+
+    public static PropertyTarget exact(string class, string property) => new PropertyTarget(class, property);
+
+    public static PropertyTarget allProperties(string class) => new PropertyTarget(class, "*");
+
+    public static PropertyTarget anyClass(string property) => new PropertyTarget("*", property);
+}
