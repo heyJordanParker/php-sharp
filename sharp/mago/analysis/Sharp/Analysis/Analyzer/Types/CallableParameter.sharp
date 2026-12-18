@@ -1,5 +1,6 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
+import Sharp.Analysis.Analyzer.DefinitionName;
 import Sharp.Analysis.Analyzer.Type;
 
 // A parameter of a callable signature.
