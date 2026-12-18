@@ -1,5 +1,6 @@
 namespace Sharp.Analysis.Analyzer;
 
+import Sharp.Analysis.AnalyzerProtocol;
 import Sharp.Analysis.CodebaseReads;
 import Sharp.Analysis.ComparisonAnswer;
 import Sharp.Analysis.HostClient;
@@ -63,12 +64,12 @@ public class TypeComparator
         const requests = pending.values();
         const first = requests[0];
         const payload = requests.count() == 1
-            ? Protocol.writeTypeComparisonRequest(first.kind.value, first.encodeLeft(), first.encodeRight())
-            : Protocol.writeTypeComparisonBatchRequest(requests);
+            ? AnalyzerProtocol.writeTypeComparisonRequest(first.kind.value, first.encodeLeft(), first.encodeRight())
+            : AnalyzerProtocol.writeTypeComparisonBatchRequest(requests);
         const response = this.host.request(payload);
         const found = requests.count() == 1
-            ? [Protocol.readTypeComparisonResponse(response)]
-            : Protocol.readTypeComparisonBatchResponse(response, requests.count());
+            ? [AnalyzerProtocol.readTypeComparisonResponse(response)]
+            : AnalyzerProtocol.readTypeComparisonBatchResponse(response, requests.count());
         const keys = pending.keys();
         for (let index = 0; index < keys.count(); index++) {
             const key = keys[index];
@@ -107,6 +108,6 @@ public class TypeComparator
     // Records the class-likes one answered comparison named.
     private void recordClassLikes(List<string> classLikes)
     {
-        this.reads?.recordAll(Protocol.GET_CLASS_LIKES, 0, classLikes);
+        this.reads?.recordAll(AnalyzerProtocol.GET_CLASS_LIKES, 0, classLikes);
     }
 }

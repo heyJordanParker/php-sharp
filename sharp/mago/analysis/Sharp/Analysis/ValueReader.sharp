@@ -14,6 +14,16 @@ internal class ValueReader
 
     internal int readU16() => this.readInteger(0, 0xFFFF, "an integer from 0 to 65535");
 
+    internal List<int> readU16List(int count)
+    {
+        List<int> values = [];
+        for (let index = 0; index < count; index++) {
+            values.add(this.readU16());
+        }
+
+        return values;
+    }
+
     internal int readU32() => this.readInteger(0, 0xFFFF_FFFF, "an integer from 0 to 4294967295");
 
     internal int readU64()
