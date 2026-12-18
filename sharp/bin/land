@@ -24,6 +24,9 @@ if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
 fi
 sharp/bin/network git fetch --quiet --no-tags origin master
 git rebase --quiet --force-rebase --no-keep-empty origin/master
+# Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
+# land refuses that commit with the same check before any run starts (#2427).
+sharp/bin/release-notes --require origin/master
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
 if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread") ]]; then
