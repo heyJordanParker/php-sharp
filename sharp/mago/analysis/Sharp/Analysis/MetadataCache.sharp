@@ -5,7 +5,7 @@ import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
 // The codebase answers one analysis generation keeps, so a worker asks mago each once.
 internal class MetadataCache
 {
-    internal Map<int, Map<string, Object?>> values { get; set; } = [:];
+    internal Map<int, Map<string, Any?>> values { get; set; } = [:];
 
     internal Map<int, List<string>> lists { get; set; } = [:];
 
