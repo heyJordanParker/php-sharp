@@ -1227,9 +1227,11 @@ pub fn analyze_invocation<'ctx, 'arena>(
             let target_name_str = invocation.target.guess_name(context);
             let declares = |name: &str| {
                 (0..invocation.target.parameter_count()).any(|index| {
-                    invocation.target.get_parameter(index).and_then(|parameter| parameter.get_name()).is_some_and(
-                        |declared| declared.0.as_bytes().strip_prefix(b"$") == Some(name.as_bytes()),
-                    )
+                    invocation
+                        .target
+                        .get_parameter(index)
+                        .and_then(|parameter| parameter.get_name())
+                        .is_some_and(|declared| declared.0.as_bytes().strip_prefix(b"$") == Some(name.as_bytes()))
                 })
             };
             if crate::sdk_names::report_renamed_argument(
