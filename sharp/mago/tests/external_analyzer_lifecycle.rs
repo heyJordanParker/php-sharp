@@ -458,13 +458,13 @@ const HOST_WHOSE_SECOND_AFTER_ANALYSIS_HOOK_NEVER_FINISHES: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class QuickRule implements AfterAnalysisHook
 {
@@ -491,10 +491,10 @@ final class SecondQuickRule implements AfterAnalysisHook
 
 final class Rules implements Plugin
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('rules', 'Rules', 'Three rules over the whole project.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -512,30 +512,30 @@ const HOST_WHOSE_AFTER_FILE_HOOK_COMPUTES_FOREVER: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class SpinningFile implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('spinning-file', 'Spinning file', 'Computes forever.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -555,30 +555,30 @@ const HOST_LOOKING_UP_A_CLASS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class LooksUpARoute implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('routes', 'Routes', 'Looks up the route class.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -594,20 +594,20 @@ const HOST_LOOKING_UP_A_CLASS_BEFORE_ANALYSIS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class LooksUpTheRouteFirst implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('routes', 'Routes', 'Looks up the route class before the analysis.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -629,54 +629,54 @@ const HOST_PARSING_TEXTS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Syntax\SourceFile;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Syntax\SourceFile;
+use Sharp\Analysis\Worker;
 
 final class ParsesTexts implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('parses', 'Parses', 'Parses texts through the codebase.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $file = $context->analysis->file;
         $here = new SourceLocation($file, new Span(0, 1));
-        $loaded = $context->analysis->getSourceFile();
+        $loaded = $context->analysis->sourceFile();
         $parsed = $context->codebase->parse($file, $loaded->contents);
         $names = static fn(SourceFile $source): array => array_map(
             static fn($name): array => [$name->span->start, $name->span->end, $name->name, $name->binding?->name],
-            $source->getResolvedNames(),
+            $source->resolvedNames(),
         );
         $context->report(Level::Note, 'same', Issue::at(sprintf(
             '%s parses into %d nodes and %d names, and its analyzed source has %d nodes and %d names, %s',
             $file,
-            count($parsed->getNodes()),
-            count($parsed->getResolvedNames()),
-            count($loaded->getNodes()),
-            count($loaded->getResolvedNames()),
+            count($parsed->nodes()),
+            count($parsed->resolvedNames()),
+            count($loaded->nodes()),
+            count($loaded->resolvedNames()),
             $names($parsed) === $names($loaded) ? 'the same names' : 'other names',
         ), $here));
 
@@ -684,7 +684,7 @@ final class ParsesTexts implements Plugin, AfterFileAnalysisHook
             $text = $context->codebase->parse('a.php', "<?php\n\necho 1;\necho 2;\necho 3;\n");
             $context->report(Level::Note, 'text', Issue::at(sprintf(
                 'a.php holds %d statements',
-                count($text->getNodes(NodeKind::Statement)),
+                count($text->nodes(NodeKind::Statement)),
             ), $here));
         }
     }
@@ -893,24 +893,24 @@ const HOST_REPORTING_ON_EACH_FILE_IT_IS_HANDED: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Worker;
 
 final class Counts implements Plugin, AfterAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('counts', 'Counts', 'Reports each file it is handed.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
