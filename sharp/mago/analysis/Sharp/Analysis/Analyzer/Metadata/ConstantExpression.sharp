@@ -3,12 +3,10 @@ namespace Sharp.Analysis.Analyzer.Metadata;
 import ReflectionClass;
 import Sharp.Analysis.SourceLocation;
 
-extern ReflectionClass.newInstanceArgs uses any;
-
 // An attribute argument as PHP evaluates it, with every class name resolved. A constant stays a reference until it is
 // evaluated, because PHP reads its value when the attribute is created. `items` holds an array's keys and values, and
 // `arguments` a constructor's argument names and values.
-public struct ConstantExpression
+public class ConstantExpression
 {
     internal ConstantExpression(
         public ConstantExpressionKind kind { get; },
@@ -22,8 +20,8 @@ public struct ConstantExpression
     public Any? evaluate() =>
         match (this.kind) {
             ConstantExpressionKind.Literal or ConstantExpressionKind.ClassName => this.value,
-            ConstantExpressionKind.ClassConstant => global.constant(`${this.value}::${this.constant}`),
-            ConstantExpressionKind.Constant => global.constant(`${this.value}`),
+            ConstantExpressionKind.ClassConstant => global.constant(`${this.value ?? ""}::${this.constant ?? ""}`),
+            ConstantExpressionKind.Constant => global.constant(`${this.value ?? ""}`),
             ConstantExpressionKind.Array => this.evaluateArray(),
             ConstantExpressionKind.New => this.evaluateNew(),
             // The host's issue carries `location`, which mago prints as `file:line`.
@@ -54,12 +52,12 @@ public struct ConstantExpression
     // Creates the class the expression names with its evaluated arguments, as PHP's `new` does.
     private Object evaluateNew()
     {
-        const name = `${this.value}`;
-        if (!global.class_exists(name)) {
-            throw new InvalidOperationException(`The class \`${name}\` does not exist.`);
-        }
+        const name = `${this.value ?? ""}`;
+        const named = name as Class<Object>
+            ?? throw new InvalidOperationException(`The class \`${name}\` does not exist.`);
 
-        return new ReflectionClass(name).newInstanceArgs(ConstantExpression.evaluateArguments(this.arguments));
+        return new ReflectionClass(named).newInstanceArgs(ConstantExpression.evaluateArguments(this.arguments))
+            ?? throw new InvalidOperationException(`The class \`${name}\` was not created.`);
     }
 
     private Map<int|string, Any?> evaluateArray()
@@ -72,7 +70,9 @@ public struct ConstantExpression
                 position++;
                 continue;
             }
-            array[key.evaluate() as int|string] = item.evaluate();
+            const evaluatedKey = key.evaluate() as int|string
+                ?? throw new InvalidOperationException("An array key is neither an int nor a string.");
+            array[evaluatedKey] = item.evaluate();
         }
 
         return array;
