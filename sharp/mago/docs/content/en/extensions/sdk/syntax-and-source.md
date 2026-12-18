@@ -11,7 +11,7 @@ Mago parses PHP in Rust and sends extensions an immutable concrete syntax tree. 
 
 ## Source files
 
-`Mago\Sdk\Syntax\SourceFile` exposes:
+`Sharp\Analysis\Syntax\SourceFile` exposes:
 
 | Property | Description |
 | :--- | :--- |
@@ -26,29 +26,29 @@ Spans always use byte offsets from Mago's original in-memory source, not Unicode
 Each `Node` has a stable identifier within its snapshot, a `NodeKind`, a half-open `Span`, and an optional parent identifier.
 
 ```php
-$text = $source->getText($node);
-$parent = $source->getParent($node);
-$children = $source->getChildren($node);
-$ancestors = $source->getAncestors($node);
-$calls = $source->getDescendants($node, NodeKind::FunctionCall);
+$text = $source->text($node);
+$parent = $source->parent($node);
+$children = $source->children($node);
+$ancestors = $source->ancestors($node);
+$calls = $source->descendants($node, NodeKind::FunctionCall);
 ```
 
 `Span::$start` is inclusive and `Span::$end` is exclusive. `length()` returns their difference. `contains()` tests full range containment.
 
-The traversal methods operate only on nodes included in the current snapshot. `FileAnalysis::getSourceFile()` contains complete syntax. Linter and targeted-analysis snapshots are deliberately filtered to active targets and requested structural data; do not assume `getNodes()` represents every node in the original file.
+The traversal methods operate only on nodes included in the current snapshot. `FileAnalysis::sourceFile()` contains complete syntax. Linter and targeted-analysis snapshots are deliberately filtered to active targets and requested structural data; do not assume `nodes()` represents every node in the original file.
 
 ## Target nodes
 
-`getTargetNodes()` returns the nodes Mago selected for the current callback family. For a linter request, these are nodes matching at least one active rule. Targeted analyzer contexts already expose their current `node` directly.
+`targetNodes()` returns the nodes Mago selected for the current callback family. For a linter request, these are nodes matching at least one active rule. Targeted analyzer contexts already expose their current `node` directly.
 
-`getNodes(?NodeKind $kind)` returns every available node in the snapshot, optionally filtered by kind. Use targeted access where possible; broad PHP-side scans defeat native filtering.
+`nodes(?NodeKind $kind)` returns every available node in the snapshot, optionally filtered by kind. Use targeted access where possible; broad PHP-side scans defeat native filtering.
 
 ## Text and names
 
-`getText(Node|Span $selection)` returns the exact retained bytes for a range. If a targeted snapshot omitted `SourceText`, any non-empty original span lies outside its empty `contents` and `getText()` throws `InvalidArgumentException`. `getResolvedName()` looks up the semantic name whose span starts at the selection's start offset:
+`text(Node|Span $selection)` returns the exact retained bytes for a range. If a targeted snapshot omitted `SourceText`, any non-empty original span lies outside its empty `contents` and `text()` throws `Sharp\ArgumentOutOfRangeException`. `resolvedName()` looks up the semantic name whose span starts at the selection's start offset:
 
 ```php
-$resolved = $source->getResolvedName($callNode);
+$resolved = $source->resolvedName($callNode);
 if ($resolved !== null) {
     $resolved->name;     // e.g. Psl\Iter\any
     $resolved->span;     // range of the name in source
@@ -57,17 +57,17 @@ if ($resolved !== null) {
 }
 ```
 
-Use resolved names instead of manually interpreting namespaces and imports. `getResolvedNames($within)` returns all available names, optionally restricted to a node or span.
+Use resolved names instead of manually interpreting namespaces and imports. `resolvedNames($within)` returns all available names, optionally restricted to a node or span.
 
 ## Comment trivia
 
 Mago's native syntax tree treats comments and whitespace as trivia. Extension snapshots intentionally serialize only comment trivia; the PHP SDK has no whitespace `TriviaKind`. This keeps snapshots smaller because exact whitespace already remains in the source bytes.
 
-`getTrivia()` therefore returns the comments retained by the current snapshot as `Trivia` values. `TriviaKind` distinguishes single-line, multi-line, hash, and docblock comments. Read the comment text through its span:
+`trivia()` therefore returns the comments retained by the current snapshot as `Trivia` values. `TriviaKind` distinguishes single-line, multi-line, hash, and docblock comments. Read the comment text through its span:
 
 ```php
-foreach ($source->getTrivia() as $comment) {
-    $text = $source->getText($comment->span);
+foreach ($source->trivia() as $comment) {
+    $text = $source->text($comment->span);
 }
 ```
 
@@ -83,7 +83,7 @@ $call = CallExpression::fromNode($source, $node);
 $call->isFunction();
 $call->isMethod();
 $call->isStaticMethod();
-$call->getName($source);
+$call->name($source);
 
 foreach ($call->arguments as $argument) {
     $argument->index;
