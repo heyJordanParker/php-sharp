@@ -1,9 +1,9 @@
 name: Cancel the run of a failed job
 description: >-
-  Each job of sharp.yml's staging or push run calls it, as the step after its checks, when one of them failed, and it
-  cancels the whole run, so the run ends the moment it can no longer pass, and the one Mac runner and the queue move
-  on. release.yml's jobs don't call it: its batch lands on the checks alone, so a failed release job opens the
-  red-master issue from release.yml's red_master_issue and lets the batch land (#952). A pull request's run doesn't
+  Each job of sharp.yml's land run calls it, as the step after its checks, when one of them failed, and it cancels the
+  whole run, so the run ends the moment it can no longer pass, and the one Mac runner moves on to the next land run.
+  release.yml's jobs don't call it: its landing landed on the checks alone, so a failed release job opens the red-master
+  issue from release.yml's red_master_issue (#952). A pull request's run doesn't
   call it: it uses no Mac, a newer push cancels it through sharp.yml's concurrency group, and run to its end it reports
   every failure, where PR #972's cancelled runs reported one failed test each (#983). Master ran one push at a time, so
   a failed run that went on held the newest push's run pending: run 45007969043 failed SPEC (2/4) at 09:59Z, then its
