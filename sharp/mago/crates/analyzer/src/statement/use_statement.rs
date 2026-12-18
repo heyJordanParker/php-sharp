@@ -247,7 +247,7 @@ pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identi
     let file = String::from_utf8_lossy(&context.source_file.name).into_owned();
     if context.source_file.is_standard_library
         || !is_analysis
-        || context.settings.extension_host_files.iter().any(|host| *host == file)
+        || context.settings.extension_host_files.contains(&file)
     {
         return;
     }
