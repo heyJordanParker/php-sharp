@@ -262,6 +262,8 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	char *compile_command;
 	/* The folder that holds the standard library's code for each engine build, as `mago library-code` writes it. */
 	char *library_code;
+	/* The folder that holds the analysis SDK's code for each engine build, which only extension hosts name. */
+	char *analysis_code;
 	/* Undefined until the request runs its compile command, then the checker report the command printed, or null. */
 	zval compile_command_report;
 	/* NULL, or why the request's compile command failed: how it ended and the last lines it wrote to stderr. */
@@ -373,6 +375,7 @@ ZEND_DECLARE_MODULE_GLOBALS(sharp)
 PHP_INI_BEGIN()
 	STD_PHP_INI_ENTRY("sharp.compile_command", "", PHP_INI_SYSTEM, OnUpdateString, compile_command, zend_sharp_globals, sharp_globals)
 	STD_PHP_INI_ENTRY("sharp.library_code", "", PHP_INI_SYSTEM, OnUpdateString, library_code, zend_sharp_globals, sharp_globals)
+	STD_PHP_INI_ENTRY("sharp.analysis_code", "", PHP_INI_SYSTEM, OnUpdateString, analysis_code, zend_sharp_globals, sharp_globals)
 	PHP_INI_ENTRY("sharp.effect_report", "", PHP_INI_SYSTEM, NULL)
 PHP_INI_END()
 
@@ -1708,7 +1711,21 @@ static bool sharp_library_code_missing(void)
 /* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `mago
  * library-code` wrote under sharp.library_code, in a folder named by the build's hash and a file named by the key, or NULL
  * when the folder holds none. */
+static zend_string *sharp_read_code(const char *folder, const uint8_t key[16]);
+
 static zend_string *sharp_read_library_code(const uint8_t key[16])
+{
+	zend_string *code = sharp_read_code(sharp_library_code_folder(), key);
+
+	if (!code && SHARP_G(analysis_code) && SHARP_G(analysis_code)[0]) {
+		code = sharp_read_code(SHARP_G(analysis_code), key);
+	}
+
+	return code;
+}
+
+/* The code of the compiled file whose key is `key` under `folder`, in its folder named by the build's hash, or NULL. */
+static zend_string *sharp_read_code(const char *folder, const uint8_t key[16])
 {
 	static const char digits[] = "0123456789abcdef";
 	char build[2 * SHARP_CODE_PREFIX + 1], name[2 * 16 + 1];
@@ -1716,8 +1733,6 @@ static zend_string *sharp_read_library_code(const uint8_t key[16])
 	zend_stat_t status;
 	ssize_t length;
 	int fd;
-
-	const char *folder = sharp_library_code_folder();
 
 	if (!folder) {
 		return NULL;
