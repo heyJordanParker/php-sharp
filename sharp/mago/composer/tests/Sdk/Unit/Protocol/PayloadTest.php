@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Protocol;
+namespace Sharp\Analysis\Tests\Unit\Protocol;
 
-use Mago\Sdk\Internal\Protocol\PayloadWriter;
+use Sharp\Analysis\PayloadWriter;
 use PHPUnit\Framework\TestCase;
 
 final class PayloadTest extends TestCase

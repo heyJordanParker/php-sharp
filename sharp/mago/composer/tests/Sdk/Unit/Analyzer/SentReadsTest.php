@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Internal\Analyzer\CodebaseReads;
-use Mago\Sdk\Internal\Analyzer\SentReads;
-use Mago\Sdk\Internal\Protocol\ValueWriter;
+use Sharp\Analysis\CodebaseReads;
+use Sharp\Analysis\SentReads;
+use Sharp\Analysis\ValueWriter;
 use PHPUnit\Framework\TestCase;
 
 final class SentReadsTest extends TestCase
