@@ -70,35 +70,7 @@ void free_zend_constant(zval *zv)
 }
 
 
-#ifdef ZTS
-static void copy_zend_constant(zval *zv)
-{
-	zend_constant *c = Z_PTR_P(zv);
-
-	ZEND_ASSERT(ZEND_CONSTANT_FLAGS(c) & CONST_PERSISTENT);
-	Z_PTR_P(zv) = pemalloc(sizeof(zend_constant), 1);
-	memcpy(Z_PTR_P(zv), c, sizeof(zend_constant));
-
-	c = Z_PTR_P(zv);
-	c->name = zend_string_copy(c->name);
-	if (c->filename != NULL) {
-		c->filename = zend_string_copy(c->filename);
-	}
-	if (c->attributes != NULL) {
-		// Use the same attributes table
-		GC_ADDREF(c->attributes);
-	}
-	if (Z_TYPE(c->value) == IS_STRING) {
-		Z_STR(c->value) = zend_string_dup(Z_STR(c->value), 1);
-	}
-}
-
-
-void zend_copy_constants(HashTable *target, HashTable *source)
-{
-	zend_hash_copy(target, source, copy_zend_constant);
-}
-#endif
+ZEND_API HashTable *zend_startup_constants_table = NULL;
 
 
 static int clean_module_constant(zval *el, void *arg)
@@ -283,7 +255,7 @@ ZEND_API ZEND_COLD void zend_bad_class_constant_access(const zend_class_constant
 
 static zend_constant *zend_get_constant_str_impl(const char *name, size_t name_len)
 {
-	zend_constant *c = zend_hash_str_find_ptr(EG(zend_constants), name, name_len);
+	zend_constant *c = zend_find_constant_str(name, name_len);
 	if (c) {
 		return c;
 	}
@@ -307,7 +279,7 @@ ZEND_API zval *zend_get_constant_str(const char *name, size_t name_len)
 
 ZEND_API zend_constant *zend_get_constant_ptr(zend_string *name)
 {
-	zend_constant *c = zend_hash_find_ptr(EG(zend_constants), name);
+	zend_constant *c = zend_find_constant(name);
 	if (c) {
 		return c;
 	}
@@ -475,7 +447,7 @@ ZEND_API zval *zend_get_constant_ex(zend_string *cname, zend_class_entry *scope,
 		lcname[prefix_len] = '\\';
 		memcpy(lcname + prefix_len + 1, constant_name, const_name_len + 1);
 
-		c = zend_hash_str_find_ptr(EG(zend_constants), lcname, lcname_len);
+		c = zend_find_constant_str(lcname, lcname_len);
 		free_alloca(lcname, use_heap);
 
 		if (!c) {
@@ -559,6 +531,7 @@ ZEND_API zend_constant *zend_register_constant(zend_constant *c)
 	/* Check if the user is trying to define any special constant */
 	if (zend_string_equals_literal(name, "__COMPILER_HALT_OFFSET__")
 		|| (!persistent && zend_get_special_const(ZSTR_VAL(name), ZSTR_LEN(name)))
+		|| (zend_startup_constants_table && zend_hash_exists(zend_startup_constants_table, name))
 		|| (ret = zend_hash_add_constant(EG(zend_constants), name, c)) == NULL
 	) {
 		zend_error(E_WARNING, "Constant %s already defined, this will be an error in PHP 9", ZSTR_VAL(name));
