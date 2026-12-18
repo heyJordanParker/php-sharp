@@ -245,9 +245,7 @@ pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identi
     let is_analysis = imported.eq_ignore_ascii_case(b"Sharp\\Analysis")
         || imported.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Sharp\\Analysis\\"));
     let file = String::from_utf8_lossy(&context.source_file.name).into_owned();
-    if context.source_file.is_standard_library
-        || !is_analysis
-        || context.settings.extension_host_files.contains(&file)
+    if context.source_file.is_standard_library || !is_analysis || context.settings.extension_host_files.contains(&file)
     {
         return;
     }
@@ -256,9 +254,7 @@ pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identi
         IssueCode::AnalysisOutsideHost,
         Issue::error("`Sharp.Analysis` serves extension hosts, and only a host's files import it.")
             .with_annotation(Annotation::primary(name.span()).with_message("Imported here."))
-            .with_help(
-                "Move this file into the folder of an extension host's `file`, whose files the host loads.",
-            ),
+            .with_help("Move this file into the folder of an extension host's `file`, whose files the host loads."),
     );
 }
 
