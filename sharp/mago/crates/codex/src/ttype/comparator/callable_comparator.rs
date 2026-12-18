@@ -142,10 +142,9 @@ pub(crate) fn is_contained_by(
         && input_signature
             .get_return_type()
             .is_some_and(|returned| returned.types.iter().any(union_comparator::is_async))
-        && !container_return_type
-            .types
-            .iter()
-            .any(|part| union_comparator::is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_)))
+        && !container_return_type.types.iter().any(|part| {
+            union_comparator::is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_))
+        })
     {
         return false;
     }
