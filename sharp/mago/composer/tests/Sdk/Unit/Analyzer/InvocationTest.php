@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Exception\ProtocolException;
-use Mago\Sdk\Internal\Analyzer\Protocol;
+use Sharp\Analysis\AnalyzerProtocol as Protocol;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\ProtocolViolationException;
 
 final class InvocationTest extends TestCase
 {
@@ -16,7 +16,7 @@ final class InvocationTest extends TestCase
     {
         [, $reader] = Protocol::readRequest([Protocol::NAME, Protocol::RETURN_TYPE_REQUEST, 1, 2, 0]);
 
-        $this->expectException(ProtocolException::class);
+        $this->expectException(ProtocolViolationException::class);
 
         Protocol::readReturnTypeRequest($reader);
     }
@@ -24,7 +24,7 @@ final class InvocationTest extends TestCase
     /** A message whose first value names another protocol is no analyzer message, so the worker refuses it. */
     public function testAMessageOfAnotherProtocolIsRejected(): void
     {
-        $this->expectException(ProtocolException::class);
+        $this->expectException(ProtocolViolationException::class);
         $this->expectExceptionMessage('The message is no analyzer message.');
 
         Protocol::readRequest(['linter', Protocol::DESCRIBE_REQUEST]);
