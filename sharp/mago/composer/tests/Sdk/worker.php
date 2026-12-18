@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 use Mago\Tests\Sdk\Fixture\NoInterfaceRule;
 use Mago\Tests\Sdk\Fixture\PreferArrayAnyRule;
 
