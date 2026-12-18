@@ -6,8 +6,10 @@ import Sharp.Analysis.Analyzer.Metadata.MemberIdentifier;
 // project, and an after-file or node-analysis registry adds references for the analyzed file.
 public class ReferenceRegistry
 {
-    // Flat, as source, target and kind, so the response encoder allocates little.
-    private List<string|MemberIdentifier|ReferenceOrigin|ReferenceKind> references = [];
+    public ReferenceRegistry(
+        // Receives each reference added, as its source, target and kind.
+        private Function<void(string|MemberIdentifier|ReferenceOrigin, string|MemberIdentifier, ReferenceKind)> addReference { get; },
+    ) {}
 
     public void add(
         string|MemberIdentifier|ReferenceOrigin source,
@@ -18,9 +20,7 @@ public class ReferenceRegistry
         if ((source is string from && from.isEmpty()) || (target is string to && to.isEmpty())) {
             throw new ArgumentException("Reference source and target symbols cannot be empty.");
         }
-        this.references.add(source);
-        this.references.add(target);
-        this.references.add(kind);
+        this.addReference(source, target, kind);
     }
 
     public void addPropertyRead(string|MemberIdentifier source, MemberIdentifier property)
@@ -41,13 +41,5 @@ public class ReferenceRegistry
     public void addFunctionLikeReturn(string|MemberIdentifier source, string|MemberIdentifier target)
     {
         this.add(source, target, ReferenceKind.FunctionLikeReturn);
-    }
-
-    internal List<string|MemberIdentifier|ReferenceOrigin|ReferenceKind> takeReferences()
-    {
-        const taken = this.references;
-        this.references = [];
-
-        return taken;
     }
 }

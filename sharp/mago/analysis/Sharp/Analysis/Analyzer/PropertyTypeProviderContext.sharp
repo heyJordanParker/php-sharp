@@ -5,7 +5,7 @@ import Sharp.Analysis.PHPVersion;
 // What a property type provider gets for one access.
 public struct PropertyTypeProviderContext
 {
-    internal PropertyTypeProviderContext(
+    public PropertyTypeProviderContext(
         public PHPVersion phpVersion { get; },
         public Codebase codebase { get; },
         public PropertyAccess access { get; },
