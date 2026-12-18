@@ -10,7 +10,7 @@ public struct ClassTarget
             throw new ArgumentException("Analyzer class target cannot be empty.", "className");
         }
         const wildcard = className.indexOf("*");
-        if (wildcard != null && wildcard != className.length - 1) {
+        if (wildcard != null && wildcard != className.length() - 1) {
             throw new ArgumentException("Analyzer class target wildcards are only allowed at the end.", "className");
         }
     }
