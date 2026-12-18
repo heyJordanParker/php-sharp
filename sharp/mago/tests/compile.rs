@@ -371,12 +371,16 @@ fn a_class_whose_inherited_package_member_breaks_its_interface_errs_on_the_class
     let errors: Vec<String> = issue_lines(&output);
     assert_eq!(errors.len(), 1, "{}", printed(&output));
     assert!(errors[0].starts_with("app/Article.sharp:5:"), "{}", printed(&output));
-    assert!(errors[0].contains("`Related.first`") && errors[0].contains("first<TFirstDefault>"), "{}", printed(&output));
+    assert!(
+        errors[0].contains("`Related.first`") && errors[0].contains("first<TFirstDefault>"),
+        "{}",
+        printed(&output)
+    );
 }
 
 /// A compile over the analysis the last compile stored gives the fresh compile's result, as a developer's edit loop
-/// compiles over it: a PHP# class that implements an interface member with the generic method of a package class
-/// Composer's autoload maps serve builds again.
+/// compiles over it: a PHP# class that implements an interface member with the method of a package class Composer's
+/// autoload maps serve builds again.
 #[test]
 fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
     let directory = library_project(&[
@@ -384,10 +388,10 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
             "app/Relation.sharp",
             "namespace App;\n\npublic class Relation\n{\n    public string name { get; }\n\n    public Relation(string name)\n    {\n        this.name = name;\n    }\n}\n",
         ),
-        ("app/Related.sharp", "namespace App;\n\npublic interface Related\n{\n    Relation first();\n}\n"),
+        ("app/Related.sharp", "namespace App;\n\npublic interface Related\n{\n    Relation sole();\n}\n"),
         (
             "app/Article.sharp",
-            "namespace App;\n\nimport Acme.Collection;\n\npublic class Article : Collection<int, Relation>, Related\n{\n    public string viaThis() => this.first().name;\n}\n",
+            "namespace App;\n\nimport Acme.Collection;\n\npublic class Article : Collection<int, Relation>, Related\n{\n    public string viaThis() => this.sole().name;\n}\n",
         ),
     ]);
     let root = directory.path();
@@ -399,7 +403,7 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
     write(
         root,
         "vendor/acme/collections/src/Collection.php",
-        "<?php\n\nnamespace Acme;\n\n/**\n * @template TKey of array-key\n * @template TValue\n */\nclass Collection\n{\n    /** @var array<TKey, TValue> */\n    protected array $items = [];\n\n    /**\n     * @template TFirstDefault\n     *\n     * @param  (callable(TValue, TKey): bool)|null  $callback\n     * @param  TFirstDefault|(\\Closure(): TFirstDefault)  $default\n     * @return TValue|TFirstDefault\n     */\n    public function first(?callable $callback = null, $default = null)\n    {\n        foreach ($this->items as $key => $value) {\n            if ($callback === null || $callback($value, $key)) {\n                return $value;\n            }\n        }\n\n        return $default instanceof \\Closure ? $default() : $default;\n    }\n}\n",
+        "<?php\n\nnamespace Acme;\n\n/**\n * @template TKey of array-key\n * @template TValue\n */\nclass Collection\n{\n    /** @var array<TKey, TValue> */\n    protected array $items = [];\n\n    /** @return TValue */\n    public function sole()\n    {\n        return reset($this->items);\n    }\n}\n",
     );
 
     let first = compile(root);
