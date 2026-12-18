@@ -1,0 +1,11 @@
+namespace Sharp.Analysis.Analyzer;
+
+// A return-type request, which mago's engine builds whole.
+internal struct ReturnTypeRequest
+{
+    internal ReturnTypeRequest(
+        internal int generation { get; },
+        internal List<int> providerIndices { get; },
+        internal Invocation invocation { get; },
+    ) {}
+}
