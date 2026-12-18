@@ -1224,9 +1224,24 @@ pub fn analyze_invocation<'ctx, 'arena>(
                 .and_then(|idx| invocation.target.get_parameter(idx))
                 .is_some_and(|parameter| parameter.is_variadic());
 
-            if !has_variadic_parameter || context.dialect.is_sharp() {
+            let target_name_str = invocation.target.guess_name(context);
+            let declares = |name: &str| {
+                (0..invocation.target.parameter_count()).any(|index| {
+                    invocation.target.get_parameter(index).and_then(|parameter| parameter.get_name()).is_some_and(
+                        |declared| declared.0.as_bytes().strip_prefix(b"$") == Some(name.as_bytes()),
+                    )
+                })
+            };
+            if crate::sdk_names::report_renamed_argument(
+                context,
+                &target_name_str,
+                named_argument.name.value,
+                named_argument.name.span(),
+                declares,
+            ) {
                 has_named_argument_anomaly = true;
-                let target_name_str = invocation.target.guess_name(context);
+            } else if !has_variadic_parameter || context.dialect.is_sharp() {
+                has_named_argument_anomaly = true;
 
                 context.collector.report_with_code(
                     IssueCode::InvalidNamedArgument,
