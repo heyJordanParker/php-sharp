@@ -63,7 +63,7 @@ function describe_receiver(Type $receiver): string
     }
 
     $arguments = [];
-    foreach ( [] as $parameter) {
+    foreach ($atomic->parameters ?? [] as $parameter) {
         $arguments[] = (string) $parameter;
     }
 
@@ -118,7 +118,7 @@ final class EchoTypeProvider implements FunctionReturnTypeProvider
             );
         }
 
-        $argument =  throw new RuntimeException(
+        $argument = $context->invocation->arguments[0]->type ?? throw new RuntimeException(
             'echo_type received no type.',
         );
         if ($kind === 'make_same') {
@@ -226,7 +226,7 @@ final class EchoAssertionProvider implements FunctionAssertionProvider
 
     public function assertions(AssertionProviderContext $context): ?InvocationAssertions
     {
-        $model =  throw new RuntimeException('assert_as received no type.');
+        $model = $context->invocation->arguments[1]->type ?? throw new RuntimeException('assert_as received no type.');
 
         return new InvocationAssertions(assertions: [
             '$value' => [new TypeAssertion(TypeAssertionKind::IsType, $model)],
