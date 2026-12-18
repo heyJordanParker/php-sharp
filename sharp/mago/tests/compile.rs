@@ -8637,6 +8637,10 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
             "<?php\n\nnamespace App;\n\nuse Mago\\Sdk\\Analyzer\\Type\\IntegerType;\n\nfunction integer(): ?IntegerType\n{\n    return null;\n}\n",
         ),
         (
+            "app/quiet.php",
+            "<?php\n\nnamespace App;\n\nuse Sharp\\Analysis\\Linter\\LintContext;\nuse Sharp\\Analysis\\Linter\\Rule;\nuse Sharp\\Analysis\\Linter\\RuleDefinition;\n\nfinal class Quiet implements Rule\n{\n    public function getDefinition(): RuleDefinition\n    {\n        throw new \\LogicException();\n    }\n\n    public function lint(LintContext $context): void {}\n}\n",
+        ),
+        (
             "app/spans.php",
             "<?php\n\nnamespace App;\n\nuse Sharp\\Analysis\\Span;\nuse Sharp\\Analysis\\Syntax\\NodeKind;\n\nfunction start(Span $span): array\n{\n    return [$span->getStart(), NodeKind::Class_];\n}\n",
         ),
@@ -8668,6 +8672,12 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
     assert!(integer.contains("use Sharp\\Analysis\\Types\\IntegerType;"), "{integer}\n{formatted}");
     assert!(refused.contains("`getStart()` is gone: the analysis SDK names it `start` now."), "{refused}");
     assert!(refused.contains("The case `Class_` is gone: the analysis SDK names it `ClassDeclaration` now."), "{refused}");
+    assert!(
+        refused.contains("`getDefinition()` is gone: `Sharp\\Analysis\\Linter\\Rule` states the property `definition` now."),
+        "{refused}"
+    );
+    let quiet = std::fs::read_to_string(root.join("app/quiet.php")).unwrap();
+    assert!(quiet.contains("public RuleDefinition $definition {\n        get {"), "{quiet}\n{formatted}");
     let spans = std::fs::read_to_string(root.join("app/spans.php")).unwrap();
     assert!(spans.contains("return [$span->start, NodeKind::ClassDeclaration];"), "{spans}\n{formatted}");
 }
