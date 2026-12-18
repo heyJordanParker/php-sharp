@@ -1,7 +1,5 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
-import Sharp.Analysis.Analyzer.Type;
-
 public struct CallableType : AtomicType
 {
     public CallableType(

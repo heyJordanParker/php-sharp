@@ -1,4 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
 import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
 
