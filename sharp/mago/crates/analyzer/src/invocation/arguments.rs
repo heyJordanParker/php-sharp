@@ -721,6 +721,8 @@ pub fn verify_argument_type<'arena>(
     let input_type = received_type.as_ref().unwrap_or(input_type);
 
     let mut union_comparison_result = ComparisonResult::for_dialect(context.dialect);
+    union_comparison_result.async_fits_mixed =
+        invocation_target.get_function_like_metadata().is_some_and(|function| function.flags.is_built_in());
     let type_match_found = is_contained_by(
         context.codebase,
         input_type,

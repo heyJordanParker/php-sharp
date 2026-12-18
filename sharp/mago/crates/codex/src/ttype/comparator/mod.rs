@@ -38,6 +38,9 @@ pub struct ComparisonResult {
     pub sharp_rules: bool,
     /// Whether a failed comparison refused an `int` only because a `float` was expected, under `sharp_rules`.
     pub int_for_float: bool,
+    /// Whether an `Async` goes into `mixed`, as an argument of a PHP built-in function such as the `is_int` an `is`
+    /// test reads its value with, which keeps nothing it is given.
+    pub async_fits_mixed: bool,
 }
 
 impl ComparisonResult {
@@ -56,6 +59,7 @@ impl ComparisonResult {
             type_variable_upper_bounds: vec![],
             sharp_rules: false,
             int_for_float: false,
+            async_fits_mixed: false,
         }
     }
 

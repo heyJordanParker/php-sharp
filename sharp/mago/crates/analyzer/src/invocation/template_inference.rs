@@ -89,15 +89,11 @@ fn resolve_self_class(defining_entity: &GenericParent) -> Option<Word> {
 /// So in PHP# a `Map` or a `Set` satisfies an object bound as the object it runs as, as `T of \Countable`, spec section
 /// 12, and an `int` satisfies no `float` bound, as it fills no `float` parameter, spec section 24.
 fn satisfies_bound(context: &Context<'_, '_>, inferred: &TUnion, bound: &TUnion) -> bool {
-    union_comparator::is_contained_by(
-        context.codebase,
-        inferred,
-        bound,
-        false,
-        false,
-        false,
-        &mut ComparisonResult::for_dialect(context.dialect),
-    )
+    // Spec section 21: a type parameter takes an `Async`, whatever its bound, as `Async.parallel`'s does.
+    let mut comparison = ComparisonResult::for_dialect(context.dialect);
+    comparison.async_fits_mixed = true;
+
+    union_comparator::is_contained_by(context.codebase, inferred, bound, false, false, false, &mut comparison)
 }
 
 fn expand_template_constraint<'ty>(
