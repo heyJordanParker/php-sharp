@@ -85,6 +85,9 @@ def copy(message: dict, record: dict) -> None:
             title, _, body = message["text"].partition("\n")
             entry["issue"] = github("POST", "issues", {"title": title[:200], "body": body.strip() + stamp(message)})["number"]
             entry["revision"] = message["revision"]
+            # Saved before the next call: on 12-18 a run stopped by its timeout between this POST and the save after
+            # the thread filed #3098, #3099 and #3100 for one thread, and file_issues turned two into copied threads.
+            save(record)
     elif entry["revision"] != message["revision"] and not LINKED.search(message["text"]):
         title, _, body = message["text"].partition("\n")
         github("PATCH", f"issues/{entry['issue']}", {"title": title[:200], "body": body.strip() + stamp(message)})
@@ -93,6 +96,7 @@ def copy(message: dict, record: dict) -> None:
         if reply["id"] not in entry["replies"] and not reply["deleted"] and not withheld(reply):
             github("POST", f"issues/{entry['issue']}/comments", {"body": reply["text"] + stamp(reply)})
             entry["replies"].append(reply["id"])
+            save(record)
     labels = message["labels"]
     state = labels.get("board.task")
     wanted = {f"stage:{labels['stage']}"} if labels.get("stage") in STAGES else set()
