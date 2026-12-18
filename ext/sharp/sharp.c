@@ -316,7 +316,7 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable container_tests;
 	HashTable *container_test;
 	HashTable container_singletons;
-	/* Whether the host's start built every singleton of the project's modules, which sharp_start_singletons does once and a
+	/* Whether the host's start built every singleton its program reaches, which sharp_start_singletons does once and a
 	 * test's start and end forget. */
 	bool container_started;
 	/* Whether the last sharp_build_program failed because a singleton could not be built. */
@@ -16449,8 +16449,10 @@ static bool sharp_reach_row(zval *row, HashTable *reached)
  * modules of its project for the environment named by SHARP_ENV, into the container's table, so one that can't be built
  * fails the start. A running test's module serves as it does in a lookup. `scoped` and `transient` bindings are not
  * built: those a scope, or the class that takes them, builds. It builds once until a test's start and end forget the
- * services. Returns false after the ContainerError that names the service and holds the throw. */
-static bool sharp_start_singletons(const zend_class_entry *program_class)
+ * services. A host that serves requests logs each throw that escapes main through the Logger the program's class
+ * resolves, so its start reaches that Logger too. Returns false after the ContainerError that names the service and
+ * holds the throw. */
+static bool sharp_start_singletons(const zend_class_entry *program_class, bool serves_requests)
 {
 	if (SHARP_G(container_started) || program_class->type != ZEND_USER_CLASS) {
 		return true;
@@ -16495,6 +16497,16 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 	HashTable reached;
 	zend_hash_init(&reached, 8, NULL, NULL, false);
 	bool built = sharp_reach_class(program_class->name, &reached) && !EG(exception);
+	if (built && serves_requests) {
+		zend_string *logger = zend_string_init(ZEND_STRL("Sharp\\Logging\\Logger"), 0);
+		zend_string *id = sharp_container_id(logger);
+		zend_string *namespace = sharp_container_namespace(program_class->name);
+		zval *row = sharp_container_binding(id, namespace, program_class);
+		built = !EG(exception) && (!row || sharp_reach_row(row, &reached));
+		zend_string_release(namespace);
+		zend_string_release(id);
+		zend_string_release(logger);
+	}
 	zend_hash_destroy(&reached);
 	SHARP_G(container_started) = built;
 
@@ -16698,7 +16710,7 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 	ZVAL_UNDEF(&returned);
 	ZVAL_UNDEF(&program);
-	if (!sharp_start_singletons(program_class)) {
+	if (!sharp_start_singletons(program_class, context != NULL)) {
 		return;
 	}
 	if (context != NULL && !sharp_hold_tenant(program_class, context)) {
@@ -16826,7 +16838,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	zend_try {
 		EG(current_execute_data) = &frame;
 		zend_class_entry *program_class = sharp_container_class_named(name);
-		built = program_class && sharp_start_singletons(program_class);
+		built = program_class && sharp_start_singletons(program_class, true);
 		sharp_scope_close(opened);
 		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {
