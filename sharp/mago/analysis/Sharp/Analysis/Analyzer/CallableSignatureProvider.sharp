@@ -7,5 +7,5 @@ namespace Sharp.Analysis.Analyzer;
 // are analyzed.
 public interface CallableSignatureProvider
 {
-    EffectiveCallableSignature? getCallableSignature(CallableSignatureProviderContext context);
+    EffectiveCallableSignature? callableSignature(CallableSignatureProviderContext context);
 }
