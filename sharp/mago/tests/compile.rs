@@ -337,7 +337,8 @@ fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() 
 }
 
 /// A compile over the analysis the last compile stored gives the fresh compile's result, as a developer's edit loop
-/// compiles over it: a PHP# class that implements an interface member with a package's generic method builds again.
+/// compiles over it: a PHP# class that implements an interface member with the generic method of a package class
+/// Composer's autoload maps serve builds again.
 #[test]
 fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
     let directory = library_project(&[
@@ -352,6 +353,11 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
         ),
     ]);
     let root = directory.path();
+    write(
+        root,
+        "vendor/composer/autoload_psr4.php",
+        "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    'Acme\\\\' => array($vendorDir . '/acme/collections/src'),\n);\n",
+    );
     write(
         root,
         "vendor/acme/collections/src/Collection.php",
