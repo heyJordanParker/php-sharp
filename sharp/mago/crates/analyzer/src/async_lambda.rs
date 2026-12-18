@@ -107,6 +107,9 @@ pub(crate) fn refuses_lambda_argument(
     let Some(callee) = target.get_function_like_metadata() else {
         return false;
     };
+    if refuses_async_escaping_finally(context, input_type, expression, callee, argument_offset) {
+        return true;
+    }
     let Some(lambda) = Lambda::of(expression) else {
         return callee.flags.is_sharp()
             && refuses_function_argument(context, input_type, parameter_type, expression, target, callee);
@@ -336,6 +339,54 @@ fn enclosing_parameter(context: &Context<'_, '_>, at: Span, name: &[u8]) -> Opti
 }
 
 /// The result type of the one function type `union` holds.
+/// Refuses `expression`, of the type `input_type`, passed to the parameter at `argument_offset` of `callee`, a method
+/// that isn't `async` and calls that parameter inside a `try` that has a `finally`, when it gives an `Async`: the
+/// method gives the work back unstarted, and the `finally` runs before anything awaits it, spec section 34. The error
+/// names the async method that awaits the work inside the `try`.
+fn refuses_async_escaping_finally(
+    context: &mut Context<'_, '_>,
+    input_type: &TUnion,
+    expression: &Expression<'_>,
+    callee: &FunctionLikeMetadata,
+    argument_offset: usize,
+) -> bool {
+    let marked = !callee.is_async && callee.called_before_finally.contains(&argument_offset);
+    let Some(given) = result_of(input_type).filter(|given| marked && async_value(context.codebase, given).is_some())
+    else {
+        return false;
+    };
+    let name = callee.original_name;
+    let declared = |metadata: Option<&mago_codex::metadata::ttype::TypeMetadata>| {
+        metadata.map_or_else(|| "void".to_owned(), |metadata| display_type(context, &metadata.type_union))
+    };
+    let result = declared(callee.return_type_declaration_metadata.as_ref());
+    let templates = callee.template_types.keys().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    let templates = if templates.is_empty() { String::new() } else { format!("<{templates}>") };
+    let parameters = callee
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(offset, parameter)| {
+            let written = declared(parameter.type_declaration_metadata.as_ref());
+            let written =
+                if offset == argument_offset { async_function_hint(&written).unwrap_or(written) } else { written };
+
+            format!("{written} {}", parameter.get_name().0.to_string().trim_start_matches('$'))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    context.collector.report_with_code(
+        IssueCode::AsyncEscapesFinally,
+        Issue::error(format!(
+            "`{name}` returns its `{result}` from inside a `try` whose `finally` runs first, so this {} would run after the `finally`. Await the work inside the `try` in an async method: `async {result} {name}{templates}({parameters})`.",
+            display_type(context, &given)
+        ))
+        .with_annotation(Annotation::primary(expression.span()).with_message("This work runs after the `finally`")),
+    );
+
+    true
+}
+
 fn result_of(union: &TUnion) -> Option<TUnion> {
     match union.types.as_ref() {
         [TAtomic::Callable(TCallable::Signature(signature))] => signature.get_return_type().cloned(),
