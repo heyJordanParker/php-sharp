@@ -3514,6 +3514,122 @@ fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build()
     assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
 }
 
+/// A PHP# node rule whose `analyze` is `async`, which reports on each class once before an `await` and once after it, from
+/// [`ASYNC_RULE_BASE`]'s `refuse`.
+const ASYNC_NODE_RULE: &str = "namespace Tools;
+
+import Mago.Sdk.Analyzer.FileAnalysis;
+import Mago.Sdk.Analyzer.FileAnalysisRequirement;
+import Mago.Sdk.Analyzer.LifecycleContext;
+import Mago.Sdk.Analyzer.NodeAnalysisContext;
+import Mago.Sdk.Analyzer.NodeAnalysisHook;
+import Mago.Sdk.Analyzer.Plugin;
+import Mago.Sdk.Analyzer.PluginDefinition;
+import Mago.Sdk.Analyzer.PluginRegistry;
+import Mago.Sdk.Reporting.Issue;
+import Mago.Sdk.Reporting.Level;
+import Mago.Sdk.SourceLocation;
+import Mago.Sdk.Syntax.Node;
+import Mago.Sdk.Syntax.NodeKind;
+import Sharp.IO.Files;
+
+extern FileAnalysis uses none;
+extern Issue uses none;
+extern LifecycleContext uses none;
+extern Node uses none;
+extern NodeAnalysisContext uses none;
+extern PluginDefinition uses none;
+extern PluginRegistry uses none;
+extern SourceLocation uses none;
+
+public class MarkerRule : GuardedRule, Plugin, NodeAnalysisHook
+{
+    public MarkerRule(Files files) : super(files) { }
+
+    public PluginDefinition getDefinition() => new PluginDefinition(\"acme\", \"Acme rules\", \"Reports each class.\");
+
+    public void register(PluginRegistry registry)
+    {
+        registry.registerNodeAnalysisHook(this);
+    }
+
+    public List<NodeKind> getTargets() => [NodeKind.Class_];
+
+    public List<FileAnalysisRequirement> getRequirements() => [];
+
+    public async void analyze(NodeAnalysisContext context)
+    {
+        const here = new SourceLocation(context.analysis.file, context.node.span);
+        context.report(Level.Error, \"before-await\", Issue.at(\"A class is here.\", here));
+        await this.refuse(context, here);
+    }
+}
+";
+
+/// The base class of [`ASYNC_NODE_RULE`]: its `refuse` reports after it awaits a check two async calls deep that asks the
+/// disk, through `Files`, whether a plain PHP file is beside the class.
+const ASYNC_RULE_BASE: &str = "namespace Tools;
+
+import Mago.Sdk.Analyzer.NodeAnalysisContext;
+import Mago.Sdk.Reporting.Issue;
+import Mago.Sdk.Reporting.Level;
+import Mago.Sdk.SourceLocation;
+import Sharp.IO.Files;
+
+public abstract class GuardedRule
+{
+    public GuardedRule(private Files files) { }
+
+    protected async void refuse(NodeAnalysisContext context, SourceLocation here)
+    {
+        if (!await this.isOwnFile()) {
+            context.report(Level.Error, \"after-await\", Issue.at(\"A class is here.\", here));
+        }
+    }
+
+    private async bool isOwnFile() => await this.files.exists(\"app/Marked.php\");
+}
+";
+
+/// An extension host's PHP# rule whose hook is `async` runs to its end, Decision 102: plain PHP's call of an `async`
+/// method runs it to its end, so the issue the rule reports before an `await` and the one it reports after both reach
+/// `sharp build`'s output.
+#[test]
+fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = library_project(&[]);
+    let root = directory.path();
+    write(
+        root,
+        "app/Marked.sharp",
+        "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
+    );
+    let (head, _) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
+    write(
+        root,
+        "tools/host.php",
+        &format!(
+            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once __DIR__ . '/GuardedRule.sharp';\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule(new Sharp\\IO\\SystemFiles())])))->run();\n"
+        ),
+    );
+    write(root, "tools/MarkerRule.sharp", ASYNC_NODE_RULE);
+    write(root, "tools/GuardedRule.sharp", ASYNC_RULE_BASE);
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
+
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
+            .env_remove("GITHUB_ACTIONS")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert!(printed(&output).contains("acme/before-await"), "{}", printed(&output));
+    assert!(printed(&output).contains("acme/after-await"), "{}", printed(&output));
+}
+
 /// An extension host whose before-analysis hook writes to `host.log` whether the hosts' folder holds a compiled file
 /// of `app/Runner.sharp`, the file a host that loads `App\Runner` reads.
 const HOST_LOOKING_FOR_THE_COMPILED_RUNNER: &str = r#"<?php
