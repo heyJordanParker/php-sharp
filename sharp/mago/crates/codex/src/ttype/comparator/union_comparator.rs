@@ -189,7 +189,10 @@ fn is_contained_by_atomic(
     // `Any?`, `Object` or plain value drops one unawaited.
     if union_comparison_result.sharp_rules
         && is_async(input_type_part)
-        && !container_type.types.iter().any(|part| is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_)))
+        && !container_type
+            .types
+            .iter()
+            .any(|part| is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_)))
         && !(union_comparison_result.async_fits_mixed && container_type.is_mixed())
     {
         return false;
