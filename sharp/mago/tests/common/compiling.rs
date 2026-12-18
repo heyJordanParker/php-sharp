@@ -314,17 +314,21 @@ pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     directory
 }
 
-/// Installs php-sharp-composer in the project at `root`, as every project holds it, unless it is there, so the
-/// project's extension hosts reach `Sharp.Analysis`.
+/// Installs php-sharp-composer in the project at `root`, as every project holds it, unless it is there, and gives the
+/// project a Composer autoloader that requires the repository's, which loads the package's classes, so the project's
+/// extension hosts reach `Sharp.Analysis`.
 pub fn install_analysis_sdk(root: &Path) {
     if !root.join("vendor/heyjordanparker/php-sharp-composer").exists() {
         install_standard_library(root);
     }
+    if !root.join("vendor/autoload.php").exists() {
+        let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
+        write(root, "vendor/autoload.php", &format!("<?php\n\nrequire {autoload:?};\n"));
+    }
 }
 
 /// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
-/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does, with a Composer
-/// autoloader.
+/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does.
 pub fn install_standard_library(root: &Path) {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
     write(
@@ -347,11 +351,6 @@ pub fn install_standard_library(root: &Path) {
     std::fs::create_dir_all(installed.join("generations")).unwrap();
     std::fs::copy(newest_generation(&package), installed.join("generations/1")).unwrap();
     std::fs::copy(compiled.join("library.codex"), installed.join("library.codex")).unwrap();
-    // The project's Composer autoloader requires the repository's, which loads the package's classes.
-    if !root.join("vendor/autoload.php").exists() {
-        let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
-        write(root, "vendor/autoload.php", &format!("<?php\n\nrequire {autoload:?};\n"));
-    }
 }
 
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.
