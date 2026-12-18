@@ -563,13 +563,26 @@ TODO:
 				ZEND_FALLTHROUGH;
 			case 2:
 			case 3:
-				retval = cli_completion_generator_define(constant_text, textlen, &cli_completion_state, ce ? &ce->constants_table : EG(zend_constants));
+				retval = cli_completion_generator_define(constant_text, textlen, &cli_completion_state, ce ? &ce->constants_table
+					: zend_startup_constants_table ? zend_startup_constants_table : EG(zend_constants));
 				if (retval || ce) {
 					break;
 				}
 				ZEND_FALLTHROUGH;
 			case 4:
 			case 5:
+				/* A thread's own constants, past the startup ones zend_startup_constants_table holds. */
+				if (zend_startup_constants_table) {
+					retval = cli_completion_generator_define(constant_text, textlen, &cli_completion_state, EG(zend_constants));
+				} else {
+					cli_completion_state += 2;
+				}
+				if (retval) {
+					break;
+				}
+				ZEND_FALLTHROUGH;
+			case 6:
+			case 7:
 				retval = cli_completion_generator_class(lc_text, textlen, &cli_completion_state);
 				break;
 			default:

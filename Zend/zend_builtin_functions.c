@@ -1697,7 +1697,7 @@ ZEND_FUNCTION(get_defined_constants)
 		} ZEND_HASH_FOREACH_END();
 		module_names[i] = "user";
 
-		ZEND_HASH_MAP_FOREACH_PTR(EG(zend_constants), val) {
+		ZEND_CONSTANTS_FOREACH(val) {
 			if (!val->name) {
 				/* skip special constants */
 				continue;
@@ -1719,7 +1719,7 @@ ZEND_FUNCTION(get_defined_constants)
 
 			ZVAL_COPY_OR_DUP(&const_val, &val->value);
 			zend_hash_add_new(Z_ARRVAL(modules[module_number]), val->name, &const_val);
-		} ZEND_HASH_FOREACH_END();
+		} ZEND_CONSTANTS_FOREACH_END();
 
 		efree(module_names);
 		efree(modules);
@@ -1727,14 +1727,14 @@ ZEND_FUNCTION(get_defined_constants)
 		zend_constant *constant;
 		zval const_val;
 
-		ZEND_HASH_MAP_FOREACH_PTR(EG(zend_constants), constant) {
+		ZEND_CONSTANTS_FOREACH(constant) {
 			if (!constant->name) {
 				/* skip special constants */
 				continue;
 			}
 			ZVAL_COPY_OR_DUP(&const_val, &constant->value);
 			zend_hash_add_new(Z_ARRVAL_P(return_value), constant->name, &const_val);
-		} ZEND_HASH_FOREACH_END();
+		} ZEND_CONSTANTS_FOREACH_END();
 	}
 }
 /* }}} */

@@ -1714,7 +1714,7 @@ static bool zend_try_ct_eval_const(zval *zv, zend_string *name, bool is_fully_qu
 		ZVAL_COPY_VALUE(zv, &c->value);
 		return 1;
 	}
-	c = zend_hash_find_ptr(EG(zend_constants), name);
+	c = zend_find_constant(name);
 	if (c && can_ct_eval_const(c)) {
 		ZVAL_COPY_OR_DUP(zv, &c->value);
 		return 1;
@@ -10574,7 +10574,7 @@ static void zend_compile_halt_compiler(zend_ast *ast) /* {{{ */
 
 	/* Avoid repeated declaration of the __COMPILER_HALT_OFFSET__ constant in
 	 * case this file was already included. */
-	if (!zend_hash_find(EG(zend_constants), name)) {
+	if (!zend_find_constant(name)) {
 		zend_register_long_constant(ZSTR_VAL(name), ZSTR_LEN(name), offset, 0, 0);
 	}
 	zend_string_release_ex(name, 0);

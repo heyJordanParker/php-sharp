@@ -100,9 +100,59 @@ ZEND_API zend_constant *zend_register_string_constant(const char *name, size_t n
 ZEND_API zend_constant *zend_register_stringl_constant(const char *name, size_t name_len, const char *strval, size_t strlen, int flags, int module_number);
 ZEND_API zend_constant *zend_register_constant(zend_constant *c);
 void zend_constant_add_attributes(zend_constant *c, HashTable *attributes);
-#ifdef ZTS
-void zend_copy_constants(HashTable *target, HashTable *source);
-#endif
+
+/* The constants the engine registered while it started, which every thread of a ZTS build reads once startup ended, as
+ * each thread's EG(zend_constants) holds only the constants defined after it, where each thread held its own copy of
+ * all of them (#2851). NULL in a build without threads, and while the engine starts, where EG(zend_constants) holds
+ * every constant. */
+extern ZEND_API HashTable *zend_startup_constants_table;
+
+/* The defined constant `name` names, the thread's own before the startup one, or NULL: the one path every read of a
+ * defined constant takes. */
+static zend_always_inline zend_constant *zend_find_constant(zend_string *name)
+{
+	zend_constant *c = (zend_constant *) zend_hash_find_ptr(EG(zend_constants), name);
+	if (!c && zend_startup_constants_table) {
+		c = (zend_constant *) zend_hash_find_ptr(zend_startup_constants_table, name);
+	}
+	return c;
+}
+
+static zend_always_inline zend_constant *zend_find_constant_str(const char *name, size_t name_len)
+{
+	zend_constant *c = (zend_constant *) zend_hash_str_find_ptr(EG(zend_constants), name, name_len);
+	if (!c && zend_startup_constants_table) {
+		c = (zend_constant *) zend_hash_str_find_ptr(zend_startup_constants_table, name, name_len);
+	}
+	return c;
+}
+
+/* As zend_find_constant, for a key whose hash is known, as the literals of compiled code carry: the zval that holds
+ * the constant, or NULL. */
+static zend_always_inline zval *zend_find_constant_known_hash(const zend_string *key)
+{
+	zval *zv = zend_hash_find_known_hash(EG(zend_constants), key);
+	if (!zv && zend_startup_constants_table) {
+		zv = zend_hash_find_known_hash(zend_startup_constants_table, key);
+	}
+	return zv;
+}
+
+/* Walks every defined constant as `c`, the startup ones first, then the thread's own: the one walk of them, for the
+ * listings of get_defined_constants, ReflectionExtension, phpdbg and readline. A `continue` in its body goes to the
+ * next constant. */
+#define ZEND_CONSTANTS_FOREACH(c) do { \
+		HashTable *_zend_constants_tables[2] = {zend_startup_constants_table, EG(zend_constants)}; \
+		for (int _zend_constants_table = 0; _zend_constants_table < 2; _zend_constants_table++) { \
+			if (!_zend_constants_tables[_zend_constants_table]) { \
+				continue; \
+			} \
+			ZEND_HASH_MAP_FOREACH_PTR(_zend_constants_tables[_zend_constants_table], c) {
+
+#define ZEND_CONSTANTS_FOREACH_END() \
+			} ZEND_HASH_FOREACH_END(); \
+		} \
+	} while (0)
 
 ZEND_API zend_constant *_zend_get_special_const(const char *name, size_t name_len);
 
