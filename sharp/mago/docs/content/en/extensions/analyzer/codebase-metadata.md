@@ -30,16 +30,16 @@ use Acme\Domain\Organization;
 use Acme\Domain\Team;
 use Acme\Domain\User;
 
-$user = $context->codebase->getClass(User::class);
+$user = $context->codebase->class(User::class);
 
-$classes = $context->codebase->getMultipleClasses([
+$classes = $context->codebase->multipleClasses([
     User::class,
     Team::class,
     Organization::class,
 ]);
 ```
 
-When several values are known together, always use `getMultiple*()` or `checkMultiple*Exist()`. One batch avoids several worker-to-Mago round trips. Results preserve input order and use `null` or `false` for missing symbols.
+When several values are known together, always use `multiple*()` or `checkMultiple*Exist()`. One batch avoids several worker-to-Mago round trips. Results preserve input order and use `null` or `false` for missing symbols.
 
 ## Symbols and namespaces
 
@@ -55,7 +55,7 @@ Name-list methods are available for each class-like kind plus functions and cons
 
 ## Class-like metadata
 
-Use `getClass()`, `getInterface()`, `getTrait()`, `getEnum()`, or `getClassLike()` when the expected kind matters. Their plural variants batch requests.
+Use `class()`, `interface()`, `trait()`, `enum()`, or `classLike()` when the expected kind matters. Their plural variants batch requests.
 
 `ClassLikeMetadata` includes:
 
@@ -76,7 +76,7 @@ Ancestry helpers return direct descendants, all descendants, or ancestors. Plura
 
 Functions are queried by name. A `FunctionLikeIdentifier` can identify a function, method, or closure for generic function-like values.
 
-Methods use `MemberIdentifier` for batched operations. `getMethod()` resolves the visible method for a class, while `getDeclaringMethod()` returns the declaration that owns it.
+Methods use `MemberIdentifier` for batched operations. `method()` resolves the visible method for a class, while `declaringMethod()` returns the declaration that owns it.
 
 `FunctionLikeMetadata` includes parameters, native and effective return types, templates, attributes, thrown types, assertions, accessed globals, docblock state, flags, version ranges, method details, and where constraints.
 
@@ -90,7 +90,7 @@ Methods use `MemberIdentifier` for batched operations. `getMethod()` resolves th
 use Acme\Framework\Http\Controller;
 use Acme\Framework\Routing\Invokable;
 use Acme\Framework\Routing\Route;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
 
 $handlers = $context->codebase->findMethods(
     descendantsOf: Controller::class,
@@ -117,13 +117,13 @@ Projection is an important performance feature. Avoid `ALL` when a framework sea
 
 ## Properties and constants
 
-Declared and magic properties have separate lookup and existence methods. `getProperty()` and `getMagicProperty()` resolve the visible member; declaring variants identify its owner. Property names supplied to member identifiers omit `$`, while returned `PropertyMetadata::$name` includes it.
+Declared and magic properties have separate lookup and existence methods. `property()` and `magicProperty()` resolve the visible member; declaring variants identify its owner. Property names supplied to member identifiers omit `$`, while returned `PropertyMetadata::$name` includes it.
 
 Class constants, enum cases, and global constants have individual and batched lookups. Their metadata retains declared types, inferred value types, flags, locations, visibility where relevant, attributes, and version availability.
 
 ## Metadata values
 
-Metadata is represented by immutable DTOs under `Mago\Sdk\Analyzer\Metadata`:
+Metadata is represented by immutable DTOs under `Sharp\Analysis\Analyzer\Metadata`:
 
 | DTO | Represents |
 | :--- | :--- |
@@ -143,11 +143,11 @@ Metadata is represented by immutable DTOs under `Mago\Sdk\Analyzer\Metadata`:
 
 ## Parsing source text
 
-`Codebase::parse(string $name, string $text)` parses a text that no analyzed file holds into the same `SourceFile` that `FileAnalysis::getSourceFile()` gives a loaded file: its complete syntax tree, its comments, and its resolved names. The name decides the dialect. A name that ends in `.sharp` parses as PHP#, and any other name parses as PHP. Names resolve against the same project tables as a loaded file, so a loaded file's own text gives the same nodes and names. Nothing is read from disk. A text that does not parse still gives its `SourceFile`, with the parse errors in its tree, as a loaded file's does.
+`Codebase::parse(string $name, string $text)` parses a text that no analyzed file holds into the same `SourceFile` that `FileAnalysis::sourceFile()` gives a loaded file: its complete syntax tree, its comments, and its resolved names. The name decides the dialect. A name that ends in `.sharp` parses as PHP#, and any other name parses as PHP. Names resolve against the same project tables as a loaded file, so a loaded file's own text gives the same nodes and names. Nothing is read from disk. A text that does not parse still gives its `SourceFile`, with the parse errors in its tree, as a loaded file's does.
 
 ```php
 $source = $context->codebase->parse('generated.php', "<?php\n\necho 1;\n");
-$statements = $source->getNodes(NodeKind::Statement);
+$statements = $source->nodes(NodeKind::Statement);
 ```
 
 ## Caching and generations
@@ -162,9 +162,9 @@ Mago records what providers, issue filters, before-analysis hooks, after-file ho
 
 - a class-like, function, or constant they read changes its signature, appears, or disappears; a read of a class-like member counts as a read of the class-like, so any signature change to the class-like or its ancestors counts;
 - a class-like named anywhere in a type they compared through `types` changes its signature, appears, or disappears, including one named in a generic argument, a union, an intersection, a `class-string`, or an object shape;
-- a list of names they read, such as `getClassNames()`, `getClassDescendants()`, or `namespaceExists()`, gains or loses a name;
+- a list of names they read, such as `classNames()`, `classDescendants()`, or `namespaceExists()`, gains or loses a name;
 - a `findMethods()` search that did not name one class finds other methods, or other fields of a method it projects.
 
 An edit to a method body changes none of these but the last: a search that projects `LOCATIONS`, `PARAMETERS`, `RETURN_TYPES`, or `ATTRIBUTES` returns source positions, so it changes when a method it finds moves, as after an edit to that method's body or to code above it. A rule that needs only the methods' names projects `MethodFields::NAMES`, whose answer an edit to a body leaves as it was.
 
-Every read enters the key of each compiled PHP# file, so `mago compile` writes it again when a read changes. A provider's answer may depend on anything its own plugin read, in any callback, such as a search the provider runs when it is asked, as through `findMethods()` inside `getPropertyType()`. A before-analysis hook runs in one interpreter, so a cache it fills reaches no provider in another. So a read of a plugin that registers a provider can change the code a PHP# file compiles to, and the files whose edit can change it count among the file's inputs: the engine refuses the compiled file after their edit until the next compile. A read of a plugin with no provider decides only which issues Mago reports, so it names no input.
+Every read enters the key of each compiled PHP# file, so `mago compile` writes it again when a read changes. A provider's answer may depend on anything its own plugin read, in any callback, such as a search the provider runs when it is asked, as through `findMethods()` inside `propertyType()`. A before-analysis hook runs in one interpreter, so a cache it fills reaches no provider in another. So a read of a plugin that registers a provider can change the code a PHP# file compiles to, and the files whose edit can change it count among the file's inputs: the engine refuses the compiled file after their edit until the next compile. A read of a plugin with no provider decides only which issues Mago reports, so it names no input.
