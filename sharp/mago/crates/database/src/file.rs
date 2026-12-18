@@ -474,7 +474,8 @@ impl File {
     /// `workspace`, with `/` between its folders on every system.
     #[must_use]
     pub fn logical_name(workspace: &Path, path: &Path) -> Vec<u8> {
-        let name = path.strip_prefix(workspace).unwrap_or(path).as_os_str().as_encoded_bytes();
+        let name = plain_bytes_below(workspace, path)
+            .unwrap_or_else(|| path.strip_prefix(workspace).unwrap_or(path).as_os_str().as_encoded_bytes());
         #[cfg(windows)]
         let name = name.iter().map(|byte| if *byte == b'\\' { b'/' } else { *byte }).collect::<Vec<_>>();
         #[cfg(not(windows))]
@@ -670,6 +671,25 @@ pub(crate) fn line_starts(source: &[u8]) -> Vec<u32> {
     }
 
     lines
+}
+
+/// The bytes of `path` after `folder` and the `/` that follows it, when both are written in plain parts: no empty part
+/// but an absolute path's first, no `.` part and no trailing `/`. These bytes are what `Path::strip_prefix` gives for
+/// such paths, without splitting either path into its components, which took 16 million of the 1.7 billion
+/// instructions an edit of c2ks retired (#3055). Gives none otherwise, and on Windows, whose paths take `\` too.
+fn plain_bytes_below<'path>(folder: &Path, path: &'path Path) -> Option<&'path [u8]> {
+    let folder = folder.as_os_str().as_encoded_bytes();
+    let below = path.as_os_str().as_encoded_bytes().strip_prefix(folder)?.strip_prefix(b"/")?;
+    let mut folder_parts = folder.split(|byte| *byte == b'/');
+    let first = folder_parts.next().unwrap_or_default();
+    let plain = |part: &[u8]| !part.is_empty() && part != b".";
+
+    (!cfg!(windows)
+        && !folder.is_empty()
+        && folder_parts.all(plain)
+        && (first.is_empty() || plain(first))
+        && below.split(|byte| *byte == b'/').all(plain))
+    .then_some(below)
 }
 
 /// `time` in nanoseconds since the Unix epoch, negative before it, and clamped to what an `i64` holds.
