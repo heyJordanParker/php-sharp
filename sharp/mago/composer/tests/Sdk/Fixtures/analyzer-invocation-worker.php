@@ -193,7 +193,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
                     $receiverAtomic->name,
                     $receiverAtomic->parameters,
                     $receiverAtomic->variances,
-                    $receiverAtomic->static,
+                    $receiverAtomic->isStatic,
                     $receiverAtomic->isThis,
                     [...($receiverAtomic->intersections ?? []), $marker],
                     $receiverAtomic->remappedParameters,
@@ -435,8 +435,8 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             self::assertInvocation($context, InvocationKind::StaticMethod, 'BaseModel');
             self::assertNamed($named, 'User', 0, 0);
             self::assertEqual($context, $receiver, Type::namedObject('User'));
-            $magic = $context->codebase->getMagicProperty('BaseModel', '$magic');
-            $inheritedMagic = $context->codebase->getDeclaringMagicProperty('User', '$magic');
+            $magic = $context->codebase->magicProperty('BaseModel', '$magic');
+            $inheritedMagic = $context->codebase->declaringMagicProperty('User', '$magic');
             if (
                 $magic === null
                 || $magic->type === null
@@ -448,7 +448,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             if (
                 !$context->codebase->magicPropertyExists('User', '$magic')
                 || $context->codebase->propertyExists('BaseModel', '$magic')
-                || $context->codebase->getProperty('BaseModel', '$magic') !== null
+                || $context->codebase->property('BaseModel', '$magic') !== null
                 || $context->codebase->checkMultipleMagicPropertiesExist([
                     new MemberIdentifier('User', '$magic'),
                     new MemberIdentifier('User', '$missing'),
@@ -515,7 +515,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         if ($invocation->name === 'magicvalues') {
             self::assertInvocation($context, InvocationKind::StaticMethod, 'BaseModel');
             self::assertNamed($named, 'User', 0, 0);
-            $magicProperty = $context->codebase->getDeclaringMagicProperty(
+            $magicProperty = $context->codebase->declaringMagicProperty(
                 'User',
                 '$magic',
             ) ?? throw new RuntimeException('The inherited magic property is unavailable.');
@@ -558,7 +558,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             $calling = $invocation->callingFunctionLike;
             if (
                 $calling === null
-                || $calling->kind !== FunctionLikeKind::Function_
+                || $calling->kind !== FunctionLikeKind::Function
                 || strtolower($calling->name) !== 'inspect_intersection'
             ) {
                 throw new RuntimeException('A call inside a function did not report that function as its caller.');
@@ -613,7 +613,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         throw new RuntimeException("Unexpected method invocation `{$invocation->name}`.");
     }
 
-    private static function _assertInvocation(
+    private static function assertInvocation(
         ReturnTypeProviderContext $context,
         InvocationKind $kind,
         string $declaringClass,
@@ -624,7 +624,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
     }
 
-    private static function _assertEqual(ReturnTypeProviderContext $context, Type $actual, Type $expected): void
+    private static function assertEqual(ReturnTypeProviderContext $context, Type $actual, Type $expected): void
     {
         $comparisons = [
             TypeComparison::equal($actual, $expected),
@@ -637,7 +637,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
     }
 
-    private static function _named(Type $type): NamedObjectType
+    private static function named(Type $type): NamedObjectType
     {
         if (count($type->atomicTypes) !== 1 || !$type->atomicTypes[0] instanceof NamedObjectType) {
             throw new RuntimeException('Expected exactly one named receiver type.');
@@ -646,30 +646,31 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         return $type->atomicTypes[0];
     }
 
-    private static function _assertNamed(NamedObjectType $type, string $name, int $parameters, int $intersections): void
+    private static function assertNamed(NamedObjectType $type, string $name, int $parameters, int $intersections): void
     {
         if (
             strtolower($type->name) !== strtolower($name)
             || count($type->parameters ?? []) !== $parameters
             || count($type->intersections ?? []) !== $intersections
+            || $type->isStatic
         ) {
             throw new RuntimeException("Expected complete named object type `{$name}`.");
         }
     }
 
-    private static function _assertLateStaticNamed(NamedObjectType $type, string $name): void
+    private static function assertLateStaticNamed(NamedObjectType $type, string $name): void
     {
         if (
             strtolower($type->name) !== strtolower($name)
-            
-            
+            || $type->parameters !== null
+            || $type->intersections !== null
             || !$type->isStatic
             || !$type->isThis
         ) {
-            $parameters = 'null';
-            $intersections = 'null';
-            $static = 'false';
-            $isThis = 'false';
+            $parameters = $type->parameters === null ? 'null' : (string) count($type->parameters);
+            $intersections = $type->intersections === null ? 'null' : (string) count($type->intersections);
+            $static = $type->isStatic ? 'true' : 'false';
+            $isThis = $type->isThis ? 'true' : 'false';
             throw new RuntimeException(
                 "Expected complete late-static named object type `{$name}`; received `{$type->name}` "
                 . "with {$parameters} parameters, {$intersections} intersections, static={$static}, this={$isThis}.",
@@ -829,7 +830,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
         InvocationAudit::record('call-kind-' . self::describe($context, $call));
         // A PHP# call of a plain PHP function names the function at its callee, `render` in `Pdf.render()`.
         if ($call->isFunction() && getenv('MAGO_INVOCATION_FUNCTION_NAMES') === '1') {
-            InvocationAudit::record('function-' . ($context->source->resolvedName($call->callee)?->name ?? ''));
+            InvocationAudit::record('function-' . ($context->source->resolvedName($call->callee)->name ?? ''));
         }
 
         $receiver = $call->receiver === null ? null : CallExpression::fromExpression($context->source, $call->receiver);
@@ -982,7 +983,7 @@ final class InvocationCaseNamesHook implements NodeAnalysisHook
     {
         $source = $context->source;
         if ($context->node->kind === NodeKind::DottedIdentifier) {
-            $name = $source->resolvedName($context->node)?->name ?? 'none';
+            $name = $source->resolvedName($context->node)->name ?? 'none';
             InvocationAudit::record('name-' . $source->text($context->node) . '-' . $name);
 
             return;
