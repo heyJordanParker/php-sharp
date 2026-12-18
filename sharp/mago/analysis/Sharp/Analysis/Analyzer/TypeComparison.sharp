@@ -1,0 +1,62 @@
+namespace Sharp.Analysis.Analyzer;
+
+// One type comparison mago evaluates, in a batch with others.
+public class TypeComparison
+{
+    private List<Any?>? leftEncoding = null;
+
+    private List<Any?>? rightEncoding = null;
+
+    private string? key = null;
+
+    public TypeComparison(
+        public TypeComparisonKind kind { get; },
+        public Type left { get; },
+        public Type right { get; },
+    ) {}
+
+    public static TypeComparison equal(Type left, Type right) =>
+        new TypeComparison(TypeComparisonKind.Equal, left, right);
+
+    public static TypeComparison containedBy(Type input, Type container) =>
+        new TypeComparison(TypeComparisonKind.ContainedBy, input, container);
+
+    public static TypeComparison canBeIdentical(Type left, Type right) =>
+        new TypeComparison(TypeComparisonKind.CanBeIdentical, left, right);
+
+    internal List<Any?> encodeLeft()
+    {
+        const known = this.leftEncoding;
+        if (known != null) {
+            return known;
+        }
+        const encoded = this.left.encode();
+        this.leftEncoding = encoded;
+
+        return encoded;
+    }
+
+    internal List<Any?> encodeRight()
+    {
+        const known = this.rightEncoding;
+        if (known != null) {
+            return known;
+        }
+        const encoded = this.right.encode();
+        this.rightEncoding = encoded;
+
+        return encoded;
+    }
+
+    internal string cacheKey()
+    {
+        const known = this.key;
+        if (known != null) {
+            return known;
+        }
+        const made = global.serialize([this.kind.value, this.encodeLeft(), this.encodeRight()]);
+        this.key = made;
+
+        return made;
+    }
+}
