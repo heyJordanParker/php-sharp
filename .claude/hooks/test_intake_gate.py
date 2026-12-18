@@ -520,7 +520,7 @@ class BoardHandOff(unittest.TestCase):
         gate["deny"] = lambda reason: denied.append(reason) or (_ for _ in ()).throw(SystemExit)
         with self.assertRaises(SystemExit):
             gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-1-29 'Brief update: x'"}})
-        self.assertIn("cmod board label t-1 wake=", denied[0])
+        self.assertIn("Thread t-1's `wake` names no builder and the post @mentions none", denied[0])
 
     def test_a_brief_update_goes_to_a_thread_whose_wake_names_a_builder(self):
         gate = loaded_gate()
@@ -533,7 +533,7 @@ class BoardHandOff(unittest.TestCase):
         gate["deny"] = lambda reason: denied.append(reason) or (_ for _ in ()).throw(SystemExit)
         with self.assertRaises(SystemExit):
             gate["main"]({"tool_name": "Bash", "tool_input": {"command": "cmod board reply t-8 'Brief update: push it'"}})
-        self.assertIn("cmod board label t-8 wake=", denied[0])
+        self.assertIn("Thread t-8's `wake` names no builder and the post @mentions none", denied[0])
         gate["main"]({"tool_name": "Bash", "tool_input": {
             "command": "cmod board label t-8 wake=7c1e9e6d && cmod board reply t-8 'Brief update: push it'"}})
 
@@ -544,13 +544,14 @@ class ThreadRecords(unittest.TestCase):
 
     RECORD = "## Bug: a build names the wrong file (#2956) (in progress)\nsource: a run\n- [x] issue: #2956\n"
 
-    def loop(self, home: str, intake: str = "# Intake\n") -> dict:
-        """A loop folder whose Board holds thread t-1 for #2956, its first message ending in RECORD, and a `cmod` on PATH
-        that prints it, so no test reads the real Board."""
+    def loop(self, home: str, intake: str = "# Intake\n", author: str = "orchestr") -> dict:
+        """A loop folder whose Board holds thread t-1 for #2956, its first message ending in RECORD and written by
+        `author`, and a `cmod` on PATH that prints it, so no test reads the real Board. The gate runs as session
+        orchestrator-id, whose handle is `orchestr`."""
         Path(home, "board-sync.json").write_text(json.dumps({"t-1": {"issue": 2956, "revision": 1, "replies": []}}))
         Path(home, "intake.md").write_text(intake)
         Path(home, "intake-archive.md").write_text("## Finished: an old entry (#1)\n- [x] issue: #1\n")
-        message = {"id": "t-1", "labels": {"board.task": "ready"},
+        message = {"id": "t-1", "labels": {"board.task": "ready"}, "author": {"handle": author},
                    "text": f"A build names the wrong file\n\nProblem: a description.\n\n## Triage record\n\n{self.RECORD}"}
         Path(home, "channel.json").write_text(json.dumps({"threads": [{"message": message}], "older": None}))
         Path(home, "bin").mkdir()
@@ -558,7 +559,7 @@ class ThreadRecords(unittest.TestCase):
         cmod.write_text(f"#!/bin/sh\ncat {Path(home, 'channel.json')}\n")
         cmod.chmod(0o755)
         return {**os.environ, "HOME": home, "SHARP_LOOP": home, "SHARP_HOST": "host", "SHARP_FROZEN": home,
-                "PATH": f"{Path(home, 'bin')}:{os.environ['PATH']}"}
+                "CLAUDE_CODE_SESSION_ID": "orchestrator-id", "PATH": f"{Path(home, 'bin')}:{os.environ['PATH']}"}
 
     def reason(self, event: dict, env: dict) -> str:
         out = subprocess.run([sys.executable, str(GATE)], input=json.dumps(event), capture_output=True, text=True,
@@ -613,6 +614,16 @@ class ThreadRecords(unittest.TestCase):
             other = {"file_path": str(Path(home, "intake.md")), "old_string": "# Intake\n",
                      "new_string": "# Intake\n\n## Retro 12-16: findings\n- [ ] finding 1: open\n"}
             self.assertEqual(self.reason({"tool_name": "Edit", "tool_input": other}, env), "")
+
+    def test_an_intake_entry_for_a_thread_another_session_wrote_is_taken(self):
+        with tempfile.TemporaryDirectory() as home:
+            home = os.path.realpath(home)
+            env = self.loop(home, author="planner1")
+            entry = "## Bug: a build names the wrong file (#2956)\n- [ ] issue: #2956\n"
+            self.assertNotIn("record is the `## Triage record`", self.reason(
+                {"tool_name": "Edit", "tool_input": {"file_path": str(Path(home, "intake.md")),
+                                                     "old_string": "# Intake\n", "new_string": f"# Intake\n\n{entry}"}},
+                env))
 
     def test_a_board_edit_of_a_record_runs_the_intake_checks(self):
         with tempfile.TemporaryDirectory() as home:
