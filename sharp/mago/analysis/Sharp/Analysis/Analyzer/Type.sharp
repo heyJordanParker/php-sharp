@@ -49,7 +49,7 @@ public class Type
     // names but an argument's own, and its atomic types describe it then.
     private Type(
         private List<Any?> payload { get; },
-        private string? description,
+        private string? description { get; },
         public List<AtomicType> atomicTypes { get; },
         public TypeFlags flags { get; },
     ) {}
@@ -139,7 +139,7 @@ public class Type
         }
         List<Any?> payload = [Type.NAMED_OBJECT, className, parameters.count()];
         for (const parameter of parameters) {
-            payload.addAll(parameter.encode());
+            payload = [...payload, ...parameter.encode()];
         }
         const description = parameters.isEmpty()
             ? className
@@ -175,8 +175,8 @@ public class Type
         List<Any?> payload = [Type.UNION, members.count()];
         List<AtomicType> atomicTypes = [];
         for (const member of members) {
-            payload.addAll(member.encode());
-            atomicTypes.addAll(member.atomicTypes);
+            payload = [...payload, ...member.encode()];
+            atomicTypes = [...atomicTypes, ...member.atomicTypes];
         }
 
         return new Type(payload, members.map(member => member.toString()).join("|"), atomicTypes, new TypeFlags());
@@ -224,21 +224,19 @@ public class Type
 
     public bool? literalBool => this.single() is ScalarType atomic && atomic.refinement is bool value ? value : null;
 
-    internal List<Any?> encode() => this.payload.isEmpty() ? [Type.COMPLETE, ...TypeCodec.encode(this)] : this.payload;
+    internal List<Any?> encode()
+    {
+        if (!this.payload.isEmpty()) {
+            return this.payload;
+        }
+        List<Any?> encoded = TypeCodec.encode(this);
+
+        return [Type.COMPLETE, ...encoded];
+    }
 
     internal bool isRequestReference() => !this.payload.isEmpty() && this.payload[0] == Type.REFERENCE;
 
-    public string toString()
-    {
-        const known = this.description;
-        if (known != null) {
-            return known;
-        }
-        const described = Type.describeAtomics(this.atomicTypes);
-        this.description = described;
-
-        return described;
-    }
+    public string toString() => this.description ?? this.atomicTypes.map(atomicType => atomicType.toString()).join("|");
 
     // The one atomic type of a type that has one.
     private AtomicType? single() => this.atomicTypes.count() == 1 ? this.atomicTypes[0] : null;
