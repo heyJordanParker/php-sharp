@@ -44,6 +44,8 @@ use crate::common::compiling::counting_cache;
 use crate::common::compiling::files_under;
 use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_files;
+use crate::common::compiling::install_analysis_sdk;
+use crate::common::compiling::install_standard_library;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
 use crate::common::compiling::linked_install;
@@ -1881,6 +1883,7 @@ fn project_with_a_host_scanning(host: &str, rules: &str, root: &str) -> tempfile
     manifest["autoload"]["exclude-from-classmap"] = serde_json::json!([host]);
     manifest["extra"]["sharp"] = serde_json::json!({"extension-hosts": {"rules": {"file": host}}});
     write(directory.path(), "composer.json", &manifest.to_string());
+    install_analysis_sdk(directory.path());
     directory
 }
 
@@ -1914,6 +1917,7 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     write(root, "app/Rules/Naming.sharp", refused);
     let cache = tempfile::tempdir().unwrap();
 
+    install_analysis_sdk(root);
     let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
@@ -1949,6 +1953,7 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
         let directory = lawful_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
         let root = directory.path();
         hosts(root, "tools/Mago/worker.php");
+        install_analysis_sdk(root);
         let build = |cache: &Path| {
             process::output(
                 Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -2011,6 +2016,7 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
         );
     };
     configuration("tools/mago/worker.php");
+    install_analysis_sdk(root);
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -2068,6 +2074,7 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
         );
     };
     configuration("tools/mago/worker.php");
+    install_analysis_sdk(root);
     let build = |cache: &Path| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -2129,6 +2136,7 @@ fn format_moves_a_hosts_code_outside_the_apps_namespace_into_the_app_and_the_hos
         r#"{"type": "project", "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["tools/mago/"]},
             "extra": {"sharp": {"extension-hosts": {"rules": {"file": "tools/mago/worker.php"}}}}}"#,
     );
+    install_analysis_sdk(root);
     let sharp = |command: &str| {
         process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -6808,6 +6816,7 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
     )
     .unwrap();
     let cache = tempfile::tempdir().unwrap();
+    install_analysis_sdk(root);
     let sharp = |command: &str| {
         process::output(
             Command::new(&install.sharp)
@@ -8223,7 +8232,7 @@ fn a_sync_wrapper_s_finally_refuses_async_work() {
 /// `Sharp.Analysis`, naming where the file goes.
 #[test]
 fn build_refuses_an_app_file_that_imports_the_analysis_sdk() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Registry.sharp",
         "namespace App;\n\nimport Sharp.Analysis.Analyzer.PluginRegistry;\n\npublic class Registry\n{\n    public void fill(PluginRegistry registry) {}\n}\n",
     )]);
@@ -8250,7 +8259,7 @@ fn build_refuses_an_app_file_that_imports_the_analysis_sdk() {
 /// name, in a `.php` and a `.sharp` file, and `sharp format` writes the new name in its place.
 #[test]
 fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Levels.sharp",
             "namespace App;\n\nimport Mago.Sdk.Reporting.Level;\n\npublic class Levels\n{\n    public Level first() => Level.Note;\n}\n",
