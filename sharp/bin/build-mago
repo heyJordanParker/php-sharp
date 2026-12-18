@@ -1702,6 +1702,9 @@ lay_out_standard_library() {
   mv "$library.$$" "$library"
   # The engine finds the library beside its library-code, so each library-code above has a library beside it.
   ln -sfn "$library" "${MAGO_ENGINE:-$install}/bin/library"
+  # The analysis SDK's code goes beside sharp alone, since only sharp's extension hosts run it.
+  mkdir -p "$(dirname "$built")/analysis-code"
+  cp -R "$published/composer/.sharp/analysis-code/." "$(dirname "$built")/analysis-code"
   engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
   for sapi in cli phpdbg http; do
     mkdir -p "$engine_folder/sapi/$sapi"
