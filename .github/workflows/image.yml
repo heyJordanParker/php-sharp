@@ -1,8 +1,9 @@
 name: Image
 
-# The runtime image, php-http on the thread-safe engine. sharp.yml's IMAGE calls it in each staging run as a check of
-# the tree that lands, at the version that tree releases at: queue.yml writes it into the commit's message as its
-# Version trailer. So the images the staging run built and checked are the ones a release of its commit publishes:
+# The runtime image, php-http on the thread-safe engine. sharp.yml's IMAGE calls it in each land run as a check of
+# the tree that lands, at the version that tree releases at: sharp/bin/land writes it into the land branch's
+# `release: <version>` commit as its Version trailer. So the images the land run built and checked are the ones a
+# release of its commit publishes:
 # release.yml builds none, and its PUBLISH tags the digests this workflow keeps (#1454).
 on:
   workflow_call:
@@ -352,7 +353,7 @@ jobs:
           exit $status
           SCRIPT
       # Each file is named by its image's digest and holds the commit the image was built from. release.yml's PUBLISH
-      # reads them from the green staging run of the commit it releases.
+      # reads them from the land run of the commit it releases.
       - name: Keep the digests for PUBLISH
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -374,7 +375,7 @@ jobs:
           name: digest-dev-${{ strategy.job-index }}
           path: ${{ runner.temp }}/dev-digests/*
           if-no-files-found: error
-      # A called workflow's job runs on its caller's event. A staging push's run can no longer land once this fails, so
+      # A called workflow's job runs on its caller's event. A land push's run can no longer land once this fails, so
       # it cancels, as sharp.yml's jobs do.
       - name: Cancel the run, which can no longer pass
         if: failure() && github.event_name == 'push'

@@ -1,2 +1,0 @@
-<!-- queue: try 1003 on issue/held held -->
-A staging run was going, so this try run of the branch's head is held, and the queue dispatches it again once staging's run ends.

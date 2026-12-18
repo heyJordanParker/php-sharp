@@ -10163,6 +10163,7 @@ public class StoreService { … }
 - **Listing a namespace lists every namespace below it.**
 - **A namespace always imports from itself, and from every namespace below the namespace that lists,** so under `App.Tenant.Store`'s list, `App.Tenant.Store.Checkout` imports from `App.Tenant.Store.Receipts`.
 - **`Sharp`, the standard library, is always imported and never listed.** A plain PHP library is listed by its namespace, as `Illuminate.Support` is.
+- **A class in PHP's root namespace, as `PDOException` or `TypeError`, is imported with no entry,** since that namespace holds no PHP# code a list could order.
 - **A name written in full in code counts as an import,** so `App.Shared.Ledger.Entry.record()` is refused as `import App.Shared.Ledger.Entry;` is.
 - **A list allows imports and never makes a cycle.** Whatever the lists say, no two namespaces import each other in the imports the code writes (section 23).
 - **A listed name that names no namespace is a compile error,** as an import of an unknown name is.
