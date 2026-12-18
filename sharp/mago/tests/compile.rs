@@ -4863,11 +4863,21 @@ fn dispatcher_module(namespace: &str) -> String {
 /// below the top one is refused, and the table still names the top one.
 #[test]
 fn compile_names_the_app_module_that_binds_the_dispatcher() {
-    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Any> listeners) { }\n}\n";
+    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<Async<void>(Any)>> listeners) { }\n}\n";
     let shop = dispatcher_module("App.Shop");
     let [composer, dispatcher] = LIBRARY_DISPATCHER;
-    let directory =
-        lawful_project(&[composer, dispatcher, ("app/Recorder.sharp", recorder), ("app/Shop/Module.sharp", &shop)]);
+    // The `Async` the library's dispatcher names, alone, as the library's file needs the rest of the library.
+    let r#async = (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Async.sharp",
+        "namespace Sharp;\n\npublic final class Async<T>\n{\n    private Async(T result) {}\n}\n",
+    );
+    let directory = lawful_project(&[
+        composer,
+        dispatcher,
+        r#async,
+        ("app/Recorder.sharp", recorder),
+        ("app/Shop/Module.sharp", &shop),
+    ]);
     let root = directory.path();
     release_library(&root.join("vendor/heyjordanparker/php-sharp-composer"));
 
@@ -7575,6 +7585,15 @@ fn an_async_fits_no_type_that_cannot_await_it() {
     let directory = library_project(&[("app/Commands.sharp", &commands("Function<Async<void>()>"))]);
     let built = sharp_in(directory.path(), &["build"]);
     assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+
+    // A plain PHP function's `mixed` parameter is an `Any?`, so it takes no `Async` either.
+    let exported = "namespace App;\n\ninternal class Commands\n{\n    internal async void run()\n    {\n        \
+                    Php.export(this.count());\n    }\n\n    private async int count() => 1;\n}\n";
+    let php = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+               [Import(\"var_export\")]\n    internal static void export(Any? value);\n}\n";
+    let directory = library_project(&[("app/Commands.sharp", exported), ("app/Php.sharp", php)]);
+    let refused = printed(&sharp_in(directory.path(), &["build"]));
+    assert!(refused.contains("app/Commands.sharp:7:20") && refused.contains("Async<int>"), "{refused}");
 }
 
 #[test]
