@@ -24,7 +24,6 @@ use Sharp\Analysis\Types\ScalarType;
 use Sharp\Analysis\Types\ScalarTypeKind;
 use Sharp\Analysis\Analyzer\TypeComparison;
 use Sharp\Analysis\Extension;
-use Mago\Sdk\Internal\Hosts;
 use Sharp\Analysis\Worker;
 use ReflectionMethod;
 
@@ -167,40 +166,4 @@ $worker = new Worker(new Extension(
     analyzerPlugins: [new OwnerListingPlugin()],
 ));
 
-/**
- * The worker's response to a request, cut short or naming a file mago did not analyze when the environment asks.
- *
- * @param list<null|bool|int|float|string|list<mixed>> $response
- *
- * @return list<null|bool|int|float|string|list<mixed>>
- */
-function corrupt_reads_response(array $response): array
-{
-    if (($response[1] ?? null) !== 0x8009) {
-        return $response;
-    }
-
-    if (getenv('MAGO_READS_SHORT') === '1') {
-        return array_slice($response, 0, -1);
-    }
-
-    $corrupted = [];
-    foreach ($response as $value) {
-        $corrupted[] = $value === 'src/A.php' ? 'src/b.php' : $value;
-    }
-
-    return $corrupted;
-}
-
-$corrupt_reads = getenv('MAGO_READS_SHORT') === '1' || getenv('MAGO_READS_UNKNOWN') === '1';
-if ($corrupt_reads) {
-    /** @var Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>> $handle */
-    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
-    Hosts::register(static fn(array $payload): array => \Mago\Tests\Sdk\Fixtures\corrupt_reads_response($handle(
-        $payload,
-    )));
-}
-
-if (!$corrupt_reads) {
-    $worker->run();
-}
+$worker->run();
