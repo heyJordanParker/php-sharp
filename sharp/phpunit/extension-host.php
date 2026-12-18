@@ -9,7 +9,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/vendor/autoload.php';
 
-(new Mago\Sdk\Worker(new Mago\Sdk\Extension(
+(new Sharp\Analysis\Worker(new Sharp\Analysis\Extension(
     identifier: 'php-sharp/phpunit-fixture',
     name: 'PHP# PHPUnit fixture',
     version: '0.0.0',
