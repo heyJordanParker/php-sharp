@@ -8596,6 +8596,47 @@ fn a_sync_wrapper_s_finally_refuses_async_work() {
     assert!(text.contains("error: found 1 issues"), "{text}");
 }
 
+/// The analysis SDK's plain PHP names under `Mago\\Sdk` are gone: `sharp build` refuses one, naming its `Sharp.Analysis`
+/// name, in a `.php` and a `.sharp` file, and `sharp format` writes the new name in its place.
+#[test]
+fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
+    let directory = library_project(&[
+        (
+            "app/Levels.sharp",
+            "namespace App;\n\nimport Mago.Sdk.Reporting.Level;\n\npublic class Levels\n{\n    public Level first() => Level.Note;\n}\n",
+        ),
+        (
+            "app/levels.php",
+            "<?php\n\nnamespace App;\n\nuse Mago\\Sdk\\Analyzer\\Type\\IntegerType;\n\nfunction integer(): ?IntegerType\n{\n    return null;\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .env_remove("GITHUB_ACTIONS")
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+
+    assert!(
+        refused.contains("error[renamed-sdk-name]: `Mago.Sdk.Reporting.Level` is gone: the analysis SDK is `Sharp.Analysis` now."),
+        "{refused}"
+    );
+    assert!(refused.contains("Write `Sharp.Analysis.Reporting.Level`."), "{refused}");
+    let levels = std::fs::read_to_string(root.join("app/Levels.sharp")).unwrap();
+    assert!(levels.contains("import Sharp.Analysis.Reporting.Level;"), "{levels}\n{formatted}");
+    let integer = std::fs::read_to_string(root.join("app/levels.php")).unwrap();
+    assert!(integer.contains("use Sharp\\Analysis\\Types\\IntegerType;"), "{integer}\n{formatted}");
+}
+
 /// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
 /// refuses as `php-exception-name`, its `new` without PHP's code `0` and with the previous throwable each type takes,
 /// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
