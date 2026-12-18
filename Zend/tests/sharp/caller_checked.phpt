@@ -131,9 +131,9 @@ null-safe: null-safe
 null-safe, given text: TypeError: CallerChecked.Taggable.morphToMany(): Return value must be of type CallerChecked.Relation, string returned
 null-safe, of null: none
 a PHP# subclass: subclass
-a PHP# subclass, given text: TypeError: CallerChecked.Related.first(): Return value must be of type CallerChecked.Relation, string returned
+a PHP# subclass, given text: TypeError: CallerChecked.Related.sole(): Return value must be of type CallerChecked.Relation, string returned
 this in a PHP# subclass: this
-this in a PHP# subclass, given text: TypeError: CallerChecked.Related.first(): Return value must be of type CallerChecked.Relation, string returned
+this in a PHP# subclass, given text: TypeError: CallerChecked.Related.sole(): Return value must be of type CallerChecked.Relation, string returned
 never: LogicException: stopped
 List: 2
 List, given text: TypeError: CallerChecked.Taggable.ids(): Return value must be of type List<int>, string returned
