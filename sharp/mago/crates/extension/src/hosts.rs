@@ -153,8 +153,8 @@ impl Hosts {
             settings.push((c"sharp.analysis_code".to_owned(), code));
         }
         let preload = write_preload(cache, id).map_err(WorkerError::Sdk)?;
-        let engine =
-            Engine::new([Some(preload), autoload].into_iter().flatten().collect(), variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
+        let engine = Engine::new([Some(preload), autoload].into_iter().flatten().collect(), variables, settings)
+            .map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
         Ok(Arc::new(Self {
@@ -674,7 +674,8 @@ mod tests {
         Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None).unwrap()
     }
 
-    const WORKER: &str = "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
+    const WORKER: &str =
+        "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
 
     #[test]
     fn two_hosts_that_declare_one_class_are_refused_naming_both_and_the_class() {
