@@ -128,8 +128,11 @@ pub(crate) fn refuses_lambda_argument(
     }
     if !is_async
         && gives_async
-        && !expects_async
-        && expected.as_ref().is_some_and(|expected| !expected.is_mixed() && !expected.has_template_types())
+        && expected.as_ref().is_some_and(|expected| {
+            !expected.is_mixed()
+                && !expected.has_template_types()
+                && crate::async_call::dropped_async_value(context.codebase, expected).is_none()
+        })
     {
         refuse_lambda_giving_async_to_function(context, &lambda, parameter_type, target, callee, argument_offset);
         return true;

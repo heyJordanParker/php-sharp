@@ -7443,6 +7443,17 @@ fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
     assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
 }
 
+/// A function type whose result holds an `Async` in a union takes a sync or an async lambda, as a handler type does.
+#[test]
+fn a_lambda_that_gives_an_async_to_a_function_whose_result_may_be_async_builds() {
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal int all() => Steps.handedOff(() => this.count());\n\n    private static int handedOff(Function<int|Async<int>()> handOff)\n    {\n        const given = handOff();\n\n        return given is int ? given : 0;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Steps.sharp", steps)]);
+
+    let built = sharp_in(directory.path(), &["build"]);
+
+    assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+}
+
 /// A local that holds an `Async` made before a loop and read in it is awaited where the loop reads it each time round,
 /// so `sharp format` awaits it once where it is made, and the build refuses no second `await` of it.
 #[test]
