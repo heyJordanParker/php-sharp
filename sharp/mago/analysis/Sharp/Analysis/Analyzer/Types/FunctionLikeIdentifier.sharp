@@ -1,5 +1,7 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
+import Sharp.Analysis.Analyzer.Metadata.FunctionLikeKind;
+
 // A function, method or closure. A method carries its class's rule as the host answers it, spec section 24:
 // `sharp` when the class is a PHP# class-like, found only by its exact name, and `exactNames` when the class keys its
 // methods by their declared names, as a PHP# class-like and a plain PHP class below a PHP# parent or interface do. An

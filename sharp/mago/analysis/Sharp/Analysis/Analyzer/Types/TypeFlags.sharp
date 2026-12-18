@@ -1,7 +1,5 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
-import Sharp.Analysis.Analyzer.Type;
-
 // The flags the analyzer keeps on a type.
 public struct TypeFlags
 {
