@@ -1626,15 +1626,15 @@ mod tests {
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 $log = getenv('HOST_LOG');
 $worker = random_int(1, 0xFFFFFFFF);
@@ -1648,10 +1648,10 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         private readonly ?string $hangsIn,
     ) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('counts-workers', 'Counts workers', 'Logs the workers alive as each analysis starts.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
