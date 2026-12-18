@@ -1270,11 +1270,7 @@ fn array_key(key: &ArrayKey) -> Value {
 
     object(
         sdk_class!("Types\\ArrayKey"),
-        vec![
-            ("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)),
-            ("value", value),
-            ("constant", constant),
-        ],
+        vec![("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)), ("value", value), ("constant", constant)],
     )
 }
 
