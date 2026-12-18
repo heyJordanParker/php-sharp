@@ -1,6 +1,7 @@
 namespace Sharp.Analysis.Analyzer;
 
 import Sharp.Analysis.PHPVersion;
+import Sharp.Analysis.ReportedPluginIssue;
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 
