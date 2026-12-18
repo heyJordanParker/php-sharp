@@ -1,0 +1,16 @@
+namespace Sharp.Analysis.Analyzer;
+
+// Selects the methods with an attribute that a framework calls from outside. An exact class also matches its
+// subclasses and implementations.
+public struct AttributedEntryPoint
+{
+    public ClassTarget class { get; }
+
+    public AttributedEntryPoint(string|ClassTarget class, public string attribute { get; })
+    {
+        if (attribute.isEmpty()) {
+            throw new ArgumentException("An attributed entry point requires an attribute class name.", "attribute");
+        }
+        this.class = class is ClassTarget target ? target : ClassTarget.exact(class as string);
+    }
+}
