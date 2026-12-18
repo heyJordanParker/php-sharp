@@ -30,7 +30,7 @@ public class SymbolReferences
         Map<string, string|MemberIdentifier> missing = [:];
         for (const target of targets) {
             const key = SymbolReferences.symbolKey(target);
-            if (!this.to.containsKey(key)) {
+            if (!this.to.has(key)) {
                 missing[key] = target;
             }
         }
@@ -64,7 +64,7 @@ public class SymbolReferences
         Map<string, ReferenceOrigin> missing = [:];
         for (const origin of origins) {
             const key = SymbolReferences.originKey(origin);
-            if (!this.from.containsKey(key)) {
+            if (!this.from.has(key)) {
                 missing[key] = origin;
             }
         }
