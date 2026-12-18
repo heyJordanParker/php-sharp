@@ -7408,7 +7408,7 @@ fn a_lambda_that_gives_an_async_to_a_function_that_gives_none_is_refused() {
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
     assert!(
-        shown.contains("error[async-not-awaited]: `handOff` takes a `Function<void()>`, so `this.send()`'s Async never runs. Make it `Function<Async<void>()>` and await it.")
+        shown.contains("error[async-not-awaited]: `handedOff` runs this lambda and keeps what it gives, an `Async` nothing awaits. Make its parameter `Function<Async<void>()>` and `await` its call.")
             && shown.contains("app/Steps.sharp:7:25"),
         "{shown}"
     );
@@ -7435,7 +7435,7 @@ fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
 
 #[test]
 fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
-    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.handedOff(() => this.send());\n        await Steps.handedOff(async () => await this.send());\n    }\n\n    private static async void handedOff(Function<Async<void>()> handOff)\n    {\n        await handOff();\n    }\n\n    private async void send() {}\n}\n";
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.handedOff(() => this.send());\n        await Steps.handedOff(async () => {\n            await this.send();\n            this.record();\n        });\n    }\n\n    private static async void handedOff(Function<Async<void>()> handOff)\n    {\n        await handOff();\n    }\n\n    private async void send() {}\n\n    private void record() {}\n}\n";
     let directory = library_project(&[("app/Steps.sharp", steps)]);
 
     let built = sharp_in(directory.path(), &["build"]);
