@@ -7435,6 +7435,39 @@ static void sharp_php_function_type_text(smart_str *text, const zend_function *f
 	smart_str_appends(text, ")>");
 }
 
+/* Spec section 21: an `async` method's call gives an `Async`, so reflection reads its function type's result as
+ * `Sharp.Async<T>` of the `T` its line writes, as `Function<Sharp.Async<int>(App.Commands)>` of `async int counted()`. An `async`
+ * method runs as a PHP generator, and a generator whose result is an `Iterable<T>` is one that uses `yield`. Writes the
+ * type into `declaration`'s `written`, which its line then points to. */
+static void sharp_async_result(const zend_function *func, sharp_declaration *declaration)
+{
+	sharp_declared_member *line = &declaration->line;
+	const char *text = line->type;
+	size_t length = line->type_length;
+	size_t prefix = sizeof("Function<") - 1;
+	if (!(func->common.fn_flags & ZEND_ACC_GENERATOR) || length <= prefix || memcmp(text, "Function<", prefix) != 0) {
+		return;
+	}
+	size_t end = prefix;
+	for (int depth = 0; end < length && (depth > 0 || text[end] != '('); end++) {
+		depth += text[end] == '<' ? 1 : text[end] == '>' ? -1 : 0;
+	}
+	size_t result = end - prefix;
+	if (end == length
+			|| (result >= sizeof("Iterable<") - 1 && memcmp(text + prefix, "Iterable<", sizeof("Iterable<") - 1) == 0)) {
+		return;
+	}
+	smart_str *written = &declaration->written;
+	smart_str_appendl(written, text, prefix);
+	smart_str_appends(written, "Sharp.Async<");
+	smart_str_appendl(written, text + prefix, result);
+	smart_str_appendc(written, '>');
+	smart_str_appendl(written, text + end, length - end);
+	smart_str_0(written);
+	line->type = ZSTR_VAL(written->s);
+	line->type_length = ZSTR_LEN(written->s);
+}
+
 /* Reads into `declaration` where the method `func` declares its function type, read on a class value of `ce`, with
  * its modifiers in `words`, as sharp_property_declaration reads a property's: its PHP# type as the class-like that
  * declares it writes it, the interface whose default body a trait copied into the class included, or else its PHP
@@ -7449,6 +7482,7 @@ static void sharp_method_declaration(const zend_function *func, const zend_class
 	bool replaces = false;
 	if (!plain) {
 		smart_str_appendl(words, line->words, line->words_length);
+		sharp_async_result(func, declaration);
 	} else {
 		declaration->declaring = func->common.scope;
 		smart_str *written = &declaration->written;
@@ -13892,8 +13926,8 @@ static sharp_type_node *sharp_type_text_read(const char *text, size_t length, sh
  * `type`, spec section 25, by the rules a function is assigned to a function type by, spec section 21: an instance
  * one, whose receiver is of the class value `receiver`, takes it as `type`'s first parameter, of that class, of a
  * class below it, or of a class it extends, whose value each call checks, `type` passes each parameter `func` needs,
- * each parameter type of `type` is within the one at its place, `func`'s result is within `type`'s unless that is
- * `void` or `Any?`, and `type` lists each effect `func` has, see sharp_delegate_effects_fit, whose `file` it passes.
+ * each parameter type of `type` is within the one at its place, `func`'s result is within `type`'s, a sync one's
+ * fits `void` and `Any?`, and an `async` one's `Sharp.Async<T>` fits only a result that holds an `Async`, and `type` lists each effect `func` has, see sharp_delegate_effects_fit, whose `file` it passes.
  * One that `spreads` passes one `List<Any?>` after the receiver in place of the parameters, whose values each call
  * checks. False with a ValueError naming the first that doesn't. */
 static bool sharp_delegate_fits(const zend_function *func, const zend_string *file, const zend_string *declared,
@@ -13949,8 +13983,27 @@ static bool sharp_delegate_fits(const zend_function *func, const zend_string *fi
 			fits = false;
 		}
 	}
-	if (fits && !sharp_type_node_is(wanted->first, "void") && !sharp_type_node_is(wanted->first, "Any?")
+	/* Spec section 25: a sync method's result fits `void` and `Any?`, and an `Async` fits only a type that holds one. */
+	size_t async_prefix = sizeof("Sharp.Async<") - 1;
+	bool gives_async = own->first->length > async_prefix && memcmp(own->first->text, "Sharp.Async<", async_prefix) == 0;
+	bool takes_async = wanted->first->length > async_prefix
+		&& memcmp(wanted->first->text, "Sharp.Async<", async_prefix) == 0;
+	if (fits && gives_async && !takes_async) {
+		/* The type to write names `Async` as a `.sharp` file does, which imports nothing for it. */
+		const char *rest = wanted->first->text + wanted->first->length;
+		sharp_delegate_refuse(func, "returns `%.*s`, and `%.*s` takes no Async. Write `Function<%.*s%.*s`.",
+			(int) own->first->length, own->first->text, length, wanted->text,
+			(int) (own->first->length - (sizeof("Sharp.") - 1)), own->first->text + sizeof("Sharp.") - 1,
+			(int) (wanted->text + wanted->length - rest), rest);
+		fits = false;
+	}
+	if (fits && !gives_async && !sharp_type_node_is(wanted->first, "void") && !sharp_type_node_is(wanted->first, "Any?")
 			&& !sharp_type_fits(own->first, wanted->first, &reader)) {
+		sharp_delegate_refuse(func, "returns `%.*s`, and `%.*s` returns `%.*s`.", (int) own->first->length,
+			own->first->text, length, wanted->text, (int) wanted->first->length, wanted->first->text);
+		fits = false;
+	}
+	if (fits && gives_async && !sharp_type_fits(own->first, wanted->first, &reader)) {
 		sharp_delegate_refuse(func, "returns `%.*s`, and `%.*s` returns `%.*s`.", (int) own->first->length,
 			own->first->text, length, wanted->text, (int) wanted->first->length, wanted->first->text);
 		fits = false;
