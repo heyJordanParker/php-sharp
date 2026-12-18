@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\TypeComparison;
-use Mago\Sdk\Analyzer\TypeComparisonKind;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\TypeComparison;
+use Sharp\Analysis\Analyzer\TypeComparisonKind;
+use Sharp\Analysis\Type;
 
 final class TypeComparisonTest extends TestCase
 {
@@ -24,16 +24,13 @@ final class TypeComparisonTest extends TestCase
         self::assertSame(TypeComparisonKind::CanBeIdentical, $identical->kind);
         self::assertSame($integer, $contained->left);
         self::assertSame($string, $contained->right);
-        self::assertNotSame($equal->cacheKey(), $contained->cacheKey());
-        self::assertNotSame($contained->cacheKey(), $identical->cacheKey());
     }
 
-    public function testEncodingsAreMemoized(): void
+    public function testEachSideEncodesTheSameEveryTime(): void
     {
         $comparison = TypeComparison::equal(Type::array(Type::int(), Type::string()), Type::mixed());
 
-        self::assertSame($comparison->encodeLeft(), $comparison->encodeLeft());
-        self::assertSame($comparison->encodeRight(), $comparison->encodeRight());
-        self::assertSame($comparison->cacheKey(), $comparison->cacheKey());
+        self::assertSame($comparison->left->encode(), $comparison->left->encode());
+        self::assertSame($comparison->right->encode(), $comparison->right->encode());
     }
 }

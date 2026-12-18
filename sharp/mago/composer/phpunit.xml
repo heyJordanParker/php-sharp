@@ -6,7 +6,7 @@
          colors="true"
 >
     <testsuites>
-        <testsuite name="Mago PHP SDK">
+        <testsuite name="Sharp.Analysis">
             <directory suffix="Test.php">tests/Sdk/Unit</directory>
         </testsuite>
     </testsuites>
