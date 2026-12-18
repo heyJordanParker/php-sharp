@@ -8,7 +8,7 @@ import Sharp.Analysis.SourceLocation;
 // `arguments` a constructor's argument names and values.
 public class ConstantExpression
 {
-    internal ConstantExpression(
+    public ConstantExpression(
         public ConstantExpressionKind kind { get; },
         public (bool|int|float|string)? value { get; } = null,
         public string? constant { get; } = null,
