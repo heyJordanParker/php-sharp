@@ -15,7 +15,7 @@ public struct PropertyTarget
         }
         for (const pattern of [className, property]) {
             const wildcard = pattern.indexOf("*");
-            if (wildcard != null && wildcard != pattern.length - 1) {
+            if (wildcard != null && wildcard != pattern.length() - 1) {
                 throw new ArgumentException("Analyzer property target wildcards are only allowed at the end.");
             }
         }
