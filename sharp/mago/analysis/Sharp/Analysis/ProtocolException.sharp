@@ -1,0 +1,7 @@
+namespace Sharp.Analysis;
+
+// A message between mago and an extension host that breaks the protocol the two speak.
+public class ProtocolException : FormatException
+{
+    public ProtocolException(string message, Throwable? previous = null) : super(message, previous) {}
+}
