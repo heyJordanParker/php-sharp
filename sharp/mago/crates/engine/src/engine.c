@@ -709,13 +709,15 @@ bool engine_object_set(zval *object, const char *name, size_t length, zval *prop
 	return true;
 }
 
-/* The name of an instance property the class of `object` declares that is still unset, or NULL when each one is set. */
+/* The name of an instance property the class of `object` stores that is still unset, or NULL when each one is set. A
+ * virtual property, as PHP#'s `length => end - start`, stores nothing. */
 const char *engine_object_unset(const zval *object, size_t *length)
 {
 	zend_object *built = Z_OBJ_P(object);
 	zend_property_info *info;
 	ZEND_HASH_MAP_FOREACH_PTR(&built->ce->properties_info, info) {
-		if ((info->flags & ZEND_ACC_STATIC) == 0 && Z_TYPE_P(OBJ_PROP(built, info->offset)) == IS_UNDEF) {
+		if ((info->flags & (ZEND_ACC_STATIC | ZEND_ACC_VIRTUAL)) == 0
+			&& Z_TYPE_P(OBJ_PROP(built, info->offset)) == IS_UNDEF) {
 			const char *class = NULL;
 			const char *unmangled = NULL;
 			zend_unmangle_property_name_ex(info->name, &class, &unmangled, length);
