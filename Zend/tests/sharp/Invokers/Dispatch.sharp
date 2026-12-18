@@ -20,16 +20,14 @@ public class Dispatch : Actions
         this.method("stamp").createInvoker<Function<string(List<Any?>)>>()(arguments);
 
     internal Any? read(Billing billing, List<Any?> arguments) =>
-        (this.note().getter() ?? throw new ValueError("none")).createInvoker<Function<string(Object, List<Any?>)>>()(
-            billing,
-            arguments,
-        );
+        (this.note().getter() ?? throw new ArgumentException("none")).createInvoker<
+            Function<string(Object, List<Any?>)>
+        >()(billing, arguments);
 
     internal void write(Billing billing, List<Any?> arguments) =>
-        (this.note().setter() ?? throw new ValueError("none")).createInvoker<Function<void(Object, List<Any?>)>>()(
-            billing,
-            arguments,
-        );
+        (this.note().setter() ?? throw new ArgumentException("none")).createInvoker<
+            Function<void(Object, List<Any?>)>
+        >()(billing, arguments);
 
     internal Any? spread() =>
         this.method("pause").createInvoker<Function<Any?(Object, Subscription, VerifiedUser) uses Database>>();

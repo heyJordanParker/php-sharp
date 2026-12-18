@@ -57,8 +57,6 @@ container_project('events-container', [
     'app/Shop/Fragile.sharp' => <<<'SHARP'
         namespace App.Shop;
 
-        import RuntimeException;
-
         public class Fragile
         {
             public static bool broken { get; set; } = false;
@@ -66,7 +64,7 @@ container_project('events-container', [
             public Fragile()
             {
                 if (Fragile.broken) {
-                    throw new RuntimeException("Fragile could not start");
+                    throw new IOException("Fragile could not start");
                 }
             }
 
@@ -103,4 +101,4 @@ its singleton service: smtp, the same object: true
 its transient service, new each time: true
 a class a module binds as a singleton, still new for every event: true
 while a test runs, its module's service: queue
-RuntimeException leaves emit: Fragile could not start
+Sharp\IOException leaves emit: Fragile could not start

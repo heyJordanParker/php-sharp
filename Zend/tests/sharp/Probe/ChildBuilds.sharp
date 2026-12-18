@@ -1,7 +1,5 @@
 namespace App.Probe;
 
-import InvalidArgumentException;
-
 // Builds a PHP# class over a plain PHP parent through a class value, as a storage layer builds what it reads. The
 // checker can't see through a `Class<Object>`, so each build reaches the engine's own check.
 public static class ChildBuilds
@@ -29,8 +27,8 @@ public static class ChildBuilds
             kind.createInstance([]);
 
             return "built";
-        } catch (InvalidArgumentException failure) {
-            return `InvalidArgumentException: ${failure.getMessage()}`;
+        } catch (ArgumentException failure) {
+            return `ArgumentException: ${failure.getMessage()}`;
         }
     }
 }

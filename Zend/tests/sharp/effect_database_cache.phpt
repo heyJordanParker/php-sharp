@@ -90,4 +90,4 @@ NULL
 string(6) "made 1"
 string(6) "made 1"
 int(1)
-ValueError: Cache.get: the key is empty
+Sharp\ArgumentException: Cache.get: the key is empty

@@ -165,7 +165,7 @@ array(1) {
     int(2)
   }
 }
-OutOfRangeException: Undefined array key 2 in Pantry.sharp on line 58
+Sharp\ArgumentOutOfRangeException: Undefined array key 2 in Pantry.sharp on line 58
 array(1) {
   ["pie"]=>
   int(7)
@@ -233,8 +233,8 @@ array(3) {
   [2]=>
   int(9)
 }
-OutOfRangeException: Undefined array key 3 in Pantry.sharp on line 126
-OutOfRangeException: Undefined array key -1 in Pantry.sharp on line 126
+Sharp\ArgumentOutOfRangeException: Undefined array key 3 in Pantry.sharp on line 126
+Sharp\ArgumentOutOfRangeException: Undefined array key -1 in Pantry.sharp on line 126
 bool(true)
 bool(false)
 array(3) {
@@ -308,11 +308,11 @@ array(2) {
   int(4)
 }
 int(5)
-OutOfRangeException: The list is empty. in Pantry.sharp on line 175
+Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 175
 int(5)
 int(-9)
-OutOfRangeException: The list is empty. in Pantry.sharp on line 178
-OutOfRangeException: The list is empty. in Pantry.sharp on line 180
+Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 178
+Sharp\InvalidOperationException: The list is empty. in Pantry.sharp on line 180
 int(3)
 int(1)
 int(1)

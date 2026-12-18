@@ -57,6 +57,6 @@ bool(true)
 bool(true)
 bool(true)
 bool(true)
-ValueError: MailAddress: "not an address" is not a valid address
-ValueError: MailAddress: the name of "ann@example.com" holds a line break
-ValueError: MailAddress: the name of "ann@example.com" holds a line break
+Sharp\ArgumentException: MailAddress: "not an address" is not a valid address
+Sharp\ArgumentException: MailAddress: the name of "ann@example.com" holds a line break
+Sharp\ArgumentException: MailAddress: the name of "ann@example.com" holds a line break

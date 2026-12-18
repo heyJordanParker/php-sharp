@@ -30,7 +30,6 @@ $root = container_project('database-transaction', [
     'app/Shop/Stock.sharp' => <<<'SHARP'
         namespace App.Shop;
 
-        import RuntimeException;
         import Sharp.Data.Database;
 
         public class Stock
@@ -53,7 +52,7 @@ $root = container_project('database-transaction', [
                 await emit new Reserved(sku);
                 Hears.log.add(`body ${sku}`);
                 if (fails) {
-                    throw new RuntimeException(`no courier for ${sku}`);
+                    throw new IOException(`no courier for ${sku}`);
                 }
 
                 return changed;
@@ -151,15 +150,15 @@ remove_project($root);
 --EXPECT--
 a body that returns: 1; body tea, heard tea
 count: 9
-a body that throws: RuntimeException: no courier for tea; body tea
+a body that throws: Sharp\IOException: no courier for tea; body tea
 count: 9
 a transaction inside a body: 2; body tea, body tea, heard tea, heard tea
 count: 7
 a body a conflict refused once: 2; heard try 2
 count: 6
-a body every run conflicts: RuntimeException: Database.transaction: the transaction conflicted with another 5 times, so it was not run again; nothing heard
+a body every run conflicts: Sharp\IOException: Database.transaction: the transaction conflicted with another 5 times, so it was not run again; nothing heard
 runs: 5, previous: Conflict
 an emit outside a transaction: ; heard now
 the app's dispatcher, a body that returns: 1; body tea, dispatched tea
-the app's dispatcher, a body that throws: RuntimeException: no courier for tea; body tea
+the app's dispatcher, a body that throws: Sharp\IOException: no courier for tea; body tea
 count: 5

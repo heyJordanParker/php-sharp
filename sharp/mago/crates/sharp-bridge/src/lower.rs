@@ -2930,7 +2930,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 None => broken,
             };
             let message = [machine.name.value, b".", case_name.value, b" breaks ", law.name.value, b"."].concat();
-            let exception = self.string(ZEND_NAME_FQ, line, b"ValueError");
+            let exception = self.string(ZEND_NAME_FQ, line, b"Sharp\\ArgumentException");
             let message = self.string(0, line, &message);
             let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
             let created = self.node(SHARP_AST_NEW, 0, line, &[exception, arguments]);
@@ -3447,7 +3447,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &parameters);
             let statement = match refusal {
                 Some(refusal) => {
-                    let exception = self.string(ZEND_NAME_FQ, line, b"LogicException");
+                    let exception = self.string(ZEND_NAME_FQ, line, b"Sharp\\InvalidOperationException");
                     let message = self.string(0, line, refusal.as_bytes());
                     let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
                     let created = self.node(SHARP_AST_NEW, 0, line, &[exception, arguments]);
@@ -4234,7 +4234,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
 
     /// Whether the lowered expression `node` is one PHP takes as a constant expression, as php-src's
     /// `zend_is_allowed_in_const_expr` says, leaving out the closures and first-class callables a default never is, and
-    /// an index read, which a method body runs, as `Billing.PLANS[5]` throws `OutOfRangeException` there, where PHP's
+    /// an index read, which a method body runs, as `Billing.PLANS[5]` throws `ArgumentOutOfRangeException` there, where PHP's
     /// constant expression warns and gives null. PHP reads a property there only of an enum case, so only a property of
     /// a class constant, `Plan::Free->value`, is one, where `new Box(7)->size` is not. With `tables`, a `Map` or `Set`
     /// that [`Self::collection_new`] makes with its type arguments is one too, which the engine takes in a parameter's
@@ -7904,7 +7904,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     }
 
     /// A write to the element of a `List` at an index, which spec section 12 makes replace the element and throw
-    /// `OutOfRangeException` past the end, where PHP's write would append or leave a gap. Every form runs the standard
+    /// `ArgumentOutOfRangeException` past the end, where PHP's write would append or leave a gap. Every form runs the standard
     /// library's `set` member of a `List` on the list's place, as [`Self::with_place`] passes it, which gives the
     /// element it replaced. Its inline form calls the engine's `set`: `list[i] = v` is
     /// `\Sharp\Internal\set($list, $i, $v)`, and `list[i] op= v` and `++list[i]` are
@@ -9905,7 +9905,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     ///   [`Self::accessor_write`] writes it. A List that is the same array is identical at once, without reading its
     ///   elements.
     /// - a `List` element is changed only where it exists, since PHP's write would add it: `(\array_key_exists(1, $l) ?
-    ///   f($l[1]) : throw new \OutOfRangeException('Undefined array key ' . 1))`.
+    ///   f($l[1]) : throw new \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . 1))`.
     /// - a `null_safe` call gives null for a null place: `($l === null ? null : f($l))`.
     /// - each of `values`, the change's key, value or arguments, that runs code runs once before the place is taken, in
     ///   a hidden variable, as PHP's own write runs them, so no code runs while the reference is open and a change the
@@ -10022,19 +10022,20 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         lowered
     }
 
-    /// `lowered` where each `List` element `indexes` reach exists, and otherwise `OutOfRangeException`, since PHP's write
-    /// would add the element: `(\array_key_exists(1, $l) ? lowered : throw new \OutOfRangeException('Undefined array key '
-    /// . 1))`.
+    /// `lowered` where each `List` element `indexes` reach exists, and otherwise `ArgumentOutOfRangeException`, since PHP's
+    /// write would add the element: `(\array_key_exists(1, $l) ? lowered : throw new
+    /// \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . 1))`.
     fn where_elements_exist(&mut self, line: u32, indexes: &[&ArrayAccess], mut lowered: u32) -> u32 {
         for access in indexes {
             let index = self.expression(access.index);
             let list = self.expression(access.array);
             let exists = self.global_call(line, b"array_key_exists", &[index, list]);
-            let class = self.string(ZEND_NAME_FQ, line, b"OutOfRangeException");
+            let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\ArgumentOutOfRangeException");
+            let parameter = self.string(0, line, b"index");
             let undefined = self.string(0, line, b"Undefined array key ");
             let index = self.expression(access.index);
             let message = self.node(SHARP_AST_BINARY_OP, ZEND_CONCAT, line, &[undefined, index]);
-            let message = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
+            let message = self.node(SHARP_AST_ARG_LIST, 0, line, &[parameter, message]);
             let exception = self.node(SHARP_AST_NEW, 0, line, &[class, message]);
             let throw = self.node(SHARP_AST_THROW, 0, line, &[exception]);
             lowered = self.node(SHARP_AST_CONDITIONAL, ZEND_PARENTHESIZED_CONDITIONAL, line, &[exists, lowered, throw]);

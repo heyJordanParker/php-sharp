@@ -3,4 +3,4 @@ Ok: 7 pro
 Ok: 42
 Err: Int.parse: "x" is not an int
 NULL
-LogicException: Int.parse: "x" is not an int
+Sharp.InvalidOperationException: Int.parse: "x" is not an int

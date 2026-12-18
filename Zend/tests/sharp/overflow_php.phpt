@@ -47,31 +47,31 @@ foreach ([
 --EXPECT--
 add
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 7
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 7
 sub
 float(-9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 12
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 12
 mul
 float(1.8446744073709552E+19)
-ArithmeticError: Integer overflow in Overflow.sharp on line 17
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 17
 negate
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 22
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 22
 maxPlusOne
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 27
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 27
 addAssign
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 48
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 48
 preInc
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 69
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 69
 postInc
 float(9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 75
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 75
 preDec
 float(-9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 88
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 88
 postDec
 float(-9.223372036854776E+18)
-ArithmeticError: Integer overflow in Overflow.sharp on line 94
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 94

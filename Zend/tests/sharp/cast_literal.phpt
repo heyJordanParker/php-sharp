@@ -15,5 +15,5 @@ foreach (['half', 'huge', 'below'] as $method) {
 ?>
 --EXPECT--
 int(2)
-ArithmeticError: The float 1.0E+300 is not representable as an int in LiteralCast.sharp on line 12
-ArithmeticError: The float -1.0E+19 is not representable as an int in LiteralCast.sharp on line 17
+Sharp\OverflowException: The float 1.0E+300 is not representable as an int in LiteralCast.sharp on line 12
+Sharp\OverflowException: The float -1.0E+19 is not representable as an int in LiteralCast.sharp on line 17

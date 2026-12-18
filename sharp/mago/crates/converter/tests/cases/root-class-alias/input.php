@@ -4,21 +4,19 @@ declare(strict_types=1);
 
 namespace App;
 
-use App\Errors\OutOfRangeException;
+use App\Errors\Throwable;
 
-// A `use` that takes the name of a root class of `Builtins.sharp`, which a `.sharp` file names bare, imports its class
-// under the name of its namespace before it, so the file still reaches the root `OutOfRangeException` a `Map` read
-// throws where PHP warns (spec sections 12 and 23).
+// A `use` that takes the name of a bare root class, which a `.sharp` file names with no import, imports its class under
+// the name of its namespace before it, so the file still reaches the root `Throwable` (spec section 23).
 final class Ledger
 {
-    /** @param array<string, int> $totals */
-    public function named(array $totals, string $name): int
+    public function caught(\Throwable $failure): string
     {
-        return $totals[$name];
+        return $failure->getMessage();
     }
 
-    public function failure(): OutOfRangeException
+    public function failure(): Throwable
     {
-        return new OutOfRangeException();
+        return new Throwable();
     }
 }

@@ -25,11 +25,11 @@ use mago_codex::ttype::get_never;
 use mago_codex::ttype::get_sharp_type;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
+use mago_names::BARE_ROOT_CLASSES;
 use mago_names::EQUATABLE;
 use mago_names::ResolvedNames;
 use mago_names::STANDARD_ROOT_CLASSES;
 use mago_names::binding::sharp_operator_symbol;
-use mago_names::default_root_classes;
 use mago_names::display_sharp_member;
 use mago_names::kind::NameKind;
 use mago_names::scope::NamespaceScope;
@@ -268,16 +268,16 @@ fn binds_class_like(imported_names: &WordMap<Word>, scope: &NamespaceScope, name
     bound.eq_ignore_ascii_case(full_name) || imports_by_default(scope, name)
 }
 
-/// Whether spec section 23's default import of `Sharp` and the standard root classes binds the class-like `name` in a
-/// `.sharp` file with the `scope` of its imports and namespace: `name` is directly in `Sharp` or is a standard root
-/// class, and the file imports or declares no other class-like of its short name.
+/// Whether spec section 23's default import of `Sharp` and the bare root classes binds the class-like `name` in a
+/// `.sharp` file with the `scope` of its imports and namespace: `name` is directly in `Sharp` or is one of the
+/// [bare root classes](BARE_ROOT_CLASSES), and the file imports or declares no other class-like of its short name.
 pub(crate) fn imports_by_default(scope: &NamespaceScope, name: Word) -> bool {
     let name = mago_bytes::trim_start_byte(name.as_bytes(), b'\\');
     let (_, imported) = scope.resolve(NameKind::Default, short_name(name));
 
     !imported
         && (name.iter().rposition(|byte| *byte == b'\\').is_some_and(|end| name[..end].eq_ignore_ascii_case(b"Sharp"))
-            || default_root_classes().any(|class| class.as_bytes().eq_ignore_ascii_case(name)))
+            || BARE_ROOT_CLASSES.iter().any(|class| class.as_bytes().eq_ignore_ascii_case(name)))
 }
 
 /// Whether the namespace `namespace` is `Sharp` or one under it, the standard library's (spec section 23), compared

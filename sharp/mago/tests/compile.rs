@@ -3361,6 +3361,97 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{}", printed(&output));
 }
 
+/// [`MARKER_HOST`]'s rule written in PHP#, in the host's own folder, as an extension author writes it in the
+/// project's language.
+const PHP_SHARP_MARKER_RULE: &str = "namespace Tools;
+
+import Mago.Sdk.Analyzer.AfterFileAnalysisContext;
+import Mago.Sdk.Analyzer.AfterFileAnalysisHook;
+import Mago.Sdk.Analyzer.FileAnalysis;
+import Mago.Sdk.Analyzer.FileAnalysisRequirement;
+import Mago.Sdk.Analyzer.LifecycleContext;
+import Mago.Sdk.Analyzer.Plugin;
+import Mago.Sdk.Analyzer.PluginDefinition;
+import Mago.Sdk.Analyzer.PluginRegistry;
+import Mago.Sdk.Reporting.Issue;
+import Mago.Sdk.Reporting.Level;
+import Mago.Sdk.SourceLocation;
+import Mago.Sdk.Span;
+import Mago.Sdk.Syntax.SourceFile;
+
+extern AfterFileAnalysisContext uses none;
+extern FileAnalysis uses none;
+extern Issue uses none;
+extern LifecycleContext uses none;
+extern PluginDefinition uses none;
+extern PluginRegistry uses none;
+extern SourceFile uses none;
+extern SourceLocation uses none;
+extern Span uses none;
+
+public class MarkerRule : Plugin, AfterFileAnalysisHook
+{
+    public PluginDefinition getDefinition() => new PluginDefinition(\"acme\", \"Acme rules\", \"Reports each marker.\");
+
+    public void register(PluginRegistry registry)
+    {
+        registry.registerAfterFileAnalysisHook(this);
+    }
+
+    public List<FileAnalysisRequirement> getRequirements() => [];
+
+    public void afterFileAnalysis(AfterFileAnalysisContext context)
+    {
+        const found = context.analysis.getSourceFile().contents.indexOf(\"host-error-here\");
+        if (found != null) {
+            context.report(
+                Level.Error,
+                \"no-marker\",
+                Issue.at(\"The marker `host-error-here` is here.\", new SourceLocation(context.analysis.file, new Span(found, found + 15))),
+            );
+        }
+    }
+}
+";
+
+/// An extension host's rule written in PHP#, in a file the host's entry file requires, compiled by `sharp build`,
+/// loads in the host and reports its issue, as a plain PHP rule in a required file does.
+#[test]
+fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = library_project(&[]);
+    let root = directory.path();
+    write(
+        root,
+        "app/Marked.sharp",
+        "namespace App;\n\npublic class Marked\n{\n    public static string text() => \"host-error-here\";\n}\n",
+    );
+    let (head, _) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
+    write(
+        root,
+        "tools/host.php",
+        &format!(
+            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule()])))->run();\n"
+        ),
+    );
+    write(root, "tools/MarkerRule.sharp", PHP_SHARP_MARKER_RULE);
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
+
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
+            .env_remove("GITHUB_ACTIONS")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("acme/no-marker"), "{}", printed(&output));
+    assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
+}
+
 /// An extension host whose before-analysis hook writes to `host.log` whether the hosts' folder holds a compiled file
 /// of `app/Runner.sharp`, the file a host that loads `App\Runner` reads.
 const HOST_LOOKING_FOR_THE_COMPILED_RUNNER: &str = r#"<?php
@@ -6052,28 +6143,32 @@ fn compiled_as_the_engine_finds_it(root: &Path, name: &str) -> PathBuf {
     newest_generation(folder).join(source.strip_prefix(folder).unwrap()).with_extension("sharpc")
 }
 
-/// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in `Sharp`
-/// never changes what the library's code names: `Sharp.Int` throws PHP's `ValueError`, not the package's.
+/// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in a
+/// namespace of `Sharp` never changes what the library's code names: `Sharp.Data.SaveChangesError` takes PHP's
+/// `Throwable`, not the package's.
 #[test]
-fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_value_error() {
+fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php_s_class() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(
         root,
-        "vendor/acme/shadow/ValueError.php",
-        "<?php\n\nnamespace Sharp;\n\nclass ValueError extends \\ValueError\n{\n}\n",
+        "vendor/acme/shadow/Throwable.php",
+        "<?php\n\nnamespace Sharp\\Data;\n\ninterface Throwable extends \\Throwable\n{\n}\n",
     );
 
     compile_succeeds(root);
 
-    let int = generation_file(&compiled_as_the_engine_finds_it(
+    let error = generation_file(&compiled_as_the_engine_finds_it(
         root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Data/SaveChangesError.sharp",
     ))
     .unwrap();
-    let names = |name: &[u8]| int.windows(name.len()).any(|window| window == name);
-    assert!(names(b"ValueError"), "Sharp.Int names no ValueError");
-    assert!(!names(b"Sharp\\ValueError"), "Sharp.Int throws the package's Sharp\\ValueError");
+    let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
+    assert!(names(b"Throwable"), "Sharp.Data.SaveChangesError names no Throwable");
+    assert!(
+        !names(b"Sharp\\Data\\Throwable"),
+        "Sharp.Data.SaveChangesError takes the package's Sharp\\Data\\Throwable"
+    );
 }
 
 /// A compiled file of the standard library names the release that compiled it, and every `mago` of another release
@@ -7387,4 +7482,49 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
         assert!(!printed(&formatted).contains("was rejected"), "{upgraded}\n{}", printed(&formatted));
         assert!(upgraded.contains(fixed), "{upgraded}\n{}", printed(&formatted));
     }
+}
+
+/// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
+/// refuses as `php-exception-name`, its `new` without PHP's code `0` and with the previous throwable each type takes,
+/// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
+#[test]
+fn format_writes_the_php_sharp_exception_type_in_place_of_a_host_exception_name() {
+    let directory = library_project(&[(
+        "app/Gauge.sharp",
+        "namespace App;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"x\");\n\n    public void load(Throwable cause)\n    {\n        throw new LogicException(\"y\", 0, cause);\n    }\n\n    public void check(Throwable cause)\n    {\n        throw new InvalidArgumentException(\"z\", 0, cause);\n    }\n\n    public void stop(int code)\n    {\n        throw new RuntimeException(\"w\", code);\n    }\n\n    public void read(Throwable cause)\n    {\n        throw new RuntimeException(message: \"v\", code: 0, previous: cause);\n    }\n}\n",
+    )]);
+    let root = directory.path();
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .env_remove("GITHUB_ACTIONS")
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(
+        refused
+            .contains("error[php-exception-name]: `ValueError` is no PHP# exception type. Write `ArgumentException`."),
+        "{refused}"
+    );
+    let gauge = std::fs::read_to_string(root.join("app/Gauge.sharp")).unwrap();
+    assert!(gauge.contains("throw new ArgumentException(\"x\");"), "{gauge}\n{formatted}");
+    assert!(gauge.contains("throw new InvalidOperationException(\"y\", cause);"), "{gauge}");
+    assert!(gauge.contains("throw new ArgumentException(\"z\", null, cause);"), "{gauge}");
+    assert!(gauge.contains("throw new RuntimeException(\"w\", code);"), "{gauge}");
+    assert!(gauge.contains("throw new IOException(message: \"v\", previous: cause);"), "{gauge}");
+    assert_eq!(built.matches("error[php-exception-name]").count(), 1, "{built}");
+    assert!(built.contains("`RuntimeException` is no PHP# exception type. Write `IOException`."), "{built}");
+    assert!(
+        built.contains("`IOException` takes no code, so write the code `code` into the message and pass only the message and the previous throwable."),
+        "{built}"
+    );
 }

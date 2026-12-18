@@ -38,7 +38,7 @@ echo $localizer->text('fr', 'greeting'), "\n";
 
 try {
     $localizer->text('fr', 'missing');
-} catch (OutOfBoundsException $e) {
+} catch (ValueError $e) {
     echo get_class($e), ': ', $e->getMessage(), "\n";
 }
 
@@ -58,5 +58,5 @@ fr_CH
 3 orders
 1 order
 Hello
-OutOfBoundsException: Localizer.text: no message "missing" in "fr" or in the fallback "en"
-RuntimeException: Localizer.read: "%s/Localized/lang/de.json" does not exist
+Sharp\ArgumentOutOfRangeException: Localizer.text: no message "missing" in "fr" or in the fallback "en"
+Sharp\IOException: Localizer.read: "%s/Localized/lang/de.json" does not exist

@@ -1234,7 +1234,7 @@ fn report_never_returning(context: &mut Context<'_, '_>, name: Word, body: &Func
         FunctionLikeBody::Expression(value) | FunctionLikeBody::ExpressionStatement(value) => {
             Issue::error(format!("`{name}` is `never`, and its body returns a value."))
                 .with_annotation(Annotation::primary(value.span()).with_message("Returned here."))
-                .with_help("Throw instead, as in `=> throw new ValueError(\"…\")`, or call a `never` method.")
+                .with_help("Throw instead, as in `=> throw new ArgumentException(\"…\")`, or call a `never` method.")
         }
         FunctionLikeBody::Statements(_, body) => Issue::error(format!(
             "`{name}` is `never`, and it reaches its closing brace when no `throw` runs before it."

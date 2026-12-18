@@ -16,7 +16,7 @@ echo CollectionQueries::shortest(['honey', 'tea', 'jam', 'pie']), ' ', Collectio
 foreach ([fn () => CollectionQueries::shortest([]), fn () => CollectionQueries::longest([])] as $refused) {
     try {
         $refused();
-    } catch (OutOfRangeException $error) {
+    } catch (LogicException|ValueError $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -62,8 +62,8 @@ NULL
 int(1)
 NULL
 tea honey
-OutOfRangeException: The list is empty.
-OutOfRangeException: The list is empty.
+Sharp\InvalidOperationException: The list is empty.
+Sharp\InvalidOperationException: The list is empty.
 ["honey","syrup","tea","jam","pie"]
 ["tea","pea","kiwi","jam","ham"]
 ["9","10","Zoo","pie","tea","apple"]
@@ -71,7 +71,7 @@ OutOfRangeException: The list is empty.
 [2,5,3,1,4]
 [[1,"a"],[2,"b"]] []
 [[1,2],[2,3],[3,4]] [] [[1,2]]
-ValueError: `windowed` takes a size of 1 or more, and it is smaller.
+Sharp\ArgumentException: `windowed` takes a size of 1 or more, and it is smaller.
 [[2,4,6],[1,3]] [[],[]]
 int(3)
 NULL

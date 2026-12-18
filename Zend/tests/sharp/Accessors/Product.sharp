@@ -1,7 +1,5 @@
 namespace Store;
 
-import InvalidArgumentException;
-
 public class Product
 {
     public string sku { get; set; } = "";
@@ -13,7 +11,7 @@ public class Product
         get;
         set {
             if (value < 0) {
-                throw new InvalidArgumentException("A price is never negative.");
+                throw new ArgumentException("A price is never negative.");
             }
 
             field = value;

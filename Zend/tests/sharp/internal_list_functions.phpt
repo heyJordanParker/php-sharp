@@ -36,7 +36,7 @@ foreach ([
 ] as $refused) {
     try {
         $refused();
-    } catch (OutOfRangeException $error) {
+    } catch (LogicException|ValueError $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -59,9 +59,9 @@ int(2)
 NULL
 bool(true)
 [] [0,2,5]
-OutOfRangeException: The list is empty.
-OutOfRangeException: The list is empty.
-OutOfRangeException: The list is empty.
-OutOfRangeException: Undefined array key 5
-OutOfRangeException: Undefined array key 3
-OutOfRangeException: Undefined array key 4
+LogicException: The list is empty.
+LogicException: The list is empty.
+LogicException: The list is empty.
+ValueError: Undefined array key 5
+ValueError: Undefined array key 3
+ValueError: Undefined array key 4

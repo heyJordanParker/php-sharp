@@ -48,15 +48,15 @@ echo bin2hex(TextQueries::composed("\xff")), "\n";
 [true,false] [false,true] [false,true]
 Hello World O'neil
 bonana banana bonono bonono b__a
-ValueError: `replace` takes a limit of 0 or more, and it is negative.
+Sharp\ArgumentException: `replace` takes a limit of 0 or more, and it is negative.
 -ab -a-b -a-b-
 A 😀
-ValueError: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
-ValueError: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
-ValueError: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+Sharp\ArgumentException: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+Sharp\ArgumentException: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
+Sharp\ArgumentException: `toCharacter` needs a Unicode scalar value, from 0 to 0x10FFFF and no surrogate, and the value is not one.
 string(2) "hi"
 string(0) ""
-ValueError: `toBytes` needs bytes from 0 to 255, and a value is outside them.
+Sharp\ArgumentException: `toBytes` needs bytes from 0 to 255, and a value is outside them.
 "abc" [true,false,true,false,false,true]
 "ABC" [true,false,true,false,true,false]
 "123" [false,true,true,false,false,false]

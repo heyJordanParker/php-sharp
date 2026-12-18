@@ -10,7 +10,7 @@ function constant_values(): string
 {
     try {
         $outside = Billing::PRICED_PLAN;
-    } catch (OutOfRangeException $e) {
+    } catch (ValueError $e) {
         $outside = get_class($e) . ': ' . $e->getMessage();
     }
 

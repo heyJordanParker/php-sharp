@@ -14,6 +14,8 @@ is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
 require TESTS . '/harness/Attributes.php';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentException.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentOutOfRangeException.sharp';
 require TESTS . '/ConstantValues/Plan.sharp';
 require TESTS . '/ConstantValues/Tier.sharp';
 require TESTS . '/ConstantValues/Rates.sharp';
@@ -37,5 +39,5 @@ rmdir($folder);
 ?>
 --EXPECT--
 bool(true)
-{"constants":[3,"free","Trial: 14 days",999,true,"free",8,10,3,true,"OutOfRangeException: Undefined array key 9","free tier","3 days"],"plain PHP":[["free","pro"],true,true],"data case":[true,true,true,true,3],"enum cases":["long","pro","trial-14","999","free"],"attribute":["Trial: 14 days","free",true,8,"free",999],"defaults":"3 free Trial: 14 days 999 true free 8","patterns":["grace","price","other",true,true,true,true]}
-{"constants":[3,"free","Trial: 14 days",999,true,"free",8,10,3,true,"OutOfRangeException: Undefined array key 9","free tier","3 days"],"plain PHP":[["free","pro"],true,true],"data case":[true,true,true,true,3],"enum cases":["long","pro","trial-14","999","free"],"attribute":["Trial: 14 days","free",true,8,"free",999],"defaults":"3 free Trial: 14 days 999 true free 8","patterns":["grace","price","other",true,true,true,true]}
+{"constants":[3,"free","Trial: 14 days",999,true,"free",8,10,3,true,"Sharp\\ArgumentOutOfRangeException: Undefined array key 9","free tier","3 days"],"plain PHP":[["free","pro"],true,true],"data case":[true,true,true,true,3],"enum cases":["long","pro","trial-14","999","free"],"attribute":["Trial: 14 days","free",true,8,"free",999],"defaults":"3 free Trial: 14 days 999 true free 8","patterns":["grace","price","other",true,true,true,true]}
+{"constants":[3,"free","Trial: 14 days",999,true,"free",8,10,3,true,"Sharp\\ArgumentOutOfRangeException: Undefined array key 9","free tier","3 days"],"plain PHP":[["free","pro"],true,true],"data case":[true,true,true,true,3],"enum cases":["long","pro","trial-14","999","free"],"attribute":["Trial: 14 days","free",true,8,"free",999],"defaults":"3 free Trial: 14 days 999 true free 8","patterns":["grace","price","other",true,true,true,true]}

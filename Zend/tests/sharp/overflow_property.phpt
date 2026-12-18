@@ -59,16 +59,16 @@ attempt(fn () => Overflow::addProperty(new MagicCounter(PHP_INT_MAX), 1));
 attempt(fn () => Overflow::addProperty(new MagicCounter(1), 2));
 ?>
 --EXPECT--
-ArithmeticError: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
 int(9223372036854775807)
-ArithmeticError: Integer overflow in Overflow.sharp on line 112
-ArithmeticError: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 112
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
 int(3)
-ArithmeticError: Integer overflow in Overflow.sharp on line 117
-ArithmeticError: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
 int(9223372036854775807)
-ArithmeticError: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
 int(9223372036854775807)
-ArithmeticError: Integer overflow in Overflow.sharp on line 112
-ArithmeticError: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 112
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
 int(3)

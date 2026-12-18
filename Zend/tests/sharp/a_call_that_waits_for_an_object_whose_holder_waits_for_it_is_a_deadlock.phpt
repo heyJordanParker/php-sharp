@@ -29,7 +29,7 @@ function main(): Generator
     $right = new Right();
     try {
         yield [1, 0, [hold($left, $right), hold($right, $left)]];
-    } catch (RuntimeException $error) {
+    } catch (LogicException $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -37,4 +37,4 @@ function main(): Generator
 Sharp\Internal\drive(main());
 ?>
 --EXPECT--
-RuntimeException: Deadlock: `Right` waits for `Left`, which is held by a call that waits for `Right`.
+LogicException: Deadlock: `Right` waits for `Left`, which is held by a call that waits for `Right`.

@@ -39,8 +39,8 @@ public static class Constructions
             kind.createInstance(["x"]);
 
             return "built";
-        } catch (InvalidArgumentException failure) {
-            return `InvalidArgumentException: ${failure.getMessage()}`;
+        } catch (ArgumentException failure) {
+            return `ArgumentException: ${failure.getMessage()}`;
         }
     }
 }

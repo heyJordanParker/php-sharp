@@ -30,7 +30,7 @@ attempt('from a trait', fn () => Lineage::fromTrait()(new Courier()));
 --EXPECT--
 inherited from a pure class: 1
 declared Http: 2
-uses any: ValueError: `Lib.Lineage.Sub.later` may have every effect, and `Function<int(Lib.Lineage.Sub) uses Sharp.Net.Http>` allows only `Sharp.Net.Http`.
-no line: ValueError: `Lib.Lineage.Leaf.own` may have every effect, and `Function<int(Lib.Lineage.Leaf)>` allows none.
-from a trait, as pure: ValueError: `Lib.Lineage.Courier.deliver` has the effect `Sharp.Net.Http`, and `Function<int(Lib.Lineage.Courier)>` allows none.
+uses any: Sharp\ArgumentException: `Lib.Lineage.Sub.later` may have every effect, and `Function<int(Lib.Lineage.Sub) uses Sharp.Net.Http>` allows only `Sharp.Net.Http`.
+no line: Sharp\ArgumentException: `Lib.Lineage.Leaf.own` may have every effect, and `Function<int(Lib.Lineage.Leaf)>` allows none.
+from a trait, as pure: Sharp\ArgumentException: `Lib.Lineage.Courier.deliver` has the effect `Sharp.Net.Http`, and `Function<int(Lib.Lineage.Courier)>` allows none.
 from a trait: 5

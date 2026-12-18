@@ -27,5 +27,5 @@ foreach ($rows as $name => $row) {
 ?>
 --EXPECT--
 new runs the constructor chain: 'ada@example.com'
-newInstanceWithoutConstructor: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
-newLazyGhost: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+newInstanceWithoutConstructor: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+newLazyGhost: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run

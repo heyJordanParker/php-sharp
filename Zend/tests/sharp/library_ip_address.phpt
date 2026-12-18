@@ -38,4 +38,4 @@ fe80::1 [false,false]
 bool(true)
 bool(false)
 bool(false)
-LogicException: IpAddress.parse: "localhost" is not an IPv4 or IPv6 address
+Sharp\InvalidOperationException: IpAddress.parse: "localhost" is not an IPv4 or IPv6 address

@@ -13,7 +13,7 @@ function heard(Closure $raise): void
     Shop\OrderNotices::$heard = [];
     try {
         $raise();
-    } catch (InvalidArgumentException $exception) {
+    } catch (ValueError $exception) {
         echo $exception->getMessage(), ', after ';
     }
     echo implode(', ', Shop\OrderNotices::$heard) ?: 'nothing', "\n";

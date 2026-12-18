@@ -45,7 +45,6 @@
 #include "zend_call_stack.h"
 #include "zend_attributes.h"
 #include "Optimizer/zend_func_info.h"
-#include "ext/spl/spl_exceptions.h"
 #include "ext/sharp/php_sharp.h"
 
 /* Virtual current working directory support */
@@ -2538,7 +2537,7 @@ static zend_always_inline HashTable *zend_get_target_symbol_table(int fetch_type
 	return ht;
 }
 
-/* A PHP# List index read throws OutOfRangeException where PHP warns about a missing index. A Map is an
+/* A PHP# List index read throws ArgumentOutOfRangeException where PHP warns about a missing index. A Map is an
  * object, whose index reads null for a missing key (spec section 12). The compiler
  * marks the read's FETCH_DIM_R or FETCH_DIM_FUNC_ARG with ZEND_SHARP_OPERATOR, and only a miss
  * reads the mark, from the opline the VM and the JIT save before they report the miss. */
@@ -2551,10 +2550,31 @@ static ZEND_COLD bool zend_is_sharp_index_read(void)
 		&& (ex->opline->extended_value & ZEND_SHARP_OPERATOR);
 }
 
+/* The standard library's `Sharp\ArgumentOutOfRangeException` for `parameter`, built through its constructor as every
+ * PHP# object is, spec section 23, or `ValueError`, which it extends, before the library loads. */
+static ZEND_COLD void zend_sharp_out_of_range(const char *parameter, zend_string *message)
+{
+	zend_string *name = zend_string_init(ZEND_STRL("Sharp\\ArgumentOutOfRangeException"), false);
+	zend_class_entry *out_of_range = zend_lookup_class(name);
+	zend_string_release(name);
+	if (out_of_range == NULL) {
+		zend_throw_error(zend_ce_value_error, "%s", ZSTR_VAL(message));
+	} else {
+		zval exception, arguments[2];
+		ZVAL_STRING(&arguments[0], parameter);
+		ZVAL_STR(&arguments[1], message);
+		if (object_init_with_constructor(&exception, out_of_range, 2, arguments, NULL) == SUCCESS) {
+			zend_throw_exception_object(&exception);
+		}
+		zval_ptr_dtor(&arguments[0]);
+	}
+	zend_string_release(message);
+}
+
 ZEND_API ZEND_COLD void ZEND_FASTCALL zend_undefined_offset(zend_long lval)
 {
 	if (zend_is_sharp_index_read()) {
-		zend_throw_exception_ex(spl_ce_OutOfRangeException, 0, "Undefined array key " ZEND_LONG_FMT, lval);
+		zend_sharp_out_of_range("index", zend_strpprintf(0, "Undefined array key " ZEND_LONG_FMT, lval));
 		return;
 	}
 	zend_error(E_WARNING, "Undefined array key " ZEND_LONG_FMT, lval);
@@ -2563,7 +2583,7 @@ ZEND_API ZEND_COLD void ZEND_FASTCALL zend_undefined_offset(zend_long lval)
 ZEND_API ZEND_COLD void ZEND_FASTCALL zend_undefined_index(const zend_string *offset)
 {
 	if (zend_is_sharp_index_read()) {
-		zend_throw_exception_ex(spl_ce_OutOfRangeException, 0, "Undefined array key \"%s\"", ZSTR_VAL(offset));
+		zend_sharp_out_of_range("key", zend_strpprintf(0, "Undefined array key \"%s\"", ZSTR_VAL(offset)));
 		return;
 	}
 	zend_error(E_WARNING, "Undefined array key \"%s\"", ZSTR_VAL(offset));

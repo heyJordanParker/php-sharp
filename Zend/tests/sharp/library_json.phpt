@@ -33,7 +33,7 @@ echo \Demo\Reach::stat(\Demo\JsonCalls::class, 'encode', ['plain' => [1, 2]]), "
 
 try {
     JsonCalls::untagged();
-} catch (JsonException $error) {
+} catch (UnexpectedValueException $error) {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 
@@ -75,16 +75,16 @@ array(3) {
 }
 NULL
 float(2.5)
-LogicException: Syntax error
+Sharp\InvalidOperationException: Syntax error
 object(Demo\JsonPoint)#%d (1) {
   ["x"]=>
   int(3)
 }
 Demo\JsonOrder 7 new,vip Demo\JsonPoint 2
-LogicException: x: expected int, got string 'four'
-LogicException: x: missing
-LogicException: expected Demo.JsonPoint, got int 3
-LogicException: Syntax error
+Sharp\InvalidOperationException: x: expected int, got string 'four'
+Sharp\InvalidOperationException: x: missing
+Sharp\InvalidOperationException: expected Demo.JsonPoint, got int 3
+Sharp\InvalidOperationException: Syntax error
 {}
 []
 {"counts":{},"lines":[]}
@@ -93,14 +93,14 @@ LogicException: Syntax error
 1.0
 "a/é"
 {"plain":[1,2]}
-JsonException: A JSON object key is text, and Demo\JsonPoint is not
+Sharp\FormatException: A JSON object key is text, and Demo\JsonPoint is not
 null
 null
 null
 [1.5,null,null,null]
 {"nan":null,"up":null,"down":null}
 bool(true)
-LogicException: [0]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds INF.
-LogicException: ["items"][1]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds Demo.JsonPoint.
+Sharp\InvalidOperationException: [0]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds INF.
+Sharp\InvalidOperationException: ["items"][1]: `JsonValue.parse` reads a value JSON can hold: null, a bool, an int, a finite float, a string, or a List or Map of them, and this one holds Demo.JsonPoint.
 array(0) {
 }

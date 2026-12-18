@@ -557,7 +557,7 @@ fn a_class_named_after_a_type_keyword_or_a_modifier_types_a_member() {
 #[test]
 fn the_lowercase_keyword_a_keyword_in_another_case_names_compiles() {
     let lowered = Lowered::new(
-        "class Report\n{\n    public static int count() { return 1; }\n\n    public int run(bool flag, List<int> items)\n    {\n        const base = 2;\n        let total = 1;\n        if (flag) { }\n        const c = new\n            Report();\n        new Report();\n        let on = true;\n        let off = false;\n        int? none = null;\n        if (flag) { return 5; }\n        try { total = 3; } catch (Exception e) { total = 4; } finally { }\n        if (flag) { total = 5; } else if (items.count() == 0) { total = 6; } else { total = 7; }\n        do { total = 8; } while (off);\n        for (const item of items) { if (flag) { break; } continue; }\n        return flag ? base : total;\n    }\n}\n",
+        "class Report\n{\n    public static int count() { return 1; }\n\n    public int run(bool flag, List<int> items)\n    {\n        const base = 2;\n        let total = 1;\n        if (flag) { }\n        const c = new\n            Report();\n        new Report();\n        let on = true;\n        let off = false;\n        int? none = null;\n        if (flag) { return 5; }\n        try { total = 3; } catch (InvalidOperationException e) { total = 4; } finally { }\n        if (flag) { total = 5; } else if (items.count() == 0) { total = 6; } else { total = 7; }\n        do { total = 8; } while (off);\n        for (const item of items) { if (flag) { break; } continue; }\n        return flag ? base : total;\n    }\n}\n",
     );
 
     assert_eq!(lowered.diagnostics(), Vec::<String>::new());
@@ -3973,7 +3973,7 @@ fn a_search_runs_its_receiver_before_its_value() {
 /// return $last + @\array_last(\Sharp\Internal\nonEmpty($this->make()));
 /// ```
 ///
-/// `last()` is the last element, and throws `OutOfRangeException` on an empty list, as Kotlin's `last()` throws.
+/// `last()` is the last element, and throws `InvalidOperationException` on an empty list, as Kotlin's `last()` throws.
 /// `Sharp\Internal\nonEmpty` throws on an empty list rather than `\array_last` giving null, which a `List<int?>` may
 /// hold last, and the receiver runs once. Its result is no generic call's to check: the list's elements are checked.
 /// `Report` is `final`, so no override replaces `make` and its call reads no result of plain PHP.
@@ -4512,7 +4512,7 @@ fn a_null_safe_member_of_a_value_that_may_be_either_collection_tests_null_then_e
 /// ```
 ///
 /// A `List<int>`'s `max()` and `min()` are its largest and smallest element, PHP's `\max` and `\min` on the array,
-/// and throw `OutOfRangeException` on an empty list, as `last()` does, where PHP's throw a `ValueError`:
+/// and throw `InvalidOperationException` on an empty list, as `last()` does, where PHP's throw a `ValueError`:
 /// `Sharp\Internal\nonEmpty` gives the list it takes, and throws on an empty one. The receiver runs once. `Report` is
 /// `final`, so no override replaces `make`.
 #[test]
@@ -4628,14 +4628,14 @@ fn list_insert_remove_and_clear_change_the_list_where_it_lives() {
 
 /// ```php
 /// $stock = …;
-/// (\array_key_exists(0, $this->grid) ? \Sharp\Internal\clear($this->grid[0]) : throw new \OutOfRangeException('Undefined array key ' . 0));
+/// (\array_key_exists(0, $this->grid) ? \Sharp\Internal\clear($this->grid[0]) : throw new \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . 0));
 /// (\array_key_exists(0, $this->sets) ? \Sharp\Internal\addKey($this->sets[0], 4) : throw …);
 /// (\array_key_exists(0, $this->maps) ? \Sharp\Internal\put($this->maps[0], 'c', 3) : throw …);
 /// (\array_key_exists(0, $this->maps) ? \Sharp\Internal\get($this->maps[0], 'd')
 ///     ?? (\array_key_exists(0, $this->maps) ? \Sharp\Internal\put($this->maps[0], 'd', 4) : throw …) : throw …);
 /// ${'index#1'} = $this->next();
 /// (\array_key_exists(${'index#1'}, $this->grid) ? \Sharp\Internal\remove($this->grid[${'index#1'}], 2)
-///     : throw new \OutOfRangeException('Undefined array key ' . ${'index#1'}));
+///     : throw new \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . ${'index#1'}));
 /// return ((${'nullsafe#1'} = $stock['a'] ?? null) === null) ? null : \count(${'nullsafe#1'});
 /// ```
 ///
@@ -4762,8 +4762,9 @@ fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
                       ZVAL 0
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 0
@@ -4788,8 +4789,9 @@ fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
                     ZVAL 4
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 0
@@ -4816,8 +4818,9 @@ fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
                     ZVAL 3
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 0
@@ -4865,15 +4868,17 @@ fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
                         ZVAL 4
                     THROW
                       NEW
-                        ZVAL "OutOfRangeException"
+                        ZVAL "Sharp\\ArgumentOutOfRangeException"
                         ARG_LIST
+                          ZVAL "index"
                           BINARY_OP [8]
                             ZVAL "Undefined array key "
                             ZVAL 0
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 0
@@ -4909,8 +4914,9 @@ fn a_change_through_a_list_index_runs_a_collection_method_on_the_index() {
                       ZVAL 2
                   THROW
                     NEW
-                      ZVAL "OutOfRangeException"
+                      ZVAL "Sharp\\ArgumentOutOfRangeException"
                       ARG_LIST
+                        ZVAL "index"
                         BINARY_OP [8]
                           ZVAL "Undefined array key "
                           VAR
@@ -4996,8 +5002,9 @@ fn a_null_safe_change_through_a_list_index_runs_on_the_index() {
                       ZVAL 6
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 1
@@ -5039,8 +5046,9 @@ fn a_null_safe_change_through_a_list_index_runs_on_the_index() {
                         ZVAL 7
                   THROW
                     NEW
-                      ZVAL "OutOfRangeException"
+                      ZVAL "Sharp\\ArgumentOutOfRangeException"
                       ARG_LIST
+                        ZVAL "index"
                         BINARY_OP [8]
                           ZVAL "Undefined array key "
                           ZVAL 0
@@ -5098,8 +5106,9 @@ fn a_null_safe_change_through_a_list_index_runs_on_the_index() {
                         ZVAL 2
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 2
@@ -5398,11 +5407,11 @@ fn a_write_into_a_map_a_hooked_property_holds_runs_its_value_before_it_reads_the
 /// $grid = $rows;
 /// \Sharp\Internal\set($sizes, 0, $extra);
 /// (\array_key_exists($extra, $grid) ? \Sharp\Internal\set($grid[$extra], 1, 2)
-///     : throw new \OutOfRangeException('Undefined array key ' . $extra));
+///     : throw new \Sharp\ArgumentOutOfRangeException('index', 'Undefined array key ' . $extra));
 /// return \count($sizes) + \count($grid);
 /// ```
 ///
-/// Spec section 12: `x[i] = v` on a `List` replaces the element at `i`, and throws `OutOfRangeException` past the end,
+/// Spec section 12: `x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the end,
 /// where PHP's write would append or leave a gap. So it is the standard library's `set` member, whose inline form
 /// calls the engine's `set`, which takes the list's place by reference: a local, or an element of another `List` that
 /// exists, since PHP's write to a missing one would add it.
@@ -5454,8 +5463,9 @@ fn a_list_index_write_replaces_the_element_through_set() {
                     ZVAL 2
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         VAR
@@ -5672,8 +5682,9 @@ fn a_map_index_write_runs_the_map_s_set_member() {
                     ZVAL 2
                 THROW
                   NEW
-                    ZVAL "OutOfRangeException"
+                    ZVAL "Sharp\\ArgumentOutOfRangeException"
                     ARG_LIST
+                      ZVAL "index"
                       BINARY_OP [8]
                         ZVAL "Undefined array key "
                         ZVAL 0
@@ -7764,7 +7775,7 @@ fn a_never_method_is_php_never() {
 }
 
 /// ```php
-/// public function run(\ValueError $error): never
+/// public function run(\Sharp\ArgumentException $error): never
 /// {
 ///     throw $error;
 /// }
@@ -7774,14 +7785,14 @@ fn a_never_method_is_php_never() {
 /// `never`, which the engine fits within every result type.
 #[test]
 fn a_never_method_carries_a_never_result() {
-    let lowered = Lowered::new(&method_with("never run(ValueError error)", "        throw error;\n"));
+    let lowered = Lowered::new(&method_with("never run(ArgumentException error)", "        throw error;\n"));
 
     assert_eq!(
         member_in(&[lowered], "Report", &[0, 3]),
         indoc! {r#"
             SHARP_TYPE_ARGS
               ZVAL [1] "never"
-              ZVAL "Function<never(ValueError)>"
+              ZVAL "Function<never(Sharp.ArgumentException)>"
         "#}
     );
 }
@@ -7794,7 +7805,8 @@ fn a_never_method_carries_a_never_result() {
 /// `is` fits it within every function type's result, as a plain PHP `fn (): never` is.
 #[test]
 fn a_lambda_that_always_throws_carries_a_never_result() {
-    let lowered = Lowered::new(&method_with("Any? run(ValueError error)", "        return () => throw error;\n"));
+    let lowered =
+        Lowered::new(&method_with("Any? run(ArgumentException error)", "        return () => throw error;\n"));
     let body = lowered.child(lowered.method_named("run"), 2);
     let lambda = lowered.child(lowered.child(body, 0), 0);
 
@@ -14130,10 +14142,8 @@ fn try_is_a_try_node_with_a_catch_list_and_a_finally_block() {
 }
 
 /// `App\Failure`, a generic exception class.
-const FAILURE: (&str, &str) = (
-    "src/App/Failure.sharp",
-    "namespace App;\n\nimport RuntimeException;\n\npublic class Failure<TItem> : RuntimeException\n{\n}\n",
-);
+const FAILURE: (&str, &str) =
+    ("src/App/Failure.sharp", "namespace App;\n\n\n\npublic class Failure<TItem> : IOException\n{\n}\n");
 
 /// ```php
 /// try {
@@ -14165,8 +14175,8 @@ fn a_try_with_a_generic_catch_clause_catches_throwable_and_tests_each_clause_in_
         indoc! {"
         namespace App;
 
-        import Exception;
-        import LogicException;
+
+
 
         public class Report
         {
@@ -14177,9 +14187,9 @@ fn a_try_with_a_generic_catch_clause_catches_throwable_and_tests_each_clause_in_
                     extra += 1;
                 } catch (Failure<int> numbers) {
                     extra = 1;
-                } catch (Failure<string> | LogicException texts) {
+                } catch (Failure<string> | InvalidOperationException texts) {
                     throw texts;
-                } catch (Exception) {
+                } catch (InvalidOperationException) {
                     extra = 0;
                 } finally {
                     extra -= 1;
@@ -14238,7 +14248,7 @@ fn a_try_with_a_generic_catch_clause_catches_throwable_and_tests_each_clause_in_
                             INSTANCEOF
                               VAR
                                 ZVAL "caught#1"
-                              ZVAL "LogicException"
+                              ZVAL "Sharp\\InvalidOperationException"
                           STMT_LIST
                             ASSIGN
                               VAR
@@ -14253,7 +14263,7 @@ fn a_try_with_a_generic_catch_clause_catches_throwable_and_tests_each_clause_in_
                           INSTANCEOF
                             VAR
                               ZVAL "caught#1"
-                            ZVAL "Exception"
+                            ZVAL "Sharp\\InvalidOperationException"
                           STMT_LIST
                             ASSIGN
                               VAR
@@ -14283,14 +14293,14 @@ fn a_try_with_a_generic_catch_clause_catches_throwable_and_tests_each_clause_in_
 fn a_try_without_a_generic_catch_clause_keeps_its_catch_list_beside_one_with_it() {
     let source = |guarded: &str| {
         format!(
-            "namespace App;\n\nimport Exception;\nimport RuntimeException;\n\npublic class Report\n{{\n    public int plain(int given)\n    {{\n        let extra = given;\n        try {{\n            extra += 1;\n        }} catch (RuntimeException failure) {{\n            throw failure;\n        }} catch (Exception) {{\n        }}\n        return extra;\n    }}\n{guarded}}}\n"
+            "namespace App;\n\n\n\n\npublic class Report\n{{\n    public int plain(int given)\n    {{\n        let extra = given;\n        try {{\n            extra += 1;\n        }} catch (IOException failure) {{\n            throw failure;\n        }} catch (InvalidOperationException) {{\n        }}\n        return extra;\n    }}\n{guarded}}}\n"
         )
     };
     let guarded = "\n    public int guarded(int given)\n    {\n        let extra = given;\n        try {\n            extra += 1;\n        } catch (Failure<int>) {\n        }\n        return extra;\n    }\n";
     let alone = Lowered::with(&source(""), &[FAILURE]);
 
     assert_eq!(Lowered::with(&source(guarded), &[FAILURE]).body_of("plain"), alone.body_of("plain"));
-    assert!(alone.body_of("plain").contains("CATCH\n        NAME_LIST\n          ZVAL \"RuntimeException\""));
+    assert!(alone.body_of("plain").contains("CATCH\n        NAME_LIST\n          ZVAL \"Sharp\\\\IOException\""));
 }
 
 /// A catch clause of a type parameter tests the type argument the method runs with, as `is` does, written as `new`
@@ -14300,11 +14310,11 @@ fn a_catch_clause_of_a_type_parameter_tests_its_type_argument() {
     let lowered = Lowered::new(indoc! {"
         namespace App;
 
-        import RuntimeException;
+
 
         public class Report
         {
-            public int run<TError : RuntimeException>(int given)
+            public int run<TError : IOException>(int given)
             {
                 let extra = given;
                 try {
@@ -21154,7 +21164,7 @@ fn a_field_of_a_union_of_scalars_writes_the_order_it_declares() {
 #[test]
 fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
     let email = Lowered::new(
-        "namespace App;\n\npublic struct Email : string\n{\n    public Email(string value)\n    {\n        if (value.isEmpty()) {\n            throw new ValueError(\"empty\");\n        }\n    }\n}\n",
+        "namespace App;\n\npublic struct Email : string\n{\n    public Email(string value)\n    {\n        if (value.isEmpty()) {\n            throw new ArgumentException(\"empty\");\n        }\n    }\n}\n",
     );
     let user = Lowered::new("namespace App;\n\npublic struct UserId : int\n{\n}\n");
 
@@ -21195,7 +21205,7 @@ fn a_backed_struct_with_no_fields_holds_the_value_its_constructor_takes() {
                     STMT_LIST
                       THROW
                         NEW
-                          ZVAL "ValueError"
+                          ZVAL "Sharp\\ArgumentException"
                           ARG_LIST
                             ZVAL "empty"
               null

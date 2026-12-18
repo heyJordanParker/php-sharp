@@ -889,7 +889,7 @@ fn analyze_reports_an_extern_method_in_a_project_file() {
 fn a_tuple_a_collection_local_holds_unpacks_into_its_element_types() {
     assert_eq!(
         page_errors(
-            "namespace App;\n\npublic class Page\n{\n    public string label(string key)\n    {\n        const held = Page.held();\n        const [tag, attribute] = held.get(key) ?? throw new LogicException(\"none\");\n        [string tag, string? attribute] one = held.get(key) ?? throw new LogicException(\"none\");\n        const rows = Page.rows();\n        const [name, count] = rows.getOrNull(0) ?? throw new LogicException(\"none\");\n        int wrongTag = tag;\n        int wrongAttribute = attribute;\n        string wrongCount = count;\n        return `${tag}${attribute ?? \"\"}${one.tag}${name}${count}`;\n    }\n\n    private static Map<string, [string tag, string? attribute]> held() => [\"k\": [\"x\", null]];\n\n    private static List<[string, int]> rows() => [[\"a\", 1]];\n}\n"
+            "namespace App;\nimport BadMethodCallException;\npublic class Page\n{\n    public string label(string key)\n    {\n        const held = Page.held();\n        const [tag, attribute] = held.get(key) ?? throw new BadMethodCallException(\"none\");\n        [string tag, string? attribute] one = held.get(key) ?? throw new BadMethodCallException(\"none\");\n        const rows = Page.rows();\n        const [name, count] = rows.getOrNull(0) ?? throw new BadMethodCallException(\"none\");\n        int wrongTag = tag;\n        int wrongAttribute = attribute;\n        string wrongCount = count;\n        return `${tag}${attribute ?? \"\"}${one.tag}${name}${count}`;\n    }\n\n    private static Map<string, [string tag, string? attribute]> held() => [\"k\": [\"x\", null]];\n\n    private static List<[string, int]> rows() => [[\"a\", 1]];\n}\n"
         ),
         [
             "src/App/Page.sharp:12:24:error - invalid-local-assignment-value: Invalid assignment to `wrongTag`: it is declared as `int`.",
@@ -1462,8 +1462,8 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
 }
 
 /// The members of `App\Shop\Stop` its tests call: `halt`, which never returns, and `say` and `size`, which do. The file
-/// imports `LogicException`.
-const STOP_MEMBERS: &str = "\n    public static never halt(int code)\n    {\n        throw new LogicException(\"halt\");\n    }\n\n    public static void say(string text)\n    {\n    }\n\n    public static int size(string text) => 1;\n";
+/// imports `BadMethodCallException`.
+const STOP_MEMBERS: &str = "\n    public static never halt(int code)\n    {\n        throw new BadMethodCallException(\"halt\");\n    }\n\n    public static void say(string text)\n    {\n    }\n\n    public static int size(string text) => 1;\n";
 
 /// Spec section 7 refuses a statement that never runs. The analysis never reads one, so `sharp build` refuses its file
 /// before the bridge, which lowers only what the analysis read.
@@ -1475,7 +1475,7 @@ fn compile_refuses_a_file_with_a_statement_that_never_runs() {
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport LogicException;\n\npublic class Stop\n{{\n    public static int run()\n    {{\n        Stop.halt(1);\n        return Stop.size(\"never\");\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\npublic class Stop\n{{\n    public static int run()\n    {{\n        Stop.halt(1);\n        return Stop.size(\"never\");\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1498,7 +1498,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport LogicException;\n\nextern LogicException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void third()\n    {{\n        for (const item of Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }}\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void third()\n    {{\n        for (const item of Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }}\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1518,7 +1518,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport LogicException;\n\nextern LogicException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else Stop.halt(1);\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else Stop.halt(1);\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1533,7 +1533,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport LogicException;\n\nextern LogicException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else {{ Stop.halt(1); }}\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else {{ Stop.halt(1); }}\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 

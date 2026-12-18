@@ -28,15 +28,13 @@ $root = container_project('jobs-retry', [
     'app/Billing/Courier.sharp' => <<<'SHARP'
         namespace App.Billing;
 
-        import RuntimeException;
-
         public class Courier
         {
             public void book(InvoiceDue e) on InvoiceDue
             {
                 Log.lines.add(`booked ${e.orderId}`);
 
-                throw new RuntimeException(`no courier for ${e.orderId}`);
+                throw new IOException(`no courier for ${e.orderId}`);
             }
         }
         SHARP,
@@ -98,5 +96,5 @@ the job failed
 attempt 1: queued, 5 s later
 attempt 2: failed
 listener ran: 2 times
-row: failed after 2 attempts, RuntimeException: no courier for 7
-console: 2 lines, the last: Jobs: App.Billing.InvoiceDue (job 1) failed attempt 2 of 2: RuntimeException: no courier for 7
+row: failed after 2 attempts, Sharp.IOException: no courier for 7
+console: 2 lines, the last: Jobs: App.Billing.InvoiceDue (job 1) failed attempt 2 of 2: Sharp.IOException: no courier for 7

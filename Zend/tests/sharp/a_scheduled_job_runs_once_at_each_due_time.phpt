@@ -101,4 +101,4 @@ remove_project($root);
 00:05:00: ran 1, rows 1
 00:31:00: ran 2, rows 1
 latest due: 2026-12-12T00:30:00Z
-ValueError: Jobs.schedule: "every5" is scheduled already
+Sharp\ArgumentException: Jobs.schedule: "every5" is scheduled already

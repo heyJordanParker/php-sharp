@@ -57,4 +57,4 @@ array(2) {
 array(0) {
 }
 string(32) "https://example.com/search?q=a+b"
-LogicException: `Url.parse` reads an absolute URL, such as "https://example.com/path", and "not a url" is not one.
+Sharp\InvalidOperationException: `Url.parse` reads an absolute URL, such as "https://example.com/path", and "not a url" is not one.

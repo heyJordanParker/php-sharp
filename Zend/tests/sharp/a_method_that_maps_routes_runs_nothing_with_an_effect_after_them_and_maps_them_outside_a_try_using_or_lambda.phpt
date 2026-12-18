@@ -7,7 +7,7 @@ require __DIR__ . '/project.inc';
 $web = static fn (string $main): string => <<<SHARP
 namespace App;
 
-import RuntimeException;
+
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
@@ -76,7 +76,7 @@ SHARP,
     'routes-inside-a-try' => <<<'SHARP'
         try {
             new Routes(context).get(Paths.order, this.show);
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             return;
         }
 SHARP,

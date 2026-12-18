@@ -50,7 +50,7 @@ bool(true)
 1.0001 / 8 at 2: HalfEven 0.13, HalfUp 0.13, HalfDown 0.13, Up 0.13, Down 0.12, Ceiling 0.13, Floor 0.12
 -1 / 300 at 2: HalfEven 0.00, HalfUp 0.00, HalfDown 0.00, Up -0.01, Down 0.00, Ceiling 0.00, Floor -0.01
 2 4 -3 1.500 2.34 2.35
-LogicException: Decimal.parse: "abc" is not a decimal number, such as "-12.50"
-DivisionByZeroError: Decimal.divide: the divisor is 0
-ValueError: Decimal.divide takes a scale of 0 or more, and -1 is not one.
-ValueError: Decimal.round takes a scale of 0 or more, and -1 is not one.
+Sharp\InvalidOperationException: Decimal.parse: "abc" is not a decimal number, such as "-12.50"
+Sharp\DivideByZeroException: Decimal.divide: the divisor is 0
+Sharp\ArgumentException: Decimal.divide takes a scale of 0 or more, and -1 is not one.
+Sharp\ArgumentException: Decimal.round takes a scale of 0 or more, and -1 is not one.

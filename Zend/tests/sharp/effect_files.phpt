@@ -99,9 +99,9 @@ array(0) {
 }
 bool(true)
 string(0) ""
-ValueError: Files.read: "http://example.com/" is a URL, and Files reads only files
-ValueError: Files.write: "php://memory" is a URL, and Files reads only files
-RuntimeException: Files.copy: "<folder>/missing.txt" cannot be copied to "<folder>/other.txt"
-RuntimeException: Files.deleteDirectory: "<folder>" cannot be deleted
+Sharp\ArgumentException: Files.read: "http://example.com/" is a URL, and Files reads only files
+Sharp\ArgumentException: Files.write: "php://memory" is a URL, and Files reads only files
+Sharp\IOException: Files.copy: "<folder>/missing.txt" cannot be copied to "<folder>/other.txt"
+Sharp\IOException: Files.deleteDirectory: "<folder>" cannot be deleted
 bool(false)
 bool(false)

@@ -1,14 +1,12 @@
 namespace ReflectionReads;
 
-import LogicException;
-
 public static class Reads
 {
     // Two reads of a parameter's attributes each make a new object of its one attribute.
     public static bool distinctAttributes()
     {
         const parameter =
-            typeof(Holder).constructor()?.parameters().getOrNull(0) ?? throw new LogicException(
+            typeof(Holder).constructor()?.parameters().getOrNull(0) ?? throw new InvalidOperationException(
                 "Holder's constructor takes no parameter.",
             );
         const first = parameter.attributes<Marker>();

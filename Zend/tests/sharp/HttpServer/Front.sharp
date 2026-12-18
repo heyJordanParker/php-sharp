@@ -61,13 +61,13 @@ public class Front
             response.write("bye");
             this.process.exit(ExitCode.success);
         } else if (action == FrontAction.Throw) {
-            throw new RuntimeException("thrown");
+            throw new IOException("thrown");
         } else if (action == FrontAction.WriteThenThrow) {
             response.write("written\n");
-            throw new RuntimeException("thrown");
+            throw new IOException("thrown");
         } else if (action == FrontAction.CookieThenThrow) {
             response.header("Set-Cookie", "a=b");
-            throw new RuntimeException("thrown");
+            throw new IOException("thrown");
         } else if (action == FrontAction.Fatal) {
             Php.fail("stopped", 256);
         } else if (action == FrontAction.Raise) {

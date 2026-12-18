@@ -1341,9 +1341,31 @@ ZEND_API zend_result ZEND_FASTCALL mul_function(zval *result, zval *op1, zval *o
 }
 /* }}} */
 
+/* PHP#: an arithmetic result outside the range of its type throws the standard library's `Sharp\OverflowException`,
+ * built through its constructor as every PHP# object is, spec section 23, or `ArithmeticError`, which it extends, before
+ * the library loads. */
+static ZEND_COLD void zend_sharp_overflow_error(zend_string *message)
+{
+	zend_string *name = zend_string_init(ZEND_STRL("Sharp\\OverflowException"), false);
+	zend_class_entry *overflow = zend_lookup_class(name);
+	zend_string_release(name);
+	if (overflow == NULL) {
+		zend_throw_error(zend_ce_arithmetic_error, "%s", ZSTR_VAL(message));
+		return;
+	}
+	zval exception, argument;
+	ZVAL_STR(&argument, message);
+	if (object_init_with_constructor(&exception, overflow, 1, &argument, NULL) == SUCCESS) {
+		zend_throw_exception_object(&exception);
+	}
+}
+
 ZEND_API ZEND_COLD void zend_integer_overflow_error(void) /* {{{ */
 {
-	zend_throw_error(zend_ce_arithmetic_error, "Integer overflow");
+	zend_string *message = zend_string_init(ZEND_STRL("Integer overflow"), false);
+
+	zend_sharp_overflow_error(message);
+	zend_string_release(message);
 }
 /* }}} */
 
@@ -1351,7 +1373,7 @@ ZEND_API ZEND_COLD void zend_float_to_int_error(double d) /* {{{ */
 {
 	zend_string *message = zend_strpprintf_unchecked(0, "The float %.*H is not representable as an int", -1, d);
 
-	zend_throw_error(zend_ce_arithmetic_error, "%s", ZSTR_VAL(message));
+	zend_sharp_overflow_error(message);
 	zend_string_release(message);
 }
 /* }}} */
@@ -1370,7 +1392,9 @@ static ZEND_COLD zend_never_inline zend_result ZEND_FASTCALL checked_overflow(zv
 
 static ZEND_COLD zend_never_inline zend_result ZEND_FASTCALL checked_negative_exponent(zval *result, zval *op1, zval *value1) /* {{{ */
 {
-	zend_throw_error(zend_ce_arithmetic_error, "Integer raised to a negative power");
+	zend_string *message = zend_string_init(ZEND_STRL("Integer raised to a negative power"), false);
+	zend_sharp_overflow_error(message);
+	zend_string_release(message);
 	if (result != op1) {
 		ZVAL_LONG(result, Z_LVAL_P(value1));
 	}

@@ -29,5 +29,5 @@ TypeError: Demo\Helper::take(): Argument #1 ($value) must be of type int, string
 int(4)
 TypeError: Demo\Strict::must(): Return value must be of type int, null returned on line 16
 int(3)
-OutOfRangeException: Undefined array key "closed" on line 21
+Sharp\ArgumentOutOfRangeException: Undefined array key "closed" on line 21
 TypeError: Cannot access offset of type stdClass on array on line 21

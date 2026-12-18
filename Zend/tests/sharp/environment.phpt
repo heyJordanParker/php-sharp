@@ -45,7 +45,7 @@ try {
 }
 
 $code = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';'
-    . ' try { (new Demo\Deploy(new Sharp\System\SystemEnvironment()))->target(); } catch (OutOfRangeException $e) { echo get_class($e), "\n"; }';
+    . ' try { (new Demo\Deploy(new Sharp\System\SystemEnvironment()))->target(); } catch (ValueError $e) { echo get_class($e), "\n"; }';
 echo shell_exec(escapeshellarg(getenv('TEST_PHP_EXECUTABLE')) . ' ' . getenv('TEST_PHP_EXTRA_ARGS') . ' -r ' . escapeshellarg($code) . ' 2>&1');
 
 ?>
@@ -58,7 +58,7 @@ bool(true)
 bool(true)
 bool(true)
 bool(true)
-RuntimeException: Environment.changeDirectory: the directory "<dir>/missing" cannot be entered
+Sharp\IOException: Environment.changeDirectory: the directory "<dir>/missing" cannot be entered
 bool(true)
 string(9) "eu-west-1"
 string(9) "us-east-2"
@@ -68,4 +68,4 @@ string(9) "us-east-2"
 bool(true)
 Environment.setVariable: the name "SHARP=BROKEN" holds "=" or is empty
 Environment.require: the environment variable "SHARP_UNSET_REGION" is not set
-OutOfRangeException
+Sharp\ArgumentOutOfRangeException

@@ -1,8 +1,6 @@
 namespace Billing;
 
-import Exception;
-
-public class BadPayload : Exception
+public class BadPayload : InvalidOperationException
 {
     public BadPayload(string field) : super(field) {}
 }

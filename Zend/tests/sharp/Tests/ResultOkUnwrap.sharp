@@ -3,7 +3,7 @@ namespace Tests;
 import Demo.Gateway;
 import Sharp.IO.Console;
 
-// A Result's ok() gives the Ok value or null, and its unwrap() gives the Ok value or throws LogicException with the
+// A Result's ok() gives the Ok value or null, and its unwrap() gives the Ok value or throws InvalidOperationException with the
 // error's message.
 public class ResultOkUnwrap
 {
@@ -19,7 +19,7 @@ public class ResultOkUnwrap
         }
         try {
             gateway.doubledOrThrow(0);
-        } catch (LogicException error) {
+        } catch (InvalidOperationException error) {
             this.console.writeLine(`${Class.of(error).name()}: ${error.getMessage()}`);
         }
     }

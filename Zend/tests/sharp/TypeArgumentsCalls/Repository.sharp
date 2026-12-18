@@ -9,8 +9,6 @@ import App.SharedOrder;
 import Legacy.Converter;
 import Lib.PlainWrapper;
 import Lib.Wrapper;
-import RuntimeException;
-import UnexpectedValueException;
 
 public class Repository
 {
@@ -74,7 +72,7 @@ public class Repository
     public static Order converted(Order order) => Converter.convert<Order>(order);
 
     // An error handler that turns the error into an exception naming the type argument it got, as a framework's does.
-    public static bool record<T>(T level, string message) => throw new RuntimeException(typeof(T).name());
+    public static bool record<T>(T level, string message) => throw new IOException(typeof(T).name());
 
     public static Box<Order> wrapped(Wrapper wrapper, Order order) => wrapper.wrap(order);
 
@@ -92,7 +90,7 @@ public class Repository
 
     public static int orderLimit() => Repository.limitOf<Order>();
 
-    public static string caught<TError : RuntimeException>(RuntimeException thrown)
+    public static string caught<TError : Throwable>(Throwable thrown)
     {
         try {
             throw thrown;
@@ -103,8 +101,7 @@ public class Repository
         }
     }
 
-    public static string caughtUnexpected(RuntimeException thrown) =>
-        Repository.caught<UnexpectedValueException>(thrown);
+    public static string caughtUnexpected(Throwable thrown) => Repository.caught<FormatException>(thrown);
 
     public static Failure<int> numberFailure() => new Failure<int>("one");
 

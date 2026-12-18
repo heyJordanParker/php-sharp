@@ -15,7 +15,7 @@ public class ListsAsMaps
             return items;
         }
 
-        throw new LogicException("not an array");
+        throw new InvalidOperationException("not an array");
     }
 
     public static List<string> children()
