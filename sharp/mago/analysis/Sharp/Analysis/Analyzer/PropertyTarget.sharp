@@ -5,15 +5,15 @@ namespace Sharp.Analysis.Analyzer;
 // no leading `$`.
 public struct PropertyTarget
 {
-    public PropertyTarget(public string class { get; }, public string property { get; })
+    public PropertyTarget(public string className { get; }, public string property { get; })
     {
-        if (class.isEmpty() || property.isEmpty()) {
+        if (className.isEmpty() || property.isEmpty()) {
             throw new ArgumentException("Analyzer property target class and property cannot be empty.");
         }
         if (property.startsWith("$")) {
             throw new ArgumentException("Analyzer property target names must not begin with `$`.", "property");
         }
-        for (const pattern of [class, property]) {
+        for (const pattern of [className, property]) {
             const wildcard = pattern.indexOf("*");
             if (wildcard != null && wildcard != pattern.length - 1) {
                 throw new ArgumentException("Analyzer property target wildcards are only allowed at the end.");
@@ -21,9 +21,9 @@ public struct PropertyTarget
         }
     }
 
-    public static PropertyTarget exact(string class, string property) => new PropertyTarget(class, property);
+    public static PropertyTarget exact(string className, string property) => new PropertyTarget(className, property);
 
-    public static PropertyTarget allProperties(string class) => new PropertyTarget(class, "*");
+    public static PropertyTarget allProperties(string className) => new PropertyTarget(className, "*");
 
     public static PropertyTarget anyClass(string property) => new PropertyTarget("*", property);
 }
