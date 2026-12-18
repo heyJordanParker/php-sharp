@@ -1,0 +1,34 @@
+namespace Sharp.Analysis;
+
+import Sharp.Analysis.Analyzer.ReportedPluginIssue;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+
+// What a worker reducer gets on the interpreter that reduces every worker's contribution.
+public class WorkerReductionContext
+{
+    private List<ReportedPluginIssue> issues = [];
+
+    internal WorkerReductionContext(
+        // The workers' contributions, in stable thread order.
+        public List<string> workerPayloads { get; },
+    ) {}
+
+    // Reports `issue` in the analysis the payloads come from, as an after-analysis hook reports one. Its code is `code`
+    // under the extension's identifier, and its primary annotation names the file it points into.
+    public void report(Level level, string code, Issue issue)
+    {
+        if (code.isEmpty()) {
+            throw new ArgumentException("A worker reducer issue code cannot be empty.", "code");
+        }
+        this.issues.add(new ReportedPluginIssue(level, code, issue));
+    }
+
+    internal List<ReportedPluginIssue> takeReportedIssues()
+    {
+        const taken = this.issues;
+        this.issues = [];
+
+        return taken;
+    }
+}
