@@ -7,7 +7,7 @@ nav_subsection = "Analyzer"
 +++
 # Types and comparisons
 
-`Mago\Sdk\Analyzer\Type` is an immutable representation of Mago's semantic union type. Types received from Mago retain the complete native atomic structure; extensions can inspect, reuse, combine, and return them without reducing them to strings.
+`Sharp\Analysis\Type` is an immutable representation of Mago's semantic union type. Types received from Mago retain the complete native atomic structure; extensions can inspect, reuse, combine, and return them without reducing them to strings.
 
 ## Common factories
 
@@ -16,7 +16,7 @@ Convenience factories cover frequently returned types:
 ```php
 use Acme\Collection\Collection;
 use Acme\Domain\User;
-use Mago\Sdk\Analyzer\Type;
+use Sharp\Analysis\Type;
 
 Type::mixed();
 Type::never();
@@ -45,7 +45,7 @@ Type::union(Type::null(), Type::namedObject(User::class));
 
 ## Complete atomic representation
 
-`Type::$atomicTypes` exposes the complete union members. The public atomic DTOs under `Mago\Sdk\Analyzer\Type` cover:
+`Type::$atomicTypes` exposes the complete union members. The public atomic DTOs under `Sharp\Analysis\Type` cover:
 
 - aliases and references;
 - mixed, scalar, resource, never, void, null, and placeholder atomics;
@@ -88,7 +88,7 @@ Comparisons account for class inheritance, interfaces, generics, shapes, refinem
 Use `compareMultiple()` when a callback needs more than one relationship:
 
 ```php
-use Mago\Sdk\Analyzer\TypeComparison;
+use Sharp\Analysis\Analyzer\TypeComparison;
 
 [$accepts, $overlaps, $same] = $context->types->compareMultiple([
     TypeComparison::containedBy($input, $parameter),
