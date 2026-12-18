@@ -4627,8 +4627,9 @@ fn check_interface_method_signatures<'ctx>(
 }
 
 /// Runs `report`, the signature checks of `method`, which `method_class` gives `class_like_metadata`, with the span its
-/// reports go at, and reports what it reports. PHP links a method a plain PHP trait gives the class as the class's own,
-/// so its mismatch is the class's, reported at the class's name with the trait's method beside it, naming the trait.
+/// reports go at, and reports what it reports. A method the class takes from a trait or a parent, as a package class's
+/// method, meets the class's interfaces in the class, so its mismatch is the class's, reported at the class's name with
+/// the method beside it, naming its declarer.
 fn report_method_signature<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     class_like_metadata: &ClassLikeMetadata,
@@ -4637,12 +4638,12 @@ fn report_method_signature<'ctx, 'arena>(
     report: impl FnOnce(&mut Context<'ctx, 'arena>, Span),
 ) {
     let method_span = method.name_span.unwrap_or(method.span);
-    let trait_name = context
+    let declarer_name = context
         .codebase
         .get_class_like(method_class)
-        .filter(|declarer| declarer.kind.is_trait())
+        .filter(|declarer| declarer.name != class_like_metadata.name)
         .map(|declarer| display_class_like_name(context, declarer.original_name));
-    let primary_span = if trait_name.is_some() {
+    let primary_span = if declarer_name.is_some() {
         class_like_metadata.name_span.unwrap_or(class_like_metadata.span)
     } else {
         method_span
@@ -4651,9 +4652,9 @@ fn report_method_signature<'ctx, 'arena>(
     context.collector.start_recording();
     report(context, primary_span);
     let issues = context.collector.finish_recording().unwrap_or_default();
-    context.collector.extend(issues.into_iter().map(|issue| match trait_name {
-        Some(trait_name) => issue.with_annotation(
-            Annotation::secondary(method_span).with_message(format!("Declared in `{trait_name}` here.")),
+    context.collector.extend(issues.into_iter().map(|issue| match &declarer_name {
+        Some(declarer_name) => issue.with_annotation(
+            Annotation::secondary(method_span).with_message(format!("Declared in `{declarer_name}` here.")),
         ),
         None => issue,
     }));
