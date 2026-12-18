@@ -1700,7 +1700,7 @@ fn constant_expression(
                     Ok(Value::List(vec![key, constant_expression(value, false, codebase, session)?]))
                 })
                 .collect::<Result<_, ExternalAnalyzerError>>()?;
-            built("Array_", Value::Null, Value::Null, Value::List(items), Value::List(Vec::new()), Value::Null)
+            built("Array", Value::Null, Value::Null, Value::List(items), Value::List(Vec::new()), Value::Null)
         }
         ConstantExpression::ClassName(class) => named("ClassName", string(class.as_bytes())),
         ConstantExpression::ClassConstant(class, constant) => built(
@@ -1723,7 +1723,7 @@ fn constant_expression(
                 })
                 .collect::<Result<_, ExternalAnalyzerError>>()?;
             built(
-                "New_",
+                "New",
                 string(class.as_bytes()),
                 Value::Null,
                 Value::List(Vec::new()),
