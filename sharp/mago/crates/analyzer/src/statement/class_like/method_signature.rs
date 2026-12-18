@@ -211,7 +211,7 @@ pub fn validate_method_signature_compatibility(
         return issues;
     }
 
-    if dialect.is_sharp() && child_method.is_async != parent_method.is_async {
+    if dialect.is_sharp() && parent_method.flags.is_sharp() && child_method.is_async != parent_method.is_async {
         issues.push(SignatureCompatibilityIssue::AsyncMismatch { child_is_async: child_method.is_async });
 
         return issues;

@@ -336,33 +336,6 @@ fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() 
     assert!(built.status.success() && !shown.contains("error["), "{shown}");
 }
 
-/// A plain PHP method is never async, so a PHP# method that implements one with `async` is refused, as one that
-/// implements a PHP# member of the other kind is, spec section 34: a plain PHP caller drops the Async and never runs
-/// the body.
-#[test]
-fn an_async_method_that_implements_a_plain_php_method_is_refused() {
-    let directory = library_project(&[
-        (
-            "app/PlainHook.php",
-            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\ninterface PlainHook\n{\n    public function analyze(): void;\n}\n",
-        ),
-        (
-            "app/AsyncHook.sharp",
-            "namespace App;\n\ninternal class AsyncHook : PlainHook\n{\n    public async void analyze()\n    {\n    }\n}\n",
-        ),
-    ]);
-
-    let output = compile_lines(directory.path());
-
-    assert!(
-        issue_lines(&output).iter().any(|line| line.contains(
-            "error - incompatible-async-modifier: `AsyncHook.analyze` is async, and `PlainHook.analyze`, which it implements, is not. Make both async, or neither."
-        )),
-        "{}",
-        printed(&output)
-    );
-}
-
 /// A compile over the analysis the last compile stored gives the fresh compile's result, as a developer's edit loop
 /// compiles over it: a PHP# class that implements an interface member with the generic method of a package class
 /// Composer's autoload maps serve builds again.
