@@ -1683,6 +1683,10 @@ case $mode in
     (cd "$root/sharp/composer" \
       && "$record" "mago library-code beside mago" -- "$built" --no-version-check --threads "$jobs" library-code \
         "$(dirname "$built")/library-code")
+    # The analysis SDK's code goes beside mago alone, since only mago's extension hosts run it.
+    (cd "$root/sharp/composer" \
+      && "$record" "mago analysis-code beside mago" -- "$built" --no-version-check --threads "$jobs" library-code \
+        --analysis "$(dirname "$built")/analysis-code")
     (cd "$root/sharp/composer" \
       && "$record" "mago library-code beside the engine's php" -- "$built" --no-version-check --threads "$jobs" \
         library-code "${MAGO_ENGINE:-$install}/bin/library-code")
