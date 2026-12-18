@@ -96,10 +96,10 @@ public enum NodeKind : string
     case TraitUseSpecification = "TraitUseSpecification";
     case AnonymousClass = "AnonymousClass";
     case ClassDeclaration = "Class";
-    case Enum = "Enum";
+    case EnumDeclaration = "Enum";
     case EnumBackingTypeHint = "EnumBackingTypeHint";
-    case Interface = "Interface";
-    case Trait = "Trait";
+    case InterfaceDeclaration = "Interface";
+    case TraitDeclaration = "Trait";
     case Clone = "Clone";
     case Constant = "Constant";
     case ConstantItem = "ConstantItem";
