@@ -105,11 +105,11 @@ PHPDBG_INFO(constants) /* {{{ */
 
 	if (EG(zend_constants)) {
 		phpdbg_try_access {
-			ZEND_HASH_MAP_FOREACH_PTR(EG(zend_constants), data) {
+			ZEND_CONSTANTS_FOREACH(data) {
 				if (ZEND_CONSTANT_MODULE_NUMBER(data) == PHP_USER_CONSTANT) {
 					zend_hash_update_ptr(&consts, data->name, data);
 				}
-			} ZEND_HASH_FOREACH_END();
+			} ZEND_CONSTANTS_FOREACH_END();
 		} phpdbg_catch_access {
 			phpdbg_error("Cannot fetch all the constants, invalid data source");
 		} phpdbg_end_try_access();

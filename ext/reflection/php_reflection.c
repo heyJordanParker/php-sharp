@@ -1241,12 +1241,12 @@ static void _extension_string(smart_str *str, const zend_module_entry *module, c
 		zend_constant *constant;
 		int num_constants = 0;
 
-		ZEND_HASH_MAP_FOREACH_PTR(EG(zend_constants), constant) {
+		ZEND_CONSTANTS_FOREACH(constant) {
 			if (ZEND_CONSTANT_MODULE_NUMBER(constant) == module->module_number) {
 				_const_string(&str_constants, constant->name, &constant->value, "    ");
 				num_constants++;
 			}
-		} ZEND_HASH_FOREACH_END();
+		} ZEND_CONSTANTS_FOREACH_END();
 
 		if (num_constants) {
 			smart_str_append_printf(str, "\n  - Constants [%d] {\n", num_constants);
@@ -7076,13 +7076,13 @@ ZEND_METHOD(ReflectionExtension, getConstants)
 	GET_REFLECTION_OBJECT_PTR(module);
 
 	array_init(return_value);
-	ZEND_HASH_MAP_FOREACH_PTR(EG(zend_constants), constant) {
+	ZEND_CONSTANTS_FOREACH(constant) {
 		if (module->module_number == ZEND_CONSTANT_MODULE_NUMBER(constant)) {
 			zval const_val;
 			ZVAL_COPY_OR_DUP(&const_val, &constant->value);
 			zend_hash_update(Z_ARRVAL_P(return_value), constant->name, &const_val);
 		}
-	} ZEND_HASH_FOREACH_END();
+	} ZEND_CONSTANTS_FOREACH_END();
 }
 /* }}} */
 
