@@ -150,8 +150,9 @@ impl Hosts {
         // for `opcache.revalidate_freq` seconds. Set last, so no host's setting undoes it.
         settings.retain(|(name, _)| name.as_bytes() != b"opcache.revalidate_freq");
         settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
-        if let Some(code) = analysis_code() {
-            settings.retain(|(name, _)| name.as_bytes() != b"sharp.analysis_code");
+        if !settings.iter().any(|(name, _)| name.as_bytes() == b"sharp.analysis_code")
+            && let Some(code) = analysis_code()
+        {
             settings.push((c"sharp.analysis_code".to_owned(), code));
         }
         let preload = write_preload(cache, id).map_err(WorkerError::Sdk)?;
