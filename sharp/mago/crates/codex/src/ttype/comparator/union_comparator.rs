@@ -185,6 +185,16 @@ fn is_contained_by_atomic(
     inside_assertion: bool,
     union_comparison_result: &mut ComparisonResult,
 ) -> bool {
+    // Spec section 21: an `Async` goes only where a type holds an `Async`, or where a type parameter takes it, so no
+    // `Any?`, `Object` or plain value drops one unawaited.
+    if union_comparison_result.sharp_rules
+        && is_async(input_type_part)
+        && !container_type.types.iter().any(|part| is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_)))
+        && !(union_comparison_result.async_fits_mixed && container_type.is_mixed())
+    {
+        return false;
+    }
+
     match input_type_part {
         TAtomic::Null if ignore_null => return true,
         TAtomic::Scalar(TScalar::Bool(bool)) if bool.is_false() && ignore_false => return true,
@@ -499,4 +509,15 @@ pub fn can_expression_types_be_identical(
     }
 
     false
+}
+
+/// Whether `atomic` is an `Async<T>`, the class `Sharp\Async`.
+pub(crate) fn is_async(atomic: &TAtomic) -> bool {
+    match atomic {
+        TAtomic::Object(TObject::Named(object)) => object.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async"),
+        TAtomic::Reference(crate::ttype::atomic::reference::TReference::Symbol { name, .. }) => {
+            name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Async")
+        }
+        _ => false,
+    }
 }

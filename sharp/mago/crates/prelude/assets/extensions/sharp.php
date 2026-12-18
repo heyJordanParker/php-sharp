@@ -717,7 +717,7 @@ final class Sequence implements \IteratorAggregate
  * @template T of object
  *
  * @param class-string<T> $event
- * @param \Closure(T): void $listener
+ * @param \Closure(T): \Sharp\Async<void> $listener
  */
 function listen(string $event, \Closure $listener): \Sharp\Listening {}
 
@@ -1172,7 +1172,7 @@ function callTool(object $tools, string $name, mixed $argument): mixed {}
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
  * response the match answered. It keeps no closure.
  *
- * @param (\Closure(never, never=): mixed)|null $handler
+ * @param (\Closure(never, never=): (object|\Sharp\Async<mixed>|null))|null $handler
  */
 function endpoint(?\Closure $handler, mixed $argument): void {}
 
@@ -1180,7 +1180,7 @@ function endpoint(?\Closure $handler, mixed $argument): void {}
  * Opens a group whose filter is the receiver and method `$filter` closes over, which wraps each route
  * matched until `closeGroup`. It keeps no closure.
  *
- * @param \Closure(never, never): mixed $filter
+ * @param \Closure(never, never): (object|\Sharp\Async<mixed>|null) $filter
  */
 function openGroup(\Closure $filter): void {}
 
