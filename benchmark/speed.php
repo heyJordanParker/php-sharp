@@ -369,9 +369,12 @@ function format_release(string $mago, string $project, array $environment): void
  * `<folder>-prepared-<key>`, where the key names `$mago`'s binary and, for a build of this checkout, the commit its
  * library comes from. Each round resets its working copy from it and counts only the compile, since the preparation,
  * `sharp format` above all, took 187 s of a round on the frozen project and pushed rounds past the 300 s a measure step
- * gets. The preparation runs in `$project`, the working copy, in steps that each leave a marker there, so a run stopped
- * at its time limit goes on from the last step the next run: the reset from `$folder`, the release's library, `sharp
- * format`, and the copy to the prepared folder, which rsync resumes.
+ * gets. The preparation runs in `$project`, the working copy, in steps that each leave a marker named for the working
+ * copy in `<prepared>.steps`, so a run stopped at its time limit goes on from the last step the next run: the reset
+ * from `$folder`, the release's library, `sharp format`, and the copy to the prepared folder, which rsync resumes. No
+ * marker sits in a copy, where an rsync would carry it to another key's copy. `<project>.preparing` beside the working
+ * copy names the key whose steps last changed it, and a key that finds another's name there starts again from the
+ * reset.
  */
 function prepared_copy(string $mago, string $folder, string $project, array $environment): string
 {
@@ -384,7 +387,20 @@ function prepared_copy(string $mago, string $folder, string $project, array $env
 
         return $prepared;
     }
-    $step = static fn (string $name): string => "{$project}/.speed-{$key}-{$name}";
+    $steps = "{$prepared}.steps";
+    if (!is_dir($steps)) {
+        mkdir($steps);
+    }
+    $step = static fn (string $name): string => "{$steps}/" . basename($project) . "-{$name}";
+    $preparing = "{$project}.preparing";
+    if (!is_file($preparing) || file_get_contents($preparing) !== $key) {
+        foreach (['reset', 'library', 'format'] as $name) {
+            if (is_file($step($name))) {
+                unlink($step($name));
+            }
+        }
+        file_put_contents($preparing, $key);
+    }
     if (!is_file($step('reset'))) {
         $started = microtime(true);
         run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
