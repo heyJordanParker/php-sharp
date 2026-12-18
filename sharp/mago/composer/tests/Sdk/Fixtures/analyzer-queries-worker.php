@@ -109,8 +109,8 @@ final class QueriesHook implements AfterFileAnalysisHook
         ];
 
         if (getenv('MAGO_QUERIES_EXTRA') === '1') {
-            $attribute = $codebase->class('App\Crate')?->attributes[0] ;
-            $argument =  null;
+            $attribute = $codebase->class('App\Crate')?->attributes[0] ?? null;
+            $argument = $attribute?->arguments[0] ?? null;
             $answers = ['attribute' => $argument?->value?->value];
         }
 
