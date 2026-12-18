@@ -5,36 +5,36 @@ declare(strict_types=1);
 namespace Mago\Tests\Sdk\Fixtures;
 
 use LogicException;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanFile;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
-use Mago\Sdk\Analyzer\Declaration\ClassLikeRefinement;
-use Mago\Sdk\Analyzer\Declaration\FunctionLikeRefinement;
-use Mago\Sdk\Analyzer\Declaration\InheritedArguments;
-use Mago\Sdk\Analyzer\Declaration\RefinedType;
-use Mago\Sdk\Analyzer\Declaration\RefinementIssue;
-use Mago\Sdk\Analyzer\Declaration\SignatureRefinement;
-use Mago\Sdk\Analyzer\Declaration\TypeParameter;
-use Mago\Sdk\Analyzer\Metadata\FunctionLikeKind;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ArrayItem;
-use Mago\Sdk\Analyzer\Type\ArrayKey;
-use Mago\Sdk\Analyzer\Type\ArrayKeyKind;
-use Mago\Sdk\Analyzer\Type\GenericParameterType;
-use Mago\Sdk\Analyzer\Type\GenericParent;
-use Mago\Sdk\Analyzer\Type\GenericParentKind;
-use Mago\Sdk\Analyzer\Type\KeyedArrayType;
-use Mago\Sdk\Analyzer\Type\ReferenceType;
-use Mago\Sdk\Analyzer\Type\ReferenceTypeKind;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanFile;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\Declaration\ClassLikeRefinement;
+use Sharp\Analysis\Analyzer\Declaration\FunctionLikeRefinement;
+use Sharp\Analysis\Analyzer\Declaration\InheritedArguments;
+use Sharp\Analysis\Analyzer\Declaration\RefinedType;
+use Sharp\Analysis\Analyzer\Declaration\RefinementIssue;
+use Sharp\Analysis\Analyzer\Declaration\SignatureRefinement;
+use Sharp\Analysis\Analyzer\Declaration\TypeParameter;
+use Sharp\Analysis\Analyzer\Metadata\FunctionLikeKind;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ArrayItem;
+use Sharp\Analysis\Types\ArrayKey;
+use Sharp\Analysis\Types\ArrayKeyKind;
+use Sharp\Analysis\Types\GenericParameterType;
+use Sharp\Analysis\Types\GenericParent;
+use Sharp\Analysis\Types\GenericParentKind;
+use Sharp\Analysis\Types\KeyedArrayType;
+use Sharp\Analysis\Types\ReferenceType;
+use Sharp\Analysis\Types\ReferenceTypeKind;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Worker;
 use RuntimeException;
 
 use function dirname;
@@ -57,21 +57,21 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
 {
     private const MARKER = 'Proof\Refined';
 
-    public function getTargets(): array
+    public array $targets { get
     {
         // The one PHP# file refined is `src/Notice.sharp`: a class `mago convert` turns into PHP# keeps its marker, and
         // writes the types its refinement gave.
         return ['src/**/*.php', 'src/Notice.sharp'];
-    }
+    } }
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'declaration-refinement-proof',
             'Declaration refinement proof',
             'Refines declarations from codebase scans.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -111,7 +111,7 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
                         'Proof\Notice' => self::notice($context, $file, $attribute->location->span),
                         'Proof\Shelf' => new ClassLikeRefinement($file->path, 'Proof\Shelf', methods: [
                             'make' => new SignatureRefinement(
-                                return: new RefinedType(
+                                returnType: new RefinedType(
                                     self::symbol('Proof\Crate', self::symbol('Proof\Spec')),
                                     $attribute->location->span,
                                 ),
@@ -157,7 +157,7 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
             'Proof\Box',
             typeParameters: [new TypeParameter('T', new RefinedType(self::symbol('Proof\Spec'), $span))],
             properties: ['item' => new RefinedType($item, $span)],
-            methods: ['get' => new SignatureRefinement(return: new RefinedType($item, $span))],
+            methods: ['get' => new SignatureRefinement(returnType: new RefinedType($item, $span))],
         );
     }
 
@@ -182,9 +182,9 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
                         self::symbol('Proof\Box', self::symbol('Proof\Spec')),
                         $span,
                     )],
-                    return: new RefinedType(self::symbol('Proof\Box', self::symbol('Proof\Special')), $span),
+                    returnType: new RefinedType(self::symbol('Proof\Box', self::symbol('Proof\Special')), $span),
                 ),
-                'subtype' => new SignatureRefinement(return: new RefinedType(self::symbol('Proof\Spec'), $span)),
+                'subtype' => new SignatureRefinement(returnType: new RefinedType(self::symbol('Proof\Spec'), $span)),
             ],
             issues: [new RefinementIssue(Level::Warning, 'marker', 'This declaration is refined.', $span)],
         );
@@ -254,16 +254,16 @@ final class DeclarationRefinementProofPlugin implements CodebaseScanHook, Plugin
             methods: [
                 'merged' => new SignatureRefinement(
                     parameters: ['extra' => new RefinedType($shape, $span)],
-                    return: new RefinedType($shape, $span),
+                    returnType: new RefinedType($shape, $span),
                 ),
                 'kept' => new SignatureRefinement(parameters: [
                     'spec' => new RefinedType(self::symbol('Proof\Other'), $span),
                 ]),
-                'first' => new SignatureRefinement(return: new RefinedType(self::symbol('Proof\Other'), $span)),
+                'first' => new SignatureRefinement(returnType: new RefinedType(self::symbol('Proof\Other'), $span)),
                 'passed' => new SignatureRefinement(parameters: [
                     'spec' => new RefinedType(self::symbol('Proof\Special'), $span),
                 ]),
-                'latest' => new SignatureRefinement(return: new RefinedType(self::symbol('Proof\Special'), $span)),
+                'latest' => new SignatureRefinement(returnType: new RefinedType(self::symbol('Proof\Special'), $span)),
             ],
         );
     }
@@ -301,20 +301,20 @@ final class AnalyzedFilesPlugin implements AfterFileAnalysisHook, Plugin
         private readonly string $log,
     ) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('analyzed-files', 'Analyzed files', 'Logs each file whose hooks run.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
