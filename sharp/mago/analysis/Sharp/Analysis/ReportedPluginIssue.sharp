@@ -1,4 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;

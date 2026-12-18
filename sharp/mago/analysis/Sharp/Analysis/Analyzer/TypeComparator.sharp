@@ -48,7 +48,7 @@ public class TypeComparator
                 results.add(cached.result);
                 continue;
             }
-            if (!pending.containsKey(key)) {
+            if (!pending.has(key)) {
                 pending[key] = comparison;
             }
             positions[key] = [...(positions[key] ?? []), results.count()];
