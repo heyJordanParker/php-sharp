@@ -6,7 +6,7 @@ description: >-
   vendor/bin/sharp build. Then builds app/Dockerfile's image FROM the runtime image, as an app's image is built, starts
   it on its default command, requests / on 8080, and stops it with docker stop, which must end it with exit 0 within
   30 seconds. A server that serves no page in 30 seconds, or a stop that fails, fails the step and prints the
-  container's log. release.yml's BOOT runs it on each platform's staging image with the release's archive before PUBLISH
+  container's log. release.yml's BOOT runs it on each platform's land-run image with the release's archive before PUBLISH
   tags it, and sharp.yml's BOOT_IMAGE with the archive ARCHIVE laid out, so both boot an archive as it ships.
 
 inputs:
