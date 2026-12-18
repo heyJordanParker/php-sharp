@@ -529,6 +529,11 @@ typedef struct sharp_scope sharp_scope;
 sharp_scope *sharp_scope_current(void);
 void sharp_scope_set_current(sharp_scope *scope);
 
+/* The task of a driver whose step the running fiber runs, and the setter that step swaps its own in with. Each fiber
+ * keeps its own, since a fiber may suspend inside a step and another fiber's steps run before it resumes. */
+struct sharp_task *sharp_task_running(void);
+void sharp_task_set_running(struct sharp_task *task);
+
 /* Holds `scope` until the matching sharp_scope_release, which frees it once nothing holds it. */
 void sharp_scope_retain(sharp_scope *scope);
 void sharp_scope_release(sharp_scope *scope);
