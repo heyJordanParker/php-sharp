@@ -5,7 +5,7 @@ import Sharp.Analysis.PHPVersion;
 // The PHP versions a declaration exists in, from `minimum` to `maximum`, either open.
 public struct VersionRange
 {
-    internal VersionRange(
+    public VersionRange(
         public PHPVersion? minimum { get; },
         public PHPVersion? maximum { get; },
     ) {}
