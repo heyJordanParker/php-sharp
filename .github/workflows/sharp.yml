@@ -48,6 +48,7 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
+      statuses: write
     outputs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
@@ -127,6 +128,13 @@ jobs:
             exit 1
           fi
           echo "This landing releases at $version."
+      # A land that ran again only because master moved carries the REVIEW of its patch, as sharp/bin/carry-review
+      # explains, so its builder pushes it the moment this run passes (#2427).
+      - name: A reland of a reviewed patch carries its REVIEW
+        if: *land
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/carry-review "$GITHUB_REF_NAME" "$GITHUB_SHA"
       # Every job needs CHANGES, so a renamed test that sharp/baseline/seconds still lists fails the run here, from the
       # tree, before any build or Mac job starts, as sharp/bin/check seconds explains.
       - name: Every test sharp/baseline/seconds lists exists
