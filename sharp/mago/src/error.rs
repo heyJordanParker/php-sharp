@@ -172,9 +172,6 @@ pub enum Error {
     /// file fails due to permission errors, disk full, or I/O failures.
     WritingConfiguration(std::io::Error),
 
-    /// Failed to write mago's extension SDK to its cache, where the analysis reads the SDK the extension hosts run on.
-    Sdk(std::io::Error),
-
     /// Failed to read the `composer.json` file.
     ///
     /// This error occurs when attempting to load `composer.json` for PHP version detection
@@ -292,7 +289,6 @@ impl std::fmt::Display for Error {
             }
             Self::Dialoguer(error) => write!(f, "Failed to interact with the user: {error}"),
             Self::WritingConfiguration(error) => write!(f, "Failed to write the configuration file: {error}"),
-            Self::Sdk(error) => write!(f, "Failed to write the extension SDK to mago's cache: {error}"),
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
             Self::MagoTomlKeyDeleted(line) => write!(f, "{line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
@@ -357,7 +353,6 @@ impl std::error::Error for Error {
             Self::InvalidPHPVersion(_, error) => Some(error),
             Self::Dialoguer(error) => Some(error),
             Self::WritingConfiguration(error) => Some(error),
-            Self::Sdk(error) => Some(error),
             Self::ReadingComposerJson(error) => Some(error),
             Self::ParsingComposerJson(error) => Some(error),
             Self::ReadingStdin(error) => Some(error),
