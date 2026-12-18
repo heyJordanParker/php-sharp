@@ -195,10 +195,10 @@ public class Type
     public Type withFlags(TypeFlags flags) =>
         flags == this.flags ? this : new Type([], this.toString(), this.atomicTypes, flags);
 
-    public int? literalInt =>
+    public int? literalIntValue =>
         this.single() is ScalarType atomic && atomic.refinement is IntegerType integer ? integer.literalValue : null;
 
-    public string? literalString
+    public string? literalStringValue
     {
         get
         {
@@ -215,14 +215,14 @@ public class Type
         }
     }
 
-    public string? literalClassString =>
+    public string? literalClassStringValue =>
         this.single() is ScalarType atomic
         && atomic.refinement is ClassLikeStringType named
         && named.variant == ClassLikeStringVariant.Literal
             ? named.literal
             : null;
 
-    public bool? literalBool => this.single() is ScalarType atomic && atomic.refinement is bool value ? value : null;
+    public bool? literalBoolValue => this.single() is ScalarType atomic && atomic.refinement is bool value ? value : null;
 
     internal List<Any?> encode()
     {
