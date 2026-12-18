@@ -7327,6 +7327,7 @@ fn sharp_in(root: &Path, arguments: &[&str]) -> std::process::Output {
             .args(["--no-version-check", "--colors", "never", "--threads", "2"])
             .args(arguments)
             .env("XDG_CACHE_HOME", cache.path())
+            .env_remove("GITHUB_ACTIONS")
             .current_dir(root),
     )
     .unwrap()
