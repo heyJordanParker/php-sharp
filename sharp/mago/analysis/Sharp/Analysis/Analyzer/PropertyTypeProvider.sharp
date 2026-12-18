@@ -3,5 +3,5 @@ namespace Sharp.Analysis.Analyzer;
 // Makes targeted magic properties known, and gives their read and write types.
 public interface PropertyTypeProvider : TargetedProvider<PropertyTarget>
 {
-    PropertyType? getPropertyType(PropertyTypeProviderContext context);
+    PropertyType? propertyType(PropertyTypeProviderContext context);
 }
