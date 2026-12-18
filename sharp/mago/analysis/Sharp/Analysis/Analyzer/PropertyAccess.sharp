@@ -6,14 +6,14 @@ import Sharp.Analysis.Span;
 public struct PropertyAccess
 {
     internal PropertyAccess(
-        public string class { get; },
+        public string className { get; },
         public string property { get; },
         public PropertyAccessKind kind { get; },
         public Type receiverType { get; },
         public Span span { get; },
     )
     {
-        if (class.isEmpty() || property.isEmpty()) {
+        if (className.isEmpty() || property.isEmpty()) {
             throw new ArgumentException("Analyzer property access class and property cannot be empty.");
         }
         if (property.startsWith("$")) {

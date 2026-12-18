@@ -24,7 +24,7 @@ public struct InvocationAssertions
 
     private static void validate(Map<string, List<Assertion>> assertions)
     {
-        for (const target, facts of assertions) {
+        for (const [target, facts] of assertions) {
             DefinitionName.assertVariable(target, "An invocation assertion target");
             if (facts.isEmpty()) {
                 throw new ArgumentException("Invocation assertion facts must be a non-empty list.", "assertions");
