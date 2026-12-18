@@ -1,6 +1,6 @@
 namespace Sharp.Analysis.Analyzer;
 
-import Sharp.Analysis.Analyzer.Metadata.FunctionLikeIdentifier;
+import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
 import Sharp.Analysis.Span;
 
 // A call a provider is asked about: its kind, the function or method name, the class that declares the method, the
