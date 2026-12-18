@@ -1,4 +1,7 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
+
+import Sharp.Analysis.Analyzer.FileAnalysis;
+import Sharp.Analysis.Analyzer.ProjectAnalysis;
 
 // A lifecycle hook request.
 internal struct LifecycleRequest

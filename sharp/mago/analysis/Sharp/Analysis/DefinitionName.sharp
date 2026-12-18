@@ -1,4 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
 // Checks the names a direct codebase definition carries.
 internal class DefinitionName
