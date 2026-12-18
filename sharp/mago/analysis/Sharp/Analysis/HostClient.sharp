@@ -9,7 +9,7 @@ internal class HostClient
     // `ProtocolViolationException` when mago refuses the query.
     internal List<Any?> request(List<Any?> payload)
     {
-        Any? answer;
+        Any? answer = null;
         try {
             answer = Mago.Engine.ask("query", payload);
         } catch (RuntimeException exception) {

@@ -1,6 +1,5 @@
 namespace Sharp.Analysis;
 
-import Sharp.Analysis.Analyzer.ReportedPluginIssue;
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 
