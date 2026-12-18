@@ -7417,6 +7417,63 @@ fn format_writes_a_method_group_as_a_lambda_without_async() {
     assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
 }
 
+/// Spec section 34: a lambda that gives an `Async` to a parameter whose function type gives none hands its callee an
+/// `Async` nothing awaits, so the build refuses it with the function type the parameter needs.
+const HANDED_OFF: &str = "namespace App;\n\ninternal class Steps\n{\n    internal void all()\n    {\n        Steps.handedOff(() => this.send());\n        this.record();\n    }\n\n    private static void handedOff(Function<void()> handOff)\n    {\n        handOff();\n    }\n\n    private async void send() {}\n\n    private void record() {}\n}\n";
+
+#[test]
+fn a_lambda_that_gives_an_async_to_a_function_that_gives_none_is_refused() {
+    let directory = library_project(&[("app/Steps.sharp", HANDED_OFF)]);
+
+    let shown = printed(&sharp_in(directory.path(), &["build"]));
+
+    assert!(
+        shown.contains("error[async-not-awaited]: `handedOff` runs this lambda and keeps what it gives, an `Async` nothing awaits. Make its parameter `Function<Async<void>()>` and `await` its call.")
+            && shown.contains("app/Steps.sharp:7:25"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
+    let directory = library_project(&[("app/Steps.sharp", HANDED_OFF)]);
+    let root = directory.path();
+
+    let formatted = sharp_in(root, &["format"]);
+    let fixed = std::fs::read_to_string(root.join("app/Steps.sharp")).unwrap();
+    let built = sharp_in(root, &["build"]);
+
+    assert!(
+        fixed.contains("handedOff(Function<Async<void>()> handOff)")
+            && fixed.contains("await handOff();")
+            && fixed.contains("await Steps.handedOff(() => this.send());"),
+        "{fixed}\n{}",
+        printed(&formatted)
+    );
+    assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
+}
+
+#[test]
+fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.handedOff(() => this.send());\n        await Steps.handedOff(async () => {\n            await this.send();\n            this.record();\n        });\n    }\n\n    private static async void handedOff(Function<Async<void>()> handOff)\n    {\n        await handOff();\n    }\n\n    private async void send() {}\n\n    private void record() {}\n}\n";
+    let directory = library_project(&[("app/Steps.sharp", steps)]);
+
+    let built = sharp_in(directory.path(), &["build"]);
+
+    assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+}
+
+/// A function type whose result holds an `Async` in a union takes a sync or an async lambda, as a handler type does.
+#[test]
+fn a_lambda_that_gives_an_async_to_a_function_whose_result_may_be_async_builds() {
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal int all() => Steps.handedOff(() => this.count());\n\n    private static int handedOff(Function<int|Async<int>()> handOff)\n    {\n        const given = handOff();\n\n        return given is int ? given : 0;\n    }\n\n    private async int count() => 1;\n}\n";
+    let directory = library_project(&[("app/Steps.sharp", steps)]);
+
+    let built = sharp_in(directory.path(), &["build"]);
+
+    assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+}
+
 /// A local that holds an `Async` made before a loop and read in it is awaited where the loop reads it each time round,
 /// so `sharp format` awaits it once where it is made, and the build refuses no second `await` of it.
 #[test]

@@ -1073,7 +1073,7 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
 
 /// The value of each `Async` a dropped value of type `dropped` may hold, as a nullsafe call or a `??` gives one beside
 /// `null` or a fallback, and `None` when it holds no `Async`.
-fn dropped_async_value(codebase: &CodebaseMetadata, dropped: &TUnion) -> Option<TUnion> {
+pub(crate) fn dropped_async_value(codebase: &CodebaseMetadata, dropped: &TUnion) -> Option<TUnion> {
     let asyncs: Vec<TAtomic> = dropped
         .types
         .iter()
