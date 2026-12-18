@@ -1,6 +1,7 @@
 namespace Sharp.Analysis.Analyzer;
 
 import Sharp.Analysis.Analyzer.Metadata.MemberIdentifier;
+import Sharp.Analysis.AnalyzerProtocol;
 import Sharp.Analysis.HostClient;
 
 // Mago's final merged symbol reference graph, read on demand.
@@ -36,12 +37,12 @@ public class SymbolReferences
         }
         if (!missing.isEmpty()) {
             const response = this.host.request(
-                Protocol.writeReferenceQuery(this.generation, Protocol.GET_REFERENCES_TO, missing.values()),
+                AnalyzerProtocol.writeReferenceQuery(this.generation, AnalyzerProtocol.GET_REFERENCES_TO, missing.values()),
             );
-            const found = Protocol.readReferenceQueryResponse(
+            const found = AnalyzerProtocol.readReferenceQueryResponse(
                 response,
                 this.generation,
-                Protocol.GET_REFERENCES_TO,
+                AnalyzerProtocol.GET_REFERENCES_TO,
                 missing.count(),
             );
             const keys = missing.keys();
@@ -70,12 +71,12 @@ public class SymbolReferences
         }
         if (!missing.isEmpty()) {
             const response = this.host.request(
-                Protocol.writeReferenceQuery(this.generation, Protocol.GET_REFERENCES_FROM, missing.values()),
+                AnalyzerProtocol.writeReferenceQuery(this.generation, AnalyzerProtocol.GET_REFERENCES_FROM, missing.values()),
             );
-            const found = Protocol.readReferenceQueryResponse(
+            const found = AnalyzerProtocol.readReferenceQueryResponse(
                 response,
                 this.generation,
-                Protocol.GET_REFERENCES_FROM,
+                AnalyzerProtocol.GET_REFERENCES_FROM,
                 missing.count(),
             );
             const keys = missing.keys();
