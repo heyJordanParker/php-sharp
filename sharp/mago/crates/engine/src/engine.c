@@ -642,7 +642,7 @@ static zend_class_entry *engine_class(const char *name, size_t length)
 }
 
 /* Writes an object of the class `name` into `value`, with no constructor run, and returns whether one loads that can
- * be built. */
+ * be built. The caller sets each of its properties next, which builds a PHP# object as its constructor would. */
 bool engine_value_object(zval *value, const char *name, size_t length)
 {
 	zend_class_entry *class = engine_class(name, length);
@@ -654,7 +654,7 @@ bool engine_value_object(zval *value, const char *name, size_t length)
 		return false;
 	}
 
-	if (object_init_ex(value, class) != SUCCESS) {
+	if (object_init_to_build(value, class) != SUCCESS) {
 		zend_clear_exception();
 		return false;
 	}
