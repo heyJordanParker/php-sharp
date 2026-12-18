@@ -128,7 +128,8 @@ impl Hosts {
     /// Starts the engine for `hosts`, whose interpreters each start in `directory`, the configuration's directory, and
     /// writes the preload to `cache`, where each interpreter loads it from. Each interpreter then runs `library`, the
     /// autoloader of the standard library that ships with sharp, when there is one, so a host's code reaches the
-    /// library as a program's does.
+    /// library as a program's does, then `autoload`, the project's Composer autoloader, which reaches the project's
+    /// classes before any host's file runs.
     ///
     /// # Errors
     ///
@@ -139,6 +140,7 @@ impl Hosts {
         directory: PathBuf,
         cache: &Path,
         library: Option<PathBuf>,
+        autoload: Option<PathBuf>,
     ) -> Result<Arc<Self>, WorkerError> {
         let id = NEXT_HOSTS.fetch_add(1, Ordering::Relaxed);
         let variables = shared(&hosts, Shared::Variable)?;
@@ -153,7 +155,7 @@ impl Hosts {
             settings.push((c"sharp.analysis_code".to_owned(), code));
         }
         let preload = write_preload(cache, id).map_err(WorkerError::Sdk)?;
-        let scripts = std::iter::once(preload).chain(library).collect();
+        let scripts = std::iter::once(preload).chain(library).chain(autoload).collect();
         let engine = Engine::new(scripts, variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
@@ -671,7 +673,7 @@ mod tests {
             })
             .collect();
 
-        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None).unwrap()
+        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None, None).unwrap()
     }
 
     const WORKER: &str = "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
@@ -714,7 +716,7 @@ mod tests {
                 ("error_log".to_owned(), "host-errors.log".to_owned()),
             ]),
         };
-        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None).unwrap();
+        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None, None).unwrap();
 
         let served = hosts.hosts()[0].broadcast(&[Value::String(b"describe".to_vec())]);
 
