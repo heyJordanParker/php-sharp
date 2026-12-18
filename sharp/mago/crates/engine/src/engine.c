@@ -689,6 +689,35 @@ static bool engine_type_takes(const zend_type *type, const zval *value)
 
 /* Sets the property `name` that the class of `object` declares to `property`, which it takes, once, and returns
  * whether the class declares it unset, as an instance property whose type takes the value with no conversion. */
+/* Spec section 30's Map of `entries`, which the engine's PHP# extension builds; php_sharp.h declares it. */
+ZEND_API zend_object *sharp_map_of(HashTable *entries, zend_string *type_arguments);
+
+/* Replaces the array `value` holds by the Map of its entries when `type` takes a Map and no array, as a PHP# property
+ * typed `Map<K, V>` does: mago writes a map as an array, the one shape a plain PHP property takes. */
+static void engine_map_for(const zend_type *type, zval *value)
+{
+	if (Z_TYPE_P(value) != IS_ARRAY || !ZEND_TYPE_IS_SET(*type) || ZEND_TYPE_CONTAINS_CODE(*type, IS_ARRAY)) {
+		return;
+	}
+	zend_string *map = ZSTR_INIT_LITERAL("Sharp\\Map", 0);
+	bool takes_map = false;
+	const zend_type *single;
+	ZEND_TYPE_FOREACH(*type, single) {
+		takes_map = takes_map || (ZEND_TYPE_HAS_NAME(*single) && zend_string_equals_ci(ZEND_TYPE_NAME(*single), map));
+	} ZEND_TYPE_FOREACH_END();
+	zend_string_release(map);
+	if (!takes_map) {
+		return;
+	}
+	zend_object *built = sharp_map_of(Z_ARRVAL_P(value), NULL);
+	if (built == NULL) {
+		zend_clear_exception();
+		return;
+	}
+	zval_ptr_dtor(value);
+	ZVAL_OBJ(value, built);
+}
+
 bool engine_object_set(zval *object, const char *name, size_t length, zval *property)
 {
 	zend_object *built = Z_OBJ_P(object);
@@ -699,6 +728,7 @@ bool engine_object_set(zval *object, const char *name, size_t length, zval *prop
 	}
 
 	zval *slot = OBJ_PROP(built, info->offset);
+	engine_map_for(&info->type, property);
 	if (Z_TYPE_P(slot) != IS_UNDEF || (ZEND_TYPE_IS_SET(info->type) && !engine_type_takes(&info->type, property))) {
 		zval_ptr_dtor(property);
 		return false;
