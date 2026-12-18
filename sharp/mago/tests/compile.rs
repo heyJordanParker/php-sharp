@@ -7397,6 +7397,26 @@ fn format_fixes_an_async_body_that_gives_an_async_call() {
     assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
 }
 
+/// An `async` lambda whose call awaits in its arguments keeps its `async`, so `sharp format` awaits the call, settles
+/// after one change, and leaves a lambda that builds.
+#[test]
+fn format_awaits_the_call_of_an_async_lambda_that_awaits_in_its_arguments() {
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async int total() => await Steps.awaited(async () => this.inner(await this.count()));\n\n    private async int count() => 2;\n\n    private async int inner(int given) => given + 1;\n\n    private static async int awaited(Function<Async<int>()> work) => await work();\n}\n";
+    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let root = directory.path();
+
+    let formatted = sharp_in(root, &["format"]);
+    let fixed = std::fs::read_to_string(root.join("app/Steps.sharp")).unwrap();
+    let built = sharp_in(root, &["build"]);
+
+    assert!(
+        formatted.status.success() && fixed.contains("Steps.awaited(async () => await this.inner(await this.count()))"),
+        "{fixed}\n{}",
+        printed(&formatted)
+    );
+    assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
+}
+
 /// A method passed where a `Function<Async<void>()>` is taken becomes a lambda that gives the method's call, with no
 /// `async`, so a method that turns `async` in the same `sharp format` is not left in an `async` lambda unawaited.
 #[test]

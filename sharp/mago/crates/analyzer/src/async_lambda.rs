@@ -76,7 +76,11 @@ impl<'ast, 'arena> Lambda<'ast, 'arena> {
             return None;
         };
 
-        (self.statements == 1 && matches!(operand.unparenthesized(), Expression::Call(_))).then_some(*operand)
+        // A call that awaits in its arguments needs the lambda's `async`, so the lambda does more than await it.
+        (self.statements == 1
+            && matches!(operand.unparenthesized(), Expression::Call(_))
+            && !crate::async_call::has_await(operand))
+        .then_some(*operand)
     }
 
     /// The fix that writes `async` before the lambda.

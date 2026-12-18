@@ -1017,7 +1017,8 @@ pub(crate) fn report_dropped<'arena>(
 
 /// Spec section 34: refuses `value`, the value an `async` lambda gives, where it is an `Async<T>` and the body's own result
 /// `declared` is no `Async`: an `Async` nothing awaits, as `async () => this.inner()` gives. The fix drops the `async` of
-/// a lambda whose whole body is the call, which then gives that `Async` itself, and awaits the value otherwise.
+/// a lambda whose whole body is a call with no `await` in it, which then gives that `Async` itself, and awaits the value
+/// otherwise.
 pub(crate) fn report_given_async<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &BlockContext<'ctx>,
@@ -1046,10 +1047,13 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
     };
     let call = text(context, value.span());
     let compound = is_compound(value);
-    let lambda_async = (body.kind.is_arrow_function() && matches!(value.unparenthesized(), Expression::Call(_)))
-        .then(|| text(context, body.span))
-        .and_then(|lambda| lambda.strip_prefix("async").map(|rest| lambda.len() - rest.trim_start().len()))
-        .map(|length| Span::new(body.span.file_id, body.span.start, body.span.start.forward(length as u32)));
+    // A call that awaits in its arguments keeps the lambda `async`, which its `await` needs, so the fix awaits the call.
+    let awaits = has_await(value);
+    let lambda_async =
+        (body.kind.is_arrow_function() && !awaits && matches!(value.unparenthesized(), Expression::Call(_)))
+            .then(|| text(context, body.span))
+            .and_then(|lambda| lambda.strip_prefix("async").map(|rest| lambda.len() - rest.trim_start().len()))
+            .map(|length| Span::new(body.span.file_id, body.span.start, body.span.start.forward(length as u32)));
     let value_shown = display_type(context, &given);
     let message = match lambda_async {
         Some(keyword) => {
@@ -1069,6 +1073,23 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
         Some(keyword) => edits.push(TextEdit::delete(keyword)),
         None => edits.extend(await_edits(value.span(), compound, false)),
     });
+}
+
+/// Whether `expression` holds an `await` anywhere in it.
+pub(crate) fn has_await(expression: &mago_syntax::cst::Expression<'_>) -> bool {
+    use mago_syntax::cst::Expression;
+    use mago_syntax::cst::Node;
+    use mago_syntax::cst::UnaryPrefixOperator;
+
+    !Node::Expression(expression)
+        .filter_map(|node| {
+            matches!(
+                node,
+                Node::Expression(Expression::UnaryPrefix(UnaryPrefix { operator: UnaryPrefixOperator::Await(_), .. }))
+            )
+            .then_some(())
+        })
+        .is_empty()
 }
 
 /// The value of each `Async` a dropped value of type `dropped` may hold, as a nullsafe call or a `??` gives one beside
