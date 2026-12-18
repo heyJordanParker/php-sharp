@@ -2,18 +2,16 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Codebase;
-use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
-use Mago\Sdk\Internal\Analyzer\CodebaseReads;
-use Mago\Sdk\Internal\Analyzer\MetadataCache;
-use Mago\Sdk\Internal\Analyzer\Protocol;
-use Mago\Sdk\Internal\HostClient;
-use Mago\Sdk\PHPVersion;
+use Sharp\Analysis\CodebaseReads;
+use Sharp\Analysis\MetadataCache;
+use Sharp\Analysis\AnalyzerProtocol as Protocol;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
+use Sharp\Analysis\Analyzer\Codebase;
+use Sharp\Analysis\PHPVersion;
+use Sharp\Analysis\Types\FunctionLikeIdentifier;
+use Sharp\Analysis\Types\FunctionLikeKind;
 
 final class CodebaseReadsTest extends TestCase
 {
@@ -33,8 +31,8 @@ final class CodebaseReadsTest extends TestCase
         $other = new CodebaseReads();
         $other->record(1, 0, 'App\Order');
 
-        self::assertSame([[1, 0, 'App\Order'], [1, 0, 'App\Line'], [3, 0, 'LIMIT']], $together->reads());
-        self::assertSame($apart->reads(), $together->reads());
+        self::assertSame([[1, 0, 'App\Order'], [1, 0, 'App\Line'], [3, 0, 'LIMIT']], self::reads($together));
+        self::assertSame(self::reads($apart), self::reads($together));
         self::assertSame($apart->key(), $together->key());
         self::assertNotSame($other->key(), $together->key());
     }
@@ -46,20 +44,20 @@ final class CodebaseReadsTest extends TestCase
     public function testAMemberQueryReadsTheMemberNotItsClass(): void
     {
         $reads = new CodebaseReads();
-        $cache = new MetadataCache(1);
+        $cache = MetadataCache::forGeneration(1);
         $cache->values[Protocol::GET_METHODS << 4]["App\\Order\0total"] = null;
         $cache->values[Protocol::GET_PROPERTIES << 4]["App\\Order\0id"] = null;
-        $codebase = new Codebase(new HostClient(self::noEngine(...)), $cache, PHPVersion::fromParts(8, 4), [], $reads);
+        $codebase = new Codebase(1, PHPVersion::fromParts(8, 4), [], $reads->recordAll(...));
 
-        $codebase->getMethod('App\Order', 'total');
-        $codebase->getProperty('App\Order', 'id');
+        $codebase->method('App\Order', 'total');
+        $codebase->property('App\Order', 'id');
 
         self::assertSame(
             [
                 [Protocol::GET_METHODS,    0, "App\\Order\0total"],
                 [Protocol::GET_PROPERTIES, 0, "App\\Order\0id"],
             ],
-            $reads->reads(),
+            self::reads($reads),
         );
     }
 
@@ -70,24 +68,20 @@ final class CodebaseReadsTest extends TestCase
     public function testAFunctionLikeQueryOfAMethodReadsTheMethod(): void
     {
         $reads = new CodebaseReads();
-        $cache = new MetadataCache(1);
+        $cache = MetadataCache::forGeneration(1);
         $cache->values[Protocol::GET_FUNCTION_LIKES << 4]["m\0App\Order\0total"] = null;
-        $codebase = new Codebase(new HostClient(self::noEngine(...)), $cache, PHPVersion::fromParts(8, 4), [], $reads);
+        $codebase = new Codebase(1, PHPVersion::fromParts(8, 4), [], $reads->recordAll(...));
 
-        $codebase->getFunctionLike(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'App\Order'));
+        $codebase->functionLike(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'App\Order'));
 
-        self::assertSame([[Protocol::GET_METHODS, 0, "App\\Order\0total"]], $reads->reads());
+        self::assertSame([[Protocol::GET_METHODS, 0, "App\\Order\0total"]], self::reads($reads));
     }
 
     /**
-     * Mago's engine for a test that asks it nothing.
-     *
-     * @param string|list<null|bool|int|float|string|list<mixed>> $payload
-     *
-     * @return null|list<null|bool|int|float|string|list<mixed>>
+     * @return list<array{int, int, string}>
      */
-    private static function noEngine(string $question, string|array $payload): ?array
+    private static function reads(CodebaseReads $reads): array
     {
-        throw new RuntimeException("The test asked `{$question}` where it asks nothing.");
+        return array_map(static fn(object $read): array => [$read->operation, $read->argument, $read->name], $reads->all());
     }
 }

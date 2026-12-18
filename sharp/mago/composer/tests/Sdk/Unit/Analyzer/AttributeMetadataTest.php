@@ -2,20 +2,20 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
 use ArrayObject;
-use Mago\Sdk\Analyzer\Metadata\AttributeArgumentMetadata;
-use Mago\Sdk\Analyzer\Metadata\AttributeMetadata;
-use Mago\Sdk\Analyzer\Metadata\ConstantExpression;
-use Mago\Sdk\Analyzer\Metadata\ConstantExpressionKind;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\Metadata\AttributeArgumentMetadata;
+use Sharp\Analysis\Analyzer\Metadata\AttributeMetadata;
+use Sharp\Analysis\Analyzer\Metadata\ConstantExpression;
+use Sharp\Analysis\Analyzer\Metadata\ConstantExpressionKind;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Type;
 
 use const PHP_INT_MAX;
+use Sharp\InvalidOperationException;
 
 final class AttributeMetadataTest extends TestCase
 {
@@ -33,23 +33,23 @@ final class AttributeMetadataTest extends TestCase
         $named = new AttributeArgumentMetadata('enabled', $location, $location, $location, Type::false(), null);
         $attribute = new AttributeMetadata('Example', $location, [$positional, $named]);
 
-        self::assertSame($positional, $attribute->getArgument(0, 'methodName'));
-        self::assertSame($named, $attribute->getArgument(1, 'enabled'));
-        self::assertNull($attribute->getArgument(1));
-        self::assertSame($positional, $attribute->getArgument(0, 'missing'));
-        self::assertNull($attribute->getArgument(1, 'missing'));
+        self::assertSame($positional, $attribute->argument(0, 'methodName'));
+        self::assertSame($named, $attribute->argument(1, 'enabled'));
+        self::assertNull($attribute->argument(1));
+        self::assertSame($positional, $attribute->argument(0, 'missing'));
+        self::assertNull($attribute->argument(1, 'missing'));
     }
 
     public function testArgumentsEvaluateAsPhpReflectionDoes(): void
     {
         $location = new SourceLocation('example.php', new Span(10, 20));
-        $list = new ConstantExpression(ConstantExpressionKind::Array_, items: [
+        $list = new ConstantExpression(ConstantExpressionKind::Array, items: [
             [null, self::literal('first')],
             [self::literal('1'), self::literal(1.5)],
             [new ConstantExpression(ConstantExpressionKind::Constant, 'PHP_INT_MAX'), self::literal(null)],
         ]);
-        $nested = new ConstantExpression(ConstantExpressionKind::New_, ArrayObject::class, arguments: [
-            [null, new ConstantExpression(ConstantExpressionKind::Array_, items: [[null, self::literal(true)]])],
+        $nested = new ConstantExpression(ConstantExpressionKind::New, ArrayObject::class, arguments: [
+            [null, new ConstantExpression(ConstantExpressionKind::Array, items: [[null, self::literal(true)]])],
         ]);
         $attribute = new AttributeMetadata(ArrayObject::class, $location, [
             new AttributeArgumentMetadata(null, $location, null, $location, null, $list),
@@ -77,7 +77,7 @@ final class AttributeMetadataTest extends TestCase
                 'flags' => ArrayObject::ARRAY_AS_PROPS,
                 'iteratorClass' => 'ArrayIterator',
             ],
-            $attribute->getArguments(),
+            $attribute->evaluateArguments(),
         );
         self::assertEquals(new ArrayObject([true]), $nested->evaluate());
 
@@ -104,8 +104,8 @@ final class AttributeMetadataTest extends TestCase
             new AttributeArgumentMetadata(null, $location, null, null, null, null),
         ]);
 
-        self::assertThrows($unsupported->getArguments(...), 'not a constant expression Mago evaluates');
-        self::assertThrows($placeholder->getArguments(...), 'is a placeholder');
+        self::assertThrows($unsupported->evaluateArguments(...), 'not a constant expression Mago evaluates');
+        self::assertThrows($placeholder->evaluateArguments(...), 'is a placeholder');
     }
 
     /**
@@ -119,7 +119,7 @@ final class AttributeMetadataTest extends TestCase
 
         try {
             $unsupported->evaluate();
-        } catch (InvalidArgumentException $exception) {
+        } catch (InvalidOperationException $exception) {
             self::assertSame('The expression is not a constant expression Mago evaluates.', $exception->getMessage());
 
             return;
@@ -138,7 +138,7 @@ final class AttributeMetadataTest extends TestCase
     {
         try {
             $callback();
-        } catch (InvalidArgumentException $exception) {
+        } catch (InvalidOperationException $exception) {
             self::assertStringContainsString($message, $exception->getMessage());
 
             return;
