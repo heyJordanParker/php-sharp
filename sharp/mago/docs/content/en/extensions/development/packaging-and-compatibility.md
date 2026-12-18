@@ -7,7 +7,7 @@ nav_subsection = "Development"
 +++
 # Packaging and compatibility
 
-The Mago Composer package contains both the executable installer and its version-matched PHP SDK. An extension package should depend on `heyjordanparker/mago-sharp`; users should not install a separate SDK package.
+The analysis SDK, `Sharp\Analysis`, ships inside `sharp` and is loaded only into extension hosts, so no app carries it. An extension package needs no SDK package: its host file and rules name `Sharp\Analysis` types, and the host loads the project's `vendor/autoload.php` before the host's file runs.
 
 ## Package layout
 
@@ -40,8 +40,7 @@ Example `composer.json`:
   "name": "acme/mago-extension",
   "type": "library",
   "require": {
-    "php": "^8.1",
-    "heyjordanparker/mago-sharp": "^0.6"
+    "php": "^8.1"
   },
   "autoload": {
     "psr-4": {
@@ -51,7 +50,7 @@ Example `composer.json`:
 }
 ```
 
-Every `heyjordanparker/mago-sharp` release contains `Mago\Sdk`. Use the narrowest constraint compatible with the SDK surface tested by the package.
+Every `sharp` release contains the `Sharp\Analysis` its hosts run.
 
 ## Expose a package-owned factory
 
@@ -67,7 +66,7 @@ namespace Acme\Mago;
 use Acme\Mago\Analyzer\AcmePlugin;
 use Acme\Mago\Analyzer\Providers\ContainerReturnTypes;
 use Acme\Mago\Linter\Rules\NoEvalRule;
-use Mago\Sdk\Extension;
+use Sharp\Analysis\Extension;
 
 final class AcmeExtension
 {
@@ -102,7 +101,7 @@ The consuming project creates an entrypoint such as `.mago/extensions.php`:
 declare(strict_types=1);
 
 use Acme\Mago\AcmeExtension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Worker;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -135,7 +134,7 @@ The extension version is package metadata shown during inspection. It is not the
 
 ## Compatibility boundary
 
-The supported authoring API consists of symbols marked `@api` under `Mago\Sdk` and their members not marked `@internal`. The entire `Mago\Sdk\Internal` namespace is excluded. Do not instantiate protocol frames, readers, writers, transports, caches, or registered-callback wrappers.
+The supported authoring API consists of the `public` types under `Sharp\Analysis` and their `public` members. The protocol's classes are `internal` to `Sharp.Analysis`, so no extension reaches them. Do not instantiate protocol frames, readers, writers, transports, caches, or registered-callback wrappers.
 
 Mago and the bundled SDK share an internal binary protocol version and are distributed as a matched pair. PHP extension packages exchange public DTOs and interfaces with the SDK; they should not implement the wire format or depend on its numeric message kinds.
 
