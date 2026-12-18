@@ -1932,7 +1932,7 @@ impl SnapshotObjects {
 
     fn class_like_string_kind(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let kind = match self.tag()? {
-            1 => "Class_",
+            1 => "ClassString",
             2 => "Interface",
             3 => "Enum",
             4 => "Trait",
