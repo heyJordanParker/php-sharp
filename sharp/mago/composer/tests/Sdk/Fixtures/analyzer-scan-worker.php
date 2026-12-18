@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 use RuntimeException;
 
 use function array_keys;
@@ -42,15 +42,15 @@ final class CodebaseScanProofPlugin implements CodebaseScanHook, Plugin
         private readonly string $auditLog,
     ) {}
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return ['database/migrations/**/*.php'];
-    }
+    } }
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('codebase-scan-proof', 'Codebase scan proof', 'Exercises filtered source scans.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -71,7 +71,7 @@ final class CodebaseScanProofPlugin implements CodebaseScanHook, Plugin
                         continue;
                     }
 
-                    $values[] = (string) $attribute->getArgument(0)?->value?->value;
+                    $values[] = (string) $attribute->argument(0)?->value?->value;
                 }
             }
             $this->values[$file->path] = $values;
@@ -96,17 +96,17 @@ final class CodebaseScanProofPlugin implements CodebaseScanHook, Plugin
 
 final class DisabledCodebaseScanPlugin implements CodebaseScanHook, Plugin
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return ['database/migrations/**/*.php'];
-    }
+    } }
 
     public function scan(CodebaseScanContext $context): void
     {
         throw new RuntimeException('A disabled plugin received a codebase-scan batch.');
     }
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'disabled-codebase-scan-proof',
@@ -114,7 +114,7 @@ final class DisabledCodebaseScanPlugin implements CodebaseScanHook, Plugin
             'Must never receive selected source.',
             defaultEnabled: false,
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {

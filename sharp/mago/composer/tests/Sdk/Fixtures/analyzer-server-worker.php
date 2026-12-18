@@ -4,39 +4,39 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\FileAnalysis;
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\NodeAnalysisContext;
-use Mago\Sdk\Analyzer\NodeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\PropertyTarget;
-use Mago\Sdk\Analyzer\PropertyType;
-use Mago\Sdk\Analyzer\PropertyTypeProvider;
-use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
-use Mago\Sdk\Analyzer\ReferenceOrigin;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
-use Mago\Sdk\Analyzer\Type\TypeFlags;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\FileAnalysis;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\NodeAnalysisContext;
+use Sharp\Analysis\Analyzer\NodeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\PropertyTarget;
+use Sharp\Analysis\Analyzer\PropertyType;
+use Sharp\Analysis\Analyzer\PropertyTypeProvider;
+use Sharp\Analysis\Analyzer\PropertyTypeProviderContext;
+use Sharp\Analysis\Analyzer\ReferenceOrigin;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\FunctionLikeIdentifier;
+use Sharp\Analysis\Types\FunctionLikeKind;
+use Sharp\Analysis\Types\TypeFlags;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
 use ReflectionClass;
 use RuntimeException;
 use UnitEnum;
@@ -71,10 +71,10 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
  */
 final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysisHook, AfterAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('server-proof', 'Server proof', 'Hooks the analysis server tests drive.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -83,19 +83,19 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
         $registry->registerAfterAnalysisHook($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [NodeKind::Function];
-    }
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
-        if (str_contains($context->analysis->getSourceFile()->contents, 'node hook: fail')) {
+        if (str_contains($context->analysis->sourceFile()->contents, 'node hook: fail')) {
             throw new RuntimeException("The node hook ran on `{$context->analysis->file}`.");
         }
 
@@ -104,19 +104,19 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
 
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
-        $marker = $context->codebase->getConstant('PROOF_BEFORE');
+        $marker = $context->codebase->constant('PROOF_BEFORE');
         if ($marker !== null) {
             $context->report(Level::Warning, 'before', Issue::at('Before-analysis hook ran.', $marker->location));
         }
 
-        if ($context->codebase->getConstant('PROOF_REFERENCE') !== null) {
-            $context->references->add(ReferenceOrigin::file('src/flag.php'), new MemberIdentifier('Box', 'value'));
+        if ($context->codebase->constant('PROOF_REFERENCE') !== null) {
+            $context->references->add(ReferenceOrigin::fromFile('src/flag.php'), new MemberIdentifier('Box', 'value'));
         }
     }
 
     public function afterAnalysis(AfterAnalysisContext $context): void
     {
-        if ($context->codebase->getConstant('PROOF_FAIL') !== null) {
+        if ($context->codebase->constant('PROOF_FAIL') !== null) {
             throw new RuntimeException('The after-analysis hook was told to fail.');
         }
 
@@ -125,7 +125,7 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
 
         $owners = [];
         foreach ($files as $file) {
-            $contents = $file->getSourceFile()->contents;
+            $contents = $file->sourceFile()->contents;
             $marker = strpos($contents, 'route: ');
             while ($marker !== false) {
                 $start = $marker + strlen('route: ');
@@ -133,7 +133,7 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
                 $marker = strpos($contents, 'route: ', $end);
 
                 $route = substr($contents, $start, $end - $start);
-                $owner = $owners[$route] ?? null;
+                $owner =  null;
                 if ($owner === null) {
                     $owners[$route] = $file->file;
                     continue;
@@ -156,13 +156,13 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
             $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
             $module = substr($contents, $start, $end - $start);
             $sources = [];
-            foreach ($context->analysis->references->getReferencesTo($module) as $reference) {
+            foreach ($context->analysis->references->referencesTo($module) as $reference) {
                 $source = $reference->source->symbol;
                 if ($source === null) {
                     continue;
                 }
 
-                $sources[$source instanceof MemberIdentifier ? "{$source->class}::{$source->member}" : $source] = true;
+                $sources[$source instanceof MemberIdentifier ? "{$source->className}::{$source->member}" : $source] = true;
             }
 
             $sources = array_keys($sources);
@@ -193,24 +193,24 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
 {
     private int $runs = 0;
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('server-reads', 'Server reads', 'An after-file hook that reads the codebase.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $read = strpos($contents, 'reads: ');
         $listing = strpos($contents, 'lists: classes');
         $comparison = strpos($contents, 'compares: ');
@@ -225,7 +225,7 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
             $start = $find + strlen('finds: ');
             $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
             $class = substr($contents, $start, $end - $start);
-            $found = $context->codebase->getClassLike($class) === null ? 'missing' : 'found';
+            $found = $context->codebase->classLike($class) === null ? 'missing' : 'found';
             $context->report(
                 Level::Warning,
                 'find',
@@ -240,7 +240,7 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
             $start = $read + strlen('reads: ');
             $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
             [$class, $method] = explode('::', substr($contents, $start, $end - $start));
-            $metadata = $context->codebase->getMethod($class, $method);
+            $metadata = $context->codebase->method($class, $method);
             $visibility = $metadata->visibility->name ?? 'missing';
             $notes = '';
             foreach ($metadata->parameters ?? [] as $parameter) {
@@ -267,7 +267,7 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
             $start = $call + strlen('calls: ');
             $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
             [$class, $method] = explode('::', substr($contents, $start, $end - $start));
-            $metadata = $context->codebase->getFunctionLike(new FunctionLikeIdentifier(
+            $metadata = $context->codebase->functionLike(new FunctionLikeIdentifier(
                 FunctionLikeKind::Method,
                 $method,
                 $class,
@@ -284,7 +284,7 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
         }
 
         if ($listing !== false) {
-            $classes = $context->codebase->getClassNames();
+            $classes = $context->codebase->classNames();
             sort($classes);
             $context->report(
                 Level::Warning,
@@ -326,29 +326,29 @@ final class ServerReadsPlugin implements Plugin, AfterFileAnalysisHook
  */
 final class ServerModelPlugin implements Plugin, MethodReturnTypeProvider
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('server-model', 'Server model', 'A return-type provider that reads a model.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerMethodReturnTypeProvider($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [
             MethodTarget::exact('App\\Models\\Query', 'total'),
             MethodTarget::exact('App\\Models\\Query', 'models'),
             MethodTarget::exact('App\\Models\\Query', 'billable'),
         ];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         if ($context->invocation->name === 'models') {
-            return $context->codebase->getClassNames() === [] ? null : Type::int();
+            return $context->codebase->classNames() === [] ? null : Type::int();
         }
 
         if ($context->invocation->name === 'billable') {
@@ -360,7 +360,7 @@ final class ServerModelPlugin implements Plugin, MethodReturnTypeProvider
                 : Type::literalInt(0);
         }
 
-        return $context->codebase->getMethod('App\\Models\\Order', 'total')?->returnType?->type;
+        return $context->codebase->method('App\\Models\\Order', 'total')?->returnType?->type;
     }
 }
 
@@ -380,29 +380,29 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
     /** @var array<string, int> */
     private array $runs = [];
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('server-owners', 'Server owners', 'A node hook that keeps a listing in a field.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerNodeAnalysisHook($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
-        return [NodeKind::Class_];
-    }
+        return [NodeKind::ClassDeclaration];
+    } }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function analyze(NodeAnalysisContext $context): void
     {
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $marker = strpos($contents, 'owners: ');
         if ($marker === false) {
             return;
@@ -416,7 +416,7 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
                 withAnyAttribute: ['Owner'],
                 fields: MethodFields::NAMES,
             ) as $method) {
-                $this->owned[strtolower($method->method->class)] = true;
+                $this->owned[strtolower($method->method->className)] = true;
             }
 
             $context->report(
@@ -447,28 +447,28 @@ final class ServerOwnersPlugin implements Plugin, NodeAnalysisHook
  */
 final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'server-relations',
             'Server relations',
             'A property type provider that answers from a search of the methods.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerPropertyTypeProvider($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [PropertyTarget::exact('App\\Models\\Order', 'items')];
-    }
+    } }
 
-    public function getPropertyType(PropertyTypeProviderContext $context): ?PropertyType
+    public function propertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
-        if ($context->codebase->getClassLike('App\\Models\\Line') === null) {
+        if ($context->codebase->classLike('App\\Models\\Line') === null) {
             return null;
         }
 
@@ -485,28 +485,28 @@ final class ServerRelationsPlugin implements Plugin, PropertyTypeProvider
  */
 final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'server-metadata',
             'Server metadata',
             'An after-file hook that writes out what the codebase answers for a class.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $marker = strpos($contents, 'describes: ');
         if ($marker === false) {
             return;
@@ -515,7 +515,7 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
         $start = $marker + strlen('describes: ');
         $end = $start + strcspn($contents, " \t\n\v\f\r", $start);
         $class = substr($contents, $start, $end - $start);
-        $classLike = $context->codebase->getMultipleClassLikes([$class])[0];
+        $classLike = $context->codebase->multipleClassLikes([$class])[0];
         $properties = [];
         foreach ($classLike->properties ?? [] as $property) {
             $properties[] = new MemberIdentifier($class, $property);
@@ -523,8 +523,8 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
 
         $answers = [
             $classLike,
-            ...$context->codebase->getMultipleProperties($properties),
-            ...$context->codebase->findMethods(class: $class),
+            ...$context->codebase->multipleProperties($properties),
+            ...$context->codebase->findMethods(className: $class),
         ];
         foreach ($answers as $answer) {
             $context->report(
@@ -582,24 +582,24 @@ final class ServerMetadataPlugin implements Plugin, AfterFileAnalysisHook
  */
 final class ServerAuditPlugin implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('server-audit', 'Server audit', 'An after-file hook that reports in another file.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $marker = strpos($contents, 'audits: ');
         if ($marker === false) {
             return;
