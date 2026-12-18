@@ -6,19 +6,19 @@ extern Any? Mago.Engine.ask(string question, Any? ...arguments) uses any;
 internal class HostClient
 {
     // Sends mago a codebase query, a message of values, and gives its answer, which is one too. Throws
-    // `ProtocolException` when mago refuses the query.
+    // `ProtocolViolationException` when mago refuses the query.
     internal List<Any?> request(List<Any?> payload)
     {
         Any? answer;
         try {
             answer = Mago.Engine.ask("query", payload);
         } catch (RuntimeException exception) {
-            throw new ProtocolException(exception.message, exception);
+            throw new ProtocolViolationException(exception.message, exception);
         }
 
         return answer is List<Any?> message
             ? message
-            : throw new ProtocolException("mago answered a codebase query with no message.");
+            : throw new ProtocolViolationException("mago answered a codebase query with no message.");
     }
 
     // Tells mago that the request starts `running`, such as "the hooks of app/User.php", which starts its deadline
