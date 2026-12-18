@@ -24,6 +24,10 @@ impl MetadataFlags {
     /// A member no source declares, which the scanner adds, as a PHP# type's `parse`, spec section 10, or an enum's
     /// `cases` and `$name`.
     pub const GENERATED: MetadataFlags = MetadataFlags(1 << 8);
+    /// A parameter its function-like, when it isn't `async`, calls inside a `try` that has a `finally`, as `work` in
+    /// `try { return work(); } finally { … }`. The function-like can't await what that call gives, so an `Async` an
+    /// argument gives there runs after the `finally`, spec section 34.
+    pub const CALLED_BEFORE_FINALLY: MetadataFlags = MetadataFlags(1 << 9);
     pub const CONSISTENT_CONSTRUCTOR: MetadataFlags = MetadataFlags(1 << 11);
     pub const CONSISTENT_TEMPLATES: MetadataFlags = MetadataFlags(1 << 12);
     pub const UNCHECKED: MetadataFlags = MetadataFlags(1 << 13);
