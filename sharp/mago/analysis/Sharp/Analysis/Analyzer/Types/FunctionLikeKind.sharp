@@ -1,5 +1,7 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
+import Sharp.Analysis.Analyzer.Metadata.FunctionLikeKind;
+
 // The kind of function-like an identifier names.
 public enum FunctionLikeKind
 {
