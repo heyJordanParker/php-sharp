@@ -4166,22 +4166,18 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 fn a_build_of_named_paths_checks_them_without_compiling() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
-    write(
-        root,
-        "tools/fixtures/probe.php",
-        "<?php\n\nfunction probe(): int\n{\n    return 'probe';\n}\n",
-    );
+    write(root, "tools/fixtures/probe.php", "<?php\n\nfunction probe(): int\n{\n    return 'probe';\n}\n");
     write(root, "tools/fixtures/clean.php", "<?php\n\nfunction clean(): int\n{\n    return 1;\n}\n");
-    let build = |path: &str| {
-        process::output(command(root, "never").args(["--reporting-format", "emacs", path])).unwrap()
-    };
+    let build =
+        |path: &str| process::output(command(root, "never").args(["--reporting-format", "emacs", path])).unwrap();
 
     let probe = build("tools/fixtures/probe.php");
     let clean = build("tools/fixtures/clean.php");
 
     assert_eq!(probe.status.code(), Some(1), "{}", printed(&probe));
     assert!(
-        String::from_utf8_lossy(&probe.stdout).contains("tools/fixtures/probe.php:5:12:error - invalid-return-statement"),
+        String::from_utf8_lossy(&probe.stdout)
+            .contains("tools/fixtures/probe.php:5:12:error - invalid-return-statement"),
         "{}",
         printed(&probe)
     );
