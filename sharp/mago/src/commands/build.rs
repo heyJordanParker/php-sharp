@@ -17,10 +17,15 @@ use crate::enum_variants;
 use crate::error::Error;
 
 /// Checks and compiles the project: the analyzer, which compiles a whole project into `.sharp` from its one analysis,
-/// then the linter and the guard, stopping at the first stage that reports an error.
+/// then the linter and the guard, stopping at the first stage that reports an error. Named paths are checked by the
+/// same stages, inside the project's sources or outside them, and compile nothing.
 #[derive(Parser, Debug, Default)]
 #[command(name = "build", about = "Check and compile the project")]
 pub struct BuildCommand {
+    /// Check these files or folders, even outside the project's sources, and compile nothing.
+    #[arg(conflicts_with_all = ["staged", "stdin_input", "watch"])]
+    pub path: Vec<PathBuf>,
+
     /// Check the files staged in git, for a pre-commit hook.
     #[arg(long, conflicts_with_all = ["stdin_input", "watch"])]
     pub staged: bool,
@@ -46,9 +51,9 @@ pub struct BuildCommand {
 impl BuildCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let reporting = ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() };
-        let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().collect();
         let stdin_input = self.stdin_input.is_some();
-        let whole_project = !self.staged && !stdin_input;
+        let whole_project = !self.staged && !stdin_input && self.path.is_empty();
+        let path: Vec<PathBuf> = self.stdin_input.clone().into_iter().chain(self.path).collect();
 
         let analyze = AnalyzeCommand {
             path: path.clone(),

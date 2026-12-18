@@ -234,6 +234,7 @@ typedef struct {
 	sharp_scope *current;
 	HashTable building;
 	zend_stack effect_calls;
+	struct sharp_task *running_task;
 } sharp_fiber_scopes;
 
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
@@ -15137,6 +15138,16 @@ void sharp_scope_set_current(sharp_scope *scope)
 	sharp_running_fiber_scopes()->current = scope;
 }
 
+struct sharp_task *sharp_task_running(void)
+{
+	return sharp_running_fiber_scopes()->running_task;
+}
+
+void sharp_task_set_running(struct sharp_task *task)
+{
+	sharp_running_fiber_scopes()->running_task = task;
+}
+
 ZEND_API sharp_opened_scope sharp_scope_open(void)
 {
 	sharp_fiber_scopes *running = sharp_running_fiber_scopes();
@@ -15157,6 +15168,7 @@ ZEND_API void sharp_scope_close(sharp_opened_scope opened)
 static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *started_in)
 {
 	scopes->started_in = scopes->current = started_in;
+	scopes->running_task = NULL;
 	zend_hash_init(&scopes->building, 8, NULL, NULL, false);
 	zend_stack_init(&scopes->effect_calls, sizeof(struct sharp_effect_run *));
 }

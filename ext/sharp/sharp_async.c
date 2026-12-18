@@ -242,9 +242,6 @@ typedef struct {
 	sharp_monitor *monitors;
 } sharp_scheduler;
 
-/* The task the scheduler is running a step of, which an `expire` stops. */
-ZEND_TLS sharp_task *sharp_running_task;
-
 static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent, size_t slot, zval *async, sharp_deadline *frames)
 {
 	sharp_task *task = ecalloc(1, sizeof(sharp_task));
@@ -298,7 +295,7 @@ static void sharp_task_free(sharp_task *task)
 
 void sharp_task_scope_replace(sharp_scope *from, sharp_scope *to)
 {
-	sharp_task *task = sharp_running_task;
+	sharp_task *task = sharp_task_running();
 	if (task == NULL || task->scope != from) {
 		return;
 	}
@@ -787,10 +784,10 @@ static void sharp_task_dispatch(sharp_scheduler *scheduler, sharp_task *task, zv
 static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 {
 	sharp_deadline *saved_frames = sharp_deadlines;
-	sharp_task *saved_task = sharp_running_task;
+	sharp_task *saved_task = sharp_task_running();
 	sharp_scope *saved_scope = sharp_scope_current();
 	sharp_deadlines = task->frames;
-	sharp_running_task = task;
+	sharp_task_set_running(task);
 	sharp_scope_set_current(task->scope);
 	zval *async = &task->async;
 	zval next, valid, current;
@@ -828,7 +825,7 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 		sharp_generator_call(async, ZEND_STRL("current"), NULL, &current);
 	}
 	sharp_deadlines = saved_frames;
-	sharp_running_task = saved_task;
+	sharp_task_set_running(saved_task);
 	sharp_scope_set_current(saved_scope);
 	if (EG(exception)) {
 		zend_object *exception = EG(exception);
@@ -1232,8 +1229,9 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 		ended->pending = true;
 		return;
 	}
-	if (sharp_running_task != NULL) {
-		sharp_running_task->stopping = true;
+	sharp_task *running = sharp_task_running();
+	if (running != NULL) {
+		running->stopping = true;
 	}
 	zend_throw_graceful_exit();
 }
