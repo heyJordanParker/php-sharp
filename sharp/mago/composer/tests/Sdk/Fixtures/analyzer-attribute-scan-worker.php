@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
-use Mago\Sdk\Analyzer\Metadata\ConstantExpression;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\Metadata\ConstantExpression;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 use RuntimeException;
 
 use function array_column;
@@ -47,15 +47,15 @@ final class AttributeScanProofPlugin implements CodebaseScanHook, Plugin
         private readonly string $auditLog,
     ) {}
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return ['src/**'];
-    }
+    } }
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('attribute-scan-proof', 'Attribute scan proof', 'Records attribute arguments.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -69,13 +69,13 @@ final class AttributeScanProofPlugin implements CodebaseScanHook, Plugin
             foreach ($file->classLikes as $classLike) {
                 $attributes = array_merge(
                     $classLike->attributes,
-                    ...array_column($file->getProperties($classLike), 'attributes'),
+                    ...array_column($file->properties($classLike), 'attributes'),
                 );
                 foreach ($attributes as $attribute) {
                     foreach ($attribute->arguments as $argument) {
                         $arguments[] = json_encode([
                             $argument->name,
-                            $argument->valueType?->__toString(),
+                            $argument->valueType?->toString(),
                             self::parts($argument->value),
                         ], JSON_THROW_ON_ERROR);
                     }
