@@ -166,6 +166,11 @@ fn host_workspace(host: &str) -> tempfile::TempDir {
     std::fs::write(directory.path().join("src/Total.php"), "<?php\n\nfunction total(): int { return 1; }\n")
         .expect("the source file");
     std::fs::write(directory.path().join("tools/host.php"), format!("<?php\n\n{host}\n")).expect("the host's file");
+    // The workspace's Composer autoloader is the repository's, which installs php-sharp-composer and its analysis SDK.
+    std::fs::create_dir_all(directory.path().join("vendor")).expect("vendor directory");
+    let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
+    std::fs::write(directory.path().join("vendor/autoload.php"), format!("<?php\n\nrequire {:?};\n", autoload))
+        .expect("the workspace's autoloader");
     directory
 }
 
@@ -205,7 +210,7 @@ fn a_host_that_throws_while_it_loads_fails_the_analysis_naming_the_host_and_its_
 #[test]
 fn a_host_that_logs_to_stderr_while_it_loads_runs_and_its_log_reaches_mago_s_stderr() {
     let workspace = host_workspace(
-        "fwrite(STDERR, \"acme loads its rules\\n\");\n(new Mago\\Sdk\\Worker(new Mago\\Sdk\\Extension('acme/rules', 'Rules', '1.0.0')))->run();",
+        "fwrite(STDERR, \"acme loads its rules\\n\");\n(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/rules', 'Rules', '1.0.0')))->run();",
     );
 
     let output = analyze_within(workspace.path(), Duration::from_secs(120));
