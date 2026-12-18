@@ -3410,7 +3410,7 @@ fn compiled(
             database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Host).collect();
         library_sources(&root, &root, &library)
     });
-    let checker = if releases_library { library_checker() } else { BUILD_ID };
+    let checker = if releases_library { unit::release_checker(VERSION) } else { BUILD_ID };
     let reports = keeping == Keeping::Analysis
         && database.files().any(|file| file.file_type == FileType::Host && !included.contains(&file.id));
     let server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator))
@@ -4892,13 +4892,6 @@ fn library_package(root: &Path, file: &File) -> Result<PathBuf, String> {
     }
 }
 
-/// The checker the standard library's generation names: the release `VERSION`, which every `mago` of that release
-/// on every platform reads, or this build's ID in a build that names no release, whose stored entries another build of
-/// the same version may lay out differently, so a library another such build compiled is refused, not decoded.
-fn library_checker() -> [u8; 16] {
-    if VERSION == env!("CARGO_PKG_VERSION") { BUILD_ID } else { unit::release_checker(VERSION) }
-}
-
 /// The standard library's codex, which the project's analysis takes the library from: the one PHP# wrote at its release
 /// into the `.sharp` folder of the library's package, beside a compiled file of each of the library's files, which the
 /// engine runs. None when the project installs no standard library, or holds the library's own sources, as the
@@ -4935,7 +4928,7 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
              sources. {reinstall}"
         ));
     }
-    let release = library_checker();
+    let release = unit::release_checker(VERSION);
     let generation = unit::newest_generation(&folder);
     let stamps = generation.join(unit::GENERATION_INPUTS);
     let released = read_in_generation(&generation, &stamps).ok().flatten();
