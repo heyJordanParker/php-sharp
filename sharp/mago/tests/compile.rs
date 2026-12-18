@@ -8395,7 +8395,9 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
     let formatted = sharp("format");
 
     assert!(
-        refused.contains("error[renamed-sdk-name]: `Mago.Sdk.Reporting.Level` is gone: the analysis SDK is `Sharp.Analysis` now."),
+        refused.contains(
+            "error[renamed-sdk-name]: `Mago.Sdk.Reporting.Level` is gone: the analysis SDK is `Sharp.Analysis` now."
+        ),
         "{refused}"
     );
     assert!(refused.contains("Write `Sharp.Analysis.Reporting.Level`."), "{refused}");
@@ -8404,9 +8406,14 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
     let integer = std::fs::read_to_string(root.join("app/levels.php")).unwrap();
     assert!(integer.contains("use Sharp\\Analysis\\Types\\IntegerType;"), "{integer}\n{formatted}");
     assert!(refused.contains("`getStart()` is gone: the analysis SDK names it `start` now."), "{refused}");
-    assert!(refused.contains("The case `Class_` is gone: the analysis SDK names it `ClassDeclaration` now."), "{refused}");
     assert!(
-        refused.contains("`getDefinition()` is gone: `Sharp\\Analysis\\Linter\\Rule` states the property `definition` now."),
+        refused.contains("The case `Class_` is gone: the analysis SDK names it `ClassDeclaration` now."),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(
+            "`getDefinition()` is gone: `Sharp\\Analysis\\Linter\\Rule` states the property `definition` now."
+        ),
         "{refused}"
     );
     let quiet = std::fs::read_to_string(root.join("app/quiet.php")).unwrap();
