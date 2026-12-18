@@ -4201,3 +4201,55 @@ fn a_handler_s_bytes_reach_the_client_unchanged() {
     assert_eq!(reply.status, 200);
     assert_eq!(reply.bytes, (0..=255u8).collect::<Vec<u8>>());
 }
+
+/// PHP's `define` and `defined`, which the constants app calls.
+const CONSTANTS_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                             [Import(\"define\")]\n    internal static bool defineLong(string name, int value);\n\n    \
+                             [Import(\"defined\")]\n    internal static bool isDefined(string name);\n}\n";
+
+/// A front controller whose `/define` defines a constant, whose `/startup` reads whether `E_ALL`, a constant the engine
+/// registered at startup, is defined, and whose other paths read whether the request's constant is.
+const CONSTANTS_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        if (context.request.url.endsWith("/define")) {
+            context.response.write(Php.defineLong("APP_REQUEST_CONSTANT", 7) ? "defined" : "refused");
+
+            return;
+        }
+        if (context.request.url.endsWith("/startup")) {
+            context.response.write(Php.isDefined("E_ALL") ? "startup" : "missing");
+
+            return;
+        }
+        context.response.write(Php.isDefined("APP_REQUEST_CONSTANT") ? "defined" : "undefined");
+    }
+}
+"#;
+
+/// A constant one request defines stays that request's, on every worker after it, while a constant the engine
+/// registered at startup, which every PHP thread reads from one shared table, reads as defined on each (#2851).
+#[test]
+fn a_constant_one_request_defines_is_undefined_in_the_next_while_startup_constants_read_on_every_worker() {
+    let project = Project::new("constants", &[("app/Php.sharp", CONSTANTS_PHP), ("app/Web.sharp", CONSTANTS_WEB)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let defined = server.get("/define", &[]);
+    let mut connections: Vec<TcpStream> = (0..worker_threads()).map(|_| server.connection()).collect();
+    let read: Vec<(String, String)> = connections
+        .iter_mut()
+        .map(|stream| {
+            let request_constant = request(stream, "GET", "/check", &[], &[]).body;
+            let startup_constant = request(stream, "GET", "/startup", &[], &[]).body;
+            (request_constant, startup_constant)
+        })
+        .collect();
+
+    assert_eq!((defined.status, defined.body.as_str()), (200, "defined"));
+    assert_eq!(read, vec![("undefined".to_owned(), "startup".to_owned()); worker_threads()]);
+}
