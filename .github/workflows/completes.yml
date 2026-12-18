@@ -93,3 +93,9 @@ jobs:
           git show "$BASE:sharp/bin/spec" > "$RUNNER_TEMP/spec"
           sharp/bin/network gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD?per_page=100" \
             --jq '.commits[].commit.message' | php "$RUNNER_TEMP/spec" --completes
+      # A feat, fix or perf commit names what users see in a ## Changelog section of its body, which the release's notes
+      # are made of, as sharp/bin/release-notes explains. A land push runs only a builder's own commits, so this runs the
+      # checked-out commit's script. A pull request's body holds its changelog instead.
+      - name: Every feat, fix or perf commit has a ## Changelog entry
+        if: github.event_name == 'push'
+        run: sharp/bin/release-notes --require "$BASE"
