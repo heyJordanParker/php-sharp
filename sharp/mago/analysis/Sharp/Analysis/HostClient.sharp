@@ -13,7 +13,7 @@ internal class HostClient
         try {
             answer = Mago.Engine.ask("query", payload);
         } catch (RuntimeException exception) {
-            throw new ProtocolViolationException(exception.message, exception);
+            throw new ProtocolViolationException(exception.getMessage(), exception);
         }
 
         return answer is List<Any?> message
