@@ -1391,7 +1391,6 @@ sharp_host_compiled
 zend_file_cache_script_from_string
 zend_file_cache_unserialize_func
 zend_file_cache_unserialize_type.isra.0
-sharp_start_singletons.part.0
 sharp_container_read.part.0
 zif_file_exists
 zif_substr
@@ -2461,8 +2460,6 @@ zend_hash_bucket_swap
 sharp_container_group.isra.0
 zend_hash_next_index_insert_new
 php_json_yyparse
-sharp_collect_singletons
-sharp_collect_list.part.0
 ZEND_DECLARE_CLASS_DELAYED_SPEC_CONST_CONST_HANDLER
 zend_bind_class_in_slot
 zm_deactivate_mbstring
