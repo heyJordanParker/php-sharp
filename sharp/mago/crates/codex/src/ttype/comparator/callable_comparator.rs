@@ -139,6 +139,7 @@ pub(crate) fn is_contained_by(
     // Spec section 21: a function result follows the fit of an `Async`, so a function that gives one fits only a
     // function type whose result holds one, or is a type parameter.
     if atomic_comparison_result.sharp_rules
+        && !atomic_comparison_result.async_fits_function_result
         && input_signature
             .get_return_type()
             .is_some_and(|returned| returned.types.iter().any(union_comparator::is_async))
