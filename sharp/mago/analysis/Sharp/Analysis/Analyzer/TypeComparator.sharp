@@ -1,6 +1,9 @@
 namespace Sharp.Analysis.Analyzer;
 
+import Sharp.Analysis.CodebaseReads;
+import Sharp.Analysis.ComparisonAnswer;
 import Sharp.Analysis.HostClient;
+import Sharp.Analysis.MetadataCache;
 
 // Compares types with mago's own type system, knowing the codebase.
 public class TypeComparator
