@@ -136,6 +136,20 @@ pub(crate) fn is_contained_by(
     } else {
         container_return_type.is_vanilla_mixed() || container_return_type.is_templated_as_vanilla_mixed()
     };
+    // Spec section 21: a function result follows the fit of an `Async`, so a function that gives one fits only a
+    // function type whose result holds one, or is a type parameter.
+    if atomic_comparison_result.sharp_rules
+        && input_signature
+            .get_return_type()
+            .is_some_and(|returned| returned.types.iter().any(union_comparator::is_async))
+        && !container_return_type
+            .types
+            .iter()
+            .any(|part| union_comparator::is_async(part) || matches!(part, TAtomic::GenericParameter(_) | TAtomic::Variable(_)))
+    {
+        return false;
+    }
+
     if container_return_type.is_void() || returns_anything {
         return true;
     }

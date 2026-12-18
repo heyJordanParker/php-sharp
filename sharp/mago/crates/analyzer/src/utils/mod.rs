@@ -188,6 +188,35 @@ pub fn with_function_fit_message(
                 format!("Takes {taken}."),
             )
         }
+        // Spec section 21: an `Async` fits only a type that holds one, so a lambda that gives one fits only a function
+        // type whose result does.
+        [TAtomic::Callable(TCallable::Signature(given_signature))]
+            if matches!(value.unparenthesized(), Expression::Closure(_) | Expression::ArrowFunction(_))
+                && gives_async(context, given_signature)
+                && !gives_async(context, declared_signature) =>
+        {
+            let async_result = given_signature
+                .return_type
+                .as_deref()
+                .map(|returned| names::display_type(context, returned))
+                .unwrap_or_default();
+            let declared_result = declared_signature
+                .return_type
+                .as_deref()
+                .map(|returned| names::display_type(context, returned))
+                .unwrap_or_default();
+            let wanted = function_type
+                .strip_prefix("Function<")
+                .and_then(|rest| rest.strip_prefix(declared_result.as_str()))
+                .map_or_else(|| function_type.clone(), |rest| format!("Function<{async_result}{rest}"));
+
+            (
+                format!(
+                    "`{written}` gives an {async_result}, and `{function_type}` takes no Async. Write `{wanted}` and await its call."
+                ),
+                format!("Gives an {async_result}."),
+            )
+        }
         [TAtomic::Callable(TCallable::Signature(given_signature))]
             if gives_async(context, given_signature) && !gives_async(context, declared_signature) =>
         {
