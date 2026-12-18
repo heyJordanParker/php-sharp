@@ -3,6 +3,8 @@ namespace Sharp.Analysis.Analyzer.Metadata;
 import ReflectionClass;
 import Sharp.Analysis.SourceLocation;
 
+extern ReflectionClass uses none;
+
 // An attribute on a declaration: its class name, where it is written, and its arguments.
 public class AttributeMetadata
 {
