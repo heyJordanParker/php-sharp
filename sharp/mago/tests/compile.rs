@@ -7339,7 +7339,7 @@ fn an_async_lambda_that_gives_an_async_call_is_refused() {
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
     assert!(
-        shown.contains("error[async-needs-await]: `this.inner()` is an Async<int> that is never awaited, so it never runs. Write `await this.inner()`.")
+        shown.contains("error[async-needs-await]: `this.inner()` gives an Async<int>, and this lambda's result needs the int. Write `() => this.inner()`.")
             && shown.contains("app/Steps.sharp:5:67"),
         "{shown}"
     );
@@ -7352,8 +7352,7 @@ fn an_async_block_that_returns_an_async_call_is_refused() {
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
     assert!(
-        shown.matches("is an Async<int> that is never awaited, so it never runs. Write `await this.inner()`.").count()
-            == 2
+        shown.contains("error[async-needs-await]: `this.inner()` gives an Async<int>, and this `return` needs the int. Write `await this.inner()`.")
             && shown.contains("app/Steps.sharp:12:20"),
         "{shown}"
     );
