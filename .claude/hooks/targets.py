@@ -620,12 +620,22 @@ def lines_from_end(log, block=1 << 20):
             yield rest.decode()
 
 
-def recent_rows(log, since):
-    """The rows of `log` written since `since`, read from its end: each log only grows, one row a finished run in the
-    order runs end, so a row that started 6 hours before `since` ends the read. Parsing all 46,398 rows of
-    builds-host.jsonl cost 7.7 of the report's 18.9 s on 12-03."""
+CHILD = re.compile(r'^\{"id":"[^"]*","parent":"([^"]+)"')
+
+
+def recent_rows(log, since, children):
+    """The top-level rows of `log` written since `since`, read from its end: each log only grows, one row a finished run
+    in the order runs end, so a top-level row that started 6 hours before `since` ends the read. Parsing all 46,398
+    rows of builds-host.jsonl cost 7.7 of the report's 18.9 s on 12-03, and the 77,172 rows of a day's lane builds
+    cost 9.4 of its 29.9 s on 12-18, while the report reads only the top-level rows and the slowest one's children.
+    So a child row, which sharp/bin/record writes with `id` then `parent` first, is kept unparsed in `children` under
+    its parent's id."""
     rows = []
     for text in lines_from_end(log):
+        child = CHILD.match(text)
+        if child:
+            children.setdefault(child.group(1), []).append(text)
+            continue
         # A row cut short, as the test host's log held at line 114,341 on 12-11 22:13Z, is printed and left out, as
         # Fluent Bit counts a line its parser refuses and reads on, so one bad row never stops the report.
         try:
@@ -641,8 +651,9 @@ def recent_rows(log, since):
     return rows
 
 
+CHILDREN = {}
 ROWS = [row for log in (RECORDS / "builds.jsonl", RECORDS / "builds-host.jsonl") if log.is_file()
-        for row in recent_rows(log, day)]
+        for row in recent_rows(log, day, CHILDREN)]
 loops = [row for row in ROWS if not row.get("parent") and not row.get("ci") and row.get("start", "") >= day
          and row.get("wall_s")]
 slowest = max(loops, key=lambda row: row["wall_s"], default=None)
@@ -653,8 +664,7 @@ print(line("longest local loop, last 24 h", slowest["wall_s"] / 60 if slowest el
 # Each block of that loop, its direct children in builds.jsonl, with the CPU it used, so the block that cost the loop
 # shows by name.
 if slowest:
-    children = [row for row in ROWS if row.get("parent") == slowest["id"]
-                and row.get("wall_s")]
+    children = [row for row in map(json.loads, CHILDREN.get(slowest["id"], ())) if row.get("wall_s")]
     shown = {}
     for row in sorted(children, key=lambda r: (-r["wall_s"], -(r.get("cpu_s") or 0))):
         shown.setdefault((row["name"], round(row["wall_s"])), row)
