@@ -26,25 +26,25 @@ After-file, targeted-analysis, and after-analysis hooks can inspect completed na
 More expensive artifacts are lazy:
 
 ```php
-$type = $analysis->getExpressionType($nodeOrSpan);
+$type = $analysis->expressionType($nodeOrSpan);
 
-$types = $analysis->getMultipleExpressionTypes([
+$types = $analysis->multipleExpressionTypes([
     $firstSpan,
     $secondSpan,
 ]);
 
-$source = $analysis->getSourceFile();
-$all = $analysis->getAllExpressionTypes();
-$returns = $analysis->getInferredReturnTypes();
-$yieldKeys = $analysis->getInferredYieldKeyTypes();
-$yieldValues = $analysis->getInferredYieldValueTypes();
+$source = $analysis->sourceFile();
+$all = $analysis->allExpressionTypes();
+$returns = $analysis->inferredReturnTypes();
+$yieldKeys = $analysis->inferredYieldKeyTypes();
+$yieldValues = $analysis->inferredYieldValueTypes();
 ```
 
-`getExpressionType()` returns `null` when Mago has no type for the exact span. Its plural form preserves order and batches missing values. `getAllExpressionTypes()` returns `ExpressionType` pairs of span and type.
+`expressionType()` returns `null` when Mago has no type for the exact span. Its plural form preserves order and batches missing values. `allExpressionTypes()` returns `ExpressionType` pairs of span and type.
 
-`getSourceFile()` returns the exact in-memory bytes and syntax Mago analyzed. It never rereads the filesystem, which is important in editor and watch workflows.
+`sourceFile()` returns the exact in-memory bytes and syntax Mago analyzed. It never rereads the filesystem, which is important in editor and watch workflows.
 
-If `ExpressionTypes` was requested by an after-file hook, direct span lookups are decoded from embedded records. Otherwise, exact-span lookups are fetched lazily and cached, including missing results and prefetched neighboring entries. `getSourceFile()` and inferred return or yield lists are cached after their first lazy request. `getAllExpressionTypes()` performs a fresh nested request on every call.
+If `ExpressionTypes` was requested by an after-file hook, direct span lookups are decoded from embedded records. Otherwise, exact-span lookups are fetched lazily and cached, including missing results and prefetched neighboring entries. `sourceFile()` and inferred return or yield lists are cached after their first lazy request. `allExpressionTypes()` performs a fresh nested request on every call.
 
 ## Project analysis
 
@@ -54,7 +54,7 @@ If `ExpressionTypes` was requested by an after-file hook, direct span lookups ar
 - `issueCount`, the number of issues merged before any after-analysis callback issues are added;
 - `references`, the final `SymbolReferences` graph.
 
-`getFile()` and `getMultipleFiles()` index file analyses by logical path. The plural form returns `null` for missing paths and preserves input order.
+`file()` and `multipleFiles()` index file analyses by logical path. The plural form returns `null` for missing paths and preserves input order.
 
 ## Contributing references
 
@@ -64,8 +64,8 @@ Mago's unused-symbol checks rely on its reference graph. A framework plugin shou
 use Acme\Framework\Http\UserController;
 use Acme\Framework\Hydration\Hydrator;
 use Acme\Model\User;
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\ReferenceOrigin;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\ReferenceOrigin;
 
 $controller = new MemberIdentifier(UserController::class, 'show');
 
@@ -98,11 +98,11 @@ Before-analysis references are project-wide. References added by after-file and 
 `SymbolReferences` is a lazy, read-only view of the final merged graph. Summary counts are available as `body`, `signature`, and `maps`, with the same values grouped in the `summary` object. `maps` counts key entries across Mago's internal reference maps; it is not a count of graph edges.
 
 ```php
-$incoming = $context->analysis->references->getReferencesTo($controller);
-$outgoing = $context->analysis->references->getReferencesFrom($controller);
+$incoming = $context->analysis->references->referencesTo($controller);
+$outgoing = $context->analysis->references->referencesFrom($controller);
 ```
 
-Use `getMultipleReferencesTo()` and `getMultipleReferencesFrom()` for several symbols. Results are grouped in input order and cached. A `SymbolReference` exposes its `source`, `target`, and semantic `kind`.
+Use `multipleReferencesTo()` and `multipleReferencesFrom()` for several symbols. Results are grouped in input order and cached. A `SymbolReference` exposes its `source`, `target`, and semantic `kind`.
 
 The final graph includes native references and accepted extension contributions. It is available after merging, so it belongs in an after-analysis hook rather than a per-file provider.
 
