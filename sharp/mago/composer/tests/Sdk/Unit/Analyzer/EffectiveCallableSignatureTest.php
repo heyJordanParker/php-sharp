@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\EffectiveCallableSignature;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\CallableParameter;
-use Mago\Sdk\Exception\InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\EffectiveCallableSignature;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\CallableParameter;
+use Sharp\ArgumentException;
 
 final class EffectiveCallableSignatureTest extends TestCase
 {
@@ -32,7 +32,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testEmptyDisplayNameIsRejected(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('display name cannot be empty');
 
         new EffectiveCallableSignature([], displayName: '');
@@ -40,7 +40,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testCallableParameterRejectsInvalidVariableName(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('must be a valid PHP variable name');
 
         new CallableParameter('$');
@@ -48,7 +48,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testDuplicateParameterNameIsRejected(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('is duplicated');
 
         new EffectiveCallableSignature([new CallableParameter('$value'), new CallableParameter('$value')]);
@@ -56,7 +56,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testVariadicParameterMustBeLast(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('must be last');
 
         new EffectiveCallableSignature([
@@ -67,7 +67,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testRequiredParameterCannotFollowOptionalParameter(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('cannot follow an optional one');
 
         new EffectiveCallableSignature([
@@ -78,7 +78,7 @@ final class EffectiveCallableSignatureTest extends TestCase
 
     public function testVariadicParameterCannotHaveDefault(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('cannot have a default');
 
         new EffectiveCallableSignature([new CallableParameter('$values', variadic: true, hasDefault: true)]);
