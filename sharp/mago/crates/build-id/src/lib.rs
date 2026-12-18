@@ -8,3 +8,8 @@
 /// The identifier of the build that produced this binary.
 #[allow(clippy::unreadable_literal)]
 pub const BUILD_ID: u128 = include!(concat!(env!("OUT_DIR"), "/build_id.rs"));
+
+/// The identifier of the layout of the entries this binary stores, a hash of the sources that define them, which every
+/// binary built from one tree shares.
+#[allow(clippy::unreadable_literal)]
+pub const LAYOUT_ID: u128 = include!(concat!(env!("OUT_DIR"), "/layout_id.rs"));
