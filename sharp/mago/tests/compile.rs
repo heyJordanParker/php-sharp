@@ -7583,6 +7583,35 @@ fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
     assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
 }
 
+/// Spec section 21: an `Async` fits only a type that holds an `Async`, or a type parameter, so a function type whose
+/// result is `Any?`, `Object` or `void` refuses a lambda that gives one, and names the function type to write.
+#[test]
+fn an_async_fits_no_type_that_cannot_await_it() {
+    let commands = |function: &str| {
+        format!(
+            "namespace App;\n\ninternal class Commands\n{{\n    internal async void run()\n    {{\n        \
+             {function} invoke = () => this.send();\n        await Commands.drop(invoke);\n    }}\n\n    \
+             private static async void drop(Any? invoke) {{ }}\n\n    private async void send() {{ }}\n}}\n"
+        )
+    };
+
+    for function in ["Function<Any?()>", "Function<Object()>", "Function<void()>"] {
+        let directory = library_project(&[("app/Commands.sharp", &commands(function))]);
+
+        let shown = printed(&sharp_in(directory.path(), &["build"]));
+
+        assert!(
+            shown.contains(&format!(
+                "`() => this.send()` gives an Async<void>, and `{function}` takes no Async. Write `Function<Async<void>()>` and await its call."
+            )),
+            "{function}: {shown}"
+        );
+    }
+    let directory = library_project(&[("app/Commands.sharp", &commands("Function<Async<void>()>"))]);
+    let built = sharp_in(directory.path(), &["build"]);
+    assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+}
+
 #[test]
 fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
     let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.handedOff(() => this.send());\n        await Steps.handedOff(async () => {\n            await this.send();\n            this.record();\n        });\n    }\n\n    private static async void handedOff(Function<Async<void>()> handOff)\n    {\n        await handOff();\n    }\n\n    private async void send() {}\n\n    private void record() {}\n}\n";
