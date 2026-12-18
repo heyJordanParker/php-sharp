@@ -76,7 +76,11 @@ impl<'ast, 'arena> Lambda<'ast, 'arena> {
             return None;
         };
 
-        (self.statements == 1 && matches!(operand.unparenthesized(), Expression::Call(_))).then_some(*operand)
+        // A call that awaits in its arguments needs the lambda's `async`, so the lambda does more than await it.
+        (self.statements == 1
+            && matches!(operand.unparenthesized(), Expression::Call(_))
+            && !crate::async_call::has_await(operand))
+        .then_some(*operand)
     }
 
     /// The fix that writes `async` before the lambda.
@@ -126,6 +130,17 @@ pub(crate) fn refuses_lambda_argument(
         }
         return refused;
     }
+    if !is_async
+        && gives_async
+        && expected.as_ref().is_some_and(|expected| {
+            !expected.is_mixed()
+                && !expected.has_template_types()
+                && crate::async_call::dropped_async_value(context.codebase, expected).is_none()
+        })
+    {
+        refuse_lambda_giving_async_to_function(context, &lambda, parameter_type, target, callee, argument_offset);
+        return true;
+    }
     if !is_async && expects_async && !gives_async {
         // A call that returns nothing gives the lambda `null`, which a reader wrote as `void`.
         let shown = given
@@ -174,7 +189,7 @@ pub(crate) fn refuses_lambda_argument(
 /// Refuses a function value that isn't a lambda, of the type `input_type`, passed for a PHP# parameter whose function
 /// type gives an `Async<T>`, where the value gives a plain `T`, with the fix `sharp format` writes: a local's lambda
 /// gets `async` and the local the function type, a parameter the caller forwards gets the same rewrite in the
-/// caller's family, and a method reference becomes an `async` lambda that calls it.
+/// caller's family, and a method reference becomes a lambda that calls it.
 fn refuses_function_argument(
     context: &mut Context<'_, '_>,
     input_type: &TUnion,
@@ -256,7 +271,9 @@ fn refuses_function_argument(
         parameters.push(format!("{shown} {local}"));
         names.push(local);
     }
-    let lambda = format!("async ({}) => {written}({})", parameters.join(", "), names.join(", "));
+    // The lambda gives the method's call, and no `async`: a method that turns `async` in the same `sharp format` gives
+    // the `Async` itself, and one that stays sync is refused next with the `async` it lacks.
+    let lambda = format!("({}) => {written}({})", parameters.join(", "), names.join(", "));
     let issue = Issue::error(format!(
         "`{name}` takes a lambda that gives `{wanted}`, and `{written}` gives `{value}`. Write `{lambda}`."
     ))
@@ -446,6 +463,40 @@ fn refuse_lambda_giving_async(
     }
 
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| edits.extend(fix));
+}
+
+/// Refuses `lambda`, which gives an `Async` to the PHP# parameter at `argument_offset` of `callee`, whose function type
+/// `parameter_type` gives none, so its `Async` is dropped. A project method's parameter is one `sharp format` makes
+/// `Function<Async<X>(P)>`, as a waiting lambda's is, and the analysis after it awaits each call of it.
+fn refuse_lambda_giving_async_to_function(
+    context: &mut Context<'_, '_>,
+    lambda: &Lambda<'_, '_>,
+    parameter_type: &TUnion,
+    target: &InvocationTarget<'_>,
+    callee: &FunctionLikeMetadata,
+    argument_offset: usize,
+) {
+    let written = display_type(context, parameter_type);
+    let wanted = async_function_hint(&written).unwrap_or(written);
+    let issue = Issue::error(format!(
+        "`{}` runs this lambda and keeps what it gives, an `Async` nothing awaits. Make its parameter `{wanted}` and `await` its call.",
+        callee.original_name
+    ))
+    .with_annotation(Annotation::primary(lambda.span).with_message("Nothing awaits this `Async`."));
+    let declared_by_library = match target.get_function_like_identifier() {
+        Some(FunctionLikeIdentifier::Method(class, _)) => is_library(*class),
+        _ => false,
+    };
+    let issue = match target.get_function_like_identifier() {
+        Some(FunctionLikeIdentifier::Method(class, method))
+            if callee.flags.is_user_defined() && !declared_by_library && kept_family_top(context, target).is_none() =>
+        {
+            issue.with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{argument_offset}"))
+        }
+        _ => issue,
+    };
+
+    context.collector.report_with_code(IssueCode::AsyncNotAwaited, issue);
 }
 
 fn refuse_listener_that_is_not_async(context: &mut Context<'_, '_>, lambda: &Lambda<'_, '_>, gives: &str) {

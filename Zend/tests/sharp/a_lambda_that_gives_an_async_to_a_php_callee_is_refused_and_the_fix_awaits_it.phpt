@@ -17,7 +17,7 @@ public class Page
 }
 SHARP;
 
-$root = async_project('a_lambda_that_gives_an_async_to_a_php_ca', $source, ['app/Runner.php' => "<?php\n\nnamespace App;\n\nclass Runner\n{\n    public function run(callable \$callback): int\n    {\n        return \$callback();\n    }\n}\n"]);
+$root = async_project('a_lambda_that_gives_an_async_to_a_php_ca', $source, ['app/Runner.php' => "<?php\n\nnamespace App;\n\nclass Runner\n{\n    public function run(callable \$callback): int\n    {\n        \$kept = \$callback();\n        assert(is_int(\$kept));\n\n        return \$kept;\n    }\n}\n"]);
 echo implode("\n", async_errors($root)), "\n";
 $fixed = async_fix($root);
 echo str_contains($fixed, 'runner.run(async () => await this.send())') ? "the fix writes it" : $fixed, "\n";

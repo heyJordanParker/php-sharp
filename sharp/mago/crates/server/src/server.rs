@@ -81,15 +81,6 @@ impl Server {
         Self { database, service, scope: None, lowering: None }
     }
 
-    /// Build the codebase and run the before-analysis hooks, then analyze no
-    /// file: every analysis reports only the issues those hooks raise and each
-    /// file's parse errors.
-    #[must_use]
-    pub fn scan_only(mut self) -> Self {
-        self.service = self.service.scan_only();
-        self
-    }
-
     /// Keep, from each analysis from scratch, what it gives the lowering of each PHP# file, so [`Server::compile`]
     /// lowers each file from the analysis it already made instead of analyzing it again.
     #[must_use]

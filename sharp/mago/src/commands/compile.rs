@@ -1881,7 +1881,7 @@ fn refusal_report(database: ReadDatabase, refused: IssueCollection) -> Result<Ve
             tool_version: VERSION,
         },
     )
-    .report(refused, None)?;
+    .report(refused)?;
 
     Ok(report.lock().unwrap_or_else(PoisonError::into_inner).clone())
 }
@@ -3502,7 +3502,7 @@ fn compiled(
     let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
     let keeps_trees = is_standard_library_package(&root);
     let write = |file: &File, bytes: Vec<u8>| {
-        // The standard library's own compile keeps trees, since the code is of one engine build: `mago library-code`
+        // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
         // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
         let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
         let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
@@ -3768,7 +3768,7 @@ fn compiled(
     }
     if !refusals.is_empty() {
         summary
-            .push_str(&format!(" {}: fix the errors and run vendor/bin/mago compile again.", refusals.join(", and ")));
+            .push_str(&format!(" {}: fix the errors and run vendor/bin/sharp build again.", refusals.join(", and ")));
     }
     let unreadable = read_errors(database);
     let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
@@ -3842,7 +3842,7 @@ fn outside_the_shape<'a>(
         1 => "1 PHP# file was refused".to_string(),
         count => format!("{count} PHP# files were refused"),
     };
-    let summary = format!("{refused}: fix the errors and run vendor/bin/mago compile again.");
+    let summary = format!("{refused}: fix the errors and run vendor/bin/sharp build again.");
 
     Some(Outcome {
         refused: true,
@@ -4078,7 +4078,7 @@ impl Outcome {
         };
         self.issues.extend(errors);
         self.summary.push_str(&format!(
-            " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/mago compile again."
+            " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/sharp build again."
         ));
         self.failed = true;
 
@@ -4170,7 +4170,7 @@ impl Outcome {
                     tool_version: VERSION,
                 },
             );
-            reporter.report(self.issues, None)?;
+            reporter.report(self.issues)?;
         }
         for error in &self.errors {
             tracing::error!("{error}");

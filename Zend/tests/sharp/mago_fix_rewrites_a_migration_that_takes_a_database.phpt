@@ -1,5 +1,5 @@
 --TEST--
-mago fix rewrites a migration whose up takes a Database: it takes a MigrationBuilder, each database.execute(x) is schema.sql(x), and it gains an empty down, and the fixed migration applies
+sharp format rewrites a migration whose up takes a Database: it takes a MigrationBuilder, each database.execute(x) is schema.sql(x), and it gains an empty down, and the fixed migration applies
 --EXTENSIONS--
 pdo_sqlite
 --FILE--
@@ -33,7 +33,7 @@ try {
     echo "before the fix: refused\n";
 }
 $root = sys_get_temp_dir() . "/sharp-test-$name-" . getmypid();
-exec(escapeshellarg(getenv('TEST_MAGO_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' fix --no-guard --no-lint --no-fmt 2>&1', $output, $status);
+exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' format 2>&1', $output, $status);
 echo rtrim(file_get_contents("$root/$path")), "\n";
 run_mago($root);
 container_load($root);
@@ -55,9 +55,7 @@ public class M20261214180000_CreateUsers : Migration
 {
     public override string id => "M20261214180000_CreateUsers";
 
-    public override void down(MigrationBuilder schema)
-    {
-    }
+    public override void down(MigrationBuilder schema) {}
 
     public override void up(MigrationBuilder schema)
     {

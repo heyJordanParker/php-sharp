@@ -12,7 +12,9 @@ import Sharp.Net.HttpResponse;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     private string show(HttpResponse response) => response.body.toText();
 
@@ -41,7 +43,7 @@ SHARP;
 
 $root = async_project('async-needs-await', $source);
 echo implode("\n", async_errors($root)), "\n";
-echo async_fix($root), "\n";
+echo async_fix($root);
 echo count(async_errors($root)), " errors after the fix\n";
 remove_project($root);
 ?>
@@ -57,7 +59,9 @@ import Sharp.Net.HttpResponse;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     private string show(HttpResponse response) => response.body.toText();
 

@@ -2,6 +2,7 @@ import { defineConfig } from '@cmodjs/rulebook'
 
 export default defineConfig({
   plugins: { sharp: './.claude/rulebook' },
+  messages: { 'send-message': { tools: ['SendMessage'] } },
   tests: ['.claude/rulebook/probes/*'],
   rules: {
     'sharp/require-local-loop-variables': 'error',
@@ -34,6 +35,7 @@ export default defineConfig({
     'sharp/block-pushes-after-green': { severity: 'error', failurePolicy: 'fail' },
     'sharp/require-checks-before-push': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-builder-trash-empties': { severity: 'error', failurePolicy: 'fail' },
+    'sharp/block-builder-mail': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-maintainer-lane-tree-git': { severity: 'error', failurePolicy: 'fail' },
     'sharp/block-edit-last-comments': 'error',
     'sharp/block-release-titles-on-ci': 'error',

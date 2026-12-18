@@ -52,11 +52,8 @@ use mago_database::file::FileType;
 use mago_guard::settings::GuardMode;
 use mago_prelude::Prelude;
 use mago_reporting::Level;
-use mago_reporting::baseline::BaselineVariant;
 
-use crate::commands::args::baseline_reporting::BaselineReportingArgs;
-use crate::commands::args::substitution::SubstitutionArgs;
-use crate::commands::args::substitution::substitute;
+use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outcome::database_of_files;
 use crate::commands::stdin_input;
@@ -119,13 +116,9 @@ pub struct GuardCommand {
     #[arg(long, default_value_t = false)]
     pub stdin_input: bool,
 
-    /// Arguments related to reporting issues with baseline support.
+    /// Arguments related to reporting and fixing issues.
     #[clap(flatten)]
-    pub baseline_reporting: BaselineReportingArgs,
-
-    /// File-content substitutions (`--substitute ORIG=TEMP`).
-    #[clap(flatten)]
-    pub substitution: SubstitutionArgs,
+    pub reporting: ReportingArgs,
 
     /// End at once, and silently, when no rule is configured, as `build` does.
     #[arg(skip)]
@@ -193,7 +186,6 @@ impl GuardCommand {
         let editor_url = configuration.editor_url.take();
 
         let orchestrator_init_start = trace_enabled.then(Instant::now);
-        let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         orchestrator.add_exclude_patterns(configuration.host_files.iter());
@@ -218,7 +210,6 @@ impl GuardCommand {
                 orchestrator.load_database(&configuration.source.workspace, true, Some(database), stdin_override)?
             }
         };
-        substitute(&substitutions, &mut database, &configuration.source.workspace)?;
         let load_database_duration = load_database_start.map(|s| s.elapsed());
 
         if !database.files().any(|f| f.file_type == FileType::Host) {
@@ -244,17 +235,8 @@ impl GuardCommand {
         }
 
         let report_start = trace_enabled.then(Instant::now);
-        let baseline = None;
-        let baseline_variant = BaselineVariant::default();
-        let processor = self.baseline_reporting.get_processor(
-            color_choice,
-            baseline,
-            baseline_variant,
-            editor_url,
-            Level::Error,
-            !self.path.is_empty() || self.stdin_input,
-            &configuration.source.workspace,
-        );
+        let processor =
+            self.reporting.get_processor(color_choice, editor_url, Level::Error, &configuration.source.workspace);
 
         let (exit_code, changed_file_ids) = processor.process_issues(&orchestrator, &mut database, result.issues)?;
         let outcome = CommandOutcome::with_changes(exit_code, &database, changed_file_ids)?;

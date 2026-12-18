@@ -1687,9 +1687,9 @@ static bool sharp_library_code_missing(void)
 	return !folder || stat(folder, &status) != 0 || !S_ISDIR(status.st_mode);
 }
 
-/* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `mago
- * library-code` wrote under sharp.library_code, in a folder named by the build's hash and a file named by the key, or NULL
- * when the folder holds none. */
+/* The code of the standard library's compiled file whose key is `key` for the engine of this build, which `sharp
+ * publish` wrote under sharp.library_code, or for an extension host's engine under sharp.analysis_code, in a folder
+ * named by the build's hash and a file named by the key, or NULL when neither folder holds it. */
 static zend_string *sharp_read_code(const char *folder, const uint8_t key[16]);
 
 static zend_string *sharp_read_library_code(const uint8_t key[16])

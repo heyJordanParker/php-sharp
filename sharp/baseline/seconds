@@ -256,7 +256,7 @@
 3	sharp/mago/tests/laws.rs::a_law_that_calls_an_interface_method_is_refused
 3	sharp/mago/tests/laws.rs::a_move_that_breaks_a_machine_s_invariant_on_no_small_value_is_refused_by_name
 3	sharp/mago/tests/laws.rs::an_implementer_that_breaks_its_interface_s_law_is_refused_naming_the_law
-3	sharp/mago/tests/laws.rs::analyze_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors
+3	sharp/mago/tests/laws.rs::build_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors
 3	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_condition_or_body_reads_a_nullable_parameter
 3	sharp/mago/tests/main.rs::compile::a_compile_takes_its_turn_after_the_run_that_holds_the_write_lock
 3	sharp/mago/tests/main.rs::compile::a_source_deleted_while_the_compile_runs_fails_nothing_and_the_next_compile_leaves_it_out
@@ -273,7 +273,7 @@
 3	sharp/mago/tests/main.rs::compile::compile_writes_every_listener_of_an_accepted_file_in_order
 3	sharp/mago/tests/main.rs::sharp::a_tuple_a_collection_local_holds_unpacks_into_its_element_types
 3	sharp/mago/tests/main.rs::sharp::analyze_reports_only_the_second_extern_of_a_class
-3	sharp/mago/tests/main.rs::sharp::compile_and_analyze_print_json_under_mago_reporting_format_in_github_actions
+3	sharp/mago/tests/main.rs::sharp::build_prints_json_under_mago_reporting_format_in_github_actions
 3	sharp/mago/tests/main.rs::sharp::move_takes_a_namespace_with_its_module_and_deletes_the_folder_it_empties
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_binding_that_needs_itself_or_holds_a_scoped_service_in_a_singleton_is_refused
 2	sharp/mago/crates/analyzer/tests/main.rs::sharp::a_class_parses_as_a_struct_does
@@ -332,7 +332,7 @@
 2	sharp/mago/tests/main.rs::sharp::analyze_reports_new_on_a_static_class
 2	sharp/mago/tests/main.rs::sharp::compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names
 2	sharp/mago/tests/main.rs::sharp::compile_writes_a_list_property_whose_set_empties_and_refills_it
-2	sharp/mago/tests/main.rs::sharp::fix_formats_the_php_file_and_skips_the_sharp_file
+2	sharp/mago/tests/main.rs::sharp::format_formats_the_php_file_and_skips_the_sharp_file
 2	sharp/mago/tests/main.rs::sharp::move_puts_a_class_in_its_new_namespace_and_rewrites_every_file_that_names_it
 2	sharp/mago/tests/main.rs::sharp::only_the_standard_library_is_checked_against_the_engine_s_php_version
 2	sharp/mago/tests/main.rs::sharp::two_moves_leave_each_import_line_whole_in_either_order

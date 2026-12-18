@@ -1,4 +1,4 @@
-//! Runs `mago publish` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
+//! Runs `sharp publish` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
 
 mod common;
 
@@ -20,10 +20,10 @@ use common::compiling::printed;
 use common::compiling::project;
 use common::compiling::write;
 
-/// `mago publish` in `root`, with each issue on one line as `compile_lines` prints it.
+/// `sharp publish` in `root`, with each issue on one line as `compile_lines` prints it.
 fn publish(root: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "publish"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "emacs")

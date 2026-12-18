@@ -78,6 +78,10 @@ pub struct KeyCommand;
 #[derive(Parser, Debug, Default)]
 #[command(name = "format", about = "Apply every safe fix, then format the project")]
 pub struct SharpFormatCommand {
+    /// Format these files and folders in place of the project's sources.
+    #[arg(value_name = "PATH", conflicts_with_all = ["stdin_input_path", "staged"])]
+    pub path: Vec<PathBuf>,
+
     /// Fail when a source file is not formatted, printing `error: <file> would change: run sharp format.` for each.
     #[arg(long, conflicts_with_all = ["stdin_input_path", "staged"])]
     pub verify_no_changes: bool,
@@ -96,6 +100,7 @@ impl SharpFormatCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         if self.verify_no_changes || self.stdin_input_path.is_some() || self.staged {
             return FormatCommand {
+                path: self.path,
                 check: self.verify_no_changes,
                 name_each_change: self.verify_no_changes,
                 stdin_input: self.stdin_input_path.is_some(),
@@ -106,7 +111,7 @@ impl SharpFormatCommand {
             .execute(configuration, color_choice);
         }
 
-        FixCommand::every_tool(Vec::new()).execute(configuration, color_choice).map(CommandOutcome::from)
+        FixCommand::every_tool(self.path).execute(configuration, color_choice).map(CommandOutcome::from)
     }
 }
 
@@ -124,7 +129,7 @@ pub enum SharpCommand {
 
     /// Format the project, then apply the fixes.
     ///
-    /// **Usage**: `sharp format [--verify-no-changes]`
+    /// **Usage**: `sharp format [--verify-no-changes] [PATH]...`
     #[command(name = "format")]
     Format(SharpFormatCommand),
 

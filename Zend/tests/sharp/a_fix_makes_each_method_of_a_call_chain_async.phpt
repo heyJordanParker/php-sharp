@@ -11,7 +11,9 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     public string outer(string id)
     {
@@ -32,7 +34,7 @@ SHARP;
 
 $root = async_project('async-chain', $source);
 echo implode("\n", async_errors($root)), "\n";
-echo async_fix_stable($root), "\n";
+echo async_fix_stable($root);
 echo count(async_errors($root)), " errors after the fix\n";
 remove_project($root);
 ?>
@@ -44,7 +46,9 @@ import Sharp.Net.Http;
 
 class Page
 {
-    public Page(private Http http) {}
+    public Page(
+        private Http http,
+    ) {}
 
     public async string outer(string id)
     {

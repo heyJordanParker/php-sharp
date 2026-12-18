@@ -11,7 +11,7 @@ declare(strict_types=1);
  *
  * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]
  *
- * <sharp> is the test-run build, which behaves as the release users run. It writes c2ks, c2kf and the law corpus with
+ * <sharp> is the release build users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
@@ -208,7 +208,7 @@ function measure_generated(string $mago, string $root): array
         $started = microtime(true);
         $project = "{$root}/{$kind}";
         run([PHP_BINARY, __DIR__ . '/c2k.php', $kind, $project], getcwd());
-        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+        run_mago($mago, ['build'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
         $log = run_mago($mago, ['build'], $project, $environment);
         $laws = laws($log);
         if ($laws === []) {
@@ -311,14 +311,14 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
 /**
  * Brings the working copy of the project to what `$mago` accepts. A release ships its standard library compiled in
  * `bin/library-code` and so has no compile step: Composer installs the release's library in the copy. A build of this
- * checkout, which has its `mago` beside it, gets this checkout's library in its place, compiled by that `mago`, so any
+ * checkout, as `checkout_build()` tells, gets this checkout's library in its place, compiled by that `sharp`, so any
  * local build is counted as CI counts a release. Either way Composer updates the library with the old compiler, so a
  * lock that pins another library than the project requires never stops the update, and takes the old compiler out.
  */
 function bring_to_release(string $mago, string $project, array $environment): void
 {
     [, $printed] = output([$mago, '--version'], $project, (array) getenv());
-    $local = is_executable(dirname($mago) . '/mago');
+    $local = checkout_build($mago);
     $release = $local ? 'this checkout' : substr(trim($printed), strlen('sharp '));
     $manifest = "{$project}/composer.json";
     $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
@@ -333,8 +333,17 @@ function bring_to_release(string $mago, string $project, array $environment): vo
         '--no-scripts', '--no-progress', '--with-dependencies'], $project);
     if ($local) {
         install_this_library($project);
-        run_mago(dirname($mago) . '/mago', ['compile'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
+        run_mago($mago, ['build'], "{$project}/vendor/" . STANDARD_LIBRARY, $environment);
     }
+}
+
+/**
+ * Whether `$mago` is a build of a checkout, which sharp/bin/build-mago writes under its `sharp/build` folder and CI's
+ * SPEED job downloads there, and not a release Composer installed.
+ */
+function checkout_build(string $mago): bool
+{
+    return str_contains((string) realpath($mago), '/sharp/build/');
 }
 
 /**
@@ -345,7 +354,7 @@ function bring_to_release(string $mago, string $project, array $environment): vo
 function format_release(string $mago, string $project, array $environment): void
 {
     [, $printed] = output([$mago, '--version'], $project, (array) getenv());
-    $release = is_executable(dirname($mago) . '/mago') ? 'this checkout' : substr(trim($printed), strlen('sharp '));
+    $release = checkout_build($mago) ? 'this checkout' : substr(trim($printed), strlen('sharp '));
     $started = microtime(true);
     [, , $formatted] = output([$mago, '--no-version-check', '--colors', 'never', 'format'], $project,
         $environment + (array) getenv());
@@ -367,7 +376,7 @@ function format_release(string $mago, string $project, array $environment): void
 function prepared_copy(string $mago, string $folder, string $project, array $environment): string
 {
     $folder = realpath($folder);
-    $library = is_executable(dirname($mago) . '/mago') ? commit() : '';
+    $library = checkout_build($mago) ? commit() : '';
     $key = substr(sha1(sha1_file($mago) . $library), 0, 12);
     $prepared = dirname($folder) . '/' . basename($folder) . "-prepared-{$key}";
     if (is_file("{$prepared}/.speed-prepared")) {

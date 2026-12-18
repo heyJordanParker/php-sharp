@@ -4,7 +4,7 @@ A compiled PHP# class in a Composer package, which Composer's autoloader loads a
 <?php
 require __DIR__ . '/program.inc';
 
-$root = compile_project('psr-adapter', install_library('vendor') + [
+$root = compile_project('psr-adapter', array_replace(install_library('vendor'), [
     'vendor/psr/container/src/ContainerInterface.php' => <<<'PHP'
 <?php
 namespace Psr\Container;
@@ -41,6 +41,7 @@ SHARP,
 return [
     'App\\' => [dirname(__DIR__, 2) . '/app'],
     'Acme\\Adapter\\' => [dirname(__DIR__) . '/acme/adapter/src'],
+    'Psr\\Container\\' => [dirname(__DIR__) . '/psr/container/src'],
     'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],
 ];
 PHP,
@@ -60,7 +61,7 @@ var_dump($container->has('answer'), $container->has('question'));
 var_dump($container->get('answer'));
 
 PHP,
-]);
+]));
 run_program($root, 'adapter.php');
 remove_project($root);
 ?>

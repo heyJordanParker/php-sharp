@@ -54,7 +54,7 @@ Three lanes, engine, laws and speed, each one long-lived `php-sharp-builder` Age
 
 ## 7. Verify a return
 
-Read the diff against each criterion, from a run after the last edit. A bug fix's test failed first. Each merge is counted after it lands, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
+Read the diff against each criterion, from a run after the last edit. A bug fix's test failed first. A call the brief didn't make, a narrowed criterion, message or public name included, gets a ruling box and `Brief update:` before `REVIEW`, never a reply's nod. Each merge is counted after it lands, as rustc-perf counts each merged commit: the release's count goes in `benchmark/experiments/`, and a rise is an issue that reverts or cuts it. A miss becomes a `Brief update:`, and a miss a program can catch becomes a gate check or rulebook rule. A matching head gets `REVIEW` with its full sha.
 
 ## 8. Ship
 
@@ -66,4 +66,4 @@ Every reply opens with `Waiting on you:` and each `- waiting:` line of state.md,
 
 ## 10. Stay safe
 
-Rulebook refuses each git rewrite, a CI rerun and auto-merge turned off. Builds run under `taskpolicy -c utility` and a timeout of at most 300 s, and every mago run names its threads. Never touch the consumer's Docker or OrbStack.
+Builds run under `taskpolicy -c utility` and a timeout of at most 300 s, and every mago run names its threads. Never touch the consumer's Docker or OrbStack.

@@ -71,6 +71,20 @@ fn format_check_fails_on_a_sharp_file_not_in_the_one_style_and_passes_on_one_in_
     assert!(output.status.success(), "format --verify-no-changes failed: {}", String::from_utf8_lossy(&output.stderr));
 }
 
+#[test]
+fn format_check_of_named_paths_checks_those_files_alone() {
+    let directory = workspace(LAID);
+    std::fs::write(directory.path().join("src/Demo/Mislaid.sharp"), MISLAID.replace("Report", "Mislaid")).unwrap();
+
+    let named = run(directory.path(), "format", &["--verify-no-changes", "src/Demo/Report.sharp"]);
+    let whole = run(directory.path(), "format", &["--verify-no-changes"]);
+
+    assert!(named.status.success(), "{}", String::from_utf8_lossy(&named.stderr));
+    assert_eq!(whole.status.code(), Some(1), "{}", String::from_utf8_lossy(&whole.stderr));
+    let stderr = String::from_utf8_lossy(&whole.stderr);
+    assert!(stderr.contains("error: src/Demo/Mislaid.sharp would change: run sharp format."), "{stderr}");
+}
+
 /// The flags `sharp build --help` and `sharp format --help` list, as a user sees them.
 fn flags_of(command: &str) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();

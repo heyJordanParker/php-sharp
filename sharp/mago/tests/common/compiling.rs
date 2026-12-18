@@ -1,4 +1,4 @@
-//! A project that mixes PHP# and PHP files, with a PHP# package in `vendor/`, and `mago compile` on it, as the tests of
+//! A project that mixes PHP# and PHP files, with a PHP# package in `vendor/`, and `sharp build` on it, as the tests of
 //! `tests/compile.rs` and `tests/laws.rs` both run it.
 
 use std::path::Path;
@@ -51,12 +51,12 @@ pub fn sharp_settings(root: &Path, sharp: &str) {
     write(root, "composer.json", &manifest.to_string());
 }
 
-/// `mago compile` in `root`, which prints its issues in the medium format wherever it runs: mago would pick another
+/// `sharp build` in `root`, which prints its issues in the medium format wherever it runs: sharp would pick another
 /// one under GitHub Actions or GitLab CI.
 pub fn command(root: &Path, colors: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
-        .args(["--no-version-check", "--colors", colors, "compile"])
+        .args(["--no-version-check", "--colors", colors, "build"])
         .env("MAGO_LOG", "info")
         .env("MAGO_REPORTING_FORMAT", "medium")
         .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -288,12 +288,12 @@ pub fn money_and_wallet() -> tempfile::TempDir {
     ])
 }
 
-/// `mago compile` with each issue on one line, as `file:line:column:level - code: message`.
+/// `sharp build` with each issue on one line, as `file:line:column:level - code: message`.
 pub fn compile_lines(root: &Path) -> Output {
     process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap()
 }
 
-/// Each issue line `mago compile` printed, in its order.
+/// Each issue line `sharp build` printed, in its order.
 pub fn issue_lines(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -302,12 +302,11 @@ pub fn issue_lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// `mago analyze` of `paths` in `root`, of the whole project when it names none, with every issue on one line.
-pub fn analyze(root: &Path, paths: &[&str]) -> Output {
+/// `sharp build` of the whole project in `root`, with every issue on one line.
+pub fn analyze(root: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
-            .args(paths)
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -322,7 +321,7 @@ pub fn unwritable_cache() -> PathBuf {
     cache
 }
 
-/// `mago compile` with no elan folder, no other program on the `PATH`, and a cache folder Mago cannot install Lean into.
+/// `sharp build` with no elan folder, no other program on the `PATH`, and a cache folder Mago cannot install Lean into.
 pub fn compile_without_lean(root: &Path) -> Output {
     let empty = tempfile::tempdir().unwrap();
     process::output(

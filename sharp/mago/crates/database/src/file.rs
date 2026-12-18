@@ -470,11 +470,22 @@ impl File {
         read_file(workspace, path, file_type)
     }
 
-    /// The name the database gives the file at `path`: its path relative to `workspace`, or its whole path outside
-    /// `workspace`, with `/` between its folders on every system.
+    /// The name the database gives the file at `path`: the bytes of its path after `workspace` and the separators that
+    /// follow it, or its whole path outside `workspace`, with `/` between its folders on every system. It compares the
+    /// paths' bytes, since splitting both into components took 16 million of the 1.7 billion instructions an edit of
+    /// c2ks retired (#3055).
     #[must_use]
     pub fn logical_name(workspace: &Path, path: &Path) -> Vec<u8> {
-        let name = path.strip_prefix(workspace).unwrap_or(path).as_os_str().as_encoded_bytes();
+        let separator = |byte: &u8| std::path::is_separator(char::from(*byte));
+        let path = path.as_os_str().as_encoded_bytes();
+        let workspace = workspace.as_os_str().as_encoded_bytes();
+        let below_workspace = |below: &&[u8]| {
+            !workspace.is_empty() && (workspace.last().is_some_and(separator) || below.first().is_some_and(separator))
+        };
+        let name = path
+            .strip_prefix(workspace)
+            .filter(below_workspace)
+            .map_or(path, |below| &below[below.iter().position(|byte| !separator(byte)).unwrap_or(below.len())..]);
         #[cfg(windows)]
         let name = name.iter().map(|byte| if *byte == b'\\' { b'/' } else { *byte }).collect::<Vec<_>>();
         #[cfg(not(windows))]

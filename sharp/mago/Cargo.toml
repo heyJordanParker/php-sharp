@@ -333,12 +333,6 @@ schemars = { workspace = true }
 workspace-hack = { version = "0.1", path = "crates/workspace-hack" }
 
 [[bin]]
-name = "mago"
-path = "src/main.rs"
-# No unit test lives in src/main.rs, so no bin test binary builds. A unit test added there removes this line.
-test = false
-
-[[bin]]
 name = "sharp"
 path = "src/sharp_main.rs"
 # No unit test lives in src/sharp_main.rs, so no bin test binary builds. A unit test added there removes this line.
@@ -400,42 +394,12 @@ inherits = 'release'
 debug = true
 strip = 'none'
 
-# The mago two CI jobs build and check as the one users get: mago.yml's checks, which also analyzes the standard
-# library with it, and release-build. plain-php runs both jobs' binaries. No local script builds it, and none may: a
-# worktree keeps the one dev build below, and a second profile compiles every crate a second time. It is release with
-# thin local LTO, which `lto = false` means, in place of release's thin LTO across crates, and with incremental builds. Release sets 1
-# codegen unit, and an incremental build reuses work per unit, so it sets Cargo's incremental default of 256. It keeps
-# release's debug-assertions and overflow-checks off, so it prints what release prints: with them on, mago logs at
-# DEBUG and its collector reports a missing-code error that release never prints. Its .sharp output is byte-identical
-# to release's.
-#
-# After a one-line change in crates/analyzer, on an M2 Max at 2 Cargo jobs, each profile's rebuild, then the time of
-# the fixture compile, sharp/bin/spec --self-test and sharp/bin/spec with that mago:
-#
-#   fat LTO, 1 unit                             858.1 s + 1.7 s + 10.7 s + 145.3 s = 1015.8 s
-#   dev                                          16.5 s + 6.0 s + 50.8 s + 381.0 s =  454.3 s
-#   thin local LTO, 16 units                    279.0 s + 2.8 s +  9.2 s + 145.6 s =  436.6 s
-#   thin local LTO, 16 units, incremental       134.3 s + 2.0 s +  8.5 s + 109.8 s =  254.5 s
-#   thin local LTO, 256 units, incremental       14.7 s + 2.4 s +  9.2 s + 122.8 s =  149.1 s, this profile
-#
-# Every CI job builds it from an empty folder, and a local worktree keeps its folder, so it builds incrementally there.
-#
-# It keeps the symbol table release strips, so samply names this mago's functions and a profile needs no build of its
-# own: each lane's cold --profiling build of 2 to 5 minutes ran only to keep it (#1713). It adds no line tables, which
-# would change every crate's hash and start new incremental folders.
-[profile.test-run]
-inherits = 'release'
-lto = false
-incremental = true
-codegen-units = 256
-strip = 'none'
-
-# The test-run mago dhat measures, which `sharp/bin/build-mago --profiling --features dhat-heap` builds, with the line
-# tables dhat's stacks read. Line tables and a feature each change every crate's hash, so a profiling build of
-# test-run itself started a new incremental folder for each crate on each switch: the speed lane's test-run held 20 of
-# mago's from 13 builds (#1323). Cargo builds each profile into a folder of its own, so this one shares none of them.
+# The mago that dhat measures, which `sharp/bin/build-mago --profiling --features dhat-heap` builds, with the line
+# tables dhat's stacks read, and the symbol table release strips, so samply names this mago's functions. Line tables and
+# a feature each change every crate's hash, so a profiling build of release itself would rebuild every crate on each
+# switch. Cargo builds each profile into a folder of its own, so this one shares none of them.
 [profile.profiling]
-inherits = 'test-run'
+inherits = 'release'
 debug = 'line-tables-only'
 strip = 'none'
 
@@ -584,12 +548,9 @@ opt-level = 3
 
 # zstd's C code builds optimized in every profile, both for crates/sharp-lean/build.rs, which compresses the law
 # checker archive mago embeds, and for mago, which unpacks it on the first compile that proves a law. A build script's
-# dependencies otherwise build at opt-level 0 in test-run and release. Of the build script's 84.3 s in a clean test-run
-# build on the build host, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
+# dependencies otherwise build at opt-level 0 in release. Of the build script's 84.3 s in a clean build
+# on the build host, the lake build was the most, and the compression's part was 2.3 CPU-seconds (#1478).
 [profile.dev.package.zstd-sys]
-opt-level = 3
-
-[profile.test-run.package.zstd-sys]
 opt-level = 3
 
 [profile.release.package.zstd-sys]

@@ -1,7 +1,7 @@
-//! Integration tests for --stdin-input on `analyze`, `lint`, and `guard`.
+//! Integration tests for `sharp build --stdin-input`.
 //!
-//! These tests run the mago binary with content piped via stdin and a path argument
-//! and verify that the path is used for reporting (and baseline when applicable).
+//! These tests run `sharp build` with content piped via stdin and a path argument
+//! and verify that the path is used for reporting.
 
 use std::io::Write;
 use std::path::Path;
@@ -40,44 +40,29 @@ fn parse_issues_json(stdout: &str) -> Option<(usize, Vec<String>)> {
     Some((issues.len(), names))
 }
 
-/// The `mago` this test's own build produced, so another build's binary, or one on the PATH, never stands in for it.
-fn mago_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_mago"))
+/// The `sharp` this test's own build produced, so another build's binary, or one on the PATH, never stands in for it.
+fn sharp_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_sharp"))
 }
 
-/// Returns true if the mago binary can actually execute on this host.
+/// Returns true if the sharp binary can actually execute on this host.
 /// This is false when cross-compiling (e.g., building aarch64 on x86_64).
-fn can_run_mago() -> bool {
-    process::status(Command::new(mago_bin()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()))
+fn can_run_sharp() -> bool {
+    process::status(Command::new(sharp_bin()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()))
         .is_ok_and(|s| s.success())
 }
 
-fn run_mago_stdin(
-    subcommand: &str,
-    workspace: &Path,
-    path_arg: &str,
-    stdin_content: &str,
-    extra_args: &[&str],
-) -> (std::process::Output, String) {
-    let mut args = vec![
-        "--workspace",
-        workspace.to_str().unwrap(),
-        subcommand,
-        path_arg,
-        "--stdin-input",
-        "--reporting-format",
-        "json",
-    ];
-
-    args.extend(extra_args);
+fn run_sharp_stdin(workspace: &Path, path_arg: &str, stdin_content: &str) -> (std::process::Output, String) {
+    let args =
+        ["--workspace", workspace.to_str().unwrap(), "build", "--stdin-input", path_arg, "--reporting-format", "json"];
 
     let mut child = process::spawn(
-        Command::new(mago_bin()).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
+        Command::new(sharp_bin()).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
     )
-    .expect("failed to spawn mago");
+    .expect("failed to spawn sharp");
 
     child.stdin.as_mut().unwrap().write_all(stdin_content.as_bytes()).unwrap();
-    let output = child.wait_with_output().expect("failed to run mago");
+    let output = child.wait_with_output().expect("failed to run sharp");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
 
     (output, stdout)
@@ -85,7 +70,7 @@ fn run_mago_stdin(
 
 #[test]
 fn test_lint_stdin_input_uses_path_in_output() {
-    if !can_run_mago() {
+    if !can_run_sharp() {
         return;
     }
 
@@ -100,20 +85,20 @@ fn test_lint_stdin_input_uses_path_in_output() {
     let php = r#"<?php
   $x=1;
 "#;
-    let (_output, stdout) = run_mago_stdin("lint", workspace, "src/example.php", php, &[]);
+    let (_output, stdout) = run_sharp_stdin(workspace, "src/example.php", php);
 
     assert!(
         stdout.contains("example.php"),
-        "lint --stdin-input output should contain the file path in report; got: {}",
+        "build --stdin-input output should contain the file path in report; got: {}",
         stdout
     );
 }
 
 /// When the path argument has a leading "./", the reported file name in JSON must be normalized
-/// (no "./") so baseline matching works the same as for disk-loaded files.
+/// (no "./"), as for disk-loaded files.
 #[test]
 fn test_analyze_stdin_input_normalizes_dot_slash_path() {
-    if !can_run_mago() {
+    if !can_run_sharp() {
         return;
     }
 
@@ -128,16 +113,12 @@ fn test_analyze_stdin_input_normalizes_dot_slash_path() {
 function f(): int { return "not an int"; }
 "#;
     // Pass path with leading ./ so we verify it is normalized in the report.
-    let (_output, stdout) = run_mago_stdin("analyze", workspace, "./src/example.php", php, &[]);
+    let (_output, stdout) = run_sharp_stdin(workspace, "./src/example.php", php);
 
     let (count, names) = parse_issues_json(&stdout).expect("output should be valid JSON with issues");
     assert!(count >= 1, "expected at least one issue; got: {}", stdout);
     for name in &names {
-        assert!(
-            !name.starts_with("./"),
-            "reported file name must be normalized (no leading ./) for baseline matching; got name: {:?}",
-            name
-        );
+        assert!(!name.starts_with("./"), "reported file name must be normalized (no leading ./); got name: {:?}", name);
         assert!(
             name == "src/example.php" || name.ends_with("example.php"),
             "reported file name should be workspace-relative; got: {:?}",
@@ -146,99 +127,11 @@ function f(): int { return "not an int"; }
     }
 }
 
-/// With a baseline file, stdin-input should filter issues the same way as analyzing the file from disk,
-/// so that baselines apply correctly when using --stdin-input (e.g. from the IDE).
-#[test]
-fn test_analyze_stdin_input_baseline_filters_same_as_file() {
-    if !can_run_mago() {
-        return;
-    }
-
-    let temp_dir = tempfile::tempdir().unwrap();
-    let workspace = temp_dir.path();
-
-    std::fs::create_dir(workspace.join("src")).unwrap();
-    std::fs::write(workspace.join("composer.json"), r#"{"autoload": {"classmap": ["src/"]}}"#).unwrap();
-
-    // PHP that triggers exactly two analyzer issues (so we can baseline them).
-    let php_two_issues = r#"<?php
-function f($a, $b) {
-    return (string) $a;
-}
-"#;
-    std::fs::write(workspace.join("src").join("baseline_test.php"), php_two_issues).unwrap();
-
-    let mago = mago_bin();
-    let run = |args: &[&str], stdin: Option<&str>| {
-        let mut cmd = Command::new(&mago);
-        cmd.current_dir(workspace);
-        cmd.args(["--workspace", workspace.to_str().unwrap()]);
-        cmd.args(args);
-        cmd.args(["--reporting-format", "json"]);
-        if let Some(s) = stdin {
-            cmd.stdin(Stdio::piped());
-            cmd.stdout(Stdio::piped());
-            cmd.stderr(Stdio::piped());
-            let mut child = process::spawn(&mut cmd).unwrap();
-            child.stdin.as_mut().unwrap().write_all(s.as_bytes()).unwrap();
-            child.wait_with_output().unwrap()
-        } else {
-            process::output(&mut cmd).unwrap()
-        }
-    };
-
-    // Generate baseline from current 2 issues.
-    let out = run(&["analyze", "src/baseline_test.php", "--baseline", "baseline.toml", "--generate-baseline"], None);
-    assert!(out.status.success(), "generate-baseline should succeed: {}", String::from_utf8_lossy(&out.stderr));
-
-    // Add one more issue (missing return type) so we have 3 total; only 1 should be reported after baseline.
-    let php_three_issues = r#"<?php
-function f($a, $b) {
-    return (string) $a;
-}
-function g() { return 1; }
-"#;
-
-    std::fs::write(workspace.join("src").join("baseline_test.php"), php_three_issues).unwrap();
-
-    // Run from disk: baseline should filter some issues; we only care that stdin matches disk.
-    let out_disk = run(&["analyze", "src/baseline_test.php", "--baseline", "baseline.toml"], None);
-    let stdout_disk = String::from_utf8_lossy(&out_disk.stdout);
-    let (count_disk, _) = parse_issues_json(&stdout_disk).unwrap_or((0, vec![]));
-
-    // Run with stdin and normalized path (src/...): should also report 1 issue.
-    let out_stdin = run(
-        &["analyze", "src/baseline_test.php", "--stdin-input", "--baseline", "baseline.toml"],
-        Some(php_three_issues),
-    );
-    let stdout_stdin = String::from_utf8_lossy(&out_stdin.stdout);
-    let (count_stdin, _) = parse_issues_json(&stdout_stdin).unwrap_or((0, vec![]));
-
-    assert_eq!(
-        count_disk, count_stdin,
-        "stdin-input should apply baseline like disk: disk reported {} issues, stdin reported {}",
-        count_disk, count_stdin
-    );
-
-    // Same with path as ./src/... (normalized internally).
-    let out_stdin_dot = run(
-        &["analyze", "./src/baseline_test.php", "--stdin-input", "--baseline", "baseline.toml"],
-        Some(php_three_issues),
-    );
-    let stdout_stdin_dot = String::from_utf8_lossy(&out_stdin_dot.stdout);
-    let (count_stdin_dot, _) = parse_issues_json(&stdout_stdin_dot).unwrap_or((0, vec![]));
-    assert_eq!(
-        count_stdin_dot, count_disk,
-        "stdin with ./path should normalize and apply baseline like disk; disk={}, stdin_dot={}",
-        count_disk, count_stdin_dot
-    );
-}
-
 /// An unsaved edit that breaks a file reading the edited one fails the check, as the compile refuses it: the reader's
 /// error is reported in the reader.
 #[test]
 fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
-    if !can_run_mago() {
+    if !can_run_sharp() {
         return;
     }
 
@@ -263,17 +156,17 @@ fn stdin_input_reports_the_error_its_content_causes_in_a_reader() {
     )
     .unwrap();
 
-    let compiled = process::output(Command::new(mago_bin()).args([
+    let compiled = process::output(Command::new(sharp_bin()).args([
         "--workspace",
         workspace.to_str().unwrap(),
         "--no-version-check",
-        "compile",
+        "build",
     ]))
     .unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
 
     let without_name = "namespace Repro.Beta;\n\npublic final class Second\n{\n}\n";
-    let (output, stdout) = run_mago_stdin("analyze", workspace, "src/Beta/Second.sharp", without_name, &[]);
+    let (output, stdout) = run_sharp_stdin(workspace, "src/Beta/Second.sharp", without_name);
 
     let (_, files) = parse_issues_json(&stdout).expect("a JSON report");
     assert!(
@@ -297,7 +190,7 @@ fn newest_generation(workspace: &Path) -> String {
 /// the generation the last compile published.
 #[test]
 fn a_stdin_check_writes_nothing_of_its_content() {
-    if !can_run_mago() {
+    if !can_run_sharp() {
         return;
     }
 
@@ -322,11 +215,11 @@ fn a_stdin_check_writes_nothing_of_its_content() {
     )
     .unwrap();
     let compile = || {
-        process::output(Command::new(mago_bin()).args([
+        process::output(Command::new(sharp_bin()).args([
             "--workspace",
             workspace.to_str().unwrap(),
             "--no-version-check",
-            "compile",
+            "build",
         ]))
         .unwrap()
     };
@@ -336,7 +229,7 @@ fn a_stdin_check_writes_nothing_of_its_content() {
     let before = newest_generation(workspace);
 
     let without_name = "namespace Repro.Beta;\n\npublic final class Second\n{\n}\n";
-    let (output, _) = run_mago_stdin("analyze", workspace, "src/Beta/Second.sharp", without_name, &[]);
+    let (output, _) = run_sharp_stdin(workspace, "src/Beta/Second.sharp", without_name);
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
 
     let again = compile();

@@ -25,12 +25,13 @@ final class Probe
         return spl_object_id($value);
     }
 
+    /** @param array<array-key, scalar|\Stringable|null> $parts */
     public static function join(string $separator, array $parts): string
     {
         return implode($separator, $parts);
     }
 
-    /** @return array<string, mixed> */
+    /** @return array<array-key, mixed> */
     public static function fields(object $value): array
     {
         return get_object_vars($value);

@@ -105,6 +105,8 @@ PHP,
 require __DIR__ . '/composer/autoload_real.php';
 require __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';
 PHP,
+    // The project's classes are its app folder's, and the scripts beside them run it, as a Composer project's do.
+    'composer.json' => '{"type": "library", "autoload": {"psr-4": {"App\\\\": "app/"}}}',
     'plugin_manager.php' => <<<'PHP'
 <?php
 
