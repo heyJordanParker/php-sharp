@@ -259,9 +259,11 @@ def run_cost(run):
 
 
 ci_runs = {}
-for kind, event in (("pull request", "pull_request"), ("staging", "push")):
-    green = [r for r in all_runs if r["workflowName"] == "PHP#" and r["event"] == event and r.get("conclusion") == "success"
-             and (event == "pull_request" or r["headBranch"] == "staging") and p(r["createdAt"]) >= since]
+# Since 12-18 (#3080) a change lands through one run, its push to `land/<thread id>`, which every check runs on, so
+# the land run is the one kind: pull request and staging runs no longer happen.
+for kind in ("land",):
+    green = [r for r in all_runs if r["workflowName"] == "PHP#" and r["event"] == "push" and r.get("conclusion") == "success"
+             and r["headBranch"].startswith("land/") and p(r["createdAt"]) >= since]
     # A finished run's jobs and their usage are recorded once, so only the newest run fetches: fetching every run's
     # job notices on 11-28 took 1,800 calls and held the report past 30 s for 25 min. A run whose usage isn't kept yet
     # joins the median on a later report.
@@ -389,15 +391,15 @@ flight = flight_f.result()
 # A staging run lands its tree on master and publishes its release (#843), so master holding commits past the last
 # release with no staging run going means a staging run landed and its release failed: that run is the critical path.
 unreleased = int(git("rev-list", "--count", "--no-merges", f"{last}..origin/master").strip() or 0)
-in_flight = any(r["headBranch"] == "staging" and r["event"] == "push" and r["workflowName"] == "PHP#"
-                and r["status"] != "completed" for r in listed)
+# Since 12-18 (#3080) each push to master starts its release run, so commits past the last release with no release
+# run going mean that release run failed.
+in_flight = any(r["workflowName"] == "Release" and r["status"] != "completed" for r in listed)
 tip = git("rev-parse", "origin/master").strip()
-landed_red = any(r["headBranch"] == "staging" and r["event"] == "push" and r["workflowName"] == "PHP#"
-                 and r["headSha"] == tip and r.get("conclusion") == "failure" for r in listed)
+landed_red = any(r["workflowName"] == "Release" and r["headSha"] == tip and r.get("conclusion") == "failure" for r in listed)
 if unreleased and not in_flight:
     critical.append(f"  master holds {unreleased} commit{'s' * (unreleased != 1)} no release holds, " + (
-        "landed by a staging run whose release failed: fix that run first (SHIP.md step 1)" if landed_red
-        else "and the queue's next batch carries them once a pull request is ready"))
+        "and their release run failed: fix it forward at its root" if landed_red
+        else "and the next land push's release carries them"))
 
 speed = json.loads(SPEED.read_text()) if SPEED.is_file() else {}
 print("STATUS, from GitHub and git now:")
