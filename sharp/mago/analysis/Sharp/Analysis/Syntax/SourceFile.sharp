@@ -21,34 +21,34 @@ public class SourceFile
 
     // Every available node, or only those of `kind`. A linter snapshot holds only the subtrees the active rules select;
     // an analyzer snapshot holds the whole tree.
-    public List<Node> nodes(NodeKind? kind = null) => this.nodeStore.all(kind);
+    public List<Node> getNodes(NodeKind? kind = null) => this.nodeStore.all(kind);
 
-    public Node node(int id) => this.nodeStore.node(id);
+    public Node getNode(int id) => this.nodeStore.node(id);
 
-    public Node? parent(Node node) => node.parentId is int id ? this.node(id) : null;
+    public Node? getParent(Node node) => node.parentId is int id ? this.getNode(id) : null;
 
-    public List<Node> children(Node node) => this.nodeStore.children(node);
+    public List<Node> getChildren(Node node) => this.nodeStore.children(node);
 
-    public List<Node> ancestors(Node node)
+    public List<Node> getAncestors(Node node)
     {
         List<Node> found = [];
-        let current = this.parent(node);
+        let current = this.getParent(node);
         while (current != null) {
             found.add(current);
-            current = this.parent(current);
+            current = this.getParent(current);
         }
 
         return found;
     }
 
     // The descendants of `node` in source order, or only those of `kind`.
-    public List<Node> descendants(Node node, NodeKind? kind = null)
+    public List<Node> getDescendants(Node node, NodeKind? kind = null)
     {
         List<Node> found = [];
         List<Node> stack = [node];
         while (stack.count() > 0) {
             const current = stack.removeLast();
-            const children = this.children(current);
+            const children = this.getChildren(current);
             for (let index = children.count() - 1; index >= 0; index--) {
                 stack.add(children[index]);
             }
@@ -61,10 +61,10 @@ public class SourceFile
     }
 
     // The first descendant of `node` of `kind`, depth first.
-    public Node? firstDescendant(Node node, NodeKind kind)
+    public Node? getFirstDescendant(Node node, NodeKind kind)
     {
         List<Node> stack = [];
-        const children = this.children(node);
+        const children = this.getChildren(node);
         for (let index = children.count() - 1; index >= 0; index--) {
             stack.add(children[index]);
         }
@@ -73,7 +73,7 @@ public class SourceFile
             if (current.kind == kind) {
                 return current;
             }
-            const below = this.children(current);
+            const below = this.getChildren(current);
             for (let index = below.count() - 1; index >= 0; index--) {
                 stack.add(below[index]);
             }
@@ -82,7 +82,7 @@ public class SourceFile
         return null;
     }
 
-    public string text(Node|Span selection)
+    public string getText(Node|Span selection)
     {
         const span = selection is Node node ? node.span : selection as Span;
         if (span.end > global.strlen(this.contents)) {
@@ -92,14 +92,14 @@ public class SourceFile
         return global.substr(this.contents, span.start, span.length);
     }
 
-    public ResolvedName? resolvedName(Node|Span selection)
+    public ResolvedName? getResolvedName(Node|Span selection)
     {
         const span = selection is Node node ? node.span : selection as Span;
 
         return this.resolvedNameStore.find(span.start);
     }
 
-    public List<ResolvedName> resolvedNames((Node|Span)? within = null) =>
+    public List<ResolvedName> getResolvedNames((Node|Span)? within = null) =>
         this.resolvedNameStore.all(within is Node node ? node.span : within is Span span ? span : null);
 
     public List<Trivia> trivia => this.triviaStore.all();
