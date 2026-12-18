@@ -51,7 +51,6 @@ use Sharp\Analysis\Types\FunctionLikeKind;
 use Sharp\Analysis\Types\NamedObjectType;
 use Sharp\Analysis\Analyzer\TypeComparison;
 use Sharp\Analysis\Extension;
-use Mago\Sdk\Internal\Hosts;
 use Sharp\Analysis\Reporting\Level;
 use Sharp\Analysis\Syntax\CallExpression;
 use Sharp\Analysis\Syntax\NodeKind;
@@ -1207,70 +1206,4 @@ $worker = new Worker(new Extension(
     ],
 ));
 
-/**
- * The worker's response to a request, corrupted as the wire switch in the environment asks, as a worker whose message
- * mago can't read answers. Each switch keeps the worker's own answer except for the one field it names.
- *
- * @param list<null|bool|int|float|string|list<mixed>> $response
- *
- * @return list<null|bool|int|float|string|list<mixed>>
- */
-function corrupt_invocation_response(array $response): array
-{
-    $kind = $response[1] ?? null;
-
-    if (getenv('MAGO_INVOCATION_WIRE_SIGNATURE_NAME') === '1' && $kind === 0x800C) {
-        $corrupted = [];
-        foreach ($response as $value) {
-            $corrupted[] = $value === '$value' ? '$' : $value;
-        }
-
-        return $corrupted;
-    }
-
-    if (getenv('MAGO_INVOCATION_WIRE_EMPTY_ASSERTION') === '1' && $kind === 0x8012) {
-        return [$response[0], 0x8012, true, 0, 0, 0];
-    }
-
-    if (getenv('MAGO_INVOCATION_WIRE_INITIALIZER_NAME') === '1' && $kind === 0x8011) {
-        return [$response[0], 0x8011, 1, 'not-a-method'];
-    }
-
-    if (getenv('MAGO_INVOCATION_WIRE_FILTER_ORDER') === '1' && $kind === 0x800F) {
-        return [...array_slice($response, 0, -3), 2, 2, 1, 1];
-    }
-
-    if (getenv('MAGO_INVOCATION_WIRE_FOREIGN_PROTOCOL') === '1' && $kind === 0x8002) {
-        return ['linter', ...array_slice($response, 1)];
-    }
-
-    if (getenv('MAGO_INVOCATION_WIRE_EMPTY_COMPARISON') === '1' && $kind === 0x8002) {
-        Hosts::hostClient()->request([$response[0], 16, 0]);
-    }
-
-    return $response;
-}
-
-$corrupting = false;
-foreach ([
-    'SIGNATURE_NAME',
-    'EMPTY_ASSERTION',
-    'INITIALIZER_NAME',
-    'FILTER_ORDER',
-    'FOREIGN_PROTOCOL',
-    'EMPTY_COMPARISON',
-] as $switch) {
-    $corrupting = $corrupting || getenv('MAGO_INVOCATION_WIRE_' . $switch) === '1';
-}
-
-if ($corrupting) {
-    /** @var Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>> $handle */
-    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
-    Hosts::register(static fn(array $payload): array => \Mago\Tests\Sdk\Fixtures\corrupt_invocation_response($handle(
-        $payload,
-    )));
-}
-
-if (!$corrupting) {
-    $worker->run();
-}
+$worker->run();
