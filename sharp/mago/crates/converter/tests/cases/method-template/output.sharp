@@ -1,5 +1,7 @@
 namespace App;
 
+import TypeError;
+
 /**
  * A method's own type parameters are in PHPDoc, which PHP# writes after the method's name (spec section 11).
  */

@@ -1,11 +1,10 @@
 namespace Tests;
 
-import ArithmeticError;
 import Demo.Tally;
 import Sharp.IO.Console;
 import Sharp.IO.Path;
 
-// PHP# throws ArithmeticError when ++, -- or += overflows a static property.
+// PHP# throws OverflowException when ++, -- or += overflows a static property.
 public class OverflowStaticProperty
 {
     public OverflowStaticProperty(
@@ -30,7 +29,7 @@ public class OverflowStaticProperty
             try {
                 Tally.postInc(i < 25 ? 1 : Int.MAX);
                 Tally.preDec(i < 25 ? 1 : Int.MIN);
-            } catch (ArithmeticError) {
+            } catch (OverflowException) {
                 thrown++;
             }
         }

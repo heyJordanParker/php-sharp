@@ -35,9 +35,9 @@ echo Subscriber::builtCount(), ' ', $first->email->address, ' ', var_export($fir
 --EXPECTF--
 O:12:"Queued\Email":1:{s:7:"address";s:15:"ada@example.com";}
 bool(true)
-a tampered address: ValueError: "ada.example.com" is no email address
-a missing field: ValueError: address: missing
-a field of another type: ValueError: address: expected string, got int 7
+a tampered address: Sharp\ArgumentException: "ada.example.com" is no email address
+a missing field: Sharp\ArgumentException: address: missing
+a field of another type: Sharp\ArgumentException: address: expected string, got int 7
 
 Warning: unserialize(): Error at offset 44 of 45 bytes in %s on line %d
 data that names the object inside its own stored form: read back false

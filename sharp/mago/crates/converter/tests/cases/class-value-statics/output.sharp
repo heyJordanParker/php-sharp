@@ -1,6 +1,7 @@
 namespace App;
 
 import Sharp.Data.Database;
+import TypeError;
 
 // PHP# reaches a static through its class's name or a type parameter, so a static of a `class-string<T>` is `T`'s, as
 // `T.find(7)`, and a static call through a class held at run time is a call through reflection's invoker, which gives

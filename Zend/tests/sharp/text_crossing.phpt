@@ -27,6 +27,6 @@ string(8) ""caf�""
 int(4)
 [4,1,2] [4,2]
 [4,2]
-ValueError: This `Map` holds both `"a\xE9"` and `"a\xFF"`, which are one key once each byte sequence that is not UTF-8 becomes U+FFFD
+Sharp\ArgumentException: This `Map` holds both `"a\xE9"` and `"a\xFF"`, which are one key once each byte sequence that is not UTF-8 becomes U+FFFD
 [99,97,102,233,255] [1,2]
 Y2Fm6f8=

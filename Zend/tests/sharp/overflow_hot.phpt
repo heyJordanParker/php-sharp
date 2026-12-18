@@ -157,40 +157,40 @@ unset($kept);
 var_dump(opcache_get_status()['jit']['sharp_operator_vm_calls'] ?? []);
 --EXPECT--
 add 3
-ArithmeticError: Integer overflow in Overflow.sharp on line 7
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 7
 sub -1
-ArithmeticError: Integer overflow in Overflow.sharp on line 12
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 12
 mul 12
-ArithmeticError: Integer overflow in Overflow.sharp on line 17
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 17
 negate -5
-ArithmeticError: Integer overflow in Overflow.sharp on line 22
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 22
 addAssign 3
-ArithmeticError: Integer overflow in Overflow.sharp on line 48
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 48
 subAssign -1
-ArithmeticError: Integer overflow in Overflow.sharp on line 55
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 55
 mulAssign 12
-ArithmeticError: Integer overflow in Overflow.sharp on line 62
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 62
 preInc 2
-ArithmeticError: Integer overflow in Overflow.sharp on line 69
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 69
 postInc 2
-ArithmeticError: Integer overflow in Overflow.sharp on line 75
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 75
 postIncValue 1
-ArithmeticError: Integer overflow in Overflow.sharp on line 82
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 82
 preDec 0
-ArithmeticError: Integer overflow in Overflow.sharp on line 88
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 88
 postDec 0
-ArithmeticError: Integer overflow in Overflow.sharp on line 94
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 94
 postDecValue 1
-ArithmeticError: Integer overflow in Overflow.sharp on line 101
-ArithmeticError: Integer overflow in Overflow.sharp on line 106
-ArithmeticError: Integer overflow in Overflow.sharp on line 117
-ArithmeticError: Integer overflow in Overflow.sharp on line 128
-ArithmeticError: Integer overflow in Overflow.sharp on line 134
-ArithmeticError: Integer overflow in Overflow.sharp on line 142
-ArithmeticError: Integer overflow in Overflow.sharp on line 149
-ArithmeticError: Integer overflow in Overflow.sharp on line 157
-ArithmeticError: Integer overflow in Overflow.sharp on line 117
-ArithmeticError: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 101
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 128
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 134
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 142
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 149
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 157
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 117
+Sharp\OverflowException: Integer overflow in Overflow.sharp on line 106
 int(9223372036854775807)
 add loop stopped at 4611686018427387904 on line 7
 mul loop stopped at 4052555153018976267 on line 17

@@ -44,7 +44,7 @@ public class Probe
         this.console.writeLine(request.cookies["visitor"] ?? "none");
         try {
             new HttpRequest(HttpMethod.Get, "/", ["Accept": "a", "accept": "b"]);
-        } catch (ValueError error) {
+        } catch (ArgumentException error) {
             this.console.writeLine(error.getMessage());
         }
         const answer = new TestServer<Web>().send(request);

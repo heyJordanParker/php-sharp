@@ -48,5 +48,5 @@ foreach (query_connections() as $driver => $connect) {
 remove_project($root);
 ?>
 --EXPECT--
-sqlite above: RuntimeException: `Order.total` is a `Decimal`, which SQLite stores as text, so it can't be compared or ordered there. Compare it in memory after the query.
-sqlite order: RuntimeException: `Order.total` is a `Decimal`, which SQLite stores as text, so it can't be compared or ordered there. Compare it in memory after the query.
+sqlite above: Sharp\IOException: `Order.total` is a `Decimal`, which SQLite stores as text, so it can't be compared or ordered there. Compare it in memory after the query.
+sqlite order: Sharp\IOException: `Order.total` is a `Decimal`, which SQLite stores as text, so it can't be compared or ordered there. Compare it in memory after the query.

@@ -133,16 +133,16 @@ a backed enum key: {"s":1,"l":2}
 a key JSON has no text for: JsonException: A JSON object key is text, and Tone is not
 a float key: JsonException: A JSON object key is text, and float is not
 == regardless of order: [true,false,false]
-a Set has no index: Error: A Set has no index: test for an element with isset($set[$element])
-a Set adds with []: Error: A Set adds an element with $set[] = $element
-a Map write needs a key: Error: A Map write needs a key
+a Set has no index: LogicException: A Set has no index: test for an element with isset($set[$element])
+a Set adds with []: LogicException: A Set adds an element with $set[] = $element
+a Map write needs a key: LogicException: A Map write needs a key
 isset and empty: [true,true,false,false,true,true]
 ArrayAccess, as the index runs: [true,true,1,null,true,false,true,false]
-a Set offsetGet has no index: Error: A Set has no index: test for an element with isset($set[$element])
+a Set offsetGet has no index: LogicException: A Set has no index: test for an element with isset($set[$element])
 offsetExists passes on what hash() throws: RuntimeException: no hash
-offsetSet refuses a call: Error: A Sharp\Map is written through its index, which copies a shared one first
-offsetUnset refuses a call: Error: A Sharp\Set is written through its index, which copies a shared one first
-a loop by reference: Error: A Map can't be looped over by reference
+offsetSet refuses a call: LogicException: A Sharp\Map is written through its index, which copies a shared one first
+offsetUnset refuses a call: LogicException: A Sharp\Set is written through its index, which copies a shared one first
+a loop by reference: LogicException: A Map can't be looped over by reference
 no dynamic property: Error: Cannot create dynamic property Sharp\Map::$extra
 a clone is equal and apart: [{"a":1},{"a":1,"b":2}]
 object(Sharp\Map)#%d (1) {

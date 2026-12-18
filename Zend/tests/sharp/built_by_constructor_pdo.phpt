@@ -28,7 +28,7 @@ foreach ($rows as $name => $row) {
 }
 ?>
 --EXPECT--
-FETCH_CLASS into a struct: Error: Queued.Email is built only through its constructor, which this creation doesn't run
-FETCH_CLASS into a class: Error: Queued.Subscriber is built only through its constructor, which this creation doesn't run
-FETCH_CLASS with FETCH_PROPS_LATE: Error: Queued.Email is built only through its constructor, which this creation doesn't run
-fetchObject: Error: Queued.Email is built only through its constructor, which this creation doesn't run
+FETCH_CLASS into a struct: Sharp\InvalidOperationException: Queued.Email is built only through its constructor, which this creation doesn't run
+FETCH_CLASS into a class: Sharp\InvalidOperationException: Queued.Subscriber is built only through its constructor, which this creation doesn't run
+FETCH_CLASS with FETCH_PROPS_LATE: Sharp\InvalidOperationException: Queued.Email is built only through its constructor, which this creation doesn't run
+fetchObject: Sharp\InvalidOperationException: Queued.Email is built only through its constructor, which this creation doesn't run

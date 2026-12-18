@@ -6,10 +6,10 @@ namespace App;
 
 use Lib\Pdf as Doc;
 use Lib\Mail\Message;
-use RuntimeException;
+use Throwable;
 
 // A class prints by the name the file reaches it by: its import, its short name in the file's namespace, bare as a
-// root class of `Builtins.sharp`, or a new import, renamed when its short name is taken (spec section 23).
+// bare root class, or a new import, renamed when its short name is taken (spec section 23).
 final class Mailer
 {
     public function document(): Doc
@@ -32,7 +32,7 @@ final class Mailer
         return new Draft();
     }
 
-    public function failure(): RuntimeException
+    public function failure(): Throwable
     {
         return new \UnexpectedValueException('no');
     }

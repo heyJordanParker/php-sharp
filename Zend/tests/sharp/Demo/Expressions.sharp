@@ -1,10 +1,7 @@
 namespace Demo;
 
 import Countable;
-import InvalidArgumentException;
 import Lib.Words;
-import LogicException;
-import RuntimeException;
 import Throwable;
 
 public class Expressions
@@ -12,14 +9,14 @@ public class Expressions
     public static int positive(int value)
     {
         if (value < 0) {
-            throw new InvalidArgumentException("negative");
+            throw new ArgumentException("negative");
         }
         return value;
     }
 
     public static int known(int value)
     {
-        return Expressions.lookup(value) ?? throw new InvalidArgumentException("unknown");
+        return Expressions.lookup(value) ?? throw new ArgumentException("unknown");
     }
 
     public static int recover(int value, Box steps)
@@ -27,9 +24,9 @@ public class Expressions
         try {
             steps.size += 1;
             return Expressions.positive(value);
-        } catch (InvalidArgumentException|LogicException failure) {
+        } catch (ArgumentException|InvalidOperationException failure) {
             steps.size += 10;
-            throw new RuntimeException("recovered", 0, failure);
+            throw new IOException("recovered", failure);
         } catch (Throwable) {
             return -1;
         } finally {

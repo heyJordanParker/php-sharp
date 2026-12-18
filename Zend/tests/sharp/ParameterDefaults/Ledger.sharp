@@ -1,7 +1,6 @@
 namespace ParameterDefaults;
 
 import Lib.Words;
-import LogicException;
 
 public class Ledger
 {
@@ -23,5 +22,5 @@ public class Ledger
 
     public int failing(int value = Ledger.fail()) => value;
 
-    private static int fail() => throw new LogicException("no default");
+    private static int fail() => throw new InvalidOperationException("no default");
 }

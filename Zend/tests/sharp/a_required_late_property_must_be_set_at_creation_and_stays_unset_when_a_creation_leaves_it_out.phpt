@@ -44,7 +44,7 @@ echo $post->title, ' ', $post->author->email, "\n";
 $bare = (new ReflectionClass(App\Data\Post::class))->newInstance('t');
 try {
     $bare->author;
-} catch (Error $e) {
+} catch (Error|LogicException $e) {
     echo get_class($e), ': ', $e->getMessage(), "\n";
 }
 remove_project($root);
@@ -62,5 +62,5 @@ remove_project(sys_get_temp_dir() . '/sharp-test-required-late-missing-' . getmy
 ?>
 --EXPECT--
 t a@example.com
-Error: App.Data.Post.author is read before its first write.
+Sharp\InvalidOperationException: App.Data.Post.author is read before its first write.
 error - missing-required-property: `new Post` must set `author`.

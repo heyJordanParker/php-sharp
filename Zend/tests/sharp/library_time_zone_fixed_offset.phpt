@@ -35,9 +35,9 @@ NULL
 NULL
 string(12) "Europe/Sofia"
 string(12) "Asia/Kolkata"
-ValueError: A home zone follows its region's daylight saving, and the clocks of "+03:00" stay 180 minutes from UTC. in HomeZone.sharp on line %d
-ValueError: A home zone follows its region's daylight saving, and the clocks of "UTC" stay 0 minutes from UTC. in HomeZone.sharp on line %d
-ValueError: A home zone follows its region's daylight saving, and the clocks of "Etc/GMT-3" stay 180 minutes from UTC. in HomeZone.sharp on line %d
+Sharp\ArgumentException: A home zone follows its region's daylight saving, and the clocks of "+03:00" stay 180 minutes from UTC. in HomeZone.sharp on line %d
+Sharp\ArgumentException: A home zone follows its region's daylight saving, and the clocks of "UTC" stay 0 minutes from UTC. in HomeZone.sharp on line %d
+Sharp\ArgumentException: A home zone follows its region's daylight saving, and the clocks of "Etc/GMT-3" stay 180 minutes from UTC. in HomeZone.sharp on line %d
 "+03:00"
 bool(true)
 bool(true)

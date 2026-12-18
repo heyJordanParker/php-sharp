@@ -44,7 +44,7 @@ public static class Facts
             ];
         try {
             typeof(List).makeGenericType([typeof(int), typeof(int)]);
-        } catch (InvalidArgumentException failure) {
+        } catch (ArgumentException failure) {
             facts.add(failure.getMessage());
         }
         return facts;
@@ -53,7 +53,7 @@ public static class Facts
     // The constructor, kept apart from the methods, with its parameters, promoted or not.
     internal static List<Any?> constructed()
     {
-        const constructor = typeof(Dictionary).constructor() ?? throw new ValueError("none");
+        const constructor = typeof(Dictionary).constructor() ?? throw new ArgumentException("none");
         return [
             constructor.visibility == Visibility.Public,
             constructor.parameters().map(parameter => parameter.name),
@@ -120,7 +120,7 @@ public static class Facts
                 .methods()
                 .first(method => method.name == "label")
                 .createInvoker<Function<Any?(List<Any?>)>>();
-        } catch (ValueError failure) {
+        } catch (ArgumentException failure) {
             facts.add(failure.getMessage());
         }
         return facts;

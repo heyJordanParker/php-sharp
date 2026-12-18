@@ -30,7 +30,7 @@ SHARP, <<<'SHARP'
 
         try {
             new Authentication(clock).signIn(Probe.context(new FakeHttpResponseFeature()), "ada", stamp: "s1");
-        } catch (ValueError refused) {
+        } catch (ArgumentException refused) {
             this.console.writeLine(refused.getMessage());
         }
 SHARP);

@@ -13,7 +13,7 @@ foreach ([1, 2] as $round) {
     foreach ([\Calls\Reach::call($inspection, 'tester'), $inspection->namer(), $inspection->maker()] as $lambda) {
         try {
             Closure::bind($lambda, new Order(1), Order::class)(new Order(1));
-        } catch (Error $error) {
+        } catch (LogicException $error) {
             echo $error->getMessage(), "\n";
         }
     }

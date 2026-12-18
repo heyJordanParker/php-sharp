@@ -4,6 +4,6 @@ declare(strict_types=1);
 
 namespace App\Errors;
 
-final class OutOfRangeException extends \Exception
+final class Throwable extends \Exception
 {
 }

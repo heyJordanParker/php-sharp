@@ -19,8 +19,6 @@ $root = container_project('jobs-continuations', [
     'app/Chain/Steps.sharp' => <<<'SHARP'
         namespace App.Chain;
 
-        import RuntimeException;
-
         public class Steps
         {
             public void a(A e) on A
@@ -31,7 +29,7 @@ $root = container_project('jobs-continuations', [
             public void b(B e) on B
             {
                 if (Log.failB) {
-                    throw new RuntimeException("B failed");
+                    throw new IOException("B failed");
                 }
                 Log.lines.add("B");
             }

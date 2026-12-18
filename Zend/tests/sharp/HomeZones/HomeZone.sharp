@@ -10,7 +10,7 @@ public struct HomeZone
         public TimeZone zone { get; },
     ) {
         if (zone.fixedOffset is Duration offset) {
-            throw new ValueError(
+            throw new ArgumentException(
                 `A home zone follows its region's daylight saving, and the clocks of "${zone.name}" stay ${offset.minutes} minutes from UTC.`,
             );
         }

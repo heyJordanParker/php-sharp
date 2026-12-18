@@ -28,7 +28,7 @@ foreach ([
 ] as $read) {
     try {
         $read();
-    } catch (Error $e) {
+    } catch (Error|LogicException $e) {
         echo get_class($e), ': ', $e->getMessage(), "\n";
     }
 }
@@ -46,7 +46,7 @@ int(7)
 bool(false)
 bool(true)
 NULL
-Error: Late.Order.number is read before its first write.
-Error: Late.Order.number is read before its first write.
-Error: Late.Order.lines is read before its first write.
+Sharp\InvalidOperationException: Late.Order.number is read before its first write.
+Sharp\InvalidOperationException: Late.Order.number is read before its first write.
+Sharp\InvalidOperationException: Late.Order.lines is read before its first write.
 int(1)

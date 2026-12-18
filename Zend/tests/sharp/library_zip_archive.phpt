@@ -50,7 +50,7 @@ string(14) "id,total
 string(5) "Later"
 int(0)
 [[97,255,0],"a�\u0000",null]
-RuntimeException: ZipArchive.open: "<folder>/report.csv" cannot be opened: Not a zip archive
-RuntimeException: ZipArchive.open: "<folder>/missing.zip" cannot be opened: No such file
-RuntimeException: ZipArchive.addFile: "<folder>/missing.csv" is not a file
-RuntimeException: ZipArchive.dispose: "<folder>/missing/notes.zip" cannot be written: Failure to create temporary file: No such file or directory
+Sharp\IOException: ZipArchive.open: "<folder>/report.csv" cannot be opened: Not a zip archive
+Sharp\IOException: ZipArchive.open: "<folder>/missing.zip" cannot be opened: No such file
+Sharp\IOException: ZipArchive.addFile: "<folder>/missing.csv" is not a file
+Sharp\IOException: ZipArchive.dispose: "<folder>/missing/notes.zip" cannot be written: Failure to create temporary file: No such file or directory

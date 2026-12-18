@@ -84,7 +84,7 @@ public class Holdings
     public Map<List<int>, int> listKeyed() => [[1, 2]: 1];
 
     // A PHP array keeps one entry for two keys that are one PHP array key, as "low" and Level.Low are, or 5 and "5",
-    // so the crossing of such a Map throws a ValueError. One whose keys are each their own PHP array key crosses.
+    // so the crossing of such a Map throws a ArgumentException. One whose keys are each their own PHP array key crosses.
     public Map<string|Level, int> collided() => ["low": 1, Level.Low: 2];
 
     public Map<string|Level, int> distinct() => ["high": 1, Level.Low: 2];

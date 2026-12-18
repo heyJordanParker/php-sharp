@@ -13,8 +13,6 @@ import Sharp.System.ExitCode;
 import Sharp.Time.Clock;
 import Sharp.Time.Duration;
 
-import RuntimeException;
-
 public class Probe
 {
     public Probe(private Console console, private Clock clock) {}
@@ -23,7 +21,7 @@ public class Probe
     {
         try {
             await Async.parallel(this.slow("first"), this.fail(), this.slow("second"));
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             this.console.writeLine(failure.getMessage());
         }
 
@@ -45,7 +43,7 @@ public class Probe
     {
         await this.clock.sleep(Duration.ofMilliseconds(50));
 
-        throw new RuntimeException("the call failed");
+        throw new IOException("the call failed");
     }
 }
 

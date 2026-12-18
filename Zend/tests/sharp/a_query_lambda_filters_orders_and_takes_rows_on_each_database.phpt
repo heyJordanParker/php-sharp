@@ -89,5 +89,5 @@ skipping 3: d@x.com, e@y.com
 count at x.com: 3
 first at y.com: b@y.com
 firstOrNull at z.com: NULL
-first at z.com throws OutOfRangeException
+first at z.com throws Sharp\InvalidOperationException
 page 2 of size 2: c@x.com, d@x.com, total 5, pages 3

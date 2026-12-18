@@ -59,7 +59,7 @@ remove_project($root);
 LOG_LEVEL=info
   Sharp\ContainerError
   names the Logger
-ValueError
+Sharp\ArgumentException
 LOG_LEVEL=Information
   served
 LOG_LEVEL=unset

@@ -43,9 +43,9 @@ rmdir($root);
 ?>
 --EXPECT--
 21:30:00 09:05:07.250 23:59:59.000000001 07:00:00
-ValueError: `TimeOfDay` takes a time of day, and 24:0:0 and 0 nanoseconds is not one.
-ValueError: `TimeOfDay` takes a time of day, and 1:0:0 and 1000000000 nanoseconds is not one.
-LogicException: `TimeOfDay.parse` reads an ISO-8601 time of day, such as "21:30:00", and "x" is not.
+Sharp\ArgumentException: `TimeOfDay` takes a time of day, and 24:0:0 and 0 nanoseconds is not one.
+Sharp\ArgumentException: `TimeOfDay` takes a time of day, and 1:0:0 and 1000000000 nanoseconds is not one.
+Sharp\InvalidOperationException: `TimeOfDay.parse` reads an ISO-8601 time of day, such as "21:30:00", and "x" is not.
 [-1,1,0] bool(true)
 string(12) "21:30:00.250"
 NULL

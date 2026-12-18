@@ -23,7 +23,7 @@ attempt('createInstance Order', fn () => App\Probe\Constructions::createOrder())
 ?>
 --EXPECT--
 parse Connection: Err Connection's constructor has an effect, so parse can't build it
-createInstance Connection: InvalidArgumentException: Connection's constructor has an effect, so createInstance can't build it
+createInstance Connection: ArgumentException: Connection's constructor has an effect, so createInstance can't build it
 parse PureConnection: Err PureConnection is plain PHP, which declares no fields, so parse can't build it
 createInstance PureConnection: PureConnection's constructor ran
 built

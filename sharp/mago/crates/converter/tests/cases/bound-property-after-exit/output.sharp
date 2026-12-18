@@ -21,7 +21,7 @@ internal final class Job
     internal Job after()
     {
         if (this.next is not Job next) {
-            throw new LogicException('no job after this one');
+            throw new InvalidOperationException('no job after this one');
         }
 
         return next;

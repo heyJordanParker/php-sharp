@@ -13,7 +13,7 @@ public machine TripStatus
         public TripStatus.Idle idle() => TripStatus.Idle(this.reached());
 
         private List<int> reached() =>
-            this.stopIds.count() > 0 ? this.stopIds : throw new ValueError("A trip has a stop.");
+            this.stopIds.count() > 0 ? this.stopIds : throw new ArgumentException("A trip has a stop.");
     }
 
     final case Idle(List<int> stopIds);

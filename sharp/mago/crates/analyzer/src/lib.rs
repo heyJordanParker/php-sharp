@@ -73,6 +73,7 @@ pub use async_lambda::ASYNC_PARAMETER;
 mod async_safety;
 mod common;
 mod context;
+mod exception_names;
 mod expression;
 mod formula;
 mod invocation;
@@ -246,6 +247,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         analyze_statements(statements, &mut context, &mut block_context, &mut artifacts)?;
         if program.dialect.is_sharp() {
             statement::class_like::enum_case::report_dotted_types(program, &mut context);
+            exception_names::check_host_exception_names(&mut context, program);
             statement::class_like::enum_case::report_defaults_trait_names(program, &mut context);
             effects::check::check_uses(&mut context, &block_context, &mut artifacts, program);
             readonly_types::check_readonly_types(&mut context, program);

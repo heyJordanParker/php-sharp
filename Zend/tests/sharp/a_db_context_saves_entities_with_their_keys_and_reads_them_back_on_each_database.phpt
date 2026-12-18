@@ -210,7 +210,7 @@ foreach ($connections as $driver => $connect) {
     $lines[] = 'one object for one key: ' . ($users[0] === $again[0] ? 'yes' : 'no');
     try {
         $posts[0]->author;
-    } catch (Error $e) {
+    } catch (Error|LogicException $e) {
         $lines[] = get_class($e) . ': ' . $e->getMessage();
     }
 
@@ -260,7 +260,7 @@ keys: user 1, post 1, authorId 1
 read 1 user: ada@example.com, plan free, created 2026-10-22T18:30:00.123456Z, name NULL, address 1 Main St/Leeds
 read 1 post: First, authorId 1
 one object for one key: yes
-Error: App.Data.Post.author is read before its first write.
+Sharp\InvalidOperationException: App.Data.Post.author is read before its first write.
 Saving `User` broke the table's unique constraint `users_email_unique`: another row has this `email`.
 rows after the refused save: 1 users, 1 posts
 saved 2 tags

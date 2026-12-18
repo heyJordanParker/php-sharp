@@ -130,6 +130,12 @@ newest_f = pool.submit(gh, "run", "list", "--repo", R, "--json", RUN,
 # to 9.5 s at load 84 on 11-26, against 3.8 to 5.2 s for these refs and 3.5 s for a bare round trip.
 fetch_f = pool.submit(git, "fetch", "-q", "--no-tags", "origin", "master", "staging", "refs/tags/v*:refs/tags/v*",
                       "refs/tags/php-*:refs/tags/php-*")
+# The fork carries no php tag, so the engine's own comes from php-src once, the first report after the merge that moved
+# main/php_version.h: on 12-17 v0.23.10 merged php 8.5.14 with no php-8.5.14 tag here, and commit to shipped read 33,534
+# min.
+engine = re.search(r'PHP_VERSION "([^"]+)"', git("show", "origin/master:main/php_version.h") or "")
+if engine and not git("tag", "-l", f"php-{engine.group(1)}").strip():
+    pool.submit(git, "fetch", "-q", "--no-tags", "upstream", f"refs/tags/php-{engine.group(1)}:refs/tags/php-{engine.group(1)}").result()
 # Every GitHub call the report needs starts in this first wave, so its time is one round trip, never several in turn.
 # An open issue whose newest comment is a builder's question waits on the maintainer, whose comments all open with the
 # triage marker: on 11-25 #493's 02:59 question sat unanswered for 3 h 48 min while its builder built on a guess.

@@ -7,7 +7,7 @@ internal final class Pipeline
     internal int run(Function<int(int)> next, int value)
     {
         if (value < 0) {
-            throw new RuntimeException('negative');
+            throw new IOException('negative');
         }
 
         return next(value);

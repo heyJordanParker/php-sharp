@@ -9,7 +9,7 @@ internal final class Guarded
             const result = task.run();
 
             return result;
-        } catch (RuntimeException e) {
+        } catch (IOException e) {
             return e.getMessage();
         } finally {
             task.close();

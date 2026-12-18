@@ -41,5 +41,5 @@ foreach ([[0, 2], [1, 0]] as [$index, $size]) {
 {"items":[{"id":1,"sku":"a"},{"id":2,"sku":"b"}],"index":1,"size":2,"total":4,"totalPages":2,"hasPreviousPage":false,"hasNextPage":true}
 {"items":[{"id":3,"sku":"c"},{"id":4,"sku":"d"}],"index":2,"size":2,"total":4,"totalPages":2,"hasPreviousPage":true,"hasNextPage":false}
 {"items":[{"id":2,"sku":"b"},{"id":3,"sku":"c"}],"index":1,"size":2,"total":3,"totalPages":2,"hasPreviousPage":false,"hasNextPage":true}
-ValueError: Database.page: the index is 0, and it counts from 1
-ValueError: Database.page: the size is 0, and it must be 1 or more
+Sharp\ArgumentException: Database.page: the index is 0, and it counts from 1
+Sharp\ArgumentException: Database.page: the size is 0, and it must be 1 or more
