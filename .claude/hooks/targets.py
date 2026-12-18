@@ -126,13 +126,13 @@ issues_f = pool.submit(gh, "issue", "list", "--repo", R, "--state", "all", "--js
                        *(("--limit", "200", "--search", f"updated:>={since_sync}Z") if since_sync else ("--limit", "2000")))
 newest_f = pool.submit(gh, "run", "list", "--repo", R, "--json", RUN,
                        *(("--limit", "1000", "--created", f">={kept['runs_from'][:19]}Z") if kept.get("runs_from") else ("--limit", "200")))
-# Only master and the release and php tags: `--tags` also asks for php-src's 160 historical tags, and the fetch took up
-# to 9.5 s at load 84 on 11-26, against 3.8 to 5.2 s for these refs and 3.5 s for a bare round trip.
-fetch_f = pool.submit(git, "fetch", "-q", "--no-tags", "origin", "master", "staging", "refs/tags/v*:refs/tags/v*",
-                      "refs/tags/php-*:refs/tags/php-*")
-# The fork carries no php tag, so the engine's own comes from php-src once, the first report after the merge that moved
-# main/php_version.h: on 12-17 v0.23.10 merged php 8.5.14 with no php-8.5.14 tag here, and commit to shipped read 33,534
-# min.
+# Only master and the release tags: `--tags` also asks for php-src's 160 historical tags, and the fetch took up to 9.5 s
+# at load 84 on 11-26, against 3.8 to 5.2 s for these refs and 3.5 s for a bare round trip.
+fetch_f = pool.submit(git, "fetch", "-q", "--no-tags", "origin", "master", "staging", "refs/tags/v*:refs/tags/v*")
+# The fork's php tags stop at php-8.5.11, the day it was forked, so the engine's own tag comes from php-src once, the
+# first report after the merge that moved main/php_version.h. The origin fetch names no php tag: with fetch.prune on,
+# naming `refs/tags/php-*` there deleted each php tag the fork lacks, so on 12-18 php-8.5.14 was gone again and commit
+# to shipped read 33,329 min for v0.23.10.
 engine = re.search(r'PHP_VERSION "([^"]+)"', git("show", "origin/master:main/php_version.h") or "")
 if engine and not git("tag", "-l", f"php-{engine.group(1)}").strip():
     pool.submit(git, "fetch", "-q", "--no-tags", "upstream", f"refs/tags/php-{engine.group(1)}:refs/tags/php-{engine.group(1)}").result()
