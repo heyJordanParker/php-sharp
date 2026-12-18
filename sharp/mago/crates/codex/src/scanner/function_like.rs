@@ -33,6 +33,7 @@ use mago_syntax::cst::Law;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::ModifierSequenceExt;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::PatternMatch;
 use mago_syntax::cst::PatternMatchArmBody;
 use mago_syntax::cst::PropertyAccess;
@@ -57,6 +58,7 @@ use crate::metadata::flags::MetadataFlags;
 use crate::metadata::function_like::FunctionLikeKind;
 use crate::metadata::function_like::FunctionLikeMetadata;
 use crate::metadata::function_like::MethodMetadata;
+use crate::metadata::parameter::FunctionLikeParameterMetadata;
 use crate::metadata::property::PropertyMetadata;
 use crate::metadata::ttype::TypeMetadata;
 use crate::misc::GenericParent;
@@ -203,6 +205,10 @@ pub fn scan_method<'arena>(
         MethodBody::Concrete(block) => {
             if utils::block_has_yield(block) {
                 metadata.flags |= MetadataFlags::HAS_YIELD;
+            }
+
+            if !metadata.is_async {
+                metadata.called_before_finally = called_before_finally(&metadata.parameters, block);
             }
 
             if utils::block_has_throws(block) {
@@ -1438,4 +1444,35 @@ fn collect_globals_from_statement(statement: &Statement, globals: &mut WordSet) 
         }
         _ => {}
     })
+}
+
+/// The offset of each of `parameters` that `body` calls inside a `try` that has a `finally`, as `work()` in
+/// `try { return work(); } finally { … }`, spec section 34.
+fn called_before_finally(parameters: &[FunctionLikeParameterMetadata], body: &Block<'_>) -> Vec<usize> {
+    let guarded = Node::Block(body).filter_map(|node| match node {
+        Node::Try(r#try) if r#try.finally_clause.is_some() => Some(&r#try.block),
+        _ => None,
+    });
+    let called: Vec<&[u8]> = guarded
+        .into_iter()
+        .flat_map(|block| {
+            Node::Block(block).filter_map(|node| match node {
+                Node::FunctionCall(call) => match call.function {
+                    Expression::Identifier(name) if name.is_local() => Some(name.value()),
+                    _ => None,
+                },
+                _ => None,
+            })
+        })
+        .collect();
+
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            let name = parameter.get_name().0.as_bytes();
+            called.iter().any(|called| name.strip_prefix(b"$") == Some(called))
+        })
+        .map(|(offset, _)| offset)
+        .collect()
 }

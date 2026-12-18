@@ -2521,6 +2521,7 @@ fn create_static_method(
         globals_accessed: WordSet::default(),
         has_docblock: false,
         is_async: false,
+        called_before_finally: Vec::new(),
         kept_result: None,
         writes_this: false,
         flags: MetadataFlags::POPULATED,
