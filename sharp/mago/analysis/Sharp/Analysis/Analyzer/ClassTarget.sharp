@@ -1,0 +1,21 @@
+namespace Sharp.Analysis.Analyzer;
+
+// Selects the class-likes a class-oriented analyzer provider handles. An exact class also matches its subclasses and
+// implementations, and a trailing `*` matches every name that starts with what comes before it.
+public struct ClassTarget
+{
+    public ClassTarget(public string class { get; })
+    {
+        if (class.isEmpty()) {
+            throw new ArgumentException("Analyzer class target cannot be empty.", "class");
+        }
+        const wildcard = class.indexOf("*");
+        if (wildcard != null && wildcard != class.length - 1) {
+            throw new ArgumentException("Analyzer class target wildcards are only allowed at the end.", "class");
+        }
+    }
+
+    public static ClassTarget exact(string class) => new ClassTarget(class);
+
+    public static ClassTarget any() => new ClassTarget("*");
+}
