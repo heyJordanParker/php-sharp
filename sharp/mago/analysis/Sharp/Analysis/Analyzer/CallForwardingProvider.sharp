@@ -6,5 +6,5 @@ namespace Sharp.Analysis.Analyzer;
 // forwards with every method taking no arguments. A forwarded call never asks a forwarding provider again.
 public interface CallForwardingProvider : TargetedProvider<MethodTarget>
 {
-    ForwardedCall? getForwardedCall(CallForwardingProviderContext context);
+    ForwardedCall? forwardedCall(CallForwardingProviderContext context);
 }
