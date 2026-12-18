@@ -1317,7 +1317,6 @@ php_json_parser_init_ex
 php_json_parser_array_create
 php_json_parser_array_append
 sharp_element.isra.0
-sharp_collect_list.part.0
 zend_lazy_method_load
 zend_persist_class_entry
 sharp_disposable.isra.0
@@ -1604,7 +1603,6 @@ replace_by_const_or_qm_assign
 assign_dim_result_type
 join_hash_tables
 accelerator_shm_read_lock
-sharp_start_singletons.part.0
 ZEND_CONCAT_SPEC_CV_CV_HANDLER
 zif_array_map
 sharp_compare_names
@@ -1894,7 +1892,6 @@ sharp_stamp_of
 zend_hash_next_index_insert_new
 php_json_parser_init
 php_json_parse
-sharp_collect_singletons
 zend_hash_packed_fgrow
 sharp_container_bound
 zend_hash_set_bucket_key
