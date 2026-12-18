@@ -887,6 +887,33 @@ network_reads() {
   done
   [[ -z $refused ]]
 }
+# sharp/bin/release-notes on a history as long as the repository's, as release.yml's checkout of every commit gives it:
+# a read that stopped at the previous Version trailer while git still wrote the older commits failed release run
+# 50260737735 with exit code 141. 5,000 commits before the previous trailer, made with git fast-import, write more than a
+# pipe holds.
+release_notes_reads_a_long_history() {
+  local repository="$TMPDIR/release-notes-history" printed
+  mkdir -p "$repository"
+  git -C "$repository" init -q -b master
+  awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "commit refs/heads/master\ncommitter check <check@example.com> %d +0000\ndata 4\nold\n\n", i }' \
+    | git -C "$repository" fast-import --quiet
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'release: 0.0.1' -m 'Version: 0.0.1'
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'fix: name a refusal' -m $'## Changelog\n\n### Fixed\n\n- A compile names its refusal.'
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'release: 0.0.2' -m 'Version: 0.0.2'
+  if ! printed="$(cd "$repository" && "$root/sharp/bin/release-notes" 2>&1)"; then
+    echo "sharp/bin/release-notes failed on 5,000 commits before the previous Version trailer, and printed:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+  if [[ $printed != *"- A compile names its refusal. ($(git -C "$repository" rev-parse --short HEAD^))"* ]]; then
+    echo "sharp/bin/release-notes printed, on 5,000 commits before the previous Version trailer:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
 # sharp/bin/release-notes writes a release's notes from the ## Changelog sections of the commits since the previous
 # Version trailer, and with no entry prints its empty case (#1125). Each folder under sharp/bin/fixtures/release-notes
 # holds commit messages, named by number, the notes in expected.md, each commit named by its number, and in
@@ -1446,6 +1473,7 @@ gate_workflows() {
   step publish_package_makes_no_draft
   step network_reads
   step release_notes
+  step release_notes_reads_a_long_history
   step declared_test_parts
   step build_once
   step artifact_names
