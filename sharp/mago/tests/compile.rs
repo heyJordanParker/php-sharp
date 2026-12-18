@@ -7702,7 +7702,7 @@ fn a_sync_wrapper_s_finally_refuses_async_work() {
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(
         text.contains(
-            "app/Recorder.sharp:37:15: error[async-escapes-finally]: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`."
+            "app/Recorder.sharp:36:27: error[async-escapes-finally]: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`."
         ),
         "{text}"
     );
