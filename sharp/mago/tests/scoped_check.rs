@@ -33,7 +33,17 @@ fn workspace(repository: &Path) -> tempfile::TempDir {
     .expect("composer.json");
     std::fs::write(directory.path().join("src/First.php"), FIRST).expect("first file");
     std::fs::write(directory.path().join("src/Second.php"), SECOND).expect("second file");
+    require_repository_autoloader(directory.path());
     directory
+}
+
+/// Gives `workspace` a Composer autoloader that requires the repository's, which installs php-sharp-composer and its
+/// analysis SDK, so its extension host reaches `Sharp.Analysis`.
+fn require_repository_autoloader(workspace: &Path) {
+    std::fs::create_dir_all(workspace.join("vendor")).expect("vendor directory");
+    let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
+    std::fs::write(workspace.join("vendor/autoload.php"), format!("<?php\n\nrequire {autoload:?};\n"))
+        .expect("the workspace's autoloader");
 }
 
 fn command(workspace: &Path, arguments: &[&str]) -> Command {
@@ -166,11 +176,7 @@ fn host_workspace(host: &str) -> tempfile::TempDir {
     std::fs::write(directory.path().join("src/Total.php"), "<?php\n\nfunction total(): int { return 1; }\n")
         .expect("the source file");
     std::fs::write(directory.path().join("tools/host.php"), format!("<?php\n\n{host}\n")).expect("the host's file");
-    // The workspace's Composer autoloader is the repository's, which installs php-sharp-composer and its analysis SDK.
-    std::fs::create_dir_all(directory.path().join("vendor")).expect("vendor directory");
-    let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
-    std::fs::write(directory.path().join("vendor/autoload.php"), format!("<?php\n\nrequire {:?};\n", autoload))
-        .expect("the workspace's autoloader");
+    require_repository_autoloader(directory.path());
     directory
 }
 
