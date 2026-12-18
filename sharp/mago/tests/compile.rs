@@ -8272,6 +8272,10 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
             "app/levels.php",
             "<?php\n\nnamespace App;\n\nuse Mago\\Sdk\\Analyzer\\Type\\IntegerType;\n\nfunction integer(): ?IntegerType\n{\n    return null;\n}\n",
         ),
+        (
+            "app/spans.php",
+            "<?php\n\nnamespace App;\n\nuse Sharp\\Analysis\\Span;\nuse Sharp\\Analysis\\Syntax\\NodeKind;\n\nfunction start(Span $span): array\n{\n    return [$span->getStart(), NodeKind::Class_];\n}\n",
+        ),
     ]);
     let root = directory.path();
     let sharp = |command: &str| {
@@ -8298,6 +8302,10 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
     assert!(levels.contains("import Sharp.Analysis.Reporting.Level;"), "{levels}\n{formatted}");
     let integer = std::fs::read_to_string(root.join("app/levels.php")).unwrap();
     assert!(integer.contains("use Sharp\\Analysis\\Types\\IntegerType;"), "{integer}\n{formatted}");
+    assert!(refused.contains("`getStart()` is gone: the analysis SDK names it `start` now."), "{refused}");
+    assert!(refused.contains("The case `Class_` is gone: the analysis SDK names it `ClassDeclaration` now."), "{refused}");
+    let spans = std::fs::read_to_string(root.join("app/spans.php")).unwrap();
+    assert!(spans.contains("return [$span->start, NodeKind::ClassDeclaration];"), "{spans}\n{formatted}");
 }
 
 /// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
