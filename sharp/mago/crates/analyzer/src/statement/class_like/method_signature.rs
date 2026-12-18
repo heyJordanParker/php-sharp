@@ -676,9 +676,8 @@ fn as_lowered(codebase: &CodebaseMetadata, class: Word, method: &FunctionLikeMet
     lowered.return_type_declaration_metadata =
         lowered.return_type_declaration_metadata.take().and_then(|mut declared| {
             if method.is_async {
-                declared.type_union = TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(word(
-                    "Generator",
-                )))));
+                declared.type_union =
+                    TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(word("Generator")))));
 
                 return Some(declared);
             }
