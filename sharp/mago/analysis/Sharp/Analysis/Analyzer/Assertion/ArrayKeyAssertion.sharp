@@ -1,6 +1,6 @@
 namespace Sharp.Analysis.Analyzer.Assertion;
 
-import Sharp.Analysis.Analyzer.Types.ArrayKey;
+import Sharp.Analysis.Types.ArrayKey;
 
 // An assertion carrying the array key involved in the relationship.
 public struct ArrayKeyAssertion : Assertion

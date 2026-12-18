@@ -1,8 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Types;
-
-public enum ReferenceTypeKind
-{
-    case Symbol;
-    case Member;
-    case Global;
-}
