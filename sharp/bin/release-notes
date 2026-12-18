@@ -69,8 +69,9 @@ if (($# != 0)); then
   exit 2
 fi
 
-previous="$(git log --first-parent --format='%H%x1f%(trailers:key=Version,valueonly,separator=%x2C)' HEAD^ \
-  | awk -F '\037' '$2 != "" { print $1; exit }')"
+# git stops at the first match itself: an awk that ended the read at it broke git's pipe, and pipefail failed release
+# run 50260737735 with exit code 141.
+previous="$(git log -1 --first-parent --format=%H --grep='^Version: ' HEAD^)"
 if [[ -z $previous ]]; then
   echo "No commit before HEAD holds a Version trailer, so the release's commits have no start." >&2
   exit 1
