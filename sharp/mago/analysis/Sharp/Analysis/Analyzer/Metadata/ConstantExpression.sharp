@@ -3,8 +3,6 @@ namespace Sharp.Analysis.Analyzer.Metadata;
 import ReflectionClass;
 import Sharp.Analysis.SourceLocation;
 
-extern ReflectionClass uses none;
-
 // An attribute argument as PHP evaluates it, with every class name resolved. A constant stays a reference until it is
 // evaluated, because PHP reads its value when the attribute is created. `items` holds an array's keys and values, and
 // `arguments` a constructor's argument names and values.
