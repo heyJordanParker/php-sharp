@@ -133,7 +133,7 @@ final class ServerProofPlugin implements Plugin, BeforeAnalysisHook, NodeAnalysi
                 $marker = strpos($contents, 'route: ', $end);
 
                 $route = substr($contents, $start, $end - $start);
-                $owner =  null;
+                $owner = $owners[$route] ?? null;
                 if ($owner === null) {
                     $owners[$route] = $file->file;
                     continue;
