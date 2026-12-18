@@ -7,7 +7,7 @@ nav_subsection = "Reference"
 +++
 # PHP SDK index
 
-This page indexes the public extension authoring API. Public symbols live under `Mago\Sdk` and carry `@api`. Symbols under `Mago\Sdk\Internal` implement the bundled binary protocol and are not a compatibility surface.
+This page indexes the public extension authoring API. Public symbols live under `Sharp\Analysis` and are `public`. The classes that implement the bundled binary protocol are `internal` to `Sharp.Analysis`, so no extension reaches them.
 
 ## Runtime
 
@@ -25,7 +25,7 @@ See [Extensions and workers](/extensions/sdk/extensions-and-workers/) and [Worke
 
 ## Exceptions
 
-`SdkException` is the common marker. `InvalidArgumentException` reports invalid public DTO construction, and `ProtocolException` reports a worker/protocol contract failure.
+`Sharp\ArgumentException` reports invalid public DTO construction, and `Sharp\Analysis\ProtocolViolationException` reports a worker/protocol contract failure.
 
 ## Syntax
 
@@ -102,7 +102,7 @@ See [Lifecycle hooks](/extensions/analyzer/lifecycle-hooks/).
 | `UndeclaredReturnTypeProvider` | Marks a return provider as unresolved-callable-only |
 | `CallableSignatureProviderContext` | Pre-argument invocation and semantic services |
 | `EffectiveCallableSignature` | Parameters and named-argument policy used by Mago |
-| `Type\CallableParameter` | Parameter name, type, closure `$this`, reference, variadic, and default facts |
+| `Types\CallableParameter` | Parameter name, type, closure `$this`, reference, variadic, and default facts |
 | `Invocation`, `InvocationKind` | Function, instance-method, or static-method call |
 | `Argument` | Named/positional source argument and optional inferred type |
 
@@ -187,9 +187,9 @@ See [Codebase metadata](/extensions/analyzer/codebase-metadata/).
 
 ## Types
 
-`Analyzer\Type` is an immutable union. `TypeComparator`, `TypeComparison`, and `TypeComparisonKind` delegate equality, containment, and overlap to Mago.
+`Type` is an immutable union. `TypeComparator`, `TypeComparison`, and `TypeComparisonKind` delegate equality, containment, and overlap to Mago.
 
-Atomic values implement `Type\AtomicType`:
+Atomic values implement `Types\AtomicType`:
 
 - `AliasType`, `ReferenceType`, and `VariableType`;
 - `MixedType`, `SimpleAtomicType`, `ScalarType`, and `ResourceType`;
@@ -206,7 +206,7 @@ Supporting type values and enums are:
 - `FloatType`, `FloatTypeKind`, `IntegerType`, and `IntegerTypeKind`;
 - `ScalarTypeKind`, `SimpleAtomicTypeKind`, and `MixedTruthiness`;
 - `StringType`, `StringLiteralKind`, and `StringCasing`;
-- `FunctionLikeIdentifier` and `Type\FunctionLikeKind`;
+- `FunctionLikeIdentifier` and `Types\FunctionLikeKind`;
 - `GenericParent`, `GenericParentKind`, `Variance`, and `Visibility`;
 - `ListElement`, `ObjectProperty`, and `TypeFlags`;
 - `DerivedTypeKind`, `ReferenceTypeKind`, and `ReferenceSelectorKind`.
