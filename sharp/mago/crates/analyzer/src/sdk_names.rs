@@ -51,7 +51,8 @@ pub(crate) fn check_sdk_names(context: &mut Context<'_, '_>) {
         if !name.starts_with(OLD_NAMESPACE) {
             continue;
         }
-        let written = String::from_utf8_lossy(source.get(start as usize..end as usize).unwrap_or_default()).into_owned();
+        let written =
+            String::from_utf8_lossy(source.get(start as usize..end as usize).unwrap_or_default()).into_owned();
         let qualified = written.trim_start_matches(['\\', '.']);
         let separator = if sharp { "." } else { "\\" };
         let old = if sharp { name.replace('\\', ".") } else { name.clone() };
@@ -175,9 +176,10 @@ pub(crate) fn report_renamed_case(
         })
         .collect();
     let candidates = [format!("{bare}Declaration"), format!("{bare}String"), bare.to_owned(), pascal];
-    let Some(new) = candidates.into_iter().find(|candidate| {
-        candidate.as_str() != old.as_ref() && metadata.enum_cases.contains_key(&word(candidate))
-    }) else {
+    let Some(new) = candidates
+        .into_iter()
+        .find(|candidate| candidate.as_str() != old.as_ref() && metadata.enum_cases.contains_key(&word(candidate)))
+    else {
         return false;
     };
 

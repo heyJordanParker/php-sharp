@@ -673,7 +673,6 @@ impl Configuration {
             }
             self.host_files.push(file);
         }
-
     }
 }
 

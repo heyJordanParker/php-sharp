@@ -12,10 +12,10 @@ use mago_database::Database;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
-use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_extension_api::Value;
 use mago_extension_api::WorkerError;
 use mago_extension_api::WorkerRequestHandler;
+use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_php_version::PHPVersion;
 use mago_syntax::settings::ParserSettings;
 
@@ -757,7 +757,11 @@ fn reads_unknown(response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Resu
 
     Ok(response
         .into_iter()
-        .map(|value| if value == Value::String(b"src/A.php".to_vec()) { Value::String(b"src/b.php".to_vec()) } else { value })
+        .map(
+            |value| {
+                if value == Value::String(b"src/A.php".to_vec()) { Value::String(b"src/b.php".to_vec()) } else { value }
+            },
+        )
         .collect())
 }
 
