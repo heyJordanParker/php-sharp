@@ -87,7 +87,7 @@ sequenceDiagram
     Engine-->>Analyzer: Semantic fact or null
 ```
 
-The SDK caches immutable metadata within an analysis generation where safe. Prefer `getMultiple*`, `checkMultiple*`, and batch-comparison methods whenever the complete set of keys is already known.
+The SDK caches immutable metadata within an analysis generation where safe. Prefer `multiple*`, `checkMultiple*`, and batch-comparison methods whenever the complete set of keys is already known.
 
 ## Failure behavior
 
