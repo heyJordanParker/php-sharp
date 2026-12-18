@@ -3584,6 +3584,103 @@ final class MarkerRule implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule()])))->run();
 "#;
 
+/// A host whose node rule reads a file through the source snapshot mago sends: on the file's `Program` it reports the
+/// function calls, the first call's text, its parent's kind, the name it resolves to, the first comment's kind, and
+/// whether the calls of a kind are the scanned nodes of that kind in order, and on each `DirectVariable`, a kind past
+/// the 255th, its text.
+const SNAPSHOT_HOST: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\NodeAnalysisContext;
+use Sharp\Analysis\Analyzer\NodeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Syntax\Node;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
+
+final class SnapshotRule implements Plugin, NodeAnalysisHook
+{
+    public PluginDefinition $definition {
+        get => new PluginDefinition('acme', 'Acme rules', 'Reports what the source snapshot holds.');
+    }
+
+    public array $targets {
+        get => [NodeKind::Program, NodeKind::DirectVariable];
+    }
+
+    public array $requirements {
+        get => [];
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerNodeAnalysisHook($this);
+    }
+
+    public function analyze(NodeAnalysisContext $context): void
+    {
+        $file = $context->analysis->sourceFile();
+        if ($context->node->kind === NodeKind::DirectVariable) {
+            $this->report($context, 'variable ' . $file->text($context->node));
+
+            return;
+        }
+        $calls = $file->nodes(NodeKind::FunctionCall);
+        $scanned = array_values(array_filter($file->nodes(), static fn(Node $node): bool => $node->kind === NodeKind::FunctionCall));
+        $name = $file->resolvedName($calls[0]);
+        $this->report($context, sprintf(
+            'calls %d, first `%s` in %s, naming %s as %s, after a %s, %s',
+            count($calls),
+            $file->text($calls[0]),
+            $file->parent($calls[0])?->kind->value,
+            $name?->name,
+            $name?->binding->name,
+            $file->trivia()[0]->kind->name,
+            $calls === $scanned ? 'in scan order' : 'out of scan order',
+        ));
+    }
+
+    private function report(NodeAnalysisContext $context, string $message): void
+    {
+        $context->report(Level::Error, 'snapshot', Issue::at($message, new SourceLocation($context->analysis->file, $context->node->span)));
+    }
+}
+
+(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new SnapshotRule()])))->run();
+"#;
+
+/// A host's rule reads a file's syntax as mago sends it: every function call, its text, parent and resolved name, the
+/// file's comments, the nodes of a kind in the order the file holds them, and a node of a kind past the 255th.
+#[test]
+fn a_hosts_rule_reads_the_syntax_mago_sends_of_a_project_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/totals.php",
+        "<?php\n\nnamespace App;\n\n/** Totals. */\nfunction first(array $items): mixed\n{\n    return $items[0] ?? null;\n}\n\nfunction total(int $value): mixed\n{\n    return first([$value]);\n}\n",
+    );
+    write(root, "tools/host.php", SNAPSHOT_HOST);
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
+
+    let output = compile(root);
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("app/totals.php:1:1: error[acme/snapshot]: calls 1, first `first([$value])` in Return, naming App\\first as Function, after a DocBlockComment, in scan order"), "{text}");
+    assert!(text.contains("app/totals.php:8:12: error[acme/snapshot]: variable $items"), "{text}");
+    assert!(text.contains("app/totals.php:13:19: error[acme/snapshot]: variable $value"), "{text}");
+}
+
 /// A host's rule reports only on the project's own files, never on a Composer package's `.sharp` file the compile checks
 /// beside them: its error there is left out, while its error on a project file fails the run. The hosts' rules only
 /// report (spec section 27), so both files compile.
