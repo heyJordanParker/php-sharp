@@ -230,7 +230,9 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Try<'arena> {
             }
 
             for caught in &caught_classes {
-                if context.codebase.is_instance_of(*caught, word("Error")) {
+                let declared_in_sharp =
+                    context.codebase.get_class_like(*caught).is_some_and(|metadata| metadata.flags.is_sharp());
+                if !declared_in_sharp && context.codebase.is_instance_of(*caught, word("Error")) {
                     context.collector.report_with_code(
                         IssueCode::AvoidCatchingError,
                         Issue::warning("Avoid catching 'Error' class instances.")
