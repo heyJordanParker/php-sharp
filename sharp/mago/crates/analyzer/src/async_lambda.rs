@@ -174,7 +174,7 @@ pub(crate) fn refuses_lambda_argument(
 /// Refuses a function value that isn't a lambda, of the type `input_type`, passed for a PHP# parameter whose function
 /// type gives an `Async<T>`, where the value gives a plain `T`, with the fix `sharp format` writes: a local's lambda
 /// gets `async` and the local the function type, a parameter the caller forwards gets the same rewrite in the
-/// caller's family, and a method reference becomes an `async` lambda that calls it.
+/// caller's family, and a method reference becomes a lambda that calls it.
 fn refuses_function_argument(
     context: &mut Context<'_, '_>,
     input_type: &TUnion,
@@ -256,7 +256,9 @@ fn refuses_function_argument(
         parameters.push(format!("{shown} {local}"));
         names.push(local);
     }
-    let lambda = format!("async ({}) => {written}({})", parameters.join(", "), names.join(", "));
+    // The lambda gives the method's call, and no `async`: a method that turns `async` in the same `sharp format` gives
+    // the `Async` itself, and one that stays sync is refused next with the `async` it lacks.
+    let lambda = format!("({}) => {written}({})", parameters.join(", "), names.join(", "));
     let issue = Issue::error(format!(
         "`{name}` takes a lambda that gives `{wanted}`, and `{written}` gives `{value}`. Write `{lambda}`."
     ))

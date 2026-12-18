@@ -783,7 +783,7 @@ fn analyze_returned_expression<'ctx, 'arena>(
 /// accessor the body belongs to, or else the result of the function type a lambda goes into. The value is used where
 /// the body returns one, so a `void` call there gives none, spec section 14.1. A lambda's result is its callee's, and a
 /// result that holds a type parameter or is `Any?` takes a lambda that gives nothing too, as Kotlin's `() -> Any?`
-/// takes a `Unit` lambda, so `await Scope.run(async () => job.handle())` compiles.
+/// takes a `Unit` lambda, so `await Scope.run(async () => await job.handle())` compiles.
 pub(crate) fn analyze_returned_value<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
@@ -811,6 +811,7 @@ pub(crate) fn analyze_returned_value<'ctx, 'arena>(
     value.analyze(context, block_context, artifacts)?;
     block_context.flags.set_inside_general_use(was_inside_general_use);
     block_context.flags.set_inside_return(false);
+    crate::async_call::report_given_async(context, block_context, artifacts, value, declared.as_ref());
     // A lambda's result is checked against the function type that takes it, as a declared return type is.
     if let Some(declared) = &declared {
         check_sharp_literal_kind(context, Some(block_context), artifacts, value, declared);

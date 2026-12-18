@@ -725,13 +725,16 @@ fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (Str
         _ => {
             let call = &read.call;
             let value = &read.value;
-            let written = awaited_text(call, read.compound);
-            let message =
-                format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `{written}`.");
+            let message = needed_value(call, value, position, &awaited_text(call, read.compound));
 
             (message, if fix { awaited() } else { Vec::new() })
         }
     }
+}
+
+/// The message for `call`, an `Async<value>` used at `position`, which needs its `value`, with `written` in its place.
+fn needed_value(call: &str, value: &str, position: &str, written: &str) -> String {
+    format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `{written}`.")
 }
 
 /// Whether `await` written before `expression` would await only a part of it, as the condition of `first ? a : b`, or
@@ -1009,6 +1012,62 @@ pub(crate) fn report_dropped<'arena>(
 
     context.collector.propose_with_code(IssueCode::AsyncNotAwaited, issue, |edits| {
         edits.extend(await_edits(span, compound, false));
+    });
+}
+
+/// Spec section 34: refuses `value`, the value an `async` lambda gives, where it is an `Async<T>` and the body's own result
+/// `declared` is no `Async`: an `Async` nothing awaits, as `async () => this.inner()` gives. The fix drops the `async` of
+/// a lambda whose whole body is the call, which then gives that `Async` itself, and awaits the value otherwise.
+pub(crate) fn report_given_async<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    value: &mago_syntax::cst::Expression<'arena>,
+    declared: Option<&TUnion>,
+) {
+    use mago_syntax::cst::Expression;
+
+    if !context.dialect.is_sharp() {
+        return;
+    }
+    let Some(body) = block_context
+        .scope
+        .get_function_like()
+        .filter(|body| body.is_async && (body.kind.is_closure() || body.kind.is_arrow_function()))
+    else {
+        return;
+    };
+    if declared.is_some_and(|declared| async_value(context.codebase, declared).is_some()) {
+        return;
+    }
+    let Some(given) = artifacts.get_expression_type(value).and_then(|given| async_value(context.codebase, given))
+    else {
+        return;
+    };
+    let call = text(context, value.span());
+    let compound = is_compound(value);
+    let lambda_async = (body.kind.is_arrow_function() && matches!(value.unparenthesized(), Expression::Call(_)))
+        .then(|| text(context, body.span))
+        .and_then(|lambda| lambda.strip_prefix("async").map(|rest| lambda.len() - rest.trim_start().len()))
+        .map(|length| Span::new(body.span.file_id, body.span.start, body.span.start.forward(length as u32)));
+    let value_shown = display_type(context, &given);
+    let message = match lambda_async {
+        Some(keyword) => {
+            let lambda = text(context, body.span);
+            let written = lambda[(keyword.end.offset - keyword.start.offset) as usize..].to_owned();
+            needed_value(&call, &value_shown, "this lambda's result", &written)
+        }
+        None if body.kind.is_arrow_function() => {
+            needed_value(&call, &value_shown, "this lambda's result", &awaited_text(&call, compound))
+        }
+        None => needed_value(&call, &value_shown, "this `return`", &awaited_text(&call, compound)),
+    };
+    let issue = Issue::error(message)
+        .with_annotation(Annotation::primary(value.span()).with_message("This `Async` needs an `await`."));
+
+    context.collector.propose_with_code(IssueCode::AsyncNeedsAwait, issue, |edits| match lambda_async {
+        Some(keyword) => edits.push(TextEdit::delete(keyword)),
+        None => edits.extend(await_edits(value.span(), compound, false)),
     });
 }
 
