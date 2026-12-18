@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Types;
-
-// One member of a union type.
-public interface AtomicType
-{
-    string toString();
-}

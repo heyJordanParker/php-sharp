@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Types;
-
-public enum GenericParentKind
-{
-    case ClassLike;
-    case FunctionLike;
-}
