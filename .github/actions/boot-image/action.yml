@@ -37,9 +37,10 @@ runs:
         library="$RUNNER_TEMP/php-sharp-composer"
         cp -R "$GITHUB_ACTION_PATH/app" "$app"
         # The library's package as a release's php-sharp-composer tag ships it, which release.yml's COMPOSER writes: the
-        # tree's sharp/composer, with the library the given sharp built, as sharp/bin/package-library copies it.
+        # tree's sharp/composer, copied from the checkout before anything builds in it, with the library the given sharp
+        # built, as sharp/bin/package-library copies it.
         mkdir -p "$library"
-        git -C "$GITHUB_WORKSPACE" archive HEAD sharp/composer | tar -x -C "$library" --strip-components 2
+        cp -R "$GITHUB_WORKSPACE/sharp/composer/." "$library"
         composer update --no-interaction --no-progress --quiet --no-plugins --no-scripts \
           --working-dir="$GITHUB_WORKSPACE/sharp/composer"
         (cd "$GITHUB_WORKSPACE/sharp/composer" && "$SHARP" --no-version-check build)
