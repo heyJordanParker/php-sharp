@@ -15,10 +15,8 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
 5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no open pull request or running build uses, Docker images and cache included, and empty the Trash. Each lane's worktree and builder are fixed, never removed.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
-7. Only `master`, open pull requests' branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change is made in its own `worktrees/chore-<name>`, removed once merged, and opened as a `chore:` pull request that tick.
+7. Only `master`, `land/` branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change lands from its own `worktrees/chore-<name>`, removed once landed.
 8. `state.md` updated.
-
-The project manager runs one retro for every project every 4 hours, and the loop runs none of its own.
 
 ## 2. Triage
 
@@ -58,7 +56,7 @@ Read the diff against each criterion, from a run after the last edit. A bug fix'
 
 ## 8. Ship
 
-Changes reach `master` through `queue.yml` once auto-merge, the pull request's Linux checks and `REVIEW` are on its head. Staging runs every check and `LAND` moves `master`. A red staging run is fixed forward at its root, never rerun. A run hung past its limit is cancelled that tick. After a release, verify its assets, images and mirror tags, and count it on `$SHARP_FROZEN`: a rise reverts it, else rerun each shipped repro, complete each thread naming `v<version>`, and tell each consumer what changed.
+Changes reach `master` by `sharp/bin/land`: a green land run and `REVIEW` on its head, then the builder's push. A red staging run is fixed forward at its root, never rerun. A run hung past its limit is cancelled that tick. After a release, verify its assets, images and mirror tags, and count it on `$SHARP_FROZEN`: a rise reverts it, else rerun each shipped repro, complete each thread naming `v<version>`, and tell each consumer what changed.
 
 ## 9. Report
 
