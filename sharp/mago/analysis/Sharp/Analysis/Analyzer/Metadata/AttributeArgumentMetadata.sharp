@@ -1,0 +1,17 @@
+namespace Sharp.Analysis.Analyzer.Metadata;
+
+import Sharp.Analysis.Analyzer.Type;
+import Sharp.Analysis.SourceLocation;
+
+// One positional or named constant argument an attribute is given.
+public struct AttributeArgumentMetadata
+{
+    internal AttributeArgumentMetadata(
+        public string? name { get; },
+        public SourceLocation location { get; },
+        public SourceLocation? nameLocation { get; },
+        public SourceLocation? valueLocation { get; },
+        public Type? valueType { get; },
+        public ConstantExpression? value { get; },
+    ) {}
+}
