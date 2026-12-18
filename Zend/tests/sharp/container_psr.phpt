@@ -2,29 +2,9 @@
 Sharp\Psr\Container is PHP#'s container as a PSR-11 container: it gives the service a module binds, says whether a module binds an id, throws PSR-11's not-found error for an id no module binds, wraps each failure of the container in PSR-11's container error, and throws a constructor's exception unchanged
 --FILE--
 <?php
-namespace Psr\Container {
-    // psr/container 2.0's interfaces, which Composer loads in a project.
-    interface ContainerExceptionInterface extends \Throwable
-    {
-    }
-
-    interface NotFoundExceptionInterface extends ContainerExceptionInterface
-    {
-    }
-
-    interface ContainerInterface
-    {
-        public function get(string $id);
-
-        public function has(string $id): bool;
-    }
-}
-
 namespace {
+    require __DIR__ . '/vendor/autoload.php';
     require __DIR__ . '/Container.inc';
-    require dirname(__DIR__, 3) . '/sharp/composer/src/Psr/NotFoundException.php';
-    require dirname(__DIR__, 3) . '/sharp/composer/src/Psr/ContainerException.php';
-    require dirname(__DIR__, 3) . '/sharp/composer/src/Psr/Container.php';
 
     class Needy
     {
