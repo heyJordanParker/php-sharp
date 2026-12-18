@@ -1,180 +1,47 @@
 namespace Sharp.Analysis.Analyzer;
 
 // Collects the semantic providers and hooks one analyzer plugin gives.
-public class PluginRegistry
+public abstract class PluginRegistry
 {
-    private List<InitializationHook> registeredInitializationHooks = [];
+    public abstract void registerInitializationHook(InitializationHook hook);
 
-    private List<CodebaseScanHook> registeredCodebaseScanHooks = [];
+    public abstract void registerCodebaseScanHook(CodebaseScanHook hook);
 
-    private List<FunctionReturnTypeProvider> registeredFunctionReturnTypeProviders = [];
+    public abstract void registerFunctionReturnTypeProvider(FunctionReturnTypeProvider provider);
 
-    private List<MethodReturnTypeProvider> registeredMethodReturnTypeProviders = [];
+    public abstract void registerMethodReturnTypeProvider(MethodReturnTypeProvider provider);
 
-    private List<FunctionAssertionProvider> registeredFunctionAssertionProviders = [];
+    public abstract void registerFunctionAssertionProvider(FunctionAssertionProvider provider);
 
-    private List<MethodAssertionProvider> registeredMethodAssertionProviders = [];
+    public abstract void registerMethodAssertionProvider(MethodAssertionProvider provider);
 
-    private List<PropertyTypeProvider> registeredPropertyTypeProviders = [];
+    public abstract void registerPropertyTypeProvider(PropertyTypeProvider provider);
 
-    private List<PropertyInitializationProvider> registeredPropertyInitializationProviders = [];
+    public abstract void registerPropertyInitializationProvider(PropertyInitializationProvider provider);
 
-    private List<ClassInitializerProvider> registeredClassInitializerProviders = [];
+    public abstract void registerClassInitializerProvider(ClassInitializerProvider provider);
 
-    private List<CallForwardingProvider> registeredCallForwardingProviders = [];
+    public abstract void registerCallForwardingProvider(CallForwardingProvider provider);
 
-    private List<MethodTarget> registeredEntryPoints = [];
+    public abstract void registerIssueFilterHook(IssueFilterHook hook);
 
-    private List<AttributedEntryPoint> registeredAttributedEntryPoints = [];
+    public abstract void registerBeforeAnalysisHook(BeforeAnalysisHook hook);
 
-    private List<IssueFilterHook> registeredIssueFilterHooks = [];
+    public abstract void registerAfterFileAnalysisHook(AfterFileAnalysisHook hook);
 
-    private List<BeforeAnalysisHook> registeredBeforeAnalysisHooks = [];
+    public abstract void registerNodeAnalysisHook(NodeAnalysisHook hook);
 
-    private List<AfterFileAnalysisHook> registeredAfterFileAnalysisHooks = [];
+    public abstract void registerMethodCallAnalysisHook(MethodCallAnalysisHook hook);
 
-    private List<NodeAnalysisHook> registeredNodeAnalysisHooks = [];
+    public abstract void registerClassLikeAnalysisHook(ClassLikeAnalysisHook hook);
 
-    private List<MethodCallAnalysisHook> registeredMethodCallAnalysisHooks = [];
-
-    private List<ClassLikeAnalysisHook> registeredClassLikeAnalysisHooks = [];
-
-    private List<AfterAnalysisHook> registeredAfterAnalysisHooks = [];
-
-    public void registerInitializationHook(InitializationHook hook)
-    {
-        this.registeredInitializationHooks.add(hook);
-    }
-
-    public void registerCodebaseScanHook(CodebaseScanHook hook)
-    {
-        this.registeredCodebaseScanHooks.add(hook);
-    }
-
-    public void registerFunctionReturnTypeProvider(FunctionReturnTypeProvider provider)
-    {
-        this.registeredFunctionReturnTypeProviders.add(provider);
-    }
-
-    public void registerMethodReturnTypeProvider(MethodReturnTypeProvider provider)
-    {
-        this.registeredMethodReturnTypeProviders.add(provider);
-    }
-
-    public void registerFunctionAssertionProvider(FunctionAssertionProvider provider)
-    {
-        this.registeredFunctionAssertionProviders.add(provider);
-    }
-
-    public void registerMethodAssertionProvider(MethodAssertionProvider provider)
-    {
-        this.registeredMethodAssertionProviders.add(provider);
-    }
-
-    public void registerPropertyTypeProvider(PropertyTypeProvider provider)
-    {
-        this.registeredPropertyTypeProviders.add(provider);
-    }
-
-    public void registerPropertyInitializationProvider(PropertyInitializationProvider provider)
-    {
-        this.registeredPropertyInitializationProviders.add(provider);
-    }
-
-    public void registerClassInitializerProvider(ClassInitializerProvider provider)
-    {
-        this.registeredClassInitializerProviders.add(provider);
-    }
-
-    public void registerCallForwardingProvider(CallForwardingProvider provider)
-    {
-        this.registeredCallForwardingProviders.add(provider);
-    }
-
-    public void registerIssueFilterHook(IssueFilterHook hook)
-    {
-        this.registeredIssueFilterHooks.add(hook);
-    }
-
-    public void registerBeforeAnalysisHook(BeforeAnalysisHook hook)
-    {
-        this.registeredBeforeAnalysisHooks.add(hook);
-    }
-
-    public void registerAfterFileAnalysisHook(AfterFileAnalysisHook hook)
-    {
-        this.registeredAfterFileAnalysisHooks.add(hook);
-    }
-
-    public void registerNodeAnalysisHook(NodeAnalysisHook hook)
-    {
-        this.registeredNodeAnalysisHooks.add(hook);
-    }
-
-    public void registerMethodCallAnalysisHook(MethodCallAnalysisHook hook)
-    {
-        this.registeredMethodCallAnalysisHooks.add(hook);
-    }
-
-    public void registerClassLikeAnalysisHook(ClassLikeAnalysisHook hook)
-    {
-        this.registeredClassLikeAnalysisHooks.add(hook);
-    }
-
-    public void registerAfterAnalysisHook(AfterAnalysisHook hook)
-    {
-        this.registeredAfterAnalysisHooks.add(hook);
-    }
+    public abstract void registerAfterAnalysisHook(AfterAnalysisHook hook);
 
     // Marks the methods that match `target` as framework entry points. Mago resolves the declaration and records the
     // reference without calling the extension during analysis.
-    public void registerEntryPoint(MethodTarget target)
-    {
-        this.registeredEntryPoints.add(target);
-    }
+    public abstract void registerEntryPoint(MethodTarget target);
 
     // Marks the methods that carry `attribute` as framework entry points. The class target matches subclasses and
     // implementations.
-    public void registerAttributedEntryPoint(string|ClassTarget target, string attribute)
-    {
-        this.registeredAttributedEntryPoints.add(new AttributedEntryPoint(target, attribute));
-    }
-
-    internal List<InitializationHook> initializationHooks => this.registeredInitializationHooks;
-
-    internal List<CodebaseScanHook> codebaseScanHooks => this.registeredCodebaseScanHooks;
-
-    internal List<FunctionReturnTypeProvider> functionReturnTypeProviders => this.registeredFunctionReturnTypeProviders;
-
-    internal List<MethodReturnTypeProvider> methodReturnTypeProviders => this.registeredMethodReturnTypeProviders;
-
-    internal List<FunctionAssertionProvider> functionAssertionProviders => this.registeredFunctionAssertionProviders;
-
-    internal List<MethodAssertionProvider> methodAssertionProviders => this.registeredMethodAssertionProviders;
-
-    internal List<PropertyTypeProvider> propertyTypeProviders => this.registeredPropertyTypeProviders;
-
-    internal List<PropertyInitializationProvider> propertyInitializationProviders => this.registeredPropertyInitializationProviders;
-
-    internal List<ClassInitializerProvider> classInitializerProviders => this.registeredClassInitializerProviders;
-
-    internal List<CallForwardingProvider> callForwardingProviders => this.registeredCallForwardingProviders;
-
-    internal List<MethodTarget> entryPoints => this.registeredEntryPoints;
-
-    internal List<AttributedEntryPoint> attributedEntryPoints => this.registeredAttributedEntryPoints;
-
-    internal List<IssueFilterHook> issueFilterHooks => this.registeredIssueFilterHooks;
-
-    internal List<BeforeAnalysisHook> beforeAnalysisHooks => this.registeredBeforeAnalysisHooks;
-
-    internal List<AfterFileAnalysisHook> afterFileAnalysisHooks => this.registeredAfterFileAnalysisHooks;
-
-    internal List<NodeAnalysisHook> nodeAnalysisHooks => this.registeredNodeAnalysisHooks;
-
-    internal List<MethodCallAnalysisHook> methodCallAnalysisHooks => this.registeredMethodCallAnalysisHooks;
-
-    internal List<ClassLikeAnalysisHook> classLikeAnalysisHooks => this.registeredClassLikeAnalysisHooks;
-
-    internal List<AfterAnalysisHook> afterAnalysisHooks => this.registeredAfterAnalysisHooks;
+    public abstract void registerAttributedEntryPoint(string|ClassTarget target, string attribute);
 }

@@ -8,25 +8,23 @@ import Sharp.Analysis.Syntax.SourceFile;
 // The context of one run of a custom rule: the file and the node it runs on, and the issues it reports.
 public class LintContext
 {
-    private List<Issue> reported = [];
-
-    internal LintContext(
+    public LintContext(
         public SourceFile file { get; },
         public Node node { get; },
+        // Receives each issue the rule reports.
+        private Function<void(Issue)> reportIssue { get; },
     ) {}
 
     public void report(Issue issue)
     {
-        this.reported.add(issue);
+        this.reportIssue(issue);
     }
 
-    internal List<Issue> issues => this.reported;
+    public Node? parent() => this.file.parent(this.node);
 
-    public Node? parent => this.file.getParent(this.node);
+    public List<Node> children() => this.file.children(this.node);
 
-    public List<Node> children => this.file.getChildren(this.node);
+    public string text() => this.file.text(this.node);
 
-    public string text => this.file.getText(this.node);
-
-    public ResolvedName? resolvedName => this.file.getResolvedName(this.node);
+    public ResolvedName? resolvedName() => this.file.resolvedName(this.node);
 }

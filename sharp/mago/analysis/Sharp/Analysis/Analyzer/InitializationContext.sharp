@@ -6,9 +6,13 @@ import Sharp.Analysis.PHPVersion;
 // before it parses the project, and never analyzes, lints, formats or fixes them as source files.
 public class InitializationContext
 {
-    private Map<string, string> added = [:];
+    private Map<string, bool> added = [:];
 
-    internal InitializationContext(public PHPVersion phpVersion { get; }) {}
+    public InitializationContext(
+        public PHPVersion phpVersion { get; },
+        // Receives each stub's filename and bytes, in the order they are added.
+        private Function<void(string, string)> receiveStub { get; },
+    ) {}
 
     public void addStub(string filename, string bytes)
     {
@@ -18,7 +22,8 @@ public class InitializationContext
         if (this.added.has(filename)) {
             throw new ArgumentException(`External stub \`${filename}\` was added more than once.`, "filename");
         }
-        this.added[filename] = bytes;
+        this.added[filename] = true;
+        this.receiveStub(filename, bytes);
     }
 
     public void addMultipleStubs(Map<string, string> stubs)
@@ -27,7 +32,4 @@ public class InitializationContext
             this.addStub(filename, bytes);
         }
     }
-
-    // Each stub's filename and bytes, in the order they were added.
-    internal Map<string, string> stubs => this.added;
 }

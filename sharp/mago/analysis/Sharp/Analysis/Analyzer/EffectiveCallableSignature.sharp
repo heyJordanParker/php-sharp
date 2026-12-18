@@ -1,6 +1,6 @@
 namespace Sharp.Analysis.Analyzer;
 
-import Sharp.Analysis.Analyzer.Types.CallableParameter;
+import Sharp.Analysis.Types.CallableParameter;
 
 // The parameters mago uses when it analyzes an invocation. Giving one also makes a magic call that would be dynamic a
 // known one.

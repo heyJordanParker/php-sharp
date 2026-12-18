@@ -7,7 +7,7 @@ import Sharp.Analysis.Analyzer.Metadata.PropertyMetadata;
 // The declarations mago scanned from one selected source file, before it resolves inheritance.
 public struct CodebaseScanFile
 {
-    internal CodebaseScanFile(
+    public CodebaseScanFile(
         public string path { get; },
         public List<ClassLikeMetadata> classLikes { get; },
         // Each class-like's declared properties, by its name.
@@ -16,6 +16,6 @@ public struct CodebaseScanFile
         public List<FunctionLikeMetadata> functionLikes { get; },
     ) {}
 
-    public List<PropertyMetadata> getProperties(ClassLikeMetadata classLike) =>
+    public List<PropertyMetadata> properties(ClassLikeMetadata classLike) =>
         this.declaredProperties[classLike.name] ?? [];
 }
