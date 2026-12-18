@@ -32,7 +32,7 @@
 /* Checks if a constant (like "true") may be replaced by its value */
 bool zend_optimizer_get_persistent_constant(zend_string *name, zval *result, int copy)
 {
-	zend_constant *c = zend_hash_find_ptr(EG(zend_constants), name);
+	zend_constant *c = zend_find_constant(name);
 	if (c) {
 		if ((ZEND_CONSTANT_FLAGS(c) & CONST_PERSISTENT)
 		 && !(ZEND_CONSTANT_FLAGS(c) & CONST_DEPRECATED)
