@@ -647,10 +647,27 @@ internal class AnalyzerProtocol
         }
         const plugins = reader.readU16List(pluginCount);
         (FileAnalysis|ProjectAnalysis|List<FileAnalysis>)? analysis = null;
+        Map<string, NodeTargets> nodeTargets = [:];
         if (kind == AnalyzerProtocol.AFTER_FILE_ANALYSIS_REQUEST) {
-            analysis = AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds);
+            const [file, targets] = AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds);
+            analysis = file;
+            if (targets != null) {
+                nodeTargets[file.file] = targets;
+            }
         } else if (kind == AnalyzerProtocol.AFTER_FILE_ANALYSIS_BATCH_REQUEST) {
-            analysis = AnalyzerProtocol.readFileAnalysisBatch(reader, generation, phpVersion, nodeKinds);
+            const count = reader.readCount(1_000_000);
+            if (count == 0) {
+                throw new ProtocolViolationException("An analyzer after-file batch contains no files.");
+            }
+            List<FileAnalysis> files = [];
+            for (let index = 0; index < count; index++) {
+                const [file, targets] = AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds);
+                files.add(file);
+                if (targets != null) {
+                    nodeTargets[file.file] = targets;
+                }
+            }
+            analysis = files;
         } else if (kind == AnalyzerProtocol.AFTER_ANALYSIS_REQUEST) {
             analysis = AnalyzerProtocol.readProjectAnalysis(reader, generation, phpVersion, nodeKinds);
         } else if (kind != AnalyzerProtocol.BEFORE_ANALYSIS_REQUEST) {
@@ -658,7 +675,7 @@ internal class AnalyzerProtocol
         }
         reader.finish();
 
-        return new LifecycleRequest(generation, plugins, analysis);
+        return new LifecycleRequest(generation, plugins, analysis, nodeTargets);
     }
 
     private static ValueReader readAnalysisTypeQueryResponsePayload(
@@ -693,7 +710,8 @@ internal class AnalyzerProtocol
         const fileCount = reader.readCount(1_000_000);
         List<FileAnalysis> files = [];
         for (let index = 0; index < fileCount; index++) {
-            files.add(AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds));
+            const [file, targets] = AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds);
+            files.add(file);
         }
 
         return new ProjectAnalysis(files, issueCount, new SymbolReferences(generation, summary));
@@ -852,7 +870,8 @@ internal class AnalyzerProtocol
         classLoads.write(writer, end);
     }
 
-    private static FileAnalysis readFileAnalysis(
+    // The file analysis, and its node-analysis targets when mago sent any.
+    private static [FileAnalysis, NodeTargets?] readFileAnalysis(
         ValueReader reader,
         int generation,
         PHPVersion phpVersion,
@@ -883,13 +902,12 @@ internal class AnalyzerProtocol
             }
             encodedExpressionTypes = reader.readList();
         }
-        SourceFile? sourceFile = null;
-        List<NodeAnalysisData> nodeAnalysisData = [];
+        NodeTargets? nodeTargets = null;
         if (reader.readBoolean()) {
             const backend = reader.readU16();
             const contents = reader.readBoolean() ? reader.readBytes() : "";
             const read = SourceFileCodec.readValues(reader, phpVersion, nodeKinds, file, contents);
-            sourceFile = read;
+            List<NodeAnalysisData> nodeAnalysisData = [];
             const targetCount = reader.readCount(1_000_000);
             if (targetCount != read.targetNodes().count()) {
                 throw new ProtocolViolationException("Node-analysis data does not match the targeted syntax snapshot.");
@@ -897,14 +915,12 @@ internal class AnalyzerProtocol
             for (let index = 0; index < targetCount; index++) {
                 nodeAnalysisData.add(AnalyzerProtocol.readNodeAnalysisData(reader, backend, nodeKinds));
             }
+            nodeTargets = new NodeTargets(read, nodeAnalysisData);
         }
-
-        return new FileAnalysis(
+        const analysis = new FileAnalysis(
             generation,
             phpVersion,
             nodeKinds,
-            sourceFile,
-            nodeAnalysisData,
             hasLocalExpressionTypes,
             expressionTypeRecords,
             encodedExpressionTypes,
@@ -916,6 +932,8 @@ internal class AnalyzerProtocol
             inferredYieldValueCount,
             references,
         );
+
+        return [analysis, nodeTargets];
     }
 
     private static NodeAnalysisData readNodeAnalysisData(ValueReader reader, int backend, List<NodeKind> nodeKinds)
@@ -973,25 +991,6 @@ internal class AnalyzerProtocol
             targetedHookIndices,
             meaning,
         );
-    }
-
-    private static List<FileAnalysis> readFileAnalysisBatch(
-        ValueReader reader,
-        int generation,
-        PHPVersion phpVersion,
-        List<NodeKind> nodeKinds,
-    )
-    {
-        const count = reader.readCount(1_000_000);
-        if (count == 0) {
-            throw new ProtocolViolationException("An analyzer after-file batch contains no files.");
-        }
-        List<FileAnalysis> files = [];
-        for (let index = 0; index < count; index++) {
-            files.add(AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds));
-        }
-
-        return files;
     }
 
     private static ReferenceSummary readReferenceSummary(ValueReader reader)

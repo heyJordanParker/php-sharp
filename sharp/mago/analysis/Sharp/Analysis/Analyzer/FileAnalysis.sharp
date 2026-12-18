@@ -32,8 +32,6 @@ public class FileAnalysis
         private int generation { get; },
         private PHPVersion phpVersion { get; },
         private List<NodeKind> nodeKinds { get; },
-        private SourceFile? targetSourceFile { get; },
-        private List<NodeAnalysisData> nodeAnalysisData { get; },
         private bool hasLocalExpressionTypes { get; },
         private string expressionTypeRecords { get; },
         private List<Any?> encodedExpressionTypes { get; },
@@ -89,11 +87,6 @@ public class FileAnalysis
     // not hold it, the first read asks mago for it. It is never built again from the file system.
     public SourceFile sourceFile() => this.loadedSourceFile.get(() => this.loadSourceFile());
 
-    internal SourceFile nodeSourceFile =>
-        this.targetSourceFile ?? throw new InvalidOperationException("This file analysis contains no targeted node syntax.");
-
-    internal bool hasNodeAnalysisTargets() => !this.nodeAnalysisData.isEmpty();
-
     private SourceFile loadSourceFile()
     {
         const response = HostClient.request(
@@ -102,10 +95,6 @@ public class FileAnalysis
 
         return AnalyzerProtocol.readSourceFileResponse(response, this.generation, this.file, this.phpVersion, this.nodeKinds);
     }
-
-    internal NodeAnalysisData getNodeAnalysisData(int index) =>
-        this.nodeAnalysisData.getOrNull(index)
-            ?? throw new InvalidOperationException(`This file analysis contains no target data at index ${index}.`);
 
     public List<ExpressionType> allExpressionTypes()
     {
