@@ -725,6 +725,10 @@ pub fn verify_argument_type<'arena>(
     // value with, which no source the user wrote calls.
     union_comparison_result.async_fits_mixed = !context.patterns.is_empty()
         && invocation_target.get_function_like_metadata().is_some_and(|function| function.flags.is_built_in());
+    // Decision 102: a plain PHP `callable` or `Closure` parameter takes a lambda that gives an `Async`, since plain PHP's
+    // call of it runs it to its end and the callee gets the result, never the `Async`.
+    union_comparison_result.async_fits_function_result =
+        invocation_target.get_function_like_metadata().is_some_and(|function| !function.flags.is_sharp());
     let type_match_found = is_contained_by(
         context.codebase,
         input_type,

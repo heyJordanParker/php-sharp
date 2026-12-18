@@ -41,6 +41,9 @@ pub struct ComparisonResult {
     /// Whether an `Async` goes into `mixed`, as the argument of the PHP built-in `is_int` the PHP of an `is` test reads
     /// its value with, which no source the user wrote calls.
     pub async_fits_mixed: bool,
+    /// Whether a function that gives an `Async` goes into a function type, as into a plain PHP function's `callable` or
+    /// `Closure` parameter, whose call runs it to its end and gives the callee its result.
+    pub async_fits_function_result: bool,
 }
 
 impl ComparisonResult {
@@ -60,6 +63,7 @@ impl ComparisonResult {
             sharp_rules: false,
             int_for_float: false,
             async_fits_mixed: false,
+            async_fits_function_result: false,
         }
     }
 
@@ -69,9 +73,14 @@ impl ComparisonResult {
         Self { sharp_rules: dialect.is_sharp(), ..Self::new() }
     }
 
-    /// An empty result for a comparison nested in this one, which follows the same rules.
+    /// An empty result for a comparison nested in this one, which follows the same rules, a plain PHP function's
+    /// function type taking a function that gives an `Async` included.
     #[must_use]
     pub fn nested(&self) -> Self {
-        Self { sharp_rules: self.sharp_rules, ..Self::new() }
+        Self {
+            sharp_rules: self.sharp_rules,
+            async_fits_function_result: self.async_fits_function_result,
+            ..Self::new()
+        }
     }
 }
