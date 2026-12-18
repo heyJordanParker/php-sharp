@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# sharp/bin/land-patch <commit>: prints the master commit a land head's change sits on, then the change's
+# `git patch-id --stable`, so two heads of one land branch that print the same check the same tree, and two that print
+# the same patch on another base are one change landed again after master moved (#2427). The base is the nearest
+# commit below <commit> that is a `release: <version>` commit with its Version trailer, which master's tip always is,
+# since each landing's tip is sharp/bin/land's release commit, and <commit>'s own release commit is empty, so the patch
+# is the change's alone. A CI checkout holds one commit, so a shallow repository fetches the commits below <commit>.
+if (($# != 1)); then
+  echo "usage: sharp/bin/land-patch <commit>" >&2
+  exit 2
+fi
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+commit=$1
+if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+  "$root/sharp/bin/network" git fetch --quiet --no-tags --filter=blob:none --depth=50 origin "$commit"
+elif ! git cat-file -e "$commit^{commit}" 2> /dev/null; then
+  "$root/sharp/bin/network" git fetch --quiet --no-tags origin "$commit"
+fi
+base=$(git log --first-parent -1 --format=%H --all-match --grep='^release: ' --grep='^Version: ' "$commit^")
+if [[ -z $base ]]; then
+  echo "No release commit sits below $commit, so it isn't a land head on master's history." >&2
+  exit 1
+fi
+patch=$(git diff "$base" "$commit" | git patch-id --stable | cut -d ' ' -f 1)
+echo "$base $patch"
