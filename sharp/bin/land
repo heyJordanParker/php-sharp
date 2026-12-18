@@ -27,6 +27,17 @@ git rebase --quiet --force-rebase --no-keep-empty origin/master
 # Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
 # land refuses that commit with the same check before any run starts (#2427).
 sharp/bin/release-notes --require origin/master
+# A run of this land branch that already checks this patch on this master, running or passed, makes another run of the
+# same tree an extra one: four of 12-18's 47 extra land runs were (#2427). So the land names that run and stops.
+own=$(sharp/bin/land-patch HEAD)
+while read -r run head; do
+  if [[ $(sharp/bin/land-patch "$head") == "$own" ]]; then
+    echo "Run $run already checks this patch on master ${own:0:11}, at $head: push that head once it passes." >&2
+    exit 1
+  fi
+done < <(sharp/bin/network gh api \
+  "repos/{owner}/{repo}/actions/workflows/sharp.yml/runs?branch=land/$thread&event=push&per_page=100" \
+  --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | "\(.id) \(.head_sha)"')
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
 if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread") ]]; then
