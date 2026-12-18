@@ -13,7 +13,7 @@ The native analyzer remains responsible for parsing, name resolution, type infer
 
 ## Define a plugin
 
-Every plugin implements `Mago\Sdk\Analyzer\Plugin`. Create `src/Mago/Analyzer/AcmePlugin.php`:
+Every plugin implements `Sharp\Analysis\Analyzer\Plugin`. Create `src/Mago/Analyzer/AcmePlugin.php`:
 
 ```php
 <?php
@@ -22,10 +22,10 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Analyzer;
 
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
 
 final class AcmePlugin implements Plugin
 {
@@ -33,15 +33,16 @@ final class AcmePlugin implements Plugin
         private readonly MethodReturnTypeProvider $containerProvider,
     ) {}
 
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition(
-            identifier: 'acme/framework',
-            name: 'Acme framework',
-            description: 'Understands Acme framework conventions.',
-            aliases: ['acme'],
-            defaultEnabled: true,
-        );
+    public PluginDefinition $definition {
+        get {
+            return new PluginDefinition(
+                identifier: 'acme/framework',
+                name: 'Acme framework',
+                description: 'Understands Acme framework conventions.',
+                aliases: ['acme'],
+                defaultEnabled: true,
+            );
+        }
     }
 
     public function register(PluginRegistry $registry): void
