@@ -342,8 +342,14 @@ fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() 
 #[test]
 fn an_async_method_that_implements_a_plain_php_method_is_refused() {
     let directory = library_project(&[
-        ("app/PlainHook.php", "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\ninterface PlainHook\n{\n    public function analyze(): void;\n}\n"),
-        ("app/AsyncHook.sharp", "namespace App;\n\ninternal class AsyncHook : PlainHook\n{\n    public async void analyze()\n    {\n    }\n}\n"),
+        (
+            "app/PlainHook.php",
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\ninterface PlainHook\n{\n    public function analyze(): void;\n}\n",
+        ),
+        (
+            "app/AsyncHook.sharp",
+            "namespace App;\n\ninternal class AsyncHook : PlainHook\n{\n    public async void analyze()\n    {\n    }\n}\n",
+        ),
     ]);
 
     let output = compile_lines(directory.path());
