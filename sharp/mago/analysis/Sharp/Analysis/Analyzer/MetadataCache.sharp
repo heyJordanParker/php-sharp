@@ -1,0 +1,22 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
+
+// The codebase answers one analysis generation keeps, so a worker asks mago each once.
+internal class MetadataCache
+{
+    internal Map<int, Map<string, Object?>> values = [:];
+
+    internal Map<int, List<string>> lists = [:];
+
+    internal Map<int, Map<string, bool>> existence = [:];
+
+    internal Map<int, Map<string, List<string>>> relations = [:];
+
+    internal Map<string, List<MethodMetadataProjection>> methodProjections = [:];
+
+    // Each comparison's result and the class-likes it named.
+    internal Map<string, ComparisonAnswer> typeComparisons = [:];
+
+    internal MetadataCache(internal int generation { get; }) {}
+}
