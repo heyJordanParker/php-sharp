@@ -61,12 +61,37 @@ static zend_always_inline bool sharp_code_at(const zend_execute_data *frame)
 	return frame && sharp_is_sharp_file(frame->func->op_array.filename);
 }
 
-/* Spec section 34: plain PHP's call of an `async` PHP# member, `func`, a .sharp file's generator function whose declared
- * result is Generator, from `caller`'s code, which no PHP# frame runs. Such a call runs to its end and gives its result,
- * which sharp_async_plain_call() does with the generator `async` the call made. */
+/* Whether `func` declares its result as Generator. */
+static zend_always_inline bool sharp_function_gives_generator(const zend_function *func)
+{
+	if (!(func->common.fn_flags & ZEND_ACC_HAS_RETURN_TYPE)) {
+		return false;
+	}
+	zend_type type = func->common.arg_info[-1].type;
+
+	return ZEND_TYPE_HAS_NAME(type) && zend_string_equals_literal_ci(ZEND_TYPE_NAME(type), "Generator");
+}
+
+/* Whether `func` is an `async` member, spec section 34: a .sharp file's function, or a plain PHP generator function
+ * whose prototype, the member it implements or overrides, is a .sharp file's function that gives a Generator, since
+ * the member decides the call's type whatever class implements it. */
+static zend_always_inline bool sharp_function_is_async_member(const zend_function *func)
+{
+	if (sharp_function_is_sharp(func)) {
+		return true;
+	}
+	const zend_function *prototype = func->common.prototype;
+
+	return (func->common.fn_flags & ZEND_ACC_GENERATOR) && prototype && sharp_function_is_sharp(prototype)
+		&& sharp_function_gives_generator(prototype);
+}
+
+/* Spec section 34: plain PHP's call of an `async` PHP# member, `func`, a generator function whose declared result is
+ * Generator, as sharp_function_is_async_member() reads it, from `caller`'s code, which no PHP# frame runs. Such a call
+ * runs to its end and gives its result, which sharp_async_plain_call() does with the generator `async` the call made. */
 static zend_always_inline bool sharp_async_called_from_plain_php(const zend_function *func, const zend_execute_data *caller)
 {
-	if (!sharp_function_is_sharp(func) || !(func->common.fn_flags & ZEND_ACC_HAS_RETURN_TYPE) || sharp_code_at(caller)) {
+	if (!sharp_function_is_async_member(func) || sharp_code_at(caller)) {
 		return false;
 	}
 	/* The engine's own functions, as Sharp\Internal\emit, take the generator and await it themselves. A listener's
@@ -83,9 +108,7 @@ static zend_always_inline bool sharp_async_called_from_plain_php(const zend_func
 	if (func->common.scope && zend_string_equals_literal_ci(func->common.scope->name, "Sharp\\Internal\\Settled")) {
 		return false;
 	}
-	zend_type type = func->common.arg_info[-1].type;
-
-	return ZEND_TYPE_HAS_NAME(type) && zend_string_equals_literal_ci(ZEND_TYPE_NAME(type), "Generator");
+	return sharp_function_gives_generator(func);
 }
 
 ZEND_API void sharp_async_plain_call(zval *async);
