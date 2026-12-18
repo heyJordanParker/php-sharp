@@ -1,0 +1,14 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.PHPVersion;
+
+// What an after-analysis hook gets, once the whole analysis result is merged.
+public class AfterAnalysisContext : LifecycleContext
+{
+    internal AfterAnalysisContext(
+        PHPVersion phpVersion,
+        Codebase codebase,
+        TypeComparator types,
+        public ProjectAnalysis analysis { get; },
+    ) : super(phpVersion, codebase, types) {}
+}
