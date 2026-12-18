@@ -10493,6 +10493,64 @@ public async string name()
 }
 ```
 
+**A sync method can't run async work inside a `try` whose `finally` would run first.** A call that gives a method which isn't `async` a function returning an `Async`, for a parameter the method calls inside a `try` that has a `finally`, is a compile error, since the `finally` would run before the work does. The error names the async wrapper that awaits the work inside the `try`.
+
+<!-- example async-escapes-finally -->
+```csharp
+// app/Recorder.sharp
+namespace App;
+
+public synchronized class Recorder
+{
+    private bool inside = false;
+
+    private TResult scoped<TResult>(Function<TResult()> work)
+    {
+        this.inside = true;
+        try {
+            return work();
+        } finally {
+            this.inside = false;
+        }
+    }
+
+    private async void record() { this.inside = !this.inside; }
+
+    public async void run()
+    {
+        await this.scoped(() => this.record());      // compile error: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`.
+    }
+}
+```
+
+<!-- example async-escapes-finally-awaited -->
+```csharp
+// app/Recorder.sharp
+namespace App;
+
+public synchronized class Recorder
+{
+    private bool inside = false;
+
+    private async TResult scoped<TResult>(Function<Async<TResult>()> work)
+    {
+        this.inside = true;
+        try {
+            return await work();
+        } finally {
+            this.inside = false;
+        }
+    }
+
+    private async void record() { this.inside = !this.inside; }
+
+    public async void run()
+    {
+        await this.scoped(() => this.record());
+    }
+}
+```
+
 **When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
 
 **`Async.parallel(a, b, c)` runs the calls it is given at once,** each as a call chain of its own, and `await` gives a tuple of their results, each typed as its own call, as `await Async.parallel(this.profile(id), this.orders(id))` is `[Profile, List<Order>]`. A spread list of calls, `Async.parallel(...calls)`, gives the `List` of their results, in the calls' order. Calls written one by one beside a spread list are a compile error: "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`." `Async.parallelAtMost(n, ...calls)` runs at most `n` of the calls together and starts the next as one ends, and an `n` below 1 throws `ArgumentException`. When a call throws, the calls beside it stop at their next `await`, their `finally` blocks and `dispose()` run, their `catch` blocks don't, an `await` in that cleanup runs to its end, and `parallel` throws the error once the cleanup ends.
