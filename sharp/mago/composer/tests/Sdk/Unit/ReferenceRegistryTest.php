@@ -2,27 +2,32 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit;
+namespace Sharp\Analysis\Tests\Unit;
 
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\ReferenceKind;
-use Mago\Sdk\Analyzer\ReferenceOrigin;
-use Mago\Sdk\Analyzer\ReferenceRegistry;
-use Mago\Sdk\Exception\InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\ReferenceKind;
+use Sharp\Analysis\Analyzer\ReferenceOrigin;
+use Sharp\Analysis\Analyzer\ReferenceRegistry;
+use Sharp\ArgumentException;
 
 final class ReferenceRegistryTest extends TestCase
 {
     public function testReferencesAreCollectedWithoutLosingTheirKinds(): void
     {
-        $registry = new ReferenceRegistry();
+        $references = [];
+        $registry = new ReferenceRegistry(
+            static function (string|MemberIdentifier|ReferenceOrigin $source, string|MemberIdentifier $target, ReferenceKind $kind) use (&$references): void {
+                array_push($references, $source, $target, $kind);
+            },
+        );
         $method = new MemberIdentifier('App\Controller', 'index');
         $property = new MemberIdentifier('App\Controller', '$state');
         $overridden = new MemberIdentifier('App\BaseController', 'index');
 
         $registry->add('Symfony\Kernel', $method);
         $registry->add($method, 'Symfony\Request', ReferenceKind::Signature);
-        $file = ReferenceOrigin::file('config/routes.php');
+        $file = ReferenceOrigin::fromFile('config/routes.php');
         $registry->add($file, $method);
         $registry->addPropertyRead($method, $property);
         $registry->addPropertyWrite('Doctrine\Hydrator', $property);
@@ -53,22 +58,21 @@ final class ReferenceRegistryTest extends TestCase
                 'load_controller',
                 ReferenceKind::FunctionLikeReturn,
             ],
-            $registry->takeReferences(),
+            $references,
         );
-        self::assertSame([], $registry->takeReferences());
     }
 
     public function testEmptySymbolReferenceIsRejected(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
-        (new ReferenceRegistry())->add('', 'App\Controller');
+        new ReferenceRegistry(static function (string|MemberIdentifier|ReferenceOrigin $source, string|MemberIdentifier $target, ReferenceKind $kind): void {})->add('', 'App\Controller');
     }
 
     public function testReferenceOriginsDistinguishSymbolsAndFiles(): void
     {
-        $symbol = ReferenceOrigin::symbol(new MemberIdentifier('App\Controller', 'index'));
-        $file = ReferenceOrigin::file('src/controller.php');
+        $symbol = ReferenceOrigin::fromSymbol(new MemberIdentifier('App\Controller', 'index'));
+        $file = ReferenceOrigin::fromFile('src/controller.php');
 
         self::assertFalse($symbol->isFile());
         self::assertNull($symbol->file);
