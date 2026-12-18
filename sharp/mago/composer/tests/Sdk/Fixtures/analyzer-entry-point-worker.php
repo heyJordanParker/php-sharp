@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 use function dirname;
 
@@ -17,14 +17,14 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class EntryPointPlugin implements Plugin
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             identifier: 'entry-point-proof',
             name: 'Entry point proof',
             description: 'Exercises native declarative framework entry-point resolution.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
