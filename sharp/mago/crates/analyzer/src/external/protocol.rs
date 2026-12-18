@@ -1825,10 +1825,7 @@ impl SnapshotObjects {
                 ],
             ),
             12 => self.derived()?,
-            13 => object(
-                sdk_class!("Types\\AliasType"),
-                vec![("className", self.bytes()?), ("alias", self.bytes()?)],
-            ),
+            13 => object(sdk_class!("Types\\AliasType"), vec![("className", self.bytes()?), ("alias", self.bytes()?)]),
             14 => simple("Never"),
             15 => simple("Null"),
             16 => simple("Void"),
@@ -1978,11 +1975,7 @@ impl SnapshotObjects {
         };
         Ok(object(
             sdk_class!("Types\\GenericParent"),
-            vec![
-                ("kind", case(sdk_class!("Types\\GenericParentKind"), kind)),
-                ("name", name),
-                ("member", member),
-            ],
+            vec![("kind", case(sdk_class!("Types\\GenericParentKind"), kind)), ("name", name), ("member", member)],
         ))
     }
 
@@ -2209,11 +2202,7 @@ impl SnapshotObjects {
         };
         Ok(object(
             sdk_class!("Types\\ArrayKey"),
-            vec![
-                ("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)),
-                ("value", value),
-                ("constant", constant),
-            ],
+            vec![("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)), ("value", value), ("constant", constant)],
         ))
     }
 
