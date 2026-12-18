@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Metadata\MetadataFlags;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
+use Sharp\Analysis\Analyzer\Metadata\MetadataFlags;
 
 use function dirname;
 use function file_get_contents;
@@ -27,6 +27,6 @@ final class MetadataFlagsTest extends TestCase
         }
 
         self::assertCount(63, $codex);
-        self::assertSame($codex, (new ReflectionClass(MetadataFlags::class))->getConstants());
+        self::assertSame($codex, new ReflectionClass(MetadataFlags::class)->getConstants());
     }
 }

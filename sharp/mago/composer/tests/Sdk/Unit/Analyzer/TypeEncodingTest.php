@@ -2,16 +2,16 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\DerivedType;
-use Mago\Sdk\Analyzer\Type\DerivedTypeKind;
-use Mago\Sdk\Analyzer\Type\ListType;
-use Mago\Sdk\Analyzer\Type\NamedObjectType;
-use Mago\Sdk\Analyzer\Type\TypeFlags;
-use Mago\Sdk\Internal\Protocol\ValueReader;
+use Sharp\Analysis\ValueReader;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\DerivedType;
+use Sharp\Analysis\Types\DerivedTypeKind;
+use Sharp\Analysis\Types\ListType;
+use Sharp\Analysis\Types\NamedObjectType;
+use Sharp\Analysis\Types\TypeFlags;
 
 final class TypeEncodingTest extends TestCase
 {
