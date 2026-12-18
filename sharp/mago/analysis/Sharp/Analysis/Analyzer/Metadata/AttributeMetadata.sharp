@@ -8,14 +8,14 @@ extern ReflectionClass uses none;
 // An attribute on a declaration: its class name, where it is written, and its arguments.
 public class AttributeMetadata
 {
-    internal AttributeMetadata(
+    public AttributeMetadata(
         public string name { get; },
         public SourceLocation location { get; },
         public List<AttributeArgumentMetadata> arguments { get; },
     ) {}
 
     // The argument named one of `names`, or else the positional argument at `position`.
-    public AttributeArgumentMetadata? getArgument(int position, string ...names)
+    public AttributeArgumentMetadata? argument(int position, string ...names)
     {
         const named = this.arguments.firstOrNull(argument => argument.name is string name && names.contains(name));
         if (named != null) {

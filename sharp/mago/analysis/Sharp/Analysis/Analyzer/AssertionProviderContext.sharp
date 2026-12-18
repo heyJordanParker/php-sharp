@@ -5,7 +5,7 @@ import Sharp.Analysis.PHPVersion;
 // What an assertion provider gets for one invocation.
 public struct AssertionProviderContext
 {
-    internal AssertionProviderContext(
+    public AssertionProviderContext(
         public PHPVersion phpVersion { get; },
         public Codebase codebase { get; },
         public Invocation invocation { get; },

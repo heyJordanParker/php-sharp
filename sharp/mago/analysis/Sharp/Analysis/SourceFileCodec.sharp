@@ -32,14 +32,19 @@ internal class SourceFileCodec
         const triviaCount = reader.readU32();
         const triviaRecords = SourceFileCodec.readRecords(reader, "trivia", triviaCount, TriviaStore.RECORD_SIZE);
 
+        const trivia = new TriviaStore(triviaRecords, triviaCount);
+
         return new SourceFile(
             phpVersion,
             path,
             contents,
             targetIds,
-            nodes,
-            names,
-            new TriviaStore(triviaRecords, triviaCount),
+            id => nodes.node(id),
+            kind => nodes.all(kind),
+            node => nodes.children(node),
+            start => names.find(start),
+            within => names.all(within),
+            () => trivia.all(),
         );
     }
 

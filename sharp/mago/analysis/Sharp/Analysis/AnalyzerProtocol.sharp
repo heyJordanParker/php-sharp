@@ -25,6 +25,7 @@ import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
 import Sharp.Analysis.Analyzer.Metadata.PropertyMetadata;
 import Sharp.Analysis.Analyzer.MethodCallAnalysisHook;
 import Sharp.Analysis.Analyzer.MethodTarget;
+import Sharp.Analysis.Analyzer.NodeAnalysisData;
 import Sharp.Analysis.Analyzer.NodeAnalysisHook;
 import Sharp.Analysis.Analyzer.ProjectAnalysis;
 import Sharp.Analysis.Analyzer.PropertyTarget;
@@ -34,10 +35,7 @@ import Sharp.Analysis.Analyzer.ReferenceOrigin;
 import Sharp.Analysis.Analyzer.ReferenceSummary;
 import Sharp.Analysis.Analyzer.SymbolReference;
 import Sharp.Analysis.Analyzer.SymbolReferences;
-import Sharp.Analysis.Analyzer.Type;
 import Sharp.Analysis.Analyzer.TypeComparison;
-import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
-import Sharp.Analysis.Analyzer.Types.Variance;
 import Sharp.Analysis.Analyzer.UndeclaredReturnTypeProvider;
 import Sharp.Analysis.Analyzer.VariableDefinedness;
 import Sharp.Analysis.Reporting.Annotation;
@@ -48,6 +46,8 @@ import Sharp.Analysis.Reporting.Safety;
 import Sharp.Analysis.Reporting.TextEdit;
 import Sharp.Analysis.Syntax.NodeKind;
 import Sharp.Analysis.Syntax.SourceFile;
+import Sharp.Analysis.Types.FunctionLikeIdentifier;
+import Sharp.Analysis.Types.Variance;
 
 // The messages between mago and an extension worker about analyzer plugins.
 internal class AnalyzerProtocol
@@ -636,7 +636,6 @@ internal class AnalyzerProtocol
     internal static LifecycleRequest readLifecycleRequest(
         int kind,
         ValueReader reader,
-        HostClient host,
         PHPVersion phpVersion,
         List<NodeKind> nodeKinds,
     )
@@ -649,11 +648,11 @@ internal class AnalyzerProtocol
         const plugins = reader.readU16List(pluginCount);
         (FileAnalysis|ProjectAnalysis|List<FileAnalysis>)? analysis = null;
         if (kind == AnalyzerProtocol.AFTER_FILE_ANALYSIS_REQUEST) {
-            analysis = AnalyzerProtocol.readFileAnalysis(reader, host, generation, phpVersion, nodeKinds);
+            analysis = AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds);
         } else if (kind == AnalyzerProtocol.AFTER_FILE_ANALYSIS_BATCH_REQUEST) {
-            analysis = AnalyzerProtocol.readFileAnalysisBatch(reader, host, generation, phpVersion, nodeKinds);
+            analysis = AnalyzerProtocol.readFileAnalysisBatch(reader, generation, phpVersion, nodeKinds);
         } else if (kind == AnalyzerProtocol.AFTER_ANALYSIS_REQUEST) {
-            analysis = AnalyzerProtocol.readProjectAnalysis(reader, host, generation, phpVersion, nodeKinds);
+            analysis = AnalyzerProtocol.readProjectAnalysis(reader, generation, phpVersion, nodeKinds);
         } else if (kind != AnalyzerProtocol.BEFORE_ANALYSIS_REQUEST) {
             throw new ProtocolViolationException(`Unknown analyzer lifecycle request kind ${kind}.`);
         }
@@ -684,7 +683,6 @@ internal class AnalyzerProtocol
 
     private static ProjectAnalysis readProjectAnalysis(
         ValueReader reader,
-        HostClient host,
         int generation,
         PHPVersion phpVersion,
         List<NodeKind> nodeKinds,
@@ -695,10 +693,10 @@ internal class AnalyzerProtocol
         const fileCount = reader.readCount(1_000_000);
         List<FileAnalysis> files = [];
         for (let index = 0; index < fileCount; index++) {
-            files.add(AnalyzerProtocol.readFileAnalysis(reader, host, generation, phpVersion, nodeKinds));
+            files.add(AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds));
         }
 
-        return new ProjectAnalysis(files, issueCount, new SymbolReferences(host, generation, summary));
+        return new ProjectAnalysis(files, issueCount, new SymbolReferences(generation, summary));
     }
 
     // The issues worker reducers reported, each as the index of the extension whose reducer reported it and the issue,
@@ -856,7 +854,6 @@ internal class AnalyzerProtocol
 
     private static FileAnalysis readFileAnalysis(
         ValueReader reader,
-        HostClient host,
         int generation,
         PHPVersion phpVersion,
         List<NodeKind> nodeKinds,
@@ -894,7 +891,7 @@ internal class AnalyzerProtocol
             const read = SourceFileCodec.readValues(reader, phpVersion, nodeKinds, file, contents);
             sourceFile = read;
             const targetCount = reader.readCount(1_000_000);
-            if (targetCount != read.targetNodes.count()) {
+            if (targetCount != read.targetNodes().count()) {
                 throw new ProtocolViolationException("Node-analysis data does not match the targeted syntax snapshot.");
             }
             for (let index = 0; index < targetCount; index++) {
@@ -903,7 +900,6 @@ internal class AnalyzerProtocol
         }
 
         return new FileAnalysis(
-            host,
             generation,
             phpVersion,
             nodeKinds,
@@ -981,7 +977,6 @@ internal class AnalyzerProtocol
 
     private static List<FileAnalysis> readFileAnalysisBatch(
         ValueReader reader,
-        HostClient host,
         int generation,
         PHPVersion phpVersion,
         List<NodeKind> nodeKinds,
@@ -993,7 +988,7 @@ internal class AnalyzerProtocol
         }
         List<FileAnalysis> files = [];
         for (let index = 0; index < count; index++) {
-            files.add(AnalyzerProtocol.readFileAnalysis(reader, host, generation, phpVersion, nodeKinds));
+            files.add(AnalyzerProtocol.readFileAnalysis(reader, generation, phpVersion, nodeKinds));
         }
 
         return files;
@@ -1271,7 +1266,7 @@ internal class AnalyzerProtocol
                 3 => Safety.Unsafe,
                 default => throw new ProtocolViolationException(`Invalid issue-filter edit safety ${value}.`),
             };
-            edits.add(TextEdit.fromPayload(span, reader.readBytes(), safety, file));
+            edits.add(new TextEdit(span, reader.readBytes(), safety, file));
         }
 
         return new ReportedIssue(level, code, message, notes, help, link, annotations, edits);
@@ -1306,8 +1301,8 @@ internal class AnalyzerProtocol
         writer.writeCount(comparisons);
         for (const comparison of comparisons) {
             writer.writeU8(comparison.kind.value);
-            writer.writeValues(comparison.encodeLeft());
-            writer.writeValues(comparison.encodeRight());
+            writer.writeValues(comparison.left.encode());
+            writer.writeValues(comparison.right.encode());
         }
 
         return writer.finish();

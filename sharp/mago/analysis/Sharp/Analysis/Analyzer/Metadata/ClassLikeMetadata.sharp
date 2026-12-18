@@ -1,12 +1,12 @@
 namespace Sharp.Analysis.Analyzer.Metadata;
 
-import Sharp.Analysis.Analyzer.Type;
 import Sharp.Analysis.SourceLocation;
+import Sharp.Analysis.Type;
 
 // A snapshot of a class, interface, trait or enum.
 public struct ClassLikeMetadata
 {
-    internal ClassLikeMetadata(
+    public ClassLikeMetadata(
         public string name { get; },
         public string originalName { get; },
         public ClassLikeKind kind { get; },

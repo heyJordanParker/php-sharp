@@ -1,7 +1,5 @@
 namespace Sharp.Analysis;
 
-import Sharp.Analysis.Analyzer.Type;
-
 // A call-forwarding request, which mago's engine builds whole.
 internal struct CallForwardingRequest
 {
