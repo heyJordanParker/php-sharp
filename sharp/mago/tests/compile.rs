@@ -7595,6 +7595,19 @@ fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
 
 /// Spec section 21: an `Async` fits only a type that holds an `Async`, or a type parameter, so a function type whose
 /// result is `Any?`, `Object` or `void` refuses a lambda that gives one, and names the function type to write.
+/// A plain PHP `callable` or `Closure` parameter takes a lambda that gives an `Async`, since plain PHP's call of it runs
+/// it to its end and the callee gets the result, so the code the async fix writes for one builds.
+#[test]
+fn a_plain_php_callable_parameter_takes_an_async_lambda() {
+    let page = "namespace App;\n\nextern Runner uses none;\n\npublic class Page\n{\n    public int sent(Runner runner) => runner.run(async () => await this.send());\n\n    private async int send() => 1;\n}\n";
+    let runner = "<?php\n\nnamespace App;\n\nclass Runner\n{\n    public function run(callable $callback): int\n    {\n        $kept = $callback();\n        assert(is_int($kept));\n\n        return $kept;\n    }\n}\n";
+    let directory = library_project(&[("app/Page.sharp", page), ("app/Runner.php", runner)]);
+
+    let built = sharp_in(directory.path(), &["build"]);
+
+    assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
+}
+
 #[test]
 fn an_async_fits_no_type_that_cannot_await_it() {
     let commands = |function: &str| {
