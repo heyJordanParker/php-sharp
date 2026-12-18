@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-use Mago\Sdk\WorkerReducer;
-use Mago\Sdk\WorkerReductionContext;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+use Sharp\Analysis\WorkerReducer;
+use Sharp\Analysis\WorkerReductionContext;
 
 require_once __DIR__ . '/../../../../vendor/autoload.php';
 
