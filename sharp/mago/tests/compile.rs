@@ -5578,7 +5578,10 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
 #[test]
 fn a_module_with_an_imports_line_imports_a_php_root_class() {
     let directory = library_project(&[
-        ("app/Shop/Order.sharp", "namespace App.Shop;\n\npublic class Order\n{\n    public static string number(string code) => code;\n}\n"),
+        (
+            "app/Shop/Order.sharp",
+            "namespace App.Shop;\n\npublic class Order\n{\n    public static string number(string code) => code;\n}\n",
+        ),
         ("app/Tenant/Module.sharp", "namespace App.Tenant;\n\nmodule\n{\n    imports App.Shop;\n}\n"),
         (
             "app/Tenant/Checkout.sharp",
