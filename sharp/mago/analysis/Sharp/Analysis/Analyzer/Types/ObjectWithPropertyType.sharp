@@ -1,0 +1,13 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+import Sharp.Analysis.Analyzer.Type;
+
+public struct ObjectWithPropertyType : AtomicType
+{
+    public ObjectWithPropertyType(
+        public string property { get; },
+        public List<AtomicType>? intersections { get; },
+    ) {}
+
+    public string toString() => `has-property<'${this.property}'>`;
+}
