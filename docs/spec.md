@@ -8487,7 +8487,7 @@ app/Orders/Order.sharp was compiled for a different PHP# engine. Install the mag
 ```
 
 - php-http runs the newest generation in `.sharp/generations/`. For each next one a compile publishes, it starts new workers on it, sends them every new connection once each has started, and lets the old workers finish their connections. A request that loads a file the compile refused gets that file's refusal, as the CLI does. It never compares a running build with its sources.
-- Each worker's app builds its front controller's services when it starts, before the worker serves a request on it, so a service that fails to build fails the worker's start. php-http prints `Now listening on:` once every worker has run its start.
+- Each worker's app builds the singletons its front controller reaches when it starts, before the worker serves a request on it, so a service that fails to build fails the worker's start. php-http prints `Now listening on:` once every worker has run its start.
 - **An edit that keeps a file's declarations keeps every file that reads it current.** A compiled file names the hash of its file's declarations: each type's and member's name and signature, a method's without its body. A file that reads another `.sharp` file of the project, through its declarations as `typeof(Money)` does or by calling its methods as `money.amount()` does, records that hash beside the other file's stamp. After an edit of a method body, the engine runs it while the other file's compiled file names the hash it recorded, reading that compiled file's header and never the edited source, and the next compile leaves its compiled file as it is, unless a return or an effect it took from the edited body changed. The edited file itself is out of date until it compiles. A file keeps the stamp of each plain PHP file and each file in `vendor/` it reads, of each source its laws reach, and of a `.sharp` file that states an `extern` line or declares an event or a struct, so any change to one makes it out of date.
 - **A deploy's build stage runs `vendor/bin/sharp publish` and `composer install --no-dev`, and its runtime image copies the app, so the server never compiles:**
 
@@ -9892,7 +9892,7 @@ module
 }
 ```
 
-**The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one. A host builds every `singleton` of the app's modules when it starts, so one that can't be built fails the start with its error, and a `scoped` or `transient` binding is built only in its scope.
+**The host defines each lifetime.** A `singleton` lives as long as the host runs the app. A `scoped` binding lives for one scope, which the host starts and ends, such as one HTTP request, one queued job or one console command run. A `transient` binding is created each time a class needs one. A host builds every `singleton` its program's class reaches through the bindings it takes when it starts, so one that can't be built fails the start with its error, and a `scoped` or `transient` binding is built only in its scope. A host that serves requests also builds every `singleton` its `Logger` reaches, since it logs each throw that escapes `main` through it.
 
 **A request's scope holds its `HttpContext`.** The standard library binds `scoped HttpContext`, and php-http puts each request's context in the scope it opens for the request before the container builds the front controller, so a `scoped` or `transient` service takes the request in its constructor, as `scoped CurrentUser(HttpContext context) = new CurrentUser(context);`. A `singleton` that takes it is the captive-service error, and a scope outside a request holds no context, so building one there throws `Sharp\ContainerError`. An app that serves tenants by host binds a `TenantStore<Tenant>`, an effect whose `async find(host)` gives the tenant or null, and that binding alone serves `Tenant` as a scoped service: php-http awaits the store's `find` for each request's host before it builds the request's services, so each scoped service that takes the tenant serves that tenant alone. An app that binds a `TenantStore` has php-http await its `find` on every request, as Finbuckle's middleware resolves on every request, so a `find` that throws fails every request of that app. A host with no tenant answers 404 only where the request's services take the tenant: building one throws `BadHttpRequestException`. A module's own binding of `Tenant`, a `TenantStore` of another tenant type, and a second store in one module or in two base modules are compile errors. Code outside a request, as a job, runs its work for one tenant in `Tenants.run<Tenant>(tenant, body)`, a new scope that already holds `tenant` as the service of `Tenant`, whichever subclass it is. A module binds `singleton TenantStore<Tenant> = AppTenants;` and `scoped Database(Tenant tenant) = new SystemPostgresDatabase(tenant.connection);`.
 
@@ -10163,6 +10163,7 @@ public class StoreService { … }
 - **Listing a namespace lists every namespace below it.**
 - **A namespace always imports from itself, and from every namespace below the namespace that lists,** so under `App.Tenant.Store`'s list, `App.Tenant.Store.Checkout` imports from `App.Tenant.Store.Receipts`.
 - **`Sharp`, the standard library, is always imported and never listed.** A plain PHP library is listed by its namespace, as `Illuminate.Support` is.
+- **A class in PHP's root namespace, as `PDOException` or `TypeError`, is imported with no entry,** since that namespace holds no PHP# code a list could order.
 - **A name written in full in code counts as an import,** so `App.Shared.Ledger.Entry.record()` is refused as `import App.Shared.Ledger.Entry;` is.
 - **A list allows imports and never makes a cycle.** Whatever the lists say, no two namespaces import each other in the imports the code writes (section 23).
 - **A listed name that names no namespace is a compile error,** as an import of an unknown name is.
@@ -10489,6 +10490,64 @@ public async string name()
     const label = "ada";
 
     return await label;                               // compile error: `label` is a string, not an Async, so there is nothing to await. Remove the `await`.
+}
+```
+
+**A sync method can't run async work inside a `try` whose `finally` would run first.** A call that gives a method which isn't `async` a function returning an `Async`, for a parameter the method calls inside a `try` that has a `finally`, is a compile error, since the `finally` would run before the work does. The error names the async wrapper that awaits the work inside the `try`.
+
+<!-- example async-escapes-finally -->
+```csharp
+// app/Recorder.sharp
+namespace App;
+
+public synchronized class Recorder
+{
+    private bool inside = false;
+
+    private TResult scoped<TResult>(Function<TResult()> work)
+    {
+        this.inside = true;
+        try {
+            return work();
+        } finally {
+            this.inside = false;
+        }
+    }
+
+    private async void record() { this.inside = !this.inside; }
+
+    public async void run()
+    {
+        await this.scoped(() => this.record());      // compile error: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`.
+    }
+}
+```
+
+<!-- example async-escapes-finally-awaited -->
+```csharp
+// app/Recorder.sharp
+namespace App;
+
+public synchronized class Recorder
+{
+    private bool inside = false;
+
+    private async TResult scoped<TResult>(Function<Async<TResult>()> work)
+    {
+        this.inside = true;
+        try {
+            return await work();
+        } finally {
+            this.inside = false;
+        }
+    }
+
+    private async void record() { this.inside = !this.inside; }
+
+    public async void run()
+    {
+        await this.scoped(() => this.record());
+    }
 }
 ```
 

@@ -234,6 +234,7 @@ typedef struct {
 	sharp_scope *current;
 	HashTable building;
 	zend_stack effect_calls;
+	struct sharp_task *running_task;
 } sharp_fiber_scopes;
 
 ZEND_BEGIN_MODULE_GLOBALS(sharp)
@@ -318,7 +319,7 @@ ZEND_BEGIN_MODULE_GLOBALS(sharp)
 	HashTable container_tests;
 	HashTable *container_test;
 	HashTable container_singletons;
-	/* Whether the host's start built every singleton of the project's modules, which sharp_start_singletons does once and a
+	/* Whether the host's start built every singleton its program reaches, which sharp_start_singletons does once and a
 	 * test's start and end forget. */
 	bool container_started;
 	/* Whether the last sharp_build_program failed because a singleton could not be built. */
@@ -15099,6 +15100,16 @@ void sharp_scope_set_current(sharp_scope *scope)
 	sharp_running_fiber_scopes()->current = scope;
 }
 
+struct sharp_task *sharp_task_running(void)
+{
+	return sharp_running_fiber_scopes()->running_task;
+}
+
+void sharp_task_set_running(struct sharp_task *task)
+{
+	sharp_running_fiber_scopes()->running_task = task;
+}
+
 ZEND_API sharp_opened_scope sharp_scope_open(void)
 {
 	sharp_fiber_scopes *running = sharp_running_fiber_scopes();
@@ -15119,6 +15130,7 @@ ZEND_API void sharp_scope_close(sharp_opened_scope opened)
 static void sharp_fiber_scopes_start(sharp_fiber_scopes *scopes, sharp_scope *started_in)
 {
 	scopes->started_in = scopes->current = started_in;
+	scopes->running_task = NULL;
 	zend_hash_init(&scopes->building, 8, NULL, NULL, false);
 	zend_stack_init(&scopes->effect_calls, sizeof(struct sharp_effect_run *));
 }
@@ -15674,35 +15686,49 @@ static zval *sharp_container_bound_row(const zend_string *id, const zend_string 
 	return row;
 }
 
-/* Fills arguments with the service of each parameter of function: the id its Sharp\Internal\Service attribute
- * names, as mago compile writes it, or its class's. A parameter with neither ends the arguments when it is optional.
- * Adds each parameter's binding row to rows, unless rows is NULL. On failure arguments is undefined. */
+/* The service id of parameter i of function, which the caller releases: the id its Sharp\Internal\Service attribute
+ * names, as mago compile writes it, or its class's, with the name it is written by in written. NULL for an optional
+ * parameter with neither, which ends the parameters the container fills, and NULL after the ContainerError that
+ * refuses a required one. */
+static zend_string *sharp_container_parameter_id(const zend_function *function, uint32_t i, const zend_class_entry *requester, const zend_string **written)
+{
+	zend_arg_info *argument = &function->common.arg_info[i];
+	zend_attribute *attribute = function->common.attributes
+		? zend_get_parameter_attribute_str(function->common.attributes, "sharp\\internal\\service", sizeof("sharp\\internal\\service") - 1, i)
+		: NULL;
+	zval named;
+	if (attribute && zend_get_attribute_value(&named, attribute, 0, function->common.scope) == SUCCESS) {
+		*written = Z_STR(named);
+		return Z_STR(named);
+	}
+	if (ZEND_TYPE_HAS_NAME(argument->type)) {
+		*written = ZEND_TYPE_NAME(argument->type);
+		zend_lookup_class((zend_string *) *written);
+		return sharp_container_id(*written);
+	}
+	if (i < function->common.required_num_args) {
+		zend_throw_error(sharp_ce_container_error, "The container can't fill parameter $%s of %s: give it a class type",
+			ZSTR_VAL(argument->name), requester ? ZSTR_VAL(requester->name) : "a binding");
+	}
+
+	return NULL;
+}
+
+/* Fills arguments with the service of each parameter of function, as sharp_container_parameter_id names it. Adds each
+ * parameter's binding row to rows, unless rows is NULL. On failure arguments is undefined. */
 static bool sharp_container_arguments(const zend_function *function, const zend_string *namespace, const zend_class_entry *requester, zval *arguments, zval *rows)
 {
 	array_init(arguments);
 	for (uint32_t i = 0; i < function->common.num_args; i++) {
-		zend_arg_info *argument = &function->common.arg_info[i];
-		zend_string *id = NULL;
-		zend_attribute *attribute = function->common.attributes
-			? zend_get_parameter_attribute_str(function->common.attributes, "sharp\\internal\\service", sizeof("sharp\\internal\\service") - 1, i)
-			: NULL;
-		zval named;
 		const zend_string *written;
-		if (attribute && zend_get_attribute_value(&named, attribute, 0, function->common.scope) == SUCCESS) {
-			id = Z_STR(named);
-			written = id;
-		} else if (ZEND_TYPE_HAS_NAME(argument->type)) {
-			written = ZEND_TYPE_NAME(argument->type);
-			zend_lookup_class((zend_string *) written);
-			id = sharp_container_id(written);
-		} else if (i >= function->common.required_num_args) {
+		zend_string *id = sharp_container_parameter_id(function, i, requester, &written);
+		if (!id) {
+			if (EG(exception)) {
+				zval_ptr_dtor(arguments);
+				ZVAL_UNDEF(arguments);
+				return false;
+			}
 			break;
-		} else {
-			zend_throw_error(sharp_ce_container_error, "The container can't fill parameter $%s of %s: give it a class type",
-				ZSTR_VAL(argument->name), requester ? ZSTR_VAL(requester->name) : "a binding");
-			zval_ptr_dtor(arguments);
-			ZVAL_UNDEF(arguments);
-			return false;
 		}
 
 		zval service;
@@ -16344,62 +16370,6 @@ static bool sharp_program_status(zval *returned, int *status)
 	return true;
 }
 
-/* Whether row, a binding row, binds a singleton. */
-static bool sharp_singleton_row(zval *row)
-{
-	return zend_string_equals_literal(Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3)), "singleton");
-}
-
-/* Appends to pending each singleton row of list, one module's rows of a service, that serves a target no module before
- * it, whose targets seen holds, serves, then adds the targets of the list to seen: the rows sharp_container_row finds. */
-static void sharp_collect_list(zval *list, HashTable *seen, zval *pending)
-{
-	if (!list) {
-		return;
-	}
-	HashTable here;
-	zend_hash_init(&here, 4, NULL, NULL, false);
-	zval *row;
-	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(list), row) {
-		zval *target = zend_hash_index_find(Z_ARRVAL_P(row), 2);
-		zend_string *served = Z_TYPE_P(target) == IS_STRING ? zend_string_tolower(Z_STR_P(target)) : ZSTR_EMPTY_ALLOC();
-		if (!zend_hash_exists(seen, served) && zend_hash_add_empty_element(&here, served) && sharp_singleton_row(row)) {
-			Z_TRY_ADDREF_P(row);
-			zend_hash_next_index_insert_new(Z_ARRVAL_P(pending), row);
-		}
-		zend_string_release(served);
-	} ZEND_HASH_FOREACH_END();
-	zend_string *served;
-	ZEND_HASH_FOREACH_STR_KEY(&here, served) {
-		zend_hash_add_empty_element(seen, served);
-	} ZEND_HASH_FOREACH_END();
-	zend_hash_destroy(&here);
-}
-
-/* Appends to pending each singleton row the modules serve under key, "namespace id", in the order a lookup reads them:
- * the running test's module, or else the environment modules, then the base modules. */
-static void sharp_collect_singletons(zend_string *key, zval *pending)
-{
-	HashTable seen;
-	zend_hash_init(&seen, 4, NULL, NULL, false);
-	zval *test = SHARP_G(container_test) ? zend_hash_find(SHARP_G(container_test), key) : NULL;
-	zval *environment = SHARP_G(container_test) ? NULL : zend_hash_find(&SHARP_G(container_environment), key);
-	zval *modules = zend_hash_find(&SHARP_G(container_bindings), key);
-	sharp_collect_list(test, &seen, pending);
-	zval *list;
-	if (environment) {
-		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(environment), list) {
-			sharp_collect_list(list, &seen, pending);
-		} ZEND_HASH_FOREACH_END();
-	}
-	if (modules) {
-		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(modules), list) {
-			sharp_collect_list(list, &seen, pending);
-		} ZEND_HASH_FOREACH_END();
-	}
-	zend_hash_destroy(&seen);
-}
-
 /* Replaces the throw a singleton's build left with a ContainerError that names the service `name` and holds the throw as
  * its previous. */
 static void sharp_throw_singleton_failure(const char *name)
@@ -16419,13 +16389,97 @@ static void sharp_throw_singleton_failure(const char *name)
 	zend_string_release(message);
 }
 
-/* Spec section 32: a host's start builds every singleton the modules of the project that holds program_class bind, for
- * the environment named by SHARP_ENV, into the container's table, so one that can't be built fails the start. A running
- * test's module serves as it does in a lookup. The standard library's module is one of them. `scoped` and
- * `transient` bindings are not built: those a scope, or the class that takes them, builds. It builds once until a
- * test's start and end forget the services. Returns false after the ContainerError that names the service and holds
- * the throw. */
-static bool sharp_start_singletons(const zend_class_entry *program_class)
+static bool sharp_reach_row(zval *row, HashTable *reached);
+
+/* Builds each singleton the parameters of function reach, as sharp_reach_row does, each resolved from namespace for
+ * requester as a build resolves it. A parameter no module binds reaches nothing here: its build throws in its own
+ * scope. False after the throw of a singleton that can't be built. */
+static bool sharp_reach_parameters(const zend_function *function, const zend_string *namespace, const zend_class_entry *requester, HashTable *reached)
+{
+	for (uint32_t i = 0; i < function->common.num_args; i++) {
+		const zend_string *written;
+		zend_string *id = sharp_container_parameter_id(function, i, requester, &written);
+		if (!id) {
+			break;
+		}
+		zval *row = sharp_container_binding(id, namespace, requester);
+		zend_string_release(id);
+		if (EG(exception) || (row && !sharp_reach_row(row, reached))) {
+			return false;
+		}
+	}
+
+	return !EG(exception);
+}
+
+/* Builds each singleton the constructor of the class named name reaches. */
+static bool sharp_reach_class(zend_string *name, HashTable *reached)
+{
+	zend_class_entry *ce = zend_lookup_class(name);
+	if (!ce || EG(exception) || !zend_hash_index_add_empty_element(reached, sharp_address_key(ce))) {
+		return !EG(exception);
+	}
+	if (!ce->constructor) {
+		return true;
+	}
+	zend_string *namespace = sharp_container_namespace(ce->name);
+	if (ce->type == ZEND_USER_CLASS) {
+		sharp_container_read_modules(ce->info.user.filename, namespace);
+	}
+	bool built = !EG(exception) && sharp_reach_parameters(ce->constructor, namespace, ce, reached);
+	zend_string_release(namespace);
+
+	return built;
+}
+
+/* Spec section 32: builds the service of row when it is a singleton, and else each singleton its service would take,
+ * through the class, the classes or the closure it binds, building no scoped or transient service, as a Dagger
+ * component builds what its entry points need. False after the throw of a singleton that can't be built. */
+static bool sharp_reach_row(zval *row, HashTable *reached)
+{
+	if (!zend_hash_index_add_empty_element(reached, sharp_address_key(Z_ARRVAL_P(row)))) {
+		return true;
+	}
+	zend_string *lifetime = Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 3));
+	zval *value = zend_hash_index_find(Z_ARRVAL_P(row), 4);
+	if (zend_string_equals_literal(lifetime, "singleton")) {
+		zval service;
+		if (!sharp_container_bound(row, &service)) {
+			SHARP_G(singleton_failed) = true;
+			sharp_throw_singleton_failure(
+				Z_STRVAL_P(Z_TYPE_P(value) == IS_STRING ? value : zend_hash_index_find(Z_ARRVAL_P(row), 1)));
+			return false;
+		}
+		zval_ptr_dtor(&service);
+
+		return true;
+	}
+	if (Z_TYPE_P(value) == IS_STRING) {
+		return sharp_reach_class(Z_STR_P(value), reached);
+	}
+	if (Z_TYPE_P(value) == IS_ARRAY) {
+		zval *class;
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), class) {
+			if (!sharp_reach_class(Z_STR_P(class), reached)) {
+				return false;
+			}
+		} ZEND_HASH_FOREACH_END();
+
+		return true;
+	}
+
+	return sharp_reach_parameters(zend_get_closure_method_def(Z_OBJ_P(value)),
+		Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0)), NULL, reached);
+}
+
+/* Spec section 32: a host's start builds every singleton program_class reaches through the bindings it takes, of the
+ * modules of its project for the environment named by SHARP_ENV, into the container's table, so one that can't be built
+ * fails the start. A running test's module serves as it does in a lookup. `scoped` and `transient` bindings are not
+ * built: those a scope, or the class that takes them, builds. It builds once until a test's start and end forget the
+ * services. A host that serves requests logs each throw that escapes main through the Logger the program's class
+ * resolves, so its start reaches that Logger too. Returns false after the ContainerError that names the service and
+ * holds the throw. */
+static bool sharp_start_singletons(const zend_class_entry *program_class, bool serves_requests)
 {
 	if (SHARP_G(container_started) || program_class->type != ZEND_USER_CLASS) {
 		return true;
@@ -16467,46 +16521,22 @@ static bool sharp_start_singletons(const zend_class_entry *program_class)
 		return false;
 	}
 
-	/* The rows are collected first and built after, since a build may read a module, which changes the tables. */
-	zval pending;
-	array_init(&pending);
-	HashTable done;
-	zend_hash_init(&done, 8, NULL, NULL, false);
-	zend_string *key;
-	ZEND_HASH_FOREACH_STR_KEY(&SHARP_G(container_bindings), key) {
-		if (zend_hash_add_empty_element(&done, key)) {
-			sharp_collect_singletons(key, &pending);
-		}
-	} ZEND_HASH_FOREACH_END();
-	ZEND_HASH_FOREACH_STR_KEY(&SHARP_G(container_environment), key) {
-		if (zend_hash_add_empty_element(&done, key)) {
-			sharp_collect_singletons(key, &pending);
-		}
-	} ZEND_HASH_FOREACH_END();
-	if (SHARP_G(container_test)) {
-		ZEND_HASH_FOREACH_STR_KEY(SHARP_G(container_test), key) {
-			if (zend_hash_add_empty_element(&done, key)) {
-				sharp_collect_singletons(key, &pending);
-			}
-		} ZEND_HASH_FOREACH_END();
+	HashTable reached;
+	zend_hash_init(&reached, 8, NULL, NULL, false);
+	bool built = sharp_reach_class(program_class->name, &reached) && !EG(exception);
+	if (built && serves_requests) {
+		zend_string *logger = zend_string_init(ZEND_STRL("Sharp\\Logging\\Logger"), 0);
+		/* A class's service id is its declared name once it loads, as a constructor's parameter loads it. */
+		zend_lookup_class(logger);
+		zend_string *id = sharp_container_id(logger);
+		zend_string *namespace = sharp_container_namespace(program_class->name);
+		zval *row = sharp_container_binding(id, namespace, program_class);
+		built = !EG(exception) && (!row || sharp_reach_row(row, &reached));
+		zend_string_release(namespace);
+		zend_string_release(id);
+		zend_string_release(logger);
 	}
-	zend_hash_destroy(&done);
-
-	bool built = true;
-	zval *row;
-	ZEND_HASH_FOREACH_VAL(Z_ARRVAL(pending), row) {
-		zval service;
-		if (!sharp_container_bound(row, &service)) {
-			zval *value = zend_hash_index_find(Z_ARRVAL_P(row), 4);
-			SHARP_G(singleton_failed) = true;
-			sharp_throw_singleton_failure(
-				Z_STRVAL_P(Z_TYPE_P(value) == IS_STRING ? value : zend_hash_index_find(Z_ARRVAL_P(row), 1)));
-			built = false;
-			break;
-		}
-		zval_ptr_dtor(&service);
-	} ZEND_HASH_FOREACH_END();
-	zval_ptr_dtor(&pending);
+	zend_hash_destroy(&reached);
 	SHARP_G(container_started) = built;
 
 	return built;
@@ -16709,7 +16739,7 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 	ZVAL_UNDEF(&returned);
 	ZVAL_UNDEF(&program);
-	if (!sharp_start_singletons(program_class)) {
+	if (!sharp_start_singletons(program_class, context != NULL)) {
 		return;
 	}
 	if (context != NULL && !sharp_hold_tenant(program_class, context)) {
@@ -16837,7 +16867,7 @@ ZEND_API bool sharp_build_program(zend_string *name)
 	zend_try {
 		EG(current_execute_data) = &frame;
 		zend_class_entry *program_class = sharp_container_class_named(name);
-		built = program_class && sharp_start_singletons(program_class);
+		built = program_class && sharp_start_singletons(program_class, true);
 		sharp_scope_close(opened);
 		EG(current_execute_data) = frame.prev_execute_data;
 		if (EG(exception) && !zend_is_unwind_exit(EG(exception))) {

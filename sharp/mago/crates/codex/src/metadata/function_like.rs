@@ -198,6 +198,11 @@ pub struct FunctionLikeMetadata {
     /// allowed in it.
     pub is_async: bool,
 
+    /// The offset of each parameter that this function-like, when it isn't `async`, calls inside a `try` that has a
+    /// `finally`, as `work` in `try { return work(); } finally { … }`. It can't await what that call gives, so an
+    /// `Async` an argument gives there runs after the `finally`, spec section 34.
+    pub called_before_finally: Vec<usize>,
+
     /// The field of `this` the PHP# method returns an object from, spec section 34: the object it returns is one it keeps,
     /// which a caller must not change after an `await`.
     pub kept_result: Option<Word>,
@@ -282,6 +287,7 @@ impl FunctionLikeMetadata {
             globals_accessed: WordSet::default(),
             has_docblock: false,
             is_async: false,
+            called_before_finally: Vec::new(),
             kept_result: None,
             writes_this: false,
             issues: vec![],

@@ -625,9 +625,37 @@ fn a_worker_builds_its_app_before_php_http_says_it_is_listening() {
     assert_eq!(output[listening + 1..], Vec::<String>::new(), "{output:?}");
 }
 
-/// Spec section 32: a host builds every singleton its app's modules bind when it starts. A courier whose build throws,
-/// which no class the front controller takes needs, stops php-http before it says it is listening, and its error names
-/// the singleton and the `ArgumentException`.
+/// Spec section 33: each worker builds the singletons its front controller reaches before php-http says it is
+/// listening, through a transient service too, so the singleton's line prints before `Now listening on:` with no
+/// request.
+#[test]
+fn a_worker_builds_a_singleton_its_front_controller_reaches_through_a_transient_before_it_listens() {
+    let boot = "namespace App;\n\npublic class Boot\n{\n    public Boot(private Slow slow) { }\n}\n";
+    let web = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+               public Web(private Boot boot) { }\n\n    \
+               public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n";
+    let module = "namespace App;\n\nmodule\n{\n    singleton Slow = Slow.make();\n    \
+                  transient Boot(Slow slow) = new Boot(slow);\n}\n";
+    let project = Project::new(
+        "singleton-through-a-transient",
+        &[
+            ("app/Php.sharp", SLOW_PHP),
+            ("app/Module.sharp", module),
+            ("app/Slow.sharp", &slow_singleton("built", "unused")),
+            ("app/Boot.sharp", boot),
+            ("app/Web.sharp", web),
+        ],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let output = server.output();
+    let listening = output.len() - 1;
+
+    assert_eq!(output[..listening], vec!["built"; worker_threads()], "{output:?}");
+}
+
+/// Spec section 32: a host builds every singleton its front controller reaches when it starts. A courier the front
+/// controller takes, whose build throws, stops php-http before it says it is listening, and its error names the
+/// singleton and the `ArgumentException`.
 #[test]
 fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
     let project = Project::new(
@@ -645,7 +673,8 @@ fn a_singleton_that_cannot_be_built_stops_php_http_before_it_listens() {
             ),
             (
                 "app/Web.sharp",
-                "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                "namespace App;\n\nimport App.Delivery.Courier;\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    \
+                 public Web(private Courier courier) { }\n\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(\"served\");\n    }\n}\n",
             ),
         ],

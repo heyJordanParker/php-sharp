@@ -383,6 +383,7 @@ final class AnalyzerCodeModuleGenerator
         'async-awaited-twice',
         'async-needs-await',
         'async-not-awaited',
+        'async-escapes-finally',
         'async-shared-state',
         'project-shape',
         'failed-extension-host',

@@ -10,16 +10,12 @@ set -euo pipefail
 #
 # With --release, it prints what release.yml's VERSION job writes to $GITHUB_OUTPUT about the release the checked-out
 # commit publishes: the version; tagged, the commit when tag v<version> already names it, empty until PUBLISH creates
-# it; pulls, the pull requests whose head the commit holds since the newest public release before it, whose
-# ## Changelog sections are the release's notes; missing, each part of the release not published yet; and bump,
-# whether any is. A pull request title after --release counts as one more pull request merged onto the commit, which is
-# a dry run of the version queue.yml's merge of it writes. --since <commit> starts pulls at that commit in place of the newest public release, as queue.yml's release()
-# counts from the head of a release run not yet ended, whose pull requests that run already ships (#1461).
+# it; missing, each part of the release not published yet; and bump, whether any is.
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order]..." >&2
-  echo "       sharp/bin/check --release [--since <commit>] [<pull request title>]" >&2
+  echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
   exit 2
@@ -29,17 +25,18 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # Each run leaves its line in the build record, with each gate's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/check ]] || exec "$root/sharp/bin/record" sharp/bin/check -- "$0" "$@"
 
-# With ci-cost --landed, it compares what the staging runs that landed cost in CPU, as rustc-perf counts each merged
+# With ci-cost --landed, it compares what the push runs that landed cost in CPU, as rustc-perf counts each merged
 # commit and turns a rise into an issue: the median CPU of the newest 5 landed runs over the median of the 20 before
-# them. A landed run is a green push run of sharp.yml on staging whose commit master holds. A run's CPU is its jobs'
+# them. A landed run is a green push run of sharp.yml, on a land branch or the staging branch before it, whose commit
+# master holds. A run's CPU is its jobs'
 # cpu_seconds, as the usage notice of .github/actions/usage records them, less the cpu_seconds of its `image build` and
 # `package build` notices: a package is built once per key and the image once per version of its inputs, and no later run
 # pays them (#1880, #2199). One run scored 1.09, 1.03 and 1.179 against its jobs' baselines though its commit added no
 # work, as one job's CPU for the same work spread from 991 to 1576 s on one processor model with no steal (#2746), so no
 # single run is judged: the median of 5 runs takes its place. It prints both medians and the 5 jobs whose median CPU
-# rose most, and exits 1 when the ratio passes its bar, with the pull requests the newest 5 runs landed, which
-# sharp.yml's LANDED_COST opens an issue for. GraphQL reads the runs' jobs and notices 10 runs a query, at once, each read
-# through sharp/bin/network.
+# rose most, and exits 1 when the ratio passes its bar, with the commits the newest 5 runs landed, each by short hash
+# and subject, which landed.yml's LANDED_COST opens an issue for. GraphQL reads the runs' jobs and notices 10 runs a
+# query, at once, each read through sharp/bin/network.
 #
 # The bar is #1845's 1.18. Its rule, twice the largest distance from 1 among the windows that changed no workflow,
 # sharp/bin, sharp/docker, Cargo or test file, holds no window of 5 landed runs: every one of the 51 windows over the 75 runs
@@ -58,7 +55,7 @@ ci_cost() {
   done
   for page in 1 2; do
     (cd "$root" && sharp/bin/network gh api \
-      "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&branch=staging&status=success&per_page=100&page=$page" \
+      "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&status=success&per_page=100&page=$page" \
       --jq .workflow_runs > "$fetched/runs-$page") &
     pids+=($!)
   done
@@ -72,14 +69,13 @@ ci_cost() {
       '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
       > "$fetched/runs"
   if [[ $(jq length "$fetched/runs") -lt 25 ]]; then
-    echo "sharp/bin/check ci-cost --landed needs 25 landed staging runs and master holds $(jq length "$fetched/runs")." >&2
+    echo "sharp/bin/check ci-cost --landed needs 25 landed runs and master holds $(jq length "$fetched/runs")." >&2
     rm -r "$fetched"
     return 2
   fi
   (cd "$root" && sharp/bin/network gh api --paginate \
     "repos/{owner}/{repo}/compare/$(jq -r '.[5].sha' "$fetched/runs")...$(jq -r '.[0].sha' "$fetched/runs")" \
-    --jq '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
-      | .commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n' > "$fetched/pulls") &
+    --jq '.commits[] | "\(.sha[:11]) \(.commit.message | split("\n")[0])"' > "$fetched/commits") &
   pids+=($!)
   while read -r suites_json; do
     suites=()
@@ -102,10 +98,10 @@ ci_cost() {
   rm -r "$fetched"
   return "$status"
 }
-# Prints the comparison of the `nodes` and `pulls` files of a folder, as ci_cost fetches them, the newest run first, and
+# Prints the comparison of the `nodes` and `commits` files of a folder, as ci_cost fetches them, the newest run first, and
 # exits 1 when the ratio of the medians passes its bar.
 ci_cost_report() {
-  jq -n -r --slurpfile nodes "$1/nodes" --rawfile pulls "$1/pulls" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+  jq -n -r --slurpfile nodes "$1/nodes" --rawfile commits "$1/commits" --argjson cpu_bar "$CI_COST_CPU_BAR" \
     -f /dev/stdin <<'JQ'
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
@@ -122,12 +118,12 @@ def medians($runs): $runs | map(.[]) | group_by(.name) | map({key: .[0].name, va
 | ($newest / $before) as $ratio
 | medians($landed[:5]) as $now
 | medians($landed[5:25]) as $then
-| "The newest 5 landed staging runs' median CPU is \($newest) s against \($before) s, the median of the 20 before them: \($ratio * 1000 | round / 1000) times, bar \($cpu_bar).",
+| "The newest 5 landed runs' median CPU is \($newest) s against \($before) s, the median of the 20 before them: \($ratio * 1000 | round / 1000) times, bar \($cpu_bar).",
   "The 5 jobs whose median CPU rose most:",
   ($now | to_entries | sort_by(-(.value - ($then[.key] // 0)))[:5][]
     | "- \(.key): \(.value) CPU-s, against \($then[.key] // 0) before"),
   (if $ratio > $cpu_bar then
-     "The pull requests those 5 runs landed: \($pulls | split("\n") | map(select(. != "") | "#" + .) | join(", ")).\nThe landed runs cost more than the ones before them.\n" | halt_error(1) else empty end)
+     "The commits those 5 runs landed:\n\($commits | split("\n") | map(select(. != "") | "- " + .) | join("\n"))\nThe landed runs cost more than the ones before them.\n" | halt_error(1) else empty end)
 JQ
 }
 if [[ ${1:-} == ci-cost ]]; then
@@ -147,7 +143,7 @@ export CARGO_BUILD_JOBS
 # sharp's files, images, the runtime image ghcr.io/heyjordanparker/php-sharp:<version> and its <version>-dev, and
 # composer, tag v<version> of heyJordanParker/php-sharp-composer and heyJordanParker/mago-sharp. A release run of the
 # commit the tag names publishes what an earlier attempt left missing, since it builds its own assets and tags the
-# images its staging run built. Run
+# images its land run built. Run
 # 45033462105 published a GitHub release and failed before its images and its Composer tags, which a check of the tag
 # alone then counted as released. So release.yml's RELEASE fills a draft, PUBLISH makes it public, which creates the
 # tag, and then tags the images, and COMPOSER pushes the mirrors' tags last, and assets is missing until the release is
@@ -155,35 +151,12 @@ export CARGO_BUILD_JOBS
 # ls-remote --exit-code exits 2 when a remote has no such ref, and with another code when it can't ask.
 #
 # A commit a tag already names publishes that tag's version, so a later run finishes the release it started. Any other
-# commit publishes the version of its message's Version trailer, which queue.yml's merge wrote: its parent's plus one
-# patch, or the next minor when the pull request's title has `!` before its colon. So the staging run that lands a
+# commit publishes the version of its message's Version trailer, which sharp/bin/land's release commit wrote: its parent's plus one
+# patch, or the next minor when the landing's title has `!` before its colon. So the land run that checks a
 # commit builds its images at the version its release takes, and the release tags them (#1454). The tag goes on as
-# PUBLISH makes the release public. A release's notes are every pull request it holds since the newest public release
-# before it, so they cover every landing the release ships, a tagged version that never went public among them:
-# v0.8.55's tag stayed with its release a draft, and v0.8.56 ships its pull requests (#1111).
-# Prints each pull request into master whose head commit the commits from $1 to $2 hold: its number, a tab, and its
-# title. GitHub's compare endpoint lists those commits, so a checkout of one commit, as CI's is, reads the range a full
-# one does: a fetch of the history with --shallow-exclude made a release's first merge a shallow boundary, whose pull
-# request's head never arrived, and v0.8.20's notes listed none of its one pull request (#966). A staging run's pull
-# requests aren't merged yet when its CHANGES runs, so no merge commit GitHub recorded names them, and queue.yml merges
-# each one's head onto master. The merge of a stack's top pull request holds every pull request below it too: run
-# 45434990708's commit landed 19 pull requests, and its merge commit's subject names one.
-range_pulls() {
-  local commits
-  if ! commits="$(cd "$root" && gh api --paginate "repos/{owner}/{repo}/compare/$1...$2" --jq '.commits[].sha')"; then
-    echo "gh couldn't list the commits from $1 to $2." >&2
-    return 1
-  fi
-  if [[ -z $commits ]]; then
-    return
-  fi
-  (cd "$root" && gh api --paginate 'repos/{owner}/{repo}/pulls?state=all&base=master&per_page=100' \
-    --jq '.[] | [.head.sha, .number, .title] | @tsv') \
-    | awk -F '\t' 'NR == FNR { held[$1] = 1; next } $1 in held { print $2 "\t" $3 }' <(echo "$commits") -
-}
+# PUBLISH makes the release public.
 release() {
-  local since=$1 title=$2 head refs released previous commit major minor patch version='' tagged='' pulls=() held
-  local missing=() published token tag code mirror status
+  local head refs version='' tagged='' missing=() published token tag code mirror status
   head="$(git -C "$root" rev-parse HEAD)"
   if ! refs="$(git -C "$root" ls-remote --tags origin 'refs/tags/v*')"; then
     echo "git ls-remote couldn't list origin's tags." >&2
@@ -200,51 +173,8 @@ release() {
   # A commit no tag names and no Version trailer versions releases nothing: the merge that brought the trailer in,
   # written by the queue.yml before it, is one, and its changes ship with the next landing's release.
   if [[ -z $version ]]; then
-    printf '%s\n' version= tagged= pulls= missing= bump=false
+    printf '%s\n' version= tagged= missing= bump=false
     return
-  fi
-  # Every version whose GitHub release is public. A tag whose release stayed a draft never shipped: v0.8.55's
-  # PUBLISH failed after its LAND tagged it (#1111).
-  if ! released="$(cd "$root" && gh release list --limit 1000 --json tagName,isDraft \
-    --jq '.[] | select(.isDraft | not) | .tagName')"; then
-    echo "gh couldn't list the releases." >&2
-    exit 1
-  fi
-  released="$(sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' <<< "$released" | sort -t . -k 1,1n -k 2,2n -k 3,3n)"
-  # The version before this one, whose release's notes end where this one's start: the newest public release below
-  # the head's own version, or the newest public release.
-  previous="$(awk -v version="$version" '
-    function below(a, b, x, y, i) {
-      split(a, x, ".")
-      split(b, y, ".")
-      for (i = 1; i <= 3; i++) {
-        if (x[i] != y[i]) {
-          return x[i] + 0 < y[i] + 0
-        }
-      }
-      return 0
-    }
-    NF && (version == "" || below($0, version)) { last = $0 }
-    END { print last }
-  ' <<< "$released")"
-  # The list is read in this shell, so a failed request stops the release rather than leave its notes empty.
-  commit=$since
-  if [[ -z $commit && -n $previous ]]; then
-    commit="$(awk -v tag="refs/tags/v$previous" '$2 == tag || $2 == tag "^{}" {commit = $1} END {print commit}' <<< "$refs")"
-  fi
-  if [[ -n $commit ]]; then
-    held="$(range_pulls "$commit" "$head")"
-    if [[ -n $held ]]; then
-      mapfile -t pulls < <(cut -f 1 <<< "$held")
-    fi
-  fi
-  if [[ -n $title ]]; then
-    IFS=. read -r major minor patch <<< "$version"
-    if [[ $title == *:* && ${title%%:*} == *'!'* ]]; then
-      version="$major.$((minor + 1)).0"
-    else
-      version="$major.$minor.$((patch + 1))"
-    fi
   fi
   if ! published="$(cd "$root" && gh release view "v$version" --json isDraft --jq '.isDraft | not' 2>&1)"; then
     if [[ $published != *"release not found"* ]]; then
@@ -291,7 +221,6 @@ release() {
   done
   echo "version=$version"
   echo "tagged=$tagged"
-  echo "pulls=${pulls[*]}"
   echo "missing=${missing[*]}"
   if ((${#missing[@]} > 0)); then
     echo "bump=true"
@@ -339,19 +268,10 @@ speed_baseline() {
 
 case "${1:-}" in
   --release)
-    shift
-    since=
-    if [[ ${1:-} == --since ]]; then
-      if [[ $# -lt 2 || -z $2 ]]; then
-        usage
-      fi
-      since=$2
-      shift 2
-    fi
-    if [[ $# -gt 1 ]]; then
+    if [[ $# -ne 1 ]]; then
       usage
     fi
-    release "$since" "${1:-}"
+    release
     exit 0
     ;;
   --speed-baseline)
@@ -449,42 +369,7 @@ lint_workflows() {
   fi
   (cd "$root" && actionlint)
 }
-# The queue's lost-runner decision, on runs cut from GitHub's API: each folder under sharp/bin/fixtures/queue-lost-runner
-# is named after what sharp/bin/queue-lost-runner prints for its jobs.json and annotations.
-queue_lost_runner() {
-  local case expected printed
-  for case in "$root"/sharp/bin/fixtures/queue-lost-runner/*/; do
-    expected="$(basename "$case")"
-    printed="$("$root/sharp/bin/queue-lost-runner" "$case/jobs.json" "$case/annotations")"
-    if [[ $printed != "$expected" ]]; then
-      echo "sharp/bin/queue-lost-runner printed $printed for ${case#"$root"/}, which is named $expected." >&2
-      return 1
-    fi
-  done
-}
-# A try dispatch held while a staging run is going, on a fake gh: held run 1003 is dispatched again once staging's run ended, and
-# not while it goes, so no try's MAC_TESTS queues ahead of staging's (#2772).
-queue_dispatches_a_held_try_only_after_staging_ends() {
-  local fixtures="$root/sharp/bin/fixtures/queue-try" dispatched="$TMPDIR/queue-try-dispatched" staging
-  for staging in going ended; do
-    : > "$dispatched"
-    (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$dispatched" \
-      QUEUE_TRY_STAGING="$fixtures/staging-$staging.json" sharp/bin/queue-try again > "$TMPDIR/queue-try.log" 2>&1) || {
-      echo "sharp/bin/queue-try again failed with staging's run $staging:" >&2
-      cat "$TMPDIR/queue-try.log" >&2
-      return 1
-    }
-    if [[ $staging == going && -s $dispatched ]]; then
-      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' while a staging run goes." >&2
-      return 1
-    fi
-    if [[ $staging == ended && $(cat "$dispatched") != *"--ref issue/held"* ]]; then
-      echo "sharp/bin/queue-try again dispatched '$(tr '\n' ' ' < "$dispatched")' once staging's run ended, where held run 1003's branch issue/held belongs." >&2
-      return 1
-    fi
-  done
-}
-# A step that opens an issue for a red run files for a run on master or staging: a push, a schedule or a run of master's ref. ASAN's
+# A step that opens an issue for a red run files for a run on master: a push, a schedule or a run of master's ref. ASAN's
 # step filed #2914 for a workflow_dispatch of a builder's branch, which is a try run whose result stays on the run and its pull
 # request (#2772). A fixture step with only a workflow_dispatch job condition must be found, and no step of the repository's
 # workflows may be.
@@ -571,121 +456,72 @@ sparse_checkouts_suit_their_mode() {
   done <<< "$listed"
   return "$status"
 }
-# A release run finds no staging run: release 49487859348 searched the staging runs for its commit's, and the search missed
-# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). queue.yml names the staging run
-# whose LAND moved master as release.yml's input, and every download of that run's artifacts reads it.
-release_takes_its_staging_run_as_input() {
-  local workflow="$root/.github/workflows/release.yml" queue="$root/.github/workflows/queue.yml"
-  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      staging:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
-    echo "release.yml's workflow_dispatch has no staging input." >&2
+# A release run finds no land run: release 49487859348 searched the staging runs for its commit's, and the search missed
+# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). landed.yml names the land run
+# that checked master's commit as release.yml's input, and every download of that run's artifacts reads it.
+release_takes_its_land_run_as_input() {
+  local workflow="$root/.github/workflows/release.yml" landed="$root/.github/workflows/landed.yml"
+  if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      land:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
+    echo "release.yml's workflow_dispatch has no land input." >&2
     return 1
   fi
-  if grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" > /dev/null; then
-    echo "release.yml searches for its staging run: $(grep -nE 'gh run list.*--workflow sharp\.yml|--branch staging' "$workflow" | head -1)" >&2
+  if grep -nE 'gh run list.*--workflow sharp\.yml' "$workflow" > /dev/null; then
+    echo "release.yml searches for its land run: $(grep -nE 'gh run list.*--workflow sharp\.yml' "$workflow" | head -1)" >&2
     return 1
   fi
   if grep -nE 'run-id: \$\{\{ steps\.' "$workflow" > /dev/null; then
-    echo "release.yml downloads from a run a step found, not from its staging input." >&2
+    echo "release.yml downloads from a run a step found, not from its land input." >&2
     return 1
   fi
-  if ! grep -qE 'gh workflow run release\.yml .*-f "?staging=' "$queue"; then
-    echo "queue.yml starts release.yml without the staging run it landed." >&2
+  if ! grep -qE 'gh workflow run release\.yml .*-f "?land=' "$landed"; then
+    echo "landed.yml starts release.yml without the land run that checked master's commit." >&2
     return 1
   fi
 }
-# BATCH's merge step, run from master's workspace as GitHub runs queue.yml from master, on a queue of one ready pull request that
-# changes sharp/bin/network into a script whose usage queue.yml's master doesn't follow: every script the step calls is
-# master's, so the step passes and pushes the merge to staging, where a script read from the merge failed it with the
-# script's usage line (#2805).
-queue_batch_runs_master_scripts() {
-  local fixtures="$root/sharp/bin/fixtures/queue-batch" folder="$TMPDIR/queue-batch" base head step started
-  mkdir -p "$folder/runner" "$folder/seed/sharp/bin"
-  cp "$root/sharp/bin/network" "$root/sharp/bin/next-version" "$root/sharp/bin/queue-try" "$folder/seed/sharp/bin/"
+# PUBLISH moves production to the released commit from its checkout of that commit alone, at depth 1, which holds no
+# copy of the commit production held: v0.24.14's git push was refused with "(fetch first)" (#3087). The step runs in such
+# a checkout of a fixture origin whose production is the released commit's parent, with a gh that updates the ref only
+# by a fast-forward, as GitHub's refs API does with force=false, and production must end at the released commit.
+publish_moves_production_without_its_history() {
+  local folder="$TMPDIR/production" origin released
+  mkdir -p "$folder/bin"
+  origin="$folder/origin.git"
+  git init -q --bare "$origin"
   git init -q "$folder/seed"
-  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m release
-  git -C "$folder/seed" tag v0.0.1
-  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com add .
-  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q -m base
-  base="$(git -C "$folder/seed" rev-parse HEAD)"
-  git -C "$folder/seed" switch -q -c pull
-  printf '#!/usr/bin/env bash\necho "usage: sharp/bin/network <the verbs the pull request changed to>" >&2\nexit 2\n' > "$folder/seed/sharp/bin/network"
-  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q -a -m "change network"
-  head="$(git -C "$folder/seed" rev-parse HEAD)"
-  git init -q --bare "$folder/origin.git"
-  git -C "$folder/seed" push -q "$folder/origin.git" "$base:refs/heads/master" "$head:refs/pull/1/head" --tags
-  git clone -q "file://$folder/origin.git" "$folder/workspace"
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m held
+  git -C "$folder/seed" push -q "$origin" HEAD:refs/heads/production
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m released
+  git -C "$folder/seed" push -q "$origin" HEAD:refs/heads/master
+  released="$(git -C "$folder/seed" rev-parse HEAD)"
+  git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout"
+  mkdir -p "$folder/checkout/sharp/bin"
+  cp "$root/sharp/bin/network" "$folder/checkout/sharp/bin/"
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'sha=; force=; for argument; do case $argument in sha=*) sha=${argument#sha=} ;; force=*) force=${argument#force=} ;; esac; done' \
+    '[[ $1 == api && " $* " == *" -X PATCH "* && " $* " == *"/git/refs/heads/production "* && $force == false ]] || exit 1' \
+    'git -C "$PRODUCTION_ORIGIN" merge-base --is-ancestor "$(git -C "$PRODUCTION_ORIGIN" rev-parse production)" "$sha" || exit 1' \
+    'git -C "$PRODUCTION_ORIGIN" update-ref refs/heads/production "$sha"' > "$folder/bin/gh"
+  chmod +x "$folder/bin/gh"
   awk '
-    /^      - name: Merge the ready pull requests onto master and push them to staging$/ { found = 1; next }
+    /^      - name: Move production to the released commit$/ { found = 1; next }
     found && /^        run: [|]$/ { running = 1; next }
-    running && /^      - / { exit }
+    running && /^      [-#]/ { exit }
     running { sub(/^          /, ""); print }
-  ' "$root/.github/workflows/queue.yml" > "$folder/step.sh"
-  step="$folder/step.sh"
-  : > "$folder/output"
-  if [[ ! -s $step ]]; then
-    echo "queue_batch_runs_master_scripts: .github/workflows/queue.yml has no step that merges the ready pull requests." >&2
-    return 1
-  fi
-  if ! (cd "$folder/workspace" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository GITHUB_WORKSPACE="$folder/workspace" \
-    GITHUB_STEP_SUMMARY="$folder/summary" GITHUB_OUTPUT="$folder/output" RUNNER_TEMP="$folder/runner" GH_TOKEN=check QUEUE_BATCH_HEAD="$head" QUEUE_BATCH_BASE="$base" \
-    bash -eo pipefail "$step" > "$folder/step.log" 2>&1); then
-    echo "queue_batch_runs_master_scripts: queue.yml's merge step failed with master's sharp/bin and a pull request that changes sharp/bin/network, and printed:" >&2
-    tail -n 12 "$folder/step.log" >&2
-    return 1
-  fi
-  if ! git -C "$folder/origin.git" rev-parse -q --verify refs/heads/staging > /dev/null; then
-    echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed no staging, and printed:" >&2
-    tail -n 12 "$folder/step.log" >&2
-    return 1
-  fi
-  started="$(sed -n 's/^started=//p' "$folder/output")"
-  if [[ $started != true ]]; then
-    echo "queue_batch_runs_master_scripts: queue.yml's merge step pushed staging and reported started='$started', not true." >&2
-    return 1
-  fi
-  : > "$folder/dispatched"
-  (cd "$root" && PATH="$root/sharp/bin/fixtures/queue-try/bin:$PATH" GITHUB_REPOSITORY=example/repository QUEUE_TRY_DISPATCHED="$folder/dispatched" \
-    QUEUE_TRY_STAGING="$root/sharp/bin/fixtures/queue-try/staging-ended.json" BATCH_STARTED="$started" \
-    sharp/bin/queue-try again > "$folder/try.log" 2>&1) || {
-    echo "queue_batch_runs_master_scripts: sharp/bin/queue-try again failed after the batch started, and printed:" >&2
-    tail -n 12 "$folder/try.log" >&2
-    return 1
-  }
-  if [[ -s $folder/dispatched ]]; then
-    echo "queue_batch_runs_master_scripts: a batch started and queue-try dispatched '$(tr '\n' ' ' < "$folder/dispatched")', where an approved merge builds before any try." >&2
-    return 1
-  fi
-  if ! grep -qF 'BATCH_STARTED: ${{ needs.BATCH.outputs.started }}' "$root/.github/workflows/queue.yml"; then
-    echo "queue_batch_runs_master_scripts: queue.yml's TRY doesn't give queue-try again the batch's started output." >&2
-    return 1
-  fi
-}
-# closed-pull-request.yml's step cancels the runs a pull request had when it closed, and leaves the run its reopen starts: a
-# run created after the close's closed_at runs to its end (#2831). The step runs with a gh that lists one run before the close
-# and one after it, and the cancels it posts are the ones the pull request's close owes.
-closing_cancels_only_runs_created_before_the_close() {
-  local folder="$TMPDIR/closed-pull-request" fixtures="$root/sharp/bin/fixtures/closed-pull-request" cancelled
-  mkdir -p "$folder/runner"
-  awk '
-    /^      - name: Cancel every run of the pull request that hasn.t ended$/ { found = 1; next }
-    found && /^        run: [|]$/ { running = 1; next }
-    running && /^      - / { exit }
-    running { sub(/^          /, ""); print }
-  ' "$root/.github/workflows/closed-pull-request.yml" > "$folder/step.sh"
+  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
   if [[ ! -s $folder/step.sh ]]; then
-    echo "closed-pull-request.yml has no step that cancels the pull request's runs." >&2
+    echo "release.yml has no step that moves production to the released commit." >&2
     return 1
   fi
-  : > "$folder/cancelled"
-  if ! (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_REPOSITORY=example/repository RUNNER_TEMP="$folder/runner" GH_TOKEN=check \
-    BRANCH=issue/1 CLOSED_AT=2026-12-15T09:10:00Z CANCELLED_LOG="$folder/cancelled" bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
-    echo "closed-pull-request.yml's cancelling step failed, and printed:" >&2
+  if ! (cd "$folder/checkout" && PATH="$folder/bin:$PATH" PRODUCTION_ORIGIN="$origin" GITHUB_SHA="$released" \
+    GITHUB_REPOSITORY=example/repository VERSION=1.2.3 __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+    bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+    echo "release.yml's step that moves production failed in a checkout of the released commit alone, and printed:" >&2
     tail -n 12 "$folder/step.log" >&2
     return 1
   fi
-  cancelled="$(sed 's|.*/runs/\([0-9]*\)/cancel|\1|' "$folder/cancelled" | paste -sd ' ' -)"
-  if [[ $cancelled != 11 ]]; then
-    echo "A pull request closed at 09:10 with run 11 created at 09:00 and run 12 created at 09:30 by its reopen had runs '$cancelled' cancelled, not run 11 alone." >&2
+  if [[ $(git -C "$origin" rev-parse production) != "$released" ]]; then
+    echo "release.yml's step that moves production left it at $(git -C "$origin" rev-parse production), not the released $released." >&2
     return 1
   fi
 }
@@ -811,7 +647,7 @@ release_ships_one_sharp() {
     fi
   done
 }
-# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the staging jobs strip once
+# The image's engine stage strips each executable it copies into /usr/local but bin/sharp, which the land run's jobs strip once
 # before the image and the release's archive both take it, and libexec/sharp/php-http, which the archive's job builds, so the
 # two hold the same bytes (#2825).
 image_leaves_sharp_as_given() {
@@ -842,7 +678,7 @@ image_leaves_sharp_as_given() {
     return 1
   fi
   if [[ $(< "$folder/usr/local/bin/sharp") != 'the tested sharp' ]]; then
-    echo "runtime.Dockerfile's engine stage changed the sharp the staging jobs strip, so the image's and the archive's differ." >&2
+    echo "runtime.Dockerfile's engine stage changed the sharp the land run's jobs strip, so the image's and the archive's differ." >&2
     return 1
   fi
   if [[ $(< "$folder/usr/local/libexec/sharp/php-http") != 'the archive php-http' ]]; then
@@ -852,47 +688,6 @@ image_leaves_sharp_as_given() {
   file=$(< "$folder/usr/local/bin/php")
   if [[ $file != *stripped* ]]; then
     echo "runtime.Dockerfile's engine stage left the engine's php unstripped." >&2
-    return 1
-  fi
-}
-# LAND's push of a staging run's commit, on three origins: one whose master moved since the batch was cut, which ends it with
-# master left where it moved to, so queue.yml builds the batch again on it and fails no pull request (#2597), one
-# whose master is where the batch was cut, which takes the commit, and one that refuses the push with master where the
-# batch was cut, which fails LAND.
-land_master() {
-  local base staged moved origin work other printed
-  work="$TMPDIR/land-work"
-  git init -q "$work"
-  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m base
-  base="$(git -C "$work" rev-parse HEAD)"
-  git -C "$work" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m staged
-  staged="$(git -C "$work" rev-parse HEAD)"
-  for origin in moved landed refused; do
-    git init -q --bare "$TMPDIR/land-$origin.git"
-    git -C "$work" push -q "$TMPDIR/land-$origin.git" "$base:refs/heads/master"
-  done
-  other="$TMPDIR/land-other"
-  git clone -q "$TMPDIR/land-moved.git" "$other"
-  git -C "$other" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m moved
-  git -C "$other" push -q origin HEAD:refs/heads/master
-  moved="$(git -C "$other" rev-parse HEAD)"
-  printf '#!/bin/sh\nexit 1\n' > "$TMPDIR/land-refused.git/hooks/pre-receive"
-  chmod +x "$TMPDIR/land-refused.git/hooks/pre-receive"
-  git -C "$work" remote add origin "$TMPDIR/land-moved.git"
-  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
-    || [[ "$(git -C "$TMPDIR/land-moved.git" rev-parse master)" != "$moved" ]]; then
-    echo "sharp/bin/land-master failed, or moved master, where master had moved: $printed" >&2
-    return 1
-  fi
-  git -C "$work" remote set-url origin "$TMPDIR/land-landed.git"
-  if ! printed="$(cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" 2>&1)" \
-    || [[ "$(git -C "$TMPDIR/land-landed.git" rev-parse master)" != "$staged" ]]; then
-    echo "sharp/bin/land-master left master where it was, though master was where the batch was cut: $printed" >&2
-    return 1
-  fi
-  git -C "$work" remote set-url origin "$TMPDIR/land-refused.git"
-  if (cd "$work" && "$root/sharp/bin/land-master" "$staged" "$base" > /dev/null 2>&1); then
-    echo "sharp/bin/land-master ended LAND without a failure, though origin refused the push with master where the batch was cut." >&2
     return 1
   fi
 }
@@ -912,7 +707,7 @@ next_version() {
   git init -q "$bare"
   git -C "$bare" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m base
   # A depth-1 clone of a repository whose release tag, merge with a Version trailer and trailer-less commit sit apart,
-  # as queue.yml's checkout of master does (#2649).
+  # as a CI checkout of master does (#2649).
   local shallow="$TMPDIR/next-version-shallow" origin="$TMPDIR/next-version-origin" tagged="$TMPDIR/next-version-tagged"
   mkdir -p "$tagged"
   printf '#!/bin/sh\nprintf "v0.1.0\\n"\n' > "$tagged/gh"
@@ -954,8 +749,8 @@ next_version() {
       return 1
     fi
   done
-  if git -C "$root" grep -n "trailers:key=Version" -- .github/workflows/queue.yml; then
-    echo ".github/workflows/queue.yml reads the Version trailer, which only sharp/bin/next-version reads." >&2
+  if git -C "$root" grep -n "trailers:key=Version" -- sharp/bin/land; then
+    echo "sharp/bin/land reads the Version trailer, which only sharp/bin/next-version reads." >&2
     return 1
   fi
 }
@@ -1139,25 +934,72 @@ network_reads() {
   done
   [[ -z $refused ]]
 }
-# sharp/bin/release-notes writes a release's notes from the ## Changelog sections of its pull requests, and with no
-# entry prints its empty case, which queue.yml reads as no release to start (#1125). Each folder under
-# sharp/bin/fixtures/release-notes holds pull requests' bodies, named by number, the numbers in pulls, and the notes in
-# expected.md. A gh on the PATH prints a body for `gh pr view <number> --json body --jq .body`.
+# sharp/bin/release-notes on a history as long as the repository's, as release.yml's checkout of every commit gives it:
+# a read that stopped at the previous Version trailer while git still wrote the older commits failed release run
+# 50260737735 with exit code 141. 5,000 commits before the previous trailer, made with git fast-import, write more than a
+# pipe holds.
+release_notes_reads_a_long_history() {
+  local repository="$TMPDIR/release-notes-history" printed
+  mkdir -p "$repository"
+  git -C "$repository" init -q -b master
+  awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "commit refs/heads/master\ncommitter check <check@example.com> %d +0000\ndata 4\nold\n\n", i }' \
+    | git -C "$repository" fast-import --quiet
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'release: 0.0.1' -m 'Version: 0.0.1'
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'fix: name a refusal' -m $'## Changelog\n\n### Fixed\n\n- A compile names its refusal.'
+  git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'release: 0.0.2' -m 'Version: 0.0.2'
+  if ! printed="$(cd "$repository" && "$root/sharp/bin/release-notes" 2>&1)"; then
+    echo "sharp/bin/release-notes failed on 5,000 commits before the previous Version trailer, and printed:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+  if [[ $printed != *"- A compile names its refusal. ($(git -C "$repository" rev-parse --short HEAD^))"* ]]; then
+    echo "sharp/bin/release-notes printed, on 5,000 commits before the previous Version trailer:" >&2
+    echo "$printed" >&2
+    return 1
+  fi
+}
+# sharp/bin/release-notes writes a release's notes from the ## Changelog sections of the commits since the previous
+# Version trailer, and with no entry prints its empty case (#1125). Each folder under sharp/bin/fixtures/release-notes
+# holds commit messages, named by number, the notes in expected.md, each commit named by its number, and in
+# required.txt what --require prints when a feat, fix or perf commit has no entry. They are committed in order between
+# two release commits.
 release_notes() {
-  local case printed
-  mkdir -p "$TMPDIR/release-notes-bin"
-  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose $3 the shell must not expand.
-  printf '%s\n' '#!/usr/bin/env bash' 'cat "$RELEASE_NOTES_BODIES/$3.md"' > "$TMPDIR/release-notes-bin/gh"
-  chmod +x "$TMPDIR/release-notes-bin/gh"
+  local case repository base message name printed expected required
   for case in "$root"/sharp/bin/fixtures/release-notes/*/; do
-    # shellcheck disable=SC2046 # pulls is a list of pull request numbers.
-    printed="$(PATH="$TMPDIR/release-notes-bin:$PATH" RELEASE_NOTES_BODIES="$case" \
-      "$root/sharp/bin/release-notes" $(< "$case/pulls"))" || true
-    if [[ $printed != "$(< "$case/expected.md")" ]]; then
+    repository="$TMPDIR/release-notes/$(basename "$case")"
+    mkdir -p "$repository"
+    git -C "$repository" init -q
+    git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+      -m 'release: 0.0.1' -m 'Version: 0.0.1'
+    base="$(git -C "$repository" rev-parse HEAD)"
+    expected="$(< "$case/expected.md")"
+    required=""
+    [[ -f $case/required.txt ]] && required="$(< "$case/required.txt")"
+    for message in "$case"/[0-9]*.md; do
+      name="$(basename "$message" .md)"
+      git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -F "$message"
+      expected="${expected//"($name)"/"($(git -C "$repository" rev-parse --short HEAD))"}"
+      required="${required//"<$name>"/"$(git -C "$repository" rev-parse --short HEAD)"}"
+    done
+    git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+      -m 'release: 0.0.2' -m 'Version: 0.0.2'
+    printed="$(cd "$repository" && "$root/sharp/bin/release-notes")" || true
+    if [[ $printed != "$expected" ]]; then
       echo "sharp/bin/release-notes printed, for ${case#"$root"/}:" >&2
       echo "$printed" >&2
       echo "where expected.md holds:" >&2
-      cat "$case/expected.md" >&2
+      echo "$expected" >&2
+      return 1
+    fi
+    printed="$(cd "$repository" && "$root/sharp/bin/release-notes" --require "$base" 2>&1)" || true
+    if [[ $printed != "$required" ]]; then
+      echo "sharp/bin/release-notes --require printed, for ${case#"$root"/}:" >&2
+      echo "$printed" >&2
+      echo "where required.txt holds:" >&2
+      echo "$required" >&2
       return 1
     fi
   done
@@ -1350,7 +1192,7 @@ declared_test_parts() {
   done
   [[ -z $refused ]]
 }
-# sharp/bin/fixtures/ci-cost/landed holds the `nodes` and `pulls` of the 25 staging runs master had landed on 12-14, as
+# sharp/bin/fixtures/ci-cost/landed holds the `nodes` and `commits` of the 25 staging runs master had landed on 12-14, as
 # ci_cost fetches them, the newest first. The newest 5 cost 1.143 times the 20 before them, under the bar, and the
 # comparison passes.
 ci_cost_landed_history_passes() {
@@ -1361,11 +1203,11 @@ ci_cost_landed_history_passes() {
     return 1
   }
 }
-# The same history with the CPU of its newest 5 runs 30% higher fails, and names the pull requests those 5 runs landed.
-ci_cost_landed_rise_names_pull_requests() {
-  local folder printed pull
+# The same history with the CPU of its newest 5 runs 30% higher fails, and names the commits those 5 runs landed.
+ci_cost_landed_rise_names_commits() {
+  local folder printed commit
   folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
-  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/commits" "$folder/commits"
   jq -c '.[:5] |= map(.checkRuns.nodes |= map(.annotations.nodes |= map(if .title == "usage"
     then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber * 1.3 | floor)") else . end)))' \
     "$root/sharp/bin/fixtures/ci-cost/landed/nodes" > "$folder/nodes"
@@ -1375,14 +1217,14 @@ ci_cost_landed_rise_names_pull_requests() {
     rm -r "$folder"
     return 1
   fi
-  while read -r pull; do
-    if [[ $printed != *"#$pull"* ]]; then
-      echo "sharp/bin/check ci-cost --landed named no #$pull, which the newest 5 saved runs landed, and printed:" >&2
+  while read -r commit; do
+    if [[ $printed != *"- $commit"* ]]; then
+      echo "sharp/bin/check ci-cost --landed named no $commit, which the newest 5 saved runs landed, and printed:" >&2
       echo "$printed" >&2
       rm -r "$folder"
       return 1
     fi
-  done < "$folder/pulls"
+  done < "$folder/commits"
   rm -r "$folder"
 }
 # A package is built once per key, so the CPU of a `package build` notice is no cost of the run that builds it, and the
@@ -1390,7 +1232,7 @@ ci_cost_landed_rise_names_pull_requests() {
 ci_cost_landed_leaves_out_package_builds() {
   local folder printed
   folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
-  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/commits" "$folder/commits"
   jq -c '.[:5] |= map(.checkRuns.nodes[0].annotations.nodes |= (map(if .title == "usage"
     then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber + 20000)") else . end)
     + [{title: "package build", message: "cpu_seconds=20000 seconds=900"}]))' \
@@ -1665,29 +1507,26 @@ gate_workflows() {
   step unpinned
   step syntax_frontend
   step lint_workflows
-  step queue_lost_runner
   step speed_project_needs_edit
-  step queue_dispatches_a_held_try_only_after_staging_ends
-  step queue_batch_runs_master_scripts
   step sparse_checkouts_suit_their_mode
-  step release_takes_its_staging_run_as_input
-  step closing_cancels_only_runs_created_before_the_close
+  step release_takes_its_land_run_as_input
   step release_failure_deletes_only_its_own_draft
+  step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root
   step release_ships_one_sharp
   step red_master_issue_files_only_for_master_runs
   step image_leaves_sharp_as_given
-  step land_master
   step next_version
   step network_retries
   step publish_package_makes_no_draft
   step network_reads
   step release_notes
+  step release_notes_reads_a_long_history
   step declared_test_parts
   step build_once
   step artifact_names
   step ci_cost_landed_history_passes
-  step ci_cost_landed_rise_names_pull_requests
+  step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
   step speed_baseline_downloads_the_baseline_sharp
   step relocation

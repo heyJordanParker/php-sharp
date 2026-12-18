@@ -282,6 +282,33 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
     compile_succeeds(root);
 }
 
+/// The PHP declaration of an `async` member is its `\Generator`, so a plain PHP class that implements one declares
+/// `\Generator`, spec section 22, or the compile refuses its file and names that declaration, where PHP refused the
+/// class only when it loaded it.
+#[test]
+fn a_plain_class_implements_an_async_member_with_its_php_declaration() {
+    let directory = library_project(&[(
+        "app/Greeter.sharp",
+        "namespace App;\n\ninternal interface Greeter\n{\n    async string greet();\n}\n",
+    )]);
+    let root = directory.path();
+    let greeter = |declared: &str, body: &str| {
+        format!(
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App;\n\nfinal class PlainGreeter implements Greeter\n{{\n    public function greet(): {declared}\n    {{\n{body}    }}\n}}\n"
+        )
+    };
+    write(root, "app/PlainGreeter.php", &greeter("string", "        return 'plain';\n"));
+
+    let refused = compile(root);
+
+    assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
+    assert!(printed(&refused).contains("app/PlainGreeter.php:"), "{}", printed(&refused));
+    assert!(printed(&refused).contains("public function greet(): \\Generator"), "{}", printed(&refused));
+
+    write(root, "app/PlainGreeter.php", &greeter("\\Generator", "        yield;\n\n        return 'plain';\n"));
+    compile_succeeds(root);
+}
+
 /// A computed property's default body runs as the method `<property>@<Interface>` of the interface's `Defaults` trait,
 /// spec section 22, so a plain PHP class that uses the trait reads the body as that method, of the property's type.
 #[test]
@@ -4154,6 +4181,31 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 /// A project copied with its `.sharp` folder restores its analysis on its first edit in the new folder, as it does in
 /// place, since the analysis's objects are in the `.sharp` folder beside the ref that names them.
 #[cfg(unix)]
+/// `sharp build <path>...` checks the named files, here outside the project's sources, with the analyzer, the linter
+/// and the guard, reports them in the format it is given, and compiles nothing into `.sharp`.
+#[test]
+fn a_build_of_named_paths_checks_them_without_compiling() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "tools/fixtures/probe.php", "<?php\n\nfunction probe(): int\n{\n    return 'probe';\n}\n");
+    write(root, "tools/fixtures/clean.php", "<?php\n\nfunction clean(): int\n{\n    return 1;\n}\n");
+    let build =
+        |path: &str| process::output(command(root, "never").args(["--reporting-format", "emacs", path])).unwrap();
+
+    let probe = build("tools/fixtures/probe.php");
+    let clean = build("tools/fixtures/clean.php");
+
+    assert_eq!(probe.status.code(), Some(1), "{}", printed(&probe));
+    assert!(
+        String::from_utf8_lossy(&probe.stdout)
+            .contains("tools/fixtures/probe.php:5:12:error - invalid-return-statement"),
+        "{}",
+        printed(&probe)
+    );
+    assert_eq!(clean.status.code(), Some(0), "{}", printed(&clean));
+    assert!(!root.join(".sharp").exists(), "{}", printed(&clean));
+}
+
 #[test]
 fn a_copied_project_s_first_edit_restores_its_analysis() {
     let directory = project(ORDER, MONEY);
@@ -5564,6 +5616,29 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
         assert_eq!(issue_lines(&output), expected, "{modules:?}: {}", printed(&output));
         assert!(generation_file(&compiled(root, "app/Tenant/Store/Receipts.sharp")).is_some(), "{modules:?}");
     }
+}
+
+/// Spec section 32: a class in PHP's root namespace, as `PDOException` or `TypeError`, is imported with no entry, so a
+/// module whose `imports` line lists only `App.Shop` imports both and builds clean in a project with the standard
+/// library installed, which states their `extern` lines.
+#[test]
+fn a_module_with_an_imports_line_imports_a_php_root_class() {
+    let directory = library_project(&[
+        (
+            "app/Shop/Order.sharp",
+            "namespace App.Shop;\n\npublic class Order\n{\n    public static string number(string code) => code;\n}\n",
+        ),
+        ("app/Tenant/Module.sharp", "namespace App.Tenant;\n\nmodule\n{\n    imports App.Shop;\n}\n"),
+        (
+            "app/Tenant/Checkout.sharp",
+            "namespace App.Tenant;\n\nimport App.Shop.Order;\nimport PDOException;\nimport TypeError;\n\npublic class Checkout\n{\n    public static string place(string code)\n    {\n        try {\n            return Order.number(code);\n        } catch (PDOException error) {\n            throw new TypeError(error.getMessage());\n        }\n    }\n}\n",
+        ),
+    ]);
+
+    let output = compile_lines(directory.path());
+
+    assert_eq!(issue_lines(&output), Vec::<String>::new(), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
 }
 
 /// `sharp build` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
@@ -7723,6 +7798,48 @@ fn format_writes_the_sharp_analysis_name_in_place_of_an_old_sdk_name() {
     assert!(quiet.contains("public RuleDefinition $definition {\n        get {"), "{quiet}\n{formatted}");
     let spans = std::fs::read_to_string(root.join("app/spans.php")).unwrap();
     assert!(spans.contains("return [$span->start, NodeKind::ClassDeclaration];"), "{spans}\n{formatted}");
+}
+
+/// `avoid-catching-error` warns on a catch of a PHP engine `Error`, and never on an exception PHP# code declares, as
+/// `ArgumentException`, though it extends `ValueError`, or a project exception that extends it.
+#[test]
+fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
+    let directory = library_project(&[
+        ("app/BadAmount.sharp", "namespace App;\n\npublic class BadAmount : ArgumentException\n{\n}\n"),
+        (
+            "app/Payments.sharp",
+            "namespace App;\n\nimport TypeError;\n\npublic final class Payments\n{\n    public int parse(string text)\n    {\n        try {\n            return this.read(text);\n        } catch (BadAmount e) {\n            return 1;\n        } catch (ArgumentException e) {\n            return 0;\n        }\n    }\n\n    public int guard(string text)\n    {\n        try {\n            return this.read(text);\n        } catch (TypeError e) {\n            return 0;\n        }\n    }\n\n    private int read(string text) => text.length() > 0 ? 1 : throw new BadAmount(\"empty\");\n}\n",
+        ),
+    ]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(text.matches("warning[avoid-catching-error]").count(), 1, "{text}");
+    assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
+}
+
+/// Spec section 34: a sync method that calls its work inside a `try` with a `finally` gives back async work unstarted,
+/// and the `finally` runs before anything awaits it, so a call that hands it async work is refused, naming the async
+/// wrapper to write. The same call with sync work builds, and so does an async wrapper that awaits inside the `try`.
+#[test]
+fn a_sync_wrapper_s_finally_refuses_async_work() {
+    let directory = library_project(&[(
+        "app/Recorder.sharp",
+        "namespace App;\n\npublic synchronized class Recorder\n{\n    private bool inside = false;\n\n    private TResult scoped<TResult>(Function<TResult()> work)\n    {\n        this.inside = true;\n        try {\n            return work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async TResult awaited<TResult>(Function<Async<TResult>()> work)\n    {\n        this.inside = true;\n        try {\n            return await work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async void record()\n    {\n        this.inside = !this.inside;\n    }\n\n    private int count() => this.inside ? 1 : 0;\n\n    public async void run()\n    {\n        await this.scoped(() => this.record());\n        await this.awaited(() => this.record());\n    }\n\n    public int total() => this.scoped(() => this.count());\n}\n",
+    )]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(
+            "app/Recorder.sharp:36:27: error[async-escapes-finally]: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("error: found 1 issues"), "{text}");
 }
 
 /// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build

@@ -249,10 +249,11 @@ function measure_generated(string $mago, string $root): array
  */
 function measure_project(string $mago, string $folder, string $edit, string $root, array $scenarios): array
 {
-    $project = working_copy($folder);
+    $key = preparation_key($mago);
+    $project = working_copy($folder, $key);
     mkdir($root);
     $environment = ['XDG_CACHE_HOME' => "{$root}/cache"];
-    $prepared = prepared_copy($mago, $folder, $project, $environment);
+    $prepared = prepared_copy($mago, $key, $folder, $project, $environment);
     $started = microtime(true);
     run(['rsync', '-a', '--chmod=u+w', '--delete', "{$prepared}/", "{$project}/"], getcwd());
     printf("reset of %s from %s: %.1f s\n", basename($project), basename($prepared), microtime(true) - $started);
@@ -366,25 +367,38 @@ function format_release(string $mago, string $project, array $environment): void
 
 /**
  * The copy of `$folder` brought to the release of `$mago`, as a user upgrades once, kept beside it as
- * `<folder>-prepared-<key>`, where the key names `$mago`'s binary and, for a build of this checkout, the commit its
- * library comes from. Each round resets its working copy from it and counts only the compile, since the preparation,
- * `sharp format` above all, took 187 s of a round on the frozen project and pushed rounds past the 300 s a measure step
- * gets. The preparation runs in `$project`, the working copy, in steps that each leave a marker there, so a run stopped
- * at its time limit goes on from the last step the next run: the reset from `$folder`, the release's library, `sharp
- * format`, and the copy to the prepared folder, which rsync resumes.
+ * `<folder>-prepared-<key>`, `$key` from preparation_key. Each round resets its working copy from it and counts only
+ * the compile, since the preparation, `sharp format` above all, took 187 s of a round on the frozen project and pushed
+ * rounds past the 300 s a measure step gets. The preparation runs in `$project`, the working copy, in steps that each
+ * leave a marker named for the working copy in `<prepared>.steps`, so a run stopped at its time limit goes on from the
+ * last step the next run: the reset from `$folder`, the release's library, `sharp format`, and the copy to the
+ * prepared folder, which rsync resumes and a rename ends. No marker sits in a copy, where an rsync would carry it to
+ * another key's copy. `<project>.preparing` beside the working copy names the key whose steps last changed it, and a
+ * key that finds another's name there starts again from the reset.
  */
-function prepared_copy(string $mago, string $folder, string $project, array $environment): string
+function prepared_copy(string $mago, string $key, string $folder, string $project, array $environment): string
 {
     $folder = realpath($folder);
-    $library = checkout_build($mago) ? commit() : '';
-    $key = substr(sha1(sha1_file($mago) . $library), 0, 12);
     $prepared = dirname($folder) . '/' . basename($folder) . "-prepared-{$key}";
-    if (is_file("{$prepared}/.speed-prepared")) {
+    if (is_dir($prepared)) {
         printf("prepared copy %s: reused\n", basename($prepared));
 
         return $prepared;
     }
-    $step = static fn (string $name): string => "{$project}/.speed-{$key}-{$name}";
+    $steps = "{$prepared}.steps";
+    if (!is_dir($steps)) {
+        mkdir($steps);
+    }
+    $step = static fn (string $name): string => "{$steps}/" . basename($project) . "-{$name}";
+    $preparing = "{$project}.preparing";
+    if (!is_file($preparing) || file_get_contents($preparing) !== $key) {
+        foreach (['reset', 'library', 'format'] as $name) {
+            if (is_file($step($name))) {
+                unlink($step($name));
+            }
+        }
+        file_put_contents($preparing, $key);
+    }
     if (!is_file($step('reset'))) {
         $started = microtime(true);
         run(['rsync', '-a', '--chmod=u+w', '--delete', "{$folder}/", "{$project}/"], getcwd());
@@ -404,7 +418,6 @@ function prepared_copy(string $mago, string $folder, string $project, array $env
     $started = microtime(true);
     $building = "{$prepared}.building";
     run(['rsync', '-a', '--chmod=u+w', '--delete', "{$project}/", "{$building}/"], getcwd());
-    touch("{$building}/.speed-prepared");
     rename($building, $prepared);
     printf("prepared copy %s: %.1f s\n", basename($prepared), microtime(true) - $started);
 
@@ -414,20 +427,46 @@ function prepared_copy(string $mago, string $folder, string $project, array $env
 
 
 /**
- * The first working copy of `$folder` beside it, `<folder>-speed-<n>` from 1, whose `<copy>.lock` this run can lock,
- * held until the run exits, so two runs never share a copy. A copy that doesn't exist yet is cloned from `$folder`.
+ * The key of the copy of a project prepared for `$mago`, see prepared_copy: its binary and, for a build of this
+ * checkout, the commit its library comes from.
  */
-function working_copy(string $folder): string
+function preparation_key(string $mago): string
+{
+    $library = checkout_build($mago) ? commit() : '';
+
+    return substr(sha1(sha1_file($mago) . $library), 0, 12);
+}
+
+/**
+ * A working copy of `$folder` beside it, `<folder>-speed-<n>` from 1, whose `<copy>.lock` this run can lock, held until
+ * the run exits, so two runs never share a copy. A copy that `$key`'s preparation reset, and whose `.preparing` still
+ * names `$key`, comes first, so a preparation a run stopped goes on in the copy that holds its finished steps, then the
+ * first copy free. A copy that doesn't exist yet is cloned from `$folder`.
+ */
+function working_copy(string $folder, string $key): string
 {
     $folder = realpath($folder);
-    for ($number = 1; ; $number++) {
-        $copy = dirname($folder) . '/' . basename($folder) . "-speed-{$number}";
+    $copy = static fn (int $number): string => dirname($folder) . '/' . basename($folder) . "-speed-{$number}";
+    $take = static function (string $copy): bool {
         $lock = fopen("{$copy}.lock", 'c');
-        if ($lock !== false && flock($lock, LOCK_EX | LOCK_NB)) {
-            register_shutdown_function(static fn () => flock($lock, LOCK_UN));
-            break;
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            return false;
+        }
+        register_shutdown_function(static fn () => flock($lock, LOCK_UN));
+
+        return true;
+    };
+    $steps = dirname($folder) . '/' . basename($folder) . "-prepared-{$key}.steps";
+    for ($number = 1; is_dir($copy($number)); $number++) {
+        $preparing = "{$copy($number)}.preparing";
+        $started = is_file("{$steps}/" . basename($copy($number)) . '-reset');
+        if ($started && is_file($preparing) && file_get_contents($preparing) === $key && $take($copy($number))) {
+            return $copy($number);
         }
     }
+    for ($number = 1; !$take($copy($number)); $number++) {
+    }
+    $copy = $copy($number);
     if (!is_dir($copy)) {
         $clone = PHP_OS_FAMILY === 'Darwin' ? ['cp', '-cR'] : ['cp', '-R', '--reflink=auto'];
         run([...$clone, $folder, $copy], getcwd());
