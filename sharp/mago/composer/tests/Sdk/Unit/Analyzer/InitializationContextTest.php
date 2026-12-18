@@ -2,18 +2,20 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\InitializationContext;
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\PHPVersion;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\InitializationContext;
+use Sharp\Analysis\PHPVersion;
+use Sharp\Analysis\StubCollector;
+use Sharp\ArgumentException;
 
 final class InitializationContextTest extends TestCase
 {
     public function testStubsAreCollectedInInsertionOrder(): void
     {
-        $context = new InitializationContext(PHPVersion::fromParts(8, 5));
+        $stubs = new StubCollector();
+        $context = new InitializationContext(PHPVersion::fromParts(8, 5), $stubs->add(...));
         $context->addStub('first.php', '<?php class First {}');
         $context->addMultipleStubs([
             'second.php' => '<?php class Second {}',
@@ -22,28 +24,28 @@ final class InitializationContextTest extends TestCase
 
         self::assertSame(
             [
-                ['first.php',  '<?php class First {}'],
-                ['second.php', '<?php class Second {}'],
-                ['third.php',  '<?php class Third {}'],
+                'first.php' => '<?php class First {}',
+                'second.php' => '<?php class Second {}',
+                'third.php' => '<?php class Third {}',
             ],
-            $context->getStubs(),
+            $stubs->stubs,
         );
     }
 
     public function testDuplicateStubFilenameIsRejected(): void
     {
-        $context = new InitializationContext(PHPVersion::fromParts(8, 5));
+        $context = new InitializationContext(PHPVersion::fromParts(8, 5), static function (string $filename, string $bytes): void {});
         $context->addStub('duplicate.php', 'first');
 
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $context->addStub('duplicate.php', 'second');
     }
 
     public function testInvalidStubFilenameIsRejected(): void
     {
-        $context = new InitializationContext(PHPVersion::fromParts(8, 5));
+        $context = new InitializationContext(PHPVersion::fromParts(8, 5), static function (string $filename, string $bytes): void {});
 
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $context->addStub("invalid\0name.php", '<?php');
     }
 }

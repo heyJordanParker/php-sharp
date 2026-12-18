@@ -2,23 +2,23 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit;
+namespace Sharp\Analysis\Tests\Unit;
 
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\WorkerReducer;
-use Mago\Sdk\WorkerReductionContext;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\WorkerReducer;
+use Sharp\Analysis\WorkerReductionContext;
+use Sharp\ArgumentException;
 
 final class WorkerReductionContextTest extends TestCase
 {
     public function testPreservesOrderedPayloads(): void
     {
-        $context = new WorkerReductionContext(['first', '', 'third']);
+        $context = new WorkerReductionContext(['first', '', 'third'], static function (Level $level, string $code, Issue $issue): void {});
 
         self::assertSame(['first', '', 'third'], $context->workerPayloads);
     }
@@ -45,24 +45,26 @@ final class WorkerReductionContextTest extends TestCase
      */
     public function testAReducerReportsIssuesTheWorkerTakesOnce(): void
     {
-        $context = new WorkerReductionContext(['first']);
+        $reported = [];
+        $context = new WorkerReductionContext(
+            ['first'],
+            static function (Level $level, string $code, Issue $issue) use (&$reported): void {
+                $reported[] = [$level, $code, $issue];
+            },
+        );
         $issue = Issue::at('This body repeats another.', new SourceLocation('src/Second.php', new Span(3, 9)));
         $context->report(Level::Error, 'duplicate-body', $issue);
         $context->report(Level::Warning, 'near-duplicate', $issue);
 
-        [$first, $second] = $context->takeReportedIssues();
-
-        self::assertSame([Level::Error, 'duplicate-body', $issue], [$first->level, $first->code, $first->issue]);
-        self::assertSame([Level::Warning, 'near-duplicate', $issue], [$second->level, $second->code, $second->issue]);
-        self::assertSame([], $context->takeReportedIssues());
+        self::assertSame([[Level::Error, 'duplicate-body', $issue], [Level::Warning, 'near-duplicate', $issue]], $reported);
     }
 
     public function testAReducerIssueNeedsACode(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
         $this->expectExceptionMessage('A worker reducer issue code cannot be empty.');
 
-        (new WorkerReductionContext(['first']))->report(
+        new WorkerReductionContext(['first'], static function (Level $level, string $code, Issue $issue): void {})->report(
             Level::Error,
             '',
             Issue::at('This body repeats another.', new SourceLocation('src/Second.php', new Span(3, 9))),
