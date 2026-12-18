@@ -23,22 +23,23 @@ declare(strict_types=1);
 namespace Acme\Mago\Analyzer\Providers;
 
 use Acme\Domain\User;
-use Mago\Sdk\Analyzer\AssertionProviderContext;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
-use Mago\Sdk\Analyzer\FunctionAssertionProvider;
-use Mago\Sdk\Analyzer\FunctionTarget;
-use Mago\Sdk\Analyzer\InvocationAssertions;
-use Mago\Sdk\Analyzer\Type;
+use Sharp\Analysis\Analyzer\AssertionProviderContext;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertion;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertionKind;
+use Sharp\Analysis\Analyzer\FunctionAssertionProvider;
+use Sharp\Analysis\Analyzer\FunctionTarget;
+use Sharp\Analysis\Analyzer\InvocationAssertions;
+use Sharp\Analysis\Type;
 
 final class IsUserAssertion implements FunctionAssertionProvider
 {
-    public function getTargets(): array
-    {
-        return [FunctionTarget::exact('Acme\\is_user')];
+    public array $targets {
+        get {
+            return [FunctionTarget::exact('Acme\\is_user')];
+        }
     }
 
-    public function getAssertions(AssertionProviderContext $context): ?InvocationAssertions
+    public function assertions(AssertionProviderContext $context): ?InvocationAssertions
     {
         return new InvocationAssertions(
             ifTrueAssertions: [
