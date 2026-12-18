@@ -107,8 +107,19 @@ pub(crate) fn report_renamed_getter(context: &mut Context<'_, '_>, class: Word, 
     let source = context.source_file.sharp_source();
     let after = source.get(selector.end.offset as usize..).unwrap_or_default();
     let called_bare = after.starts_with(b"()");
+    // A getter of a literal, as `getLiteralString()`, is the property `literalStringValue` now, beside the static
+    // factory `literalString(…)` that builds such a type.
+    let valued = format!("{renamed}Value");
+    if context.codebase.property_exists(class, word(format!("${valued}"))) {
+        renamed = valued;
+    }
     let is_property = context.codebase.property_exists(class, word(format!("${renamed}")));
-    if !is_property && !context.codebase.method_exists(class, word(&renamed)) {
+    let is_instance_method = context
+        .codebase
+        .get_method(class, word(&renamed))
+        .and_then(|method| method.method_metadata.as_ref())
+        .is_some_and(|method| !method.is_static);
+    if !is_property && !is_instance_method {
         return false;
     }
     let mut edits = vec![TextEdit::replace(selector, renamed.clone())];
@@ -277,9 +288,10 @@ pub(crate) fn report_implemented_method(
 const RENAMED_METHODS: [(&str, &str); 3] = [("symbol", "fromSymbol"), ("file", "fromFile"), ("__toString", "toString")];
 
 /// The names the analysis SDK gave the members whose plain PHP names are keywords of PHP#: a boolean takes `is`, a
-/// class name `className`, an enum case's name `caseName`, and a signature's `return` `returnType`.
-const RENAMED_MEMBERS: [(&str, &str); 8] = [
+/// class name `className`, or `classLike` for a class's metadata, an enum case's name `caseName`, and a signature's `return` `returnType`.
+const RENAMED_MEMBERS: [(&str, &str); 9] = [
     ("class", "className"),
+    ("class", "classLike"),
     ("case", "caseName"),
     ("static", "isStatic"),
     ("final", "isFinal"),
@@ -295,9 +307,10 @@ pub(crate) fn renamed_member(context: &Context<'_, '_>, class: Word, old: &str) 
     if !name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) {
         return None;
     }
-    let (_, new) = RENAMED_MEMBERS.iter().find(|(renamed, _)| *renamed == old)?;
-
-    context.codebase.property_exists(class, word(format!("${new}"))).then_some(*new)
+    RENAMED_MEMBERS
+        .iter()
+        .find(|(renamed, new)| *renamed == old && context.codebase.property_exists(class, word(format!("${new}"))))
+        .map(|(_, new)| *new)
 }
 
 /// Reports the read or write of `property`, a property the analysis SDK's class `class` gives under a new name now.
