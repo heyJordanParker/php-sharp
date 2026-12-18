@@ -456,8 +456,8 @@ internal class AnalyzerProtocol
             }
         }
         writer.writeCount(classLike.requiredExtends);
-        for (const required of classLike.requiredExtends) {
-            writer.writeBytes(required);
+        for (const requiredClass of classLike.requiredExtends) {
+            writer.writeBytes(requiredClass);
         }
         AnalyzerProtocol.writeRefinedMembers(writer, classLike.properties);
         writer.writeU32(classLike.methods.count());
@@ -775,7 +775,8 @@ internal class AnalyzerProtocol
             || requestKind == AnalyzerProtocol.AFTER_FILE_ANALYSIS_BATCH_REQUEST;
         const writer = AnalyzerProtocol.createMessage(responseKind);
         writer.writeCount(reportedIssues);
-        for (const [plugin, reported, reportingFile] of reportedIssues) {
+        for (const issueEntry of reportedIssues) {
+            const [plugin, reported, reportingFile] = issueEntry;
             writer.writeU16(plugin);
             if (afterFile) {
                 writer.writeBytes(
@@ -785,7 +786,8 @@ internal class AnalyzerProtocol
             AnalyzerProtocol.writeIssue(writer, reported, reportingFile);
         }
         writer.writeCount(contributedReferences);
-        for (const [plugin, source, target, kind, discoveryFile] of contributedReferences) {
+        for (const reference of contributedReferences) {
+            const [plugin, source, target, kind, discoveryFile] = reference;
             writer.writeU16(plugin);
             if (requestKind != AnalyzerProtocol.BEFORE_ANALYSIS_REQUEST) {
                 writer.writeString(
@@ -801,7 +803,8 @@ internal class AnalyzerProtocol
             writer.writeU8(kind.value);
         }
         writer.writeCount(recordedReads);
-        for (const [file, issueReads, codeReads, end] of recordedReads) {
+        for (const read of recordedReads) {
+            const [file, issueReads, codeReads, end] = read;
             if (requestKind != AnalyzerProtocol.BEFORE_ANALYSIS_REQUEST) {
                 writer.writeBytes(file ?? throw new ProtocolViolationException("A file analysis read names no file."));
             }
