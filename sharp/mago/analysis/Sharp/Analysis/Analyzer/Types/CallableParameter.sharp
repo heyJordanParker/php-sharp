@@ -1,7 +1,7 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
-import Sharp.Analysis.Analyzer.DefinitionName;
 import Sharp.Analysis.Analyzer.Type;
+import Sharp.Analysis.DefinitionName;
 
 // A parameter of a callable signature.
 public struct CallableParameter
