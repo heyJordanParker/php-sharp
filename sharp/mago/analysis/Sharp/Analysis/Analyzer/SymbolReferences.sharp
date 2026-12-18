@@ -1,0 +1,95 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.Analyzer.Metadata.MemberIdentifier;
+import Sharp.Analysis.HostClient;
+
+// Mago's final merged symbol reference graph, read on demand.
+public class SymbolReferences
+{
+    private Map<string, List<SymbolReference>> to = [:];
+
+    private Map<string, List<SymbolReference>> from = [:];
+
+    internal SymbolReferences(
+        private HostClient host { get; },
+        private int generation { get; },
+        public ReferenceSummary summary { get; },
+    ) {}
+
+    public int body => this.summary.body;
+
+    public int signature => this.summary.signature;
+
+    public int maps => this.summary.maps;
+
+    public List<SymbolReference> getReferencesTo(string|MemberIdentifier target) =>
+        this.getMultipleReferencesTo([target])[0];
+
+    public List<List<SymbolReference>> getMultipleReferencesTo(List<string|MemberIdentifier> targets)
+    {
+        Map<string, string|MemberIdentifier> missing = [:];
+        for (const target of targets) {
+            const key = SymbolReferences.symbolKey(target);
+            if (!this.to.containsKey(key)) {
+                missing[key] = target;
+            }
+        }
+        if (!missing.isEmpty()) {
+            const response = this.host.request(
+                Protocol.writeReferenceQuery(this.generation, Protocol.GET_REFERENCES_TO, missing.values()),
+            );
+            const found = Protocol.readReferenceQueryResponse(
+                response,
+                this.generation,
+                Protocol.GET_REFERENCES_TO,
+                missing.count(),
+            );
+            const keys = missing.keys();
+            for (let index = 0; index < keys.count(); index++) {
+                this.to[keys[index]] = found[index];
+            }
+        }
+
+        return targets.map(target => this.to[SymbolReferences.symbolKey(target)] ?? []);
+    }
+
+    public List<SymbolReference> getReferencesFrom(string|MemberIdentifier|ReferenceOrigin source) =>
+        this.getMultipleReferencesFrom([source])[0];
+
+    public List<List<SymbolReference>> getMultipleReferencesFrom(List<string|MemberIdentifier|ReferenceOrigin> sources)
+    {
+        const origins = sources.map(source => source is ReferenceOrigin origin
+            ? origin
+            : ReferenceOrigin.symbol(source as string|MemberIdentifier));
+        Map<string, ReferenceOrigin> missing = [:];
+        for (const origin of origins) {
+            const key = SymbolReferences.originKey(origin);
+            if (!this.from.containsKey(key)) {
+                missing[key] = origin;
+            }
+        }
+        if (!missing.isEmpty()) {
+            const response = this.host.request(
+                Protocol.writeReferenceQuery(this.generation, Protocol.GET_REFERENCES_FROM, missing.values()),
+            );
+            const found = Protocol.readReferenceQueryResponse(
+                response,
+                this.generation,
+                Protocol.GET_REFERENCES_FROM,
+                missing.count(),
+            );
+            const keys = missing.keys();
+            for (let index = 0; index < keys.count(); index++) {
+                this.from[keys[index]] = found[index];
+            }
+        }
+
+        return origins.map(origin => this.from[SymbolReferences.originKey(origin)] ?? []);
+    }
+
+    private static string symbolKey(string|MemberIdentifier symbol) =>
+        symbol is MemberIdentifier member ? `m\0${member.class}\0${member.member}` : `s\0${symbol}`;
+
+    private static string originKey(ReferenceOrigin origin) =>
+        origin.file is string file ? `f\0${file}` : SymbolReferences.symbolKey(origin.symbol ?? "");
+}

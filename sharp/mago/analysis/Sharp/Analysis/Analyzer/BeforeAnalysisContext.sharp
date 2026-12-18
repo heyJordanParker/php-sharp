@@ -1,0 +1,12 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.PHPVersion;
+
+// What a before-analysis hook gets.
+public class BeforeAnalysisContext : LifecycleContext
+{
+    public ReferenceRegistry references { get; } = new ReferenceRegistry();
+
+    internal BeforeAnalysisContext(PHPVersion phpVersion, Codebase codebase, TypeComparator types)
+        : super(phpVersion, codebase, types) {}
+}
