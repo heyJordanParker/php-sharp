@@ -1,5 +1,7 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
+import Sharp.Analysis.Analyzer.Type;
+import Sharp.Analysis.Analyzer.VariableDefinedness;
 import Sharp.Analysis.Syntax.NodeKind;
 
 // What mago sends with one targeted node of a node-analysis batch.
