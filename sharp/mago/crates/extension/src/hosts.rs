@@ -677,7 +677,8 @@ mod tests {
         Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None, None).unwrap()
     }
 
-    const WORKER: &str = "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
+    const WORKER: &str =
+        "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
 
     #[test]
     fn two_hosts_that_declare_one_class_are_refused_naming_both_and_the_class() {
