@@ -15,7 +15,7 @@ Register a `MethodTarget` for framework-owned call paths:
 
 ```php
 use Acme\Framework\Http\Controller;
-use Mago\Sdk\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\MethodTarget;
 
 $registry->registerEntryPoint(
     MethodTarget::allMethods(Controller::class),
@@ -28,7 +28,7 @@ Use the narrowest method pattern available. If only `handle` is framework-invoke
 
 ```php
 use Acme\Framework\Console\Command;
-use Mago\Sdk\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\MethodTarget;
 
 $registry->registerEntryPoint(
     MethodTarget::exact(Command::class, 'handle'),
@@ -42,7 +42,7 @@ When an attribute marks invoked methods, register it directly:
 ```php
 use Acme\Framework\Http\Controller;
 use Acme\Framework\Routing\Route;
-use Mago\Sdk\Analyzer\ClassTarget;
+use Sharp\Analysis\Analyzer\ClassTarget;
 
 $registry->registerAttributedEntryPoint(
     ClassTarget::exact(Controller::class),
@@ -65,15 +65,16 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Analyzer\Hooks;
 
-use Mago\Sdk\Analyzer\IssueFilterContext;
-use Mago\Sdk\Analyzer\IssueFilterDecision;
-use Mago\Sdk\Analyzer\IssueFilterHook;
+use Sharp\Analysis\Analyzer\IssueFilterContext;
+use Sharp\Analysis\Analyzer\IssueFilterDecision;
+use Sharp\Analysis\Analyzer\IssueFilterHook;
 
 final class GeneratedProxyIssueFilter implements IssueFilterHook
 {
-    public function getCodes(): array
-    {
-        return ['non-existent-method'];
+    public array $codes {
+        get {
+            return ['non-existent-method'];
+        }
     }
 
     public function filterIssue(IssueFilterContext $context): IssueFilterDecision
@@ -87,7 +88,7 @@ final class GeneratedProxyIssueFilter implements IssueFilterHook
 }
 ```
 
-`getCodes()` must return a non-empty list of native analyzer issue codes. Mago sends only those codes to the extension and batches all relevant issues for a file in one worker request. The PHP method remains per issue, but it does not create one IPC round trip per issue.
+`$codes` must hold a non-empty list of native analyzer issue codes. Mago sends only those codes to the extension and batches all relevant issues for a file in one worker request. The PHP method remains per issue, but it does not create one IPC round trip per issue.
 
 `IssueFilterContext` contains:
 
