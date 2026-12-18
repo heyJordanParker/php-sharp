@@ -2,32 +2,32 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ArrayKey;
-use Mago\Sdk\Analyzer\Type\ArrayKeyKind;
-use Mago\Sdk\Analyzer\Type\CallableType;
-use Mago\Sdk\Analyzer\Type\FloatType;
-use Mago\Sdk\Analyzer\Type\FloatTypeKind;
-use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
-use Mago\Sdk\Analyzer\Type\GenericParent;
-use Mago\Sdk\Analyzer\Type\GenericParentKind;
-use Mago\Sdk\Analyzer\Type\IntegerType;
-use Mago\Sdk\Analyzer\Type\IntegerTypeKind;
-use Mago\Sdk\Analyzer\Type\KeyedArrayType;
-use Mago\Sdk\Analyzer\Type\ListElement;
-use Mago\Sdk\Analyzer\Type\ListType;
-use Mago\Sdk\Analyzer\Type\NamedObjectType;
-use Mago\Sdk\Analyzer\Type\StringCasing;
-use Mago\Sdk\Analyzer\Type\StringLiteralKind;
-use Mago\Sdk\Analyzer\Type\StringType;
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\Internal\Analyzer\TypeCodec;
-use Mago\Sdk\Internal\Protocol\ValueReader;
-use Mago\Sdk\Internal\Protocol\ValueWriter;
+use Sharp\Analysis\TypeCodec;
+use Sharp\Analysis\ValueReader;
+use Sharp\Analysis\ValueWriter;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ArrayKey;
+use Sharp\Analysis\Types\ArrayKeyKind;
+use Sharp\Analysis\Types\CallableType;
+use Sharp\Analysis\Types\FloatType;
+use Sharp\Analysis\Types\FloatTypeKind;
+use Sharp\Analysis\Types\FunctionLikeIdentifier;
+use Sharp\Analysis\Types\FunctionLikeKind;
+use Sharp\Analysis\Types\GenericParent;
+use Sharp\Analysis\Types\GenericParentKind;
+use Sharp\Analysis\Types\IntegerType;
+use Sharp\Analysis\Types\IntegerTypeKind;
+use Sharp\Analysis\Types\KeyedArrayType;
+use Sharp\Analysis\Types\ListElement;
+use Sharp\Analysis\Types\ListType;
+use Sharp\Analysis\Types\NamedObjectType;
+use Sharp\Analysis\Types\StringCasing;
+use Sharp\Analysis\Types\StringLiteralKind;
+use Sharp\Analysis\Types\StringType;
+use Sharp\ArgumentException;
 
 final class TypeConstructionTest extends TestCase
 {
@@ -97,9 +97,9 @@ final class TypeConstructionTest extends TestCase
             static fn(): object => new ListType(Type::mixed(), null, -1, false),
             static fn(): object => new NamedObjectType('', null, null, false, false, null, false),
             static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Method, 'run'),
-            static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Function_, 'run', 'Example'),
+            static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Function, 'run', 'Example'),
             // Only a method carries its class's rule, and a PHP# class keys its methods by their declared names.
-            static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Function_, 'run', exactNames: true),
+            static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Function, 'run', exactNames: true),
             static fn(): object => new FunctionLikeIdentifier(FunctionLikeKind::Method, 'run', 'Example', sharp: true),
             static fn(): object => new GenericParent(GenericParentKind::ClassLike, ''),
             static fn(): object => new GenericParent(GenericParentKind::ClassLike, 'Example', 'run'),
@@ -111,7 +111,7 @@ final class TypeConstructionTest extends TestCase
             try {
                 $construct();
                 self::fail('Invalid structured type construction should throw.');
-            } catch (InvalidArgumentException $exception) {
+            } catch (ArgumentException $exception) {
                 self::assertNotSame('', $exception->getMessage());
             }
         }

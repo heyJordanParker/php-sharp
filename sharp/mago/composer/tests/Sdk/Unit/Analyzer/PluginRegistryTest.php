@@ -2,74 +2,74 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\ClassLikeAnalysisHook;
-use Mago\Sdk\Analyzer\ClassLikeTarget;
-use Mago\Sdk\Analyzer\ClassTarget;
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
-use Mago\Sdk\Analyzer\MethodCallAnalysisHook;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\NodeAnalysisContext;
-use Mago\Sdk\Analyzer\NodeAnalysisHook;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Syntax\NodeKind;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\ClassLikeAnalysisHook;
+use Sharp\Analysis\Analyzer\ClassLikeTarget;
+use Sharp\Analysis\Analyzer\ClassTarget;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\MethodCallAnalysisHook;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\NodeAnalysisContext;
+use Sharp\Analysis\Analyzer\NodeAnalysisHook;
+use Sharp\Analysis\RecordingPluginRegistry;
+use Sharp\Analysis\Syntax\NodeKind;
 
 final class PluginRegistryTest extends TestCase
 {
     public function testNodeAnalysisHooksPreserveRegistrationOrder(): void
     {
-        $registry = new PluginRegistry();
+        $registry = new RecordingPluginRegistry();
         $first = self::nodeAnalysisHook(NodeKind::FunctionCall);
         $second = self::nodeAnalysisHook(NodeKind::MethodCall);
 
         $registry->registerNodeAnalysisHook($first);
         $registry->registerNodeAnalysisHook($second);
 
-        self::assertSame([$first, $second], $registry->getNodeAnalysisHooks());
+        self::assertSame([$first, $second], $registry->nodeAnalysisHooks);
     }
 
     public function testCodebaseScanHooksPreserveRegistrationOrder(): void
     {
-        $registry = new PluginRegistry();
+        $registry = new RecordingPluginRegistry();
         $first = self::codebaseScanHook('database/migrations/**/*.php');
         $second = self::codebaseScanHook('config/*.php');
 
         $registry->registerCodebaseScanHook($first);
         $registry->registerCodebaseScanHook($second);
 
-        self::assertSame([$first, $second], $registry->getCodebaseScanHooks());
+        self::assertSame([$first, $second], $registry->codebaseScanHooks);
     }
 
     public function testMethodCallAnalysisHooksPreserveRegistrationOrder(): void
     {
-        $registry = new PluginRegistry();
+        $registry = new RecordingPluginRegistry();
         $first = self::methodCallAnalysisHook(MethodTarget::exact('FrameworkTestCase', 'assert*'));
         $second = self::methodCallAnalysisHook(MethodTarget::exact('MockObject', 'method'));
 
         $registry->registerMethodCallAnalysisHook($first);
         $registry->registerMethodCallAnalysisHook($second);
 
-        self::assertSame([$first, $second], $registry->getMethodCallAnalysisHooks());
+        self::assertSame([$first, $second], $registry->methodCallAnalysisHooks);
     }
 
     public function testClassLikeAnalysisHooksPreserveRegistrationOrder(): void
     {
-        $registry = new PluginRegistry();
+        $registry = new RecordingPluginRegistry();
         $first = self::classLikeAnalysisHook(ClassLikeTarget::descendantsOf('FrameworkTestCase'));
         $second = self::classLikeAnalysisHook(ClassLikeTarget::descendantsOf('FrameworkExtension'));
 
         $registry->registerClassLikeAnalysisHook($first);
         $registry->registerClassLikeAnalysisHook($second);
 
-        self::assertSame([$first, $second], $registry->getClassLikeAnalysisHooks());
+        self::assertSame([$first, $second], $registry->classLikeAnalysisHooks);
     }
 
     public function testFrameworkEntryPointsPreserveRegistrationOrder(): void
     {
-        $registry = new PluginRegistry();
+        $registry = new RecordingPluginRegistry();
         $first = MethodTarget::exact('FrameworkTestCase', 'test*');
         $second = MethodTarget::exact('FrameworkTestCase', 'setUp');
 
@@ -78,13 +78,13 @@ final class PluginRegistryTest extends TestCase
         $registry->registerAttributedEntryPoint('FrameworkTestCase', 'FrameworkTest');
         $registry->registerAttributedEntryPoint(ClassTarget::exact('FrameworkTestCase'), 'FrameworkDataProvider');
 
-        self::assertSame([$first, $second], $registry->getEntryPoints());
+        self::assertSame([$first, $second], $registry->entryPoints);
 
-        $attributed = $registry->getAttributedEntryPoints();
+        $attributed = $registry->attributedEntryPoints;
         self::assertCount(2, $attributed);
-        self::assertSame('FrameworkTestCase', $attributed[0]->class->class);
+        self::assertSame('FrameworkTestCase', $attributed[0]->target->className);
         self::assertSame('FrameworkTest', $attributed[0]->attribute);
-        self::assertSame('FrameworkTestCase', $attributed[1]->class->class);
+        self::assertSame('FrameworkTestCase', $attributed[1]->target->className);
         self::assertSame('FrameworkDataProvider', $attributed[1]->attribute);
     }
 
@@ -95,14 +95,16 @@ final class PluginRegistryTest extends TestCase
                 private readonly NodeKind $target,
             ) {}
 
-            public function getTargets(): array
-            {
-                return [$this->target];
+            public array $targets {
+                get {
+                    return [$this->target];
+                }
             }
 
-            public function getRequirements(): array
-            {
-                return [];
+            public array $requirements {
+                get {
+                    return [];
+                }
             }
 
             public function analyze(NodeAnalysisContext $context): void {}
@@ -122,9 +124,10 @@ final class PluginRegistryTest extends TestCase
                 $this->pattern = $pattern;
             }
 
-            public function getTargets(): array
-            {
-                return [$this->pattern];
+            public array $targets {
+                get {
+                    return [$this->pattern];
+                }
             }
 
             public function scan(CodebaseScanContext $context): void {}
@@ -138,14 +141,16 @@ final class PluginRegistryTest extends TestCase
                 private readonly MethodTarget $target,
             ) {}
 
-            public function getTargets(): array
-            {
-                return [$this->target];
+            public array $targets {
+                get {
+                    return [$this->target];
+                }
             }
 
-            public function getRequirements(): array
-            {
-                return [];
+            public array $requirements {
+                get {
+                    return [];
+                }
             }
 
             public function analyze(NodeAnalysisContext $context): void {}
@@ -159,14 +164,16 @@ final class PluginRegistryTest extends TestCase
                 private readonly ClassLikeTarget $target,
             ) {}
 
-            public function getTargets(): array
-            {
-                return [$this->target];
+            public array $targets {
+                get {
+                    return [$this->target];
+                }
             }
 
-            public function getRequirements(): array
-            {
-                return [];
+            public array $requirements {
+                get {
+                    return [];
+                }
             }
 
             public function analyze(NodeAnalysisContext $context): void {}
