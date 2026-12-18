@@ -1,6 +1,6 @@
 namespace Sharp.Analysis.Syntax;
 
-import Sharp.Analysis.ProtocolException;
+import Sharp.Analysis.ProtocolViolationException;
 import Sharp.Analysis.Span;
 
 // The resolved names of a source snapshot, read on demand from what mago sends: each name's start in four bytes, in
@@ -66,7 +66,7 @@ internal class ResolvedNameStore
                 1 => Binding.ClassName,
                 2 => Binding.Constant,
                 3 => Binding.Member,
-                default => throw new ProtocolException("A resolved name has an unknown binding."),
+                default => throw new ProtocolViolationException("A resolved name has an unknown binding."),
             },
         );
         this.names[index] = made;
@@ -81,5 +81,5 @@ internal class ResolvedNameStore
     private int word(string bytes, int offset) =>
         global.unpack("N", bytes, offset) is [int value]
             ? value
-            : throw new ProtocolException(`The resolved names end before offset ${offset}.`);
+            : throw new ProtocolViolationException(`The resolved names end before offset ${offset}.`);
 }
