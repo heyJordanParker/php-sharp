@@ -923,10 +923,10 @@ pub(super) fn class_like(
 ) -> Result<Value, ExternalAnalyzerError> {
     let dialect = session.dialect(metadata.span);
     let kind = match metadata.kind {
-        SymbolKind::Class => "Class_",
-        SymbolKind::Enum => "Enum",
-        SymbolKind::Trait => "Trait",
-        SymbolKind::Interface => "Interface",
+        SymbolKind::Class => "ClassDeclaration",
+        SymbolKind::Enum => "EnumDeclaration",
+        SymbolKind::Trait => "TraitDeclaration",
+        SymbolKind::Interface => "InterfaceDeclaration",
     };
 
     Ok(object(
@@ -1044,7 +1044,7 @@ fn function_like(
     let dialect = session.dialect(metadata.span);
     let method = metadata.method_metadata.as_ref();
     let kind = match metadata.kind {
-        FunctionLikeKind::Function => "Function_",
+        FunctionLikeKind::Function => "Function",
         FunctionLikeKind::Method => "Method",
         FunctionLikeKind::Closure => "Closure",
         FunctionLikeKind::ArrowFunction => "ArrowFunction",
