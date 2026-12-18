@@ -1012,7 +1012,7 @@ pub(crate) fn report_dropped<'arena>(
     });
 }
 
-/// Spec section 34: refuses `value`, the value an `async` body gives, where it is an `Async<T>` and the body's own result
+/// Spec section 34: refuses `value`, the value an `async` lambda gives, where it is an `Async<T>` and the body's own result
 /// `declared` is no `Async`: an `Async` nothing awaits, as `async () => this.inner()` gives. The fix drops the `async` of
 /// a lambda whose whole body is the call, which then gives that `Async` itself, and awaits the value otherwise.
 pub(crate) fn report_given_async<'ctx, 'arena>(
@@ -1027,7 +1027,11 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
     if !context.dialect.is_sharp() {
         return;
     }
-    let Some(body) = block_context.scope.get_function_like().filter(|body| body.is_async) else {
+    let Some(body) = block_context
+        .scope
+        .get_function_like()
+        .filter(|body| body.is_async && (body.kind.is_closure() || body.kind.is_arrow_function()))
+    else {
         return;
     };
     if declared.is_some_and(|declared| async_value(context.codebase, declared).is_some()) {
