@@ -1,0 +1,13 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+import Sharp.Analysis.Analyzer.Type;
+
+// A property of an object shape type.
+public struct ObjectProperty
+{
+    public ObjectProperty(
+        public string name { get; },
+        public bool optional { get; },
+        public Type type { get; },
+    ) {}
+}
