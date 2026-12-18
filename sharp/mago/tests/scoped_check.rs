@@ -37,9 +37,10 @@ fn workspace(repository: &Path) -> tempfile::TempDir {
     directory
 }
 
-/// Gives `workspace` a Composer autoloader that requires the repository's, which installs php-sharp-composer and its
-/// analysis SDK, so its extension host reaches `Sharp.Analysis`.
+/// Installs php-sharp-composer in `workspace`, as every project holds it, and gives it a Composer autoloader that
+/// requires the repository's, which loads the package's classes, so its extension host reaches `Sharp.Analysis`.
 fn require_repository_autoloader(workspace: &Path) {
+    common::compiling::install_standard_library(workspace);
     std::fs::create_dir_all(workspace.join("vendor")).expect("vendor directory");
     let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
     std::fs::write(workspace.join("vendor/autoload.php"), format!("<?php\n\nrequire {autoload:?};\n"))
