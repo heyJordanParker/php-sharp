@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 use function basename;
 use function class_exists;
@@ -24,10 +24,10 @@ require_once \dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class LooksUpAClassHook implements AfterFileAnalysisHook
 {
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -41,10 +41,10 @@ final class LooksUpAClassPlugin implements Plugin
         private readonly string $tag,
     ) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('lookup-' . $this->tag, 'Lookup ' . $this->tag, 'Looks up the class of each file.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
