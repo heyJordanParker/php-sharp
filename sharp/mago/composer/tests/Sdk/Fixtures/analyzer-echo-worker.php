@@ -205,7 +205,7 @@ final class EchoForwardProvider implements CallForwardingProvider
             'forward '
             . $context->className
             . ' '
-            . ('call ')
+            . ($context->property ? 'property ' : 'call ')
             . $context->member
             . ' '
             . \Mago\Tests\Sdk\Fixtures\describe_receiver($context->receiverType)

@@ -137,7 +137,7 @@ final class LifecycleProofPlugin implements
         }
 
         if (
-             $context->node->kind !== NodeKind::MethodCall
+            $context->node->kind !== NodeKind::FunctionCall && $context->node->kind !== NodeKind::MethodCall
             || $context->source->path !== $context->analysis->file
             || $context->source->contents === ''
         ) {
@@ -150,7 +150,7 @@ final class LifecycleProofPlugin implements
             || (string) $context->targetType !== (string) $context->analysis->expressionType($context->node)
             || count($context->argumentTypes) !== count($call->arguments)
             || $call->isFunction() && $context->receiverType !== null
-            || $call->isMethod() 
+            || $call->isMethod() && $context->receiverType === null
         ) {
             throw new RuntimeException('A targeted node hook received inconsistent fine-grained types.');
         }
@@ -470,7 +470,11 @@ final class LifecycleProofPlugin implements
             || !$consumerReferencesAnswer
             || count($referencesToLateAction) !== ($lateReferenceEnabled ? 1 : 0)
             || $lateReferenceEnabled
-            
+            && (
+                !$referencesToLateAction[0]->source->symbol instanceof MemberIdentifier
+                || $referencesToLateAction[0]->source->symbol->className !== 'lifecycleclass5'
+                || $referencesToLateAction[0]->source->symbol->member !== 'value'
+            )
         ) {
             throw new RuntimeException('The final merged native and synthetic references did not round-trip.');
         }
@@ -611,29 +615,29 @@ final class LifecycleProofPlugin implements
             || $answerMethod->kind !== MetadataFunctionLikeKind::Method
             || $answerMethod->identifier->kind !== IdentifierKind::Method
             || $answerMethod->identifier->className !== 'ExtensionProvided'
-            || $answerMethod?->identifier->name !== 'answer'
+            || $answerMethod->identifier->name !== 'answer'
             || $inheritedAnswerMethod === null
-            || !$inheritedAnswerMethod->identifier->equals($answerMethod?->identifier)
+            || !$inheritedAnswerMethod->identifier->equals($answerMethod->identifier)
             || $methodAttribute?->name !== 'ExtensionMarker'
             || $methodValue === null
             || $methodValue->valueType?->literalString() !== 'ExtensionProvided'
-            || $methodValue?->valueLocation === null
+            || $methodValue->valueLocation === null
             || $methodEnabled === null
-            || $methodEnabled?->name !== 'enabled'
-            || $methodEnabled?->nameLocation === null
-            || $methodEnabled?->valueType?->getLiteralBool() !== false
+            || $methodEnabled->name !== 'enabled'
+            || $methodEnabled->nameLocation === null
+            || $methodEnabled->valueType?->literalBoolValue !== false
             || $propertyValue?->valueType?->literalString() !== 'property'
             || $missingFunctionLike !== null
-            || $assertingFunction?->assertionsInferred
+            || $assertingFunction->assertionsInferred
             || !$assertion instanceof TypeAssertion
-            || $assertion?->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($assertion?->type, Type::int())
+            || $assertion->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($assertion->type, Type::int())
             || !$ifTrueAssertion instanceof TypeAssertion
-            || $ifTrueAssertion?->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($ifTrueAssertion?->type, Type::nonEmptyString())
+            || $ifTrueAssertion->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($ifTrueAssertion->type, Type::nonEmptyString())
             || !$ifFalseAssertion instanceof TypeAssertion
-            || $ifFalseAssertion?->kind !== TypeAssertionKind::IsType
-            || !$context->types->equals($ifFalseAssertion?->type, Type::null())
+            || $ifFalseAssertion->kind !== TypeAssertionKind::IsType
+            || !$context->types->equals($ifFalseAssertion->type, Type::null())
         ) {
             throw new RuntimeException('Function-like assertions or identifier lookup did not round-trip.');
         }
