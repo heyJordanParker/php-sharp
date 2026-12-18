@@ -115,9 +115,6 @@ RUN = "databaseId,headSha,headBranch,event,workflowName,status,conclusion,create
 # A prerelease is a package CI publishes for its own builds, as the Mac engine's library packages (deps-*), never a
 # PHP# release, so the list leaves them out.
 releases_f = pool.submit(newest_releases)
-merged_f = pool.submit(gh, "pr", "list", "--repo", R, "--state", "merged", "--limit", "100", "--search",
-                       f"merged:>={(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')}",
-                       "--json", "number,headRefName,headRefOid,createdAt,mergedAt,mergeCommit")
 kept = json.loads(GITHUB.read_text()) if GITHUB.is_file() else {"synced": None, "issues": {}, "runs_from": None}
 # GitHub's search index trails an update by minutes, so each sync reaches an hour back past the last one: on 11-25 a
 # comment on #359 at 06:55:40Z, indexed after the next sync ran, never refreshed its updatedAt.
@@ -682,20 +679,33 @@ host = json.loads(HOST_BUILDS.read_text()) if HOST_BUILDS.is_file() else {}
 print(line("build folders on the test host", host.get("gib"), 10, " GiB")
       + (f", counted {(now.timestamp() - host["at"]) / 60:.0f} min ago" if host.get("gib") is not None else ""))
 # Merge speed, the language owner's target of 11-25: how fast finished work lands and ships, so merge hell (stacked
-# reruns, superseded and failed runs) shows as a number that must fall. A pull request merged in the last 24 hours is
-# finished when its final commit was pushed, read as the first run GitHub created for that commit; it is merged at
-# mergedAt, and released when the first published release holds its merge commit. Its runs are every PHP# pull request
-# run on its branch, and each one past the first is a rerun of finished work.
-merged_prs = merged_f.result() or []
+# reruns, superseded and failed runs) shows as a number that must fall. Since #3080 (12-18) a change reaches master by
+# sharp/bin/land, never by a pull request: its land head is pushed to master as it is, and landed.yml runs once for each
+# push. So a change merged in the last 24 hours is a Landed run on master, merged at that run's creation, and its land
+# branch is the one whose PHP# run checked the same commit. It is finished when its final head was pushed, read as the
+# first PHP# run on that head; released when the first published release holds that commit. Its runs are every PHP#
+# run on its land branch since that branch last landed, and each one past the first is a rerun of finished work. The
+# pull request count read only the merged pull requests of 12-18 before 06:56Z, the last, and 2.6 for a day after.
+checked_on = {r["headSha"]: r["headBranch"] for r in all_runs
+              if r.get("workflowName") == "PHP#" and str(r.get("headBranch", "")).startswith("land/")}
+landings = sorted((r for r in all_runs if r.get("workflowName") == "Landed" and r.get("headBranch") == "master"
+                   and r.get("headSha") in checked_on and now - p(r["createdAt"]) < dt.timedelta(hours=24)),
+                  key=lambda r: r["createdAt"])
+merged_prs, landed_before = [], {}
+for r in landings:
+    branch = checked_on[r["headSha"]]
+    merged_prs.append({"headRefOid": r["headSha"], "headRefName": branch, "mergedAt": r["createdAt"],
+                       "createdAt": landed_before.get(branch, ""), "mergeCommit": {"oid": r["headSha"]}})
+    landed_before[branch] = r["createdAt"]
 finished_at = {}
 for r in all_runs:
-    if r.get("event") == "pull_request" and r.get("createdAt"):
+    if r.get("workflowName") == "PHP#" and str(r.get("headBranch", "")).startswith("land/") and r.get("createdAt"):
         finished_at[r["headSha"]] = min(finished_at.get(r["headSha"], r["createdAt"]), r["createdAt"])
 published = {r["tagName"]: r["publishedAt"] for r in releases}
 to_merged, to_released, runs_each = [], [], []
 pr_runs = {}
 for r in all_runs:
-    if r.get("event") == "pull_request" and r.get("workflowName") == "PHP#":
+    if r.get("workflowName") == "PHP#" and str(r.get("headBranch", "")).startswith("land/"):
         pr_runs.setdefault(r.get("headBranch"), []).append(r.get("createdAt", ""))
 for pr in merged_prs:
     done = finished_at.get(pr["headRefOid"])
@@ -708,12 +718,12 @@ for pr in merged_prs:
     shipped_at = published.get(tag) if tag else None
     if shipped_at:
         to_released.append((p(shipped_at) - p(done)).total_seconds() / 60)
-    # Only the pull request's own runs: a lane reuses its `issue/<n>` branch for a second pull request (issue/387 carried
-    # three, issue/1318 and issue/1328 two), and counting the earlier ones' runs read #1288's one run as 11 and moved the
-    # mean 1.45 -> 2.38 on 11-30.
+    # Only the change's own runs: a thread can land twice from one `land/<thread>` branch (6649fe37-6l7 did on 12-18),
+    # as a lane once reused its `issue/<n>` branch, and counting the earlier change's runs read #1288's one run as 11 on
+    # 11-30.
     runs_each.append(sum(1 for created in pr_runs.get(pr["headRefName"], ()) if pr["createdAt"] <= created <= pr["mergedAt"]))
 print(line("finished->merged, median", st.median(to_merged) if to_merged else None, 10, " min")
-      + f", {len(to_merged)} pull requests merged in 24 h")
+      + f", {len(to_merged)} changes landed in 24 h")
 # Where finished work waits: each merged pull request's head was REVIEWed when its first REVIEW status was posted, so
 # finished->merged splits into waiting for review and review->merged (the queue and its staging run). A merged head's
 # statuses never change, so each is read once and kept in reviewed.json. On 12-02 finished->released rose 99.8 ->
