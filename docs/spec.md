@@ -8305,7 +8305,7 @@ public string health() => new TestServer<Front>().get("/health").body.toText();
 | An `ExitCode` `main` returns `code` | that code: `ExitCode.success` 0, `ExitCode.failure` 1, `new ExitCode(64)` 64 |
 | A `Result` `main` returns `Ok(code)` | that code |
 | A `Result` `main` returns `Err(error)` | 1, after it writes `Error: ` and `error.message` to standard error |
-| A throw escapes `main` | 101, after the exception handler plain PHP installed runs, or PHP reports the uncaught throw |
+| A throw escapes `main` | 101, after the exception handler plain PHP installed runs, or, with none, after it writes `error: ` with the exception's type and message, then `  at ` with the file and line it came from, to standard error, and its stack trace only when `SHARP_BACKTRACE` is `1` |
 | The engine stops it, for memory or a time limit | 101 |
 | `process.exit(code)` runs | that code, at once |
 | A signal kills it | 128 plus the signal, as the shell reports it |
