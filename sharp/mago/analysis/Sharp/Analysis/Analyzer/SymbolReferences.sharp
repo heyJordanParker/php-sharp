@@ -60,7 +60,7 @@ public class SymbolReferences
     {
         const origins = sources.map(source => source is ReferenceOrigin origin
             ? origin
-            : ReferenceOrigin.symbol(source as string|MemberIdentifier));
+            : ReferenceOrigin.fromSymbol(source as string|MemberIdentifier));
         Map<string, ReferenceOrigin> missing = [:];
         for (const origin of origins) {
             const key = SymbolReferences.originKey(origin);
