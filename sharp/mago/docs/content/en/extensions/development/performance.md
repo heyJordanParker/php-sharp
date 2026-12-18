@@ -77,10 +77,10 @@ Metadata, expression types, references, and type comparisons cross back from PHP
 Prefer:
 
 ```php
-$classes = $codebase->getMultipleClasses($names);
+$classes = $codebase->multipleClasses($names);
 $exists = $codebase->checkMultipleMethodsExist($methods);
-$types = $analysis->getMultipleExpressionTypes($spans);
-$incoming = $references->getMultipleReferencesTo($symbols);
+$types = $analysis->multipleExpressionTypes($spans);
+$incoming = $references->multipleReferencesTo($symbols);
 $results = $types->compareMultiple($comparisons);
 ```
 
@@ -102,7 +102,7 @@ Use a `WorkerReducer` only when interpreter-local results must be combined for a
 
 ## Caching
 
-Mago asks a provider every time an analyzed call or access matches its target, and runs it in the analysis thread's own interpreter, so a provider call costs what its PHP costs. Cache your own pure PHP computations when keys are compact and hit rates justify retained memory. Do not duplicate the specific lookup caches already provided by `Codebase`, `TypeComparator`, `FileAnalysis`, or `SymbolReferences`; note that `FileAnalysis::getAllExpressionTypes()` intentionally performs a request on every call.
+Mago asks a provider every time an analyzed call or access matches its target, and runs it in the analysis thread's own interpreter, so a provider call costs what its PHP costs. Cache your own pure PHP computations when keys are compact and hit rates justify retained memory. Do not duplicate the specific lookup caches already provided by `Codebase`, `TypeComparator`, `FileAnalysis`, or `SymbolReferences`; note that `FileAnalysis::allExpressionTypes()` intentionally performs a request on every call.
 
 ## PHP hot-path guidance
 
@@ -113,7 +113,7 @@ Mago asks a provider every time an analyzed call or access matches its target, a
 - Reuse immutable `Type` and configuration values.
 - Keep worker startup free of unnecessary framework bootstrapping.
 
-Do not depend on classes under `Mago\Sdk\Internal`. They are optimized protocol machinery and may change without compatibility guarantees.
+The protocol's classes are `internal` to `Sharp.Analysis`, so no extension depends on them.
 
 ## Diagnose regressions
 
