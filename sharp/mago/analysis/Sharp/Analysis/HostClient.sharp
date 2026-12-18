@@ -1,6 +1,8 @@
 namespace Sharp.Analysis;
 
-extern Any? Mago.Engine.ask(string question, Any? ...arguments) uses any;
+import Mago.Engine;
+
+extern Any? Engine.ask(string question, Any? ...arguments) uses any;
 
 // Asks mago, which runs the worker in its own process, what a hook or provider needs while it runs.
 internal class HostClient
@@ -11,7 +13,7 @@ internal class HostClient
     {
         Any? answer = null;
         try {
-            answer = Mago.Engine.ask("query", payload);
+            answer = Engine.ask("query", payload);
         } catch (RuntimeException exception) {
             throw new ProtocolViolationException(exception.getMessage(), exception);
         }
@@ -25,6 +27,6 @@ internal class HostClient
     // again. An error for a deadline the request then misses says it made no progress on `running`.
     internal void progress(string running)
     {
-        Mago.Engine.ask("progress", running);
+        Engine.ask("progress", running);
     }
 }

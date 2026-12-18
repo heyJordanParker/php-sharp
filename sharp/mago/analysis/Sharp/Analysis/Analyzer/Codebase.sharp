@@ -208,7 +208,7 @@ public class Codebase
         if (withAnyAttribute.any(attribute => attribute.isEmpty())) {
             throw new ArgumentException("A method search attribute name cannot be empty.", "withAnyAttribute");
         }
-        const attributes = withAnyAttribute.toSet().toList().sorted();
+        const attributes = withAnyAttribute.toSet().toList().sortedBy(attribute => attribute);
         // A search names each class, method and attribute as written, and mago keys it as the codebase does: a PHP# name
         // exactly, and a plain PHP one in any case.
         const search = Protocol.writeMethodSearch(className, descendantsOf, name, attributes, fields, declaredOnly);
@@ -278,9 +278,9 @@ public class Codebase
     public List<ClassConstantMetadata?> getMultipleClassConstants(List<MemberIdentifier> members) =>
         this.queryMembers(Protocol.GET_CLASS_CONSTANTS, members).map(found => found as ClassConstantMetadata);
 
-    public EnumCaseMetadata? getEnumCase(string enum, string caseName) => this.getMultipleEnumCases([new MemberIdentifier(enum, caseName)])[0];
+    public EnumCaseMetadata? getEnumCase(string enumName, string caseName) => this.getMultipleEnumCases([new MemberIdentifier(enumName, caseName)])[0];
 
-    public bool enumCaseExists(string enum, string caseName) => this.checkMultipleEnumCasesExist([new MemberIdentifier(enum, caseName)])[0];
+    public bool enumCaseExists(string enumName, string caseName) => this.checkMultipleEnumCasesExist([new MemberIdentifier(enumName, caseName)])[0];
 
     public List<bool> checkMultipleEnumCasesExist(List<MemberIdentifier> members) => this.checkMemberExistence(Protocol.EXISTS_ENUM_CASE, members);
 
