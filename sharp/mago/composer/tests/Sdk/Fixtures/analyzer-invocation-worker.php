@@ -689,7 +689,7 @@ final class InvocationPropertyProvider implements PropertyTypeProvider
     public function propertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
         $access = $context->access;
-        if ($access->class !== 'User' || !$context->types->equals($access->receiverType, Type::namedObject('User'))) {
+        if ($access->className !== 'User' || !$context->types->equals($access->receiverType, Type::namedObject('User'))) {
             throw new RuntimeException('A property provider received incorrect subclass or receiver context.');
         }
 
@@ -748,8 +748,8 @@ final class InvocationClassInitializerProvider implements ClassInitializerProvid
     public function classInitializers(ClassInitializerProviderContext $context): array
     {
         $fields = MethodFields::NAMES | MethodFields::ATTRIBUTES;
-        $methods = $context->codebase->findMethods(className: $context->class->name, name: 'set*', fields: $fields);
-        $cached = $context->codebase->findMethods(className: $context->class->name, name: 'set*', fields: $fields);
+        $methods = $context->codebase->findMethods(className: $context->classLike->name, name: 'set*', fields: $fields);
+        $cached = $context->codebase->findMethods(className: $context->classLike->name, name: 'set*', fields: $fields);
         if (count($methods) !== count($cached) || $methods !== [] && $methods[0] !== $cached[0]) {
             throw new RuntimeException('Projected method metadata bypassed its generation cache.');
         }
@@ -766,7 +766,7 @@ final class InvocationClassInitializerProvider implements ClassInitializerProvid
         }
 
         if (
-            strtolower($context->class->name) === 'frameworktestcase'
+            strtolower($context->classLike->name) === 'frameworktestcase'
             && $context->codebase->classExists('FrameworkInitializer')
         ) {
             $complete = $context->codebase->findMethods(className: 'FrameworkTestCase', name: 'setUp');
@@ -800,11 +800,11 @@ final class InvocationClassInitializerProvider implements ClassInitializerProvid
             }
         }
 
-        if (strtolower($methods[0]->identifier->className ?? '') !== strtolower($context->class->name)) {
+        if (strtolower($methods[0]->identifier->className ?? '') !== strtolower($context->classLike->name)) {
             return [];
         }
 
-        InvocationAudit::record('class-initializer-' . strtolower($context->class->name));
+        InvocationAudit::record('class-initializer-' . strtolower($context->classLike->name));
 
         return ['setUp'];
     }
