@@ -8596,6 +8596,33 @@ fn a_sync_wrapper_s_finally_refuses_async_work() {
     assert!(text.contains("error: found 1 issues"), "{text}");
 }
 
+/// Only an extension host loads the analysis SDK's code, so `sharp build` refuses an app file that imports
+/// `Sharp.Analysis`, naming where the file goes.
+#[test]
+fn build_refuses_an_app_file_that_imports_the_analysis_sdk() {
+    let directory = library_project(&[(
+        "app/Registry.sharp",
+        "namespace App;\n\nimport Sharp.Analysis.Analyzer.PluginRegistry;\n\npublic class Registry\n{\n    public void fill(PluginRegistry registry) {}\n}\n",
+    )]);
+    let built = printed(
+        &process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "build"])
+                .env_remove("GITHUB_ACTIONS")
+                .current_dir(directory.path()),
+        )
+        .unwrap(),
+    );
+
+    assert!(
+        built.contains(
+            "error[analysis-outside-host]: `Sharp.Analysis` serves extension hosts, and only a host's files import it."
+        ),
+        "{built}"
+    );
+    assert!(built.contains("Move this file into the folder of an extension host's `file`"), "{built}");
+}
+
 /// The analysis SDK's plain PHP names under `Mago\\Sdk` are gone: `sharp build` refuses one, naming its `Sharp.Analysis`
 /// name, in a `.php` and a `.sharp` file, and `sharp format` writes the new name in its place.
 #[test]
