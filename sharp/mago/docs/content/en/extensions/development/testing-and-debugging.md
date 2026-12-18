@@ -30,7 +30,7 @@ The worker must load the package under test, not a copied implementation:
 declare(strict_types=1);
 
 use Acme\Mago\AcmeExtension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Worker;
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -155,12 +155,12 @@ Workers can serve repeated analysis generations during one command. Tests should
 
 A host reads a file's source through the SDK, never from disk. The file a hook sees may exist only in memory: `mago convert` proves each `.sharp` file before it writes it, and `--dry-run` never writes it, so a hook that runs `file_get_contents()` on `app/Billing/Invoice.sharp` during that proof fails. The SDK gives every hook that inspects a file that file's `SourceFile`, whose `contents` are the exact bytes Mago analyzes:
 
-- an after-file hook calls `FileAnalysis::getSourceFile()`
+- an after-file hook calls `FileAnalysis::sourceFile()`
 - a node-analysis hook reads `NodeAnalysisContext::$source`
 - a lint rule reads `LintContext::$file`
 
 ```php
-$source = $analysis->getSourceFile();
+$source = $analysis->sourceFile();
 $lines = explode("\n", $source->contents);
 ```
 
