@@ -9,6 +9,6 @@ public struct ClassInitializerProviderContext
     internal ClassInitializerProviderContext(
         public PHPVersion phpVersion { get; },
         public Codebase codebase { get; },
-        public ClassLikeMetadata class { get; },
+        public ClassLikeMetadata classLike { get; },
     ) {}
 }
