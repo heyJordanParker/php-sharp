@@ -338,7 +338,6 @@ fn enclosing_parameter(context: &Context<'_, '_>, at: Span, name: &[u8]) -> Opti
     })
 }
 
-/// The result type of the one function type `union` holds.
 /// Refuses `expression`, of the type `input_type`, passed to the parameter at `argument_offset` of `callee`, a method
 /// that isn't `async` and calls that parameter inside a `try` that has a `finally`, when it gives an `Async`: the
 /// method gives the work back unstarted, and the `finally` runs before anything awaits it, spec section 34. The error
@@ -387,6 +386,7 @@ fn refuses_async_escaping_finally(
     true
 }
 
+/// The result type of the one function type `union` holds.
 fn result_of(union: &TUnion) -> Option<TUnion> {
     match union.types.as_ref() {
         [TAtomic::Callable(TCallable::Signature(signature))] => signature.get_return_type().cloned(),
