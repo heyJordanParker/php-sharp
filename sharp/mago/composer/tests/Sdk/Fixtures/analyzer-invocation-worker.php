@@ -816,13 +816,8 @@ final class InvocationCallKindHook implements NodeAnalysisHook
      * @param non-empty-list<NodeKind> $targets
      */
     public function __construct(
-        private readonly array $targets,
+        public readonly array $targets,
     ) {}
-
-    public function getTargets(): array
-    {
-        return $this->targets;
-    }
 
     public array $requirements { get
     {
