@@ -1073,8 +1073,8 @@ def report(measured=None, lane_rows=None):
     # Each waiting item is the reply's own first lines, outside every code block, so it reads first in every reply.
     waiting = re.findall(r"^- waiting: (.+)$", open(STATE, encoding="utf-8").read(), re.M)
     asks = [f"**Waiting on you:** {item}" for item in waiting]
-    width = len(box) + 2
-    return "\n\n".join([*asks, "\n".join(["```text", "╔" + "═" * width + "╗", f"║ {box} ║", "╚" + "═" * width + "╝", "```"]),
+    # The language owner reads replies and Board posts in a web UI, where box characters read badly (12-18, 6649fe37-6l3).
+    return "\n\n".join([*asks, f"**{box}**",
                         *progress, "\n".join(["```text", *block, "", "Now   ", "Next  ", "```"])])
 
 
