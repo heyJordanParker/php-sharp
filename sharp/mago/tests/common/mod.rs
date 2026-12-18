@@ -134,7 +134,7 @@ pub fn host(
     let sdk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk");
 
     Box::new(
-        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None)
+        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None, None)
             .expect("the extension host starts")
             .hosts()
             .remove(0),

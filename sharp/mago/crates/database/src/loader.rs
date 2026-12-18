@@ -1322,6 +1322,20 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
     }
 }
 
+/// The vendor folder of the project whose `composer.json` is in `directory`: its `config.vendor-dir`, or `vendor`.
+#[must_use]
+pub fn vendor_folder(directory: &Path) -> PathBuf {
+    let manifest = std::fs::read(directory.join("composer.json")).ok();
+    let package = manifest.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let vendor = package
+        .as_ref()
+        .and_then(|package| package.pointer("/config/vendor-dir"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("vendor");
+
+    directory.join(vendor)
+}
+
 /// The folder of each package in the vendor folder `vendor` that holds no PHP# sources a compile reads.
 ///
 /// Those are the packages `vendor/composer/installed.json` lists that are neither the standard library nor require
