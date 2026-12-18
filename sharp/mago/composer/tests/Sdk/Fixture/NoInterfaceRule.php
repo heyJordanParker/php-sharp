@@ -4,16 +4,16 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixture;
 
-use Mago\Sdk\Linter\LintContext;
-use Mago\Sdk\Linter\Rule;
-use Mago\Sdk\Linter\RuleDefinition;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Syntax\NodeKind;
+use Sharp\Analysis\Linter\LintContext;
+use Sharp\Analysis\Linter\Rule;
+use Sharp\Analysis\Linter\RuleDefinition;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Syntax\NodeKind;
 
 final class NoInterfaceRule implements Rule
 {
-    public function getDefinition(): RuleDefinition
+    public RuleDefinition $definition { get
     {
         return new RuleDefinition(
             code: 'mago-sdk-test/no-interface',
@@ -21,9 +21,9 @@ final class NoInterfaceRule implements Rule
             description: 'Rejects interface declarations for the SDK integration test.',
             defaultLevel: Level::Warning,
             defaultEnabled: true,
-            targets: [NodeKind::Interface],
+            targets: [NodeKind::InterfaceDeclaration],
         );
-    }
+    } }
 
     public function lint(LintContext $context): void
     {
