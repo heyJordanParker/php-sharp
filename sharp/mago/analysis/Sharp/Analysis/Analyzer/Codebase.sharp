@@ -102,15 +102,15 @@ public class Codebase
 
     public List<string> directClassDescendants(string name) => this.multipleDirectClassDescendants([name])[0];
 
-    public List<List<string>> multipleDirectClassDescendants(List<string> names) => this.getRelations(AnalyzerProtocol.DIRECT_DESCENDANTS, names);
+    public List<List<string>> multipleDirectClassDescendants(List<string> names) => this.relations(AnalyzerProtocol.DIRECT_DESCENDANTS, names);
 
     public List<string> classDescendants(string name) => this.multipleClassDescendants([name])[0];
 
-    public List<List<string>> multipleClassDescendants(List<string> names) => this.getRelations(AnalyzerProtocol.ALL_DESCENDANTS, names);
+    public List<List<string>> multipleClassDescendants(List<string> names) => this.relations(AnalyzerProtocol.ALL_DESCENDANTS, names);
 
     public List<string> classAncestors(string name) => this.multipleClassAncestors([name])[0];
 
-    public List<List<string>> multipleClassAncestors(List<string> names) => this.getRelations(AnalyzerProtocol.ALL_ANCESTORS, names);
+    public List<List<string>> multipleClassAncestors(List<string> names) => this.relations(AnalyzerProtocol.ALL_ANCESTORS, names);
 
     public ClassLikeMetadata? class(string name) => this.multipleClasses([name])[0];
 
@@ -467,7 +467,7 @@ public class Codebase
         return keys.map(key => bucket[key] ?? false);
     }
 
-    private List<List<string>> getRelations(int relation, List<string> names)
+    private List<List<string>> relations(int relation, List<string> names)
     {
         if (names.isEmpty()) {
             return [];
