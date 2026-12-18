@@ -1,0 +1,18 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+import Sharp.Analysis.Analyzer.Type;
+
+public struct CallableType : AtomicType
+{
+    public CallableType(
+        public CallableSignature? signature { get; },
+        public FunctionLikeIdentifier? alias { get; },
+    )
+    {
+        if ((signature == null) == (alias == null)) {
+            throw new ArgumentException("A callable type requires exactly one signature or alias.");
+        }
+    }
+
+    public string toString() => "callable";
+}
