@@ -1,6 +1,6 @@
 namespace Sharp.Analysis.Syntax;
 
-import Sharp.Analysis.ProtocolException;
+import Sharp.Analysis.ProtocolViolationException;
 import Sharp.Analysis.Span;
 
 // The comments of a source snapshot, read from what mago sends: a 9-byte record each, its kind in one byte, then its
@@ -30,12 +30,12 @@ internal class TriviaStore
                 2 => TriviaKind.MultiLineComment,
                 3 => TriviaKind.HashComment,
                 4 => TriviaKind.DocBlockComment,
-                default => throw new ProtocolException(`Comment ${index} contains an invalid trivia kind.`),
+                default => throw new ProtocolViolationException(`Comment ${index} contains an invalid trivia kind.`),
             };
             read.add(
                 global.unpack("N2", this.records, offset + 1) is [int start, int end]
                     ? new Trivia(kind, new Span(start, end))
-                    : throw new ProtocolException(`Comment ${index} ends before its span.`),
+                    : throw new ProtocolViolationException(`Comment ${index} ends before its span.`),
             );
         }
         this.trivia = read;
