@@ -4363,6 +4363,47 @@ fn a_build_of_named_paths_checks_them_without_compiling() {
     assert!(!root.join(".sharp").exists(), "{}", printed(&clean));
 }
 
+/// A path named to `sharp build` is analyzed with the project's host rules though `exclude-from-classmap` covers it, as a
+/// project keeps its rules' fixtures beside the host's file and out of its sources, while a build of the whole project
+/// still leaves the fixture out.
+#[test]
+fn a_build_of_a_named_path_runs_the_host_rules_on_it_under_an_exclude() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
+    manifest["autoload"]["classmap"] = serde_json::json!(["app/"]);
+    manifest["autoload"]["exclude-from-classmap"] = serde_json::json!(["tools/mago/fixtures"]);
+    manifest["autoload-dev"]["psr-4"] = serde_json::json!({"Tools\\Mago\\": "tools/mago/"});
+    manifest["autoload-dev"]["classmap"] = serde_json::json!(["tools/mago/"]);
+    write(root, "composer.json", &manifest.to_string());
+    write(
+        root,
+        "tools/mago/fixtures/Marker/Probe.sharp",
+        "namespace App.Fixtures;\n\ninternal static class Probe\n{\n    internal static string text() => \"host-error-here\";\n}\n",
+    );
+    write(root, "tools/mago/worker.php", MARKER_HOST);
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/mago/worker.php"}}}"#);
+
+    let named = process::output(command(root, "never").args([
+        "--reporting-format",
+        "emacs",
+        "tools/mago/fixtures/Marker/Probe.sharp",
+    ]))
+    .unwrap();
+    let whole = compile(root);
+
+    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
+    assert!(
+        printed(&named).contains("tools/mago/fixtures/Marker/Probe.sharp:5:39:error - acme/no-marker"),
+        "{}",
+        printed(&named)
+    );
+    assert!(!printed(&whole).contains("Probe.sharp"), "{}", printed(&whole));
+}
+
 #[test]
 fn a_copied_project_s_first_edit_restores_its_analysis() {
     let directory = project(ORDER, MONEY);
