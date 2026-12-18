@@ -4,5 +4,5 @@ namespace Sharp.Analysis.Analyzer;
 // the methods they call, with the definite-initialization rules of a constructor.
 public interface ClassInitializerProvider : TargetedProvider<ClassTarget>
 {
-    List<string> getClassInitializers(ClassInitializerProviderContext context);
+    List<string> classInitializers(ClassInitializerProviderContext context);
 }

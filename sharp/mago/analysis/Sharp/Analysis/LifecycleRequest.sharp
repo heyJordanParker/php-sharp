@@ -10,5 +10,7 @@ internal struct LifecycleRequest
         internal int generation { get; },
         internal List<int> pluginIndices { get; },
         internal (FileAnalysis|ProjectAnalysis|List<FileAnalysis>)? analysis { get; },
+        // The node-analysis targets of each analyzed file that has any, by the file's path.
+        internal Map<string, NodeTargets> nodeTargets { get; } = [:],
     ) {}
 }
