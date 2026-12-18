@@ -2161,6 +2161,10 @@ pub(crate) fn report_non_existent_method(
         return;
     }
 
+    if crate::sdk_names::report_renamed_getter(context, classname, method_name, selector_span) {
+        return;
+    }
+
     // Spec sections 24 and 31: `parse` gives a `Result`, and the `tryParse` beside it is gone, so a call of one names the
     // read that gives the value or null.
     let replacement = match method_name.as_bytes() {
