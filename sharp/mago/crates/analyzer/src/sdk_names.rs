@@ -4,7 +4,10 @@
 
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
+use mago_span::HasSpan;
 use mago_span::Span;
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::MethodBody;
 use mago_text_edit::TextEdit;
 use mago_word::Word;
 use mago_word::word;
@@ -155,6 +158,62 @@ pub(crate) fn report_renamed_case(
             .with_annotation(Annotation::primary(span).with_message("Named here."))
             .with_help(format!("Write `{new}`."))
             .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, new.clone())]),
+    );
+
+    true
+}
+
+/// Reports the method `getX` among `members` that gave the property `property` the analysis SDK's type `parent` states
+/// now, as `getDefinition()` gave `Rule`'s `definition`. The edit makes the method the property's `get`, keeping its
+/// body. Gives whether it reported.
+pub(crate) fn report_implemented_getter(
+    context: &mut Context<'_, '_>,
+    parent: &ClassLikeMetadata,
+    members: &[ClassLikeMember<'_>],
+    property: Word,
+) -> bool {
+    let parent_name = parent.original_name.as_str_lossy();
+    if !parent_name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) {
+        return false;
+    }
+    let bare = property.as_str_lossy();
+    let bare = bare.trim_start_matches('$');
+    let mut capitalized = bare.to_owned();
+    capitalized[..1].make_ascii_uppercase();
+    let old = format!("get{capitalized}");
+    let Some(method) = members.iter().find_map(|member| match member {
+        ClassLikeMember::Method(method) if method.name.value == old.as_bytes() => Some(method),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let source = context.source_file.sharp_source();
+    let text = |span: Span| {
+        String::from_utf8_lossy(source.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
+            .into_owned()
+    };
+    let block = matches!(method.body, MethodBody::Concrete(_));
+    let mut edits = Vec::new();
+    if context.dialect.is_sharp() {
+        let head = Span::between(method.name.span, method.parameter_list.span());
+        edits.push(TextEdit::replace(head, if block { format!("{bare} {{ get") } else { bare.to_owned() }));
+    } else {
+        let (Some(function), Some(returned)) = (&method.function, &method.return_type_hint) else {
+            return false;
+        };
+        let head = Span::between(function.span, returned.span());
+        edits.push(TextEdit::replace(head, format!("{} ${bare} {{ get", text(returned.hint.span()))));
+    }
+    if block || !context.dialect.is_sharp() {
+        edits.push(TextEdit::insert(method.body.span().end.offset, " }"));
+    }
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("`{old}()` is gone: `{parent_name}` states the property `{bare}` now."))
+            .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
+            .with_help(format!("Give the property `{bare}` with this method's body as its `get`."))
+            .with_file_edits(context.source_file.id, edits),
     );
 
     true
