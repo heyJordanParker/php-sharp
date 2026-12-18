@@ -1,0 +1,9 @@
+namespace Sharp.Analysis.Analyzer.Types;
+
+public enum ClassLikeStringVariant
+{
+    case Any;
+    case Generic;
+    case Literal;
+    case OfType;
+}
