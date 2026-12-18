@@ -5280,6 +5280,21 @@ fn report_signature_compatibility_issue<'ctx>(
         SignatureCompatibilityIssue::IncompatibleReturnType { child_type, parent_type } => {
             let child_type = display_type(context, &child_type);
             let parent_type = display_type(context, &parent_type);
+            // A plain PHP method links against an async member's PHP declaration, the `\Generator` its call gives.
+            let async_member = (parent_class.flags.is_sharp() && !context.dialect.is_sharp())
+                .then(|| context.codebase.get_method(parent_class.name, method_name))
+                .flatten()
+                .filter(|parent_method| parent_method.is_async);
+            let help = match async_member {
+                Some(parent_method) => {
+                    let parameters = if parent_method.parameters.is_empty() { "" } else { "..." };
+                    format!(
+                        "Declare `public function {}({parameters}): \\Generator`, the PHP declaration of the async member it implements.",
+                        child_method.original_name
+                    )
+                }
+                None => "Change the return type to be compatible with the parent method.".to_owned(),
+            };
 
             context.collector.report_with_code(
                 IssueCode::IncompatibleReturnType,
@@ -5296,7 +5311,7 @@ fn report_signature_compatibility_issue<'ctx>(
                 )
                 .with_annotations(in_class)
                 .with_note("Return types must be covariant: child must return equal or narrower types than parent.")
-                .with_help("Change the return type to be compatible with the parent method."),
+                .with_help(help),
             );
         }
         SignatureCompatibilityIssue::MissingReturnTypeDeclaration { parent_type } => {
