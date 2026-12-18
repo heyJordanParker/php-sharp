@@ -1,7 +1,7 @@
-namespace Sharp.Analysis.Syntax;
+namespace Sharp.Analysis;
 
-import Sharp.Analysis.ProtocolViolationException;
-import Sharp.Analysis.Span;
+import Sharp.Analysis.Syntax.Binding;
+import Sharp.Analysis.Syntax.ResolvedName;
 
 // The resolved names of a source snapshot, read on demand from what mago sends: each name's start in four bytes, in
 // `starts`, and a 14-byte record of its end, its text's offset and length in `bytes`, whether it was imported, and

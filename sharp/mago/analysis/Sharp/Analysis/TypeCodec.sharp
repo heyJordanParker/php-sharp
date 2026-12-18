@@ -1,5 +1,7 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
+import Sharp.Analysis.Analyzer.Metadata.FunctionLikeKind;
+import Sharp.Analysis.Analyzer.Type;
 import Sharp.Analysis.Analyzer.Types.AliasType;
 import Sharp.Analysis.Analyzer.Types.AnyObjectType;
 import Sharp.Analysis.Analyzer.Types.ArrayItem;
@@ -20,7 +22,6 @@ import Sharp.Analysis.Analyzer.Types.EnumType;
 import Sharp.Analysis.Analyzer.Types.FloatType;
 import Sharp.Analysis.Analyzer.Types.FloatTypeKind;
 import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
-import Sharp.Analysis.Analyzer.Types.FunctionLikeKind;
 import Sharp.Analysis.Analyzer.Types.GenericParameterType;
 import Sharp.Analysis.Analyzer.Types.GenericParent;
 import Sharp.Analysis.Analyzer.Types.GenericParentKind;
@@ -52,9 +53,6 @@ import Sharp.Analysis.Analyzer.Types.TypeFlags;
 import Sharp.Analysis.Analyzer.Types.VariableType;
 import Sharp.Analysis.Analyzer.Types.Variance;
 import Sharp.Analysis.Analyzer.Types.Visibility;
-import Sharp.Analysis.ProtocolViolationException;
-import Sharp.Analysis.ValueReader;
-import Sharp.Analysis.ValueWriter;
 
 // Reads and writes types in the layout mago's engine reads and writes them.
 internal class TypeCodec

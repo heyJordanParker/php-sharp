@@ -1,7 +1,5 @@
 namespace Sharp.Analysis.Analyzer.Types;
 
-import Sharp.Analysis.Analyzer.Type;
-
 // The class-like or function-like that declares a generic parameter.
 public struct GenericParent
 {

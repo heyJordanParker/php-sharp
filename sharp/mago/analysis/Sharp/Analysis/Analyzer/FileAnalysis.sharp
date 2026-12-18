@@ -2,11 +2,13 @@ namespace Sharp.Analysis.Analyzer;
 
 import Sharp.Analysis.HostClient;
 import Sharp.Analysis.Memo;
+import Sharp.Analysis.NodeAnalysisData;
 import Sharp.Analysis.PHPVersion;
 import Sharp.Analysis.Span;
 import Sharp.Analysis.Syntax.Node;
 import Sharp.Analysis.Syntax.NodeKind;
 import Sharp.Analysis.Syntax.SourceFile;
+import Sharp.Analysis.TypeCodec;
 import Sharp.Analysis.ValueReader;
 
 // What mago's analysis of one source file found. The data a registered hook requires comes in the lifecycle batch, and
