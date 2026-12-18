@@ -26,32 +26,32 @@ const DUPLICATE_BODIES_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Syntax\SourceFile;
-use Mago\Sdk\Worker;
-use Mago\Sdk\WorkerReducer;
-use Mago\Sdk\WorkerReductionContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Syntax\SourceFile;
+use Sharp\Analysis\Worker;
+use Sharp\Analysis\WorkerReducer;
+use Sharp\Analysis\WorkerReductionContext;
 
 /** Each method body of `$source`, as [its text, its file, its start, its end]. */
 function method_bodies(SourceFile $source): array
 {
     $bodies = [];
-    foreach ($source->getNodes(NodeKind::Method) as $method) {
-        $body = $source->getFirstDescendant($method, NodeKind::MethodBody);
+    foreach ($source->nodes(NodeKind::Method) as $method) {
+        $body = $source->firstDescendant($method, NodeKind::MethodBody);
         if ($body !== null) {
-            $bodies[] = [$source->getText($body), $source->path, $body->span->start, $body->span->end];
+            $bodies[] = [$source->text($body), $source->path, $body->span->start, $body->span->end];
         }
     }
 
@@ -84,24 +84,24 @@ final class ReducedBodies implements Plugin, AfterFileAnalysisHook, WorkerReduce
 {
     private array $bodies = [];
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('reduced-bodies', 'Reduced bodies', 'Reports a method body written twice from its reducer.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        array_push($this->bodies, ...method_bodies($context->analysis->getSourceFile()));
+        array_push($this->bodies, ...method_bodies($context->analysis->sourceFile()));
     }
 
     public function collect(): string
@@ -123,10 +123,10 @@ final class ReducedBodies implements Plugin, AfterFileAnalysisHook, WorkerReduce
 
 final class WalkedBodies implements Plugin, AfterAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('walked-bodies', 'Walked bodies', 'Reports a method body written twice from one walk.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -137,7 +137,7 @@ final class WalkedBodies implements Plugin, AfterAnalysisHook
     {
         $bodies = [];
         foreach ($context->analysis->files as $file) {
-            array_push($bodies, ...method_bodies($file->getSourceFile()));
+            array_push($bodies, ...method_bodies($file->sourceFile()));
         }
         foreach (repeated_bodies($bodies) as [$body, $first]) {
             $context->report(Level::Error, 'duplicate-body', repeat_issue($body, $first));

@@ -540,20 +540,20 @@ const HOST_READING_THE_COMPILED_FILE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('reads-the-compiled-file', 'Reads the compiled file', 'Reads app/Word.sharp compiled.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -623,36 +623,36 @@ const HOST_COUNTING_WORD_METHODS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class CountsWordMethods implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('counts-word-methods', 'Counts Word methods', 'Counts what App\Word declares.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $file = $context->analysis->file;
         $seen = str_ends_with($file, 'Caller.sharp')
-            ? $file . ' reads ' . count($context->codebase->getClass('App\Word')?->methods ?? []) . ' methods'
+            ? $file . ' reads ' . count($context->codebase->class('App\Word')?->methods ?? []) . ' methods'
             : $file;
         file_put_contents('host.log', "{$seen}\n", FILE_APPEND);
     }
@@ -1066,38 +1066,38 @@ const HOST_NARROWING_MAKE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\CodebaseScanContext;
-use Mago\Sdk\Analyzer\CodebaseScanHook;
-use Mago\Sdk\Analyzer\Declaration\ClassLikeRefinement;
-use Mago\Sdk\Analyzer\Declaration\RefinedType;
-use Mago\Sdk\Analyzer\Declaration\SignatureRefinement;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ReferenceType;
-use Mago\Sdk\Analyzer\Type\ReferenceTypeKind;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\CodebaseScanContext;
+use Sharp\Analysis\Analyzer\CodebaseScanHook;
+use Sharp\Analysis\Analyzer\Declaration\ClassLikeRefinement;
+use Sharp\Analysis\Analyzer\Declaration\RefinedType;
+use Sharp\Analysis\Analyzer\Declaration\SignatureRefinement;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ReferenceType;
+use Sharp\Analysis\Types\ReferenceTypeKind;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class NarrowsMake implements Plugin, CodebaseScanHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('narrows-make', 'Narrows make', 'Narrows App\Maker::make to App\Still.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerCodebaseScanHook($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return ['app/Maker.sharp'];
-    }
+    } }
 
     public function scan(CodebaseScanContext $context): void
     {
@@ -1108,7 +1108,7 @@ final class NarrowsMake implements Plugin, CodebaseScanHook
             foreach ($file->classLikes as $classLike) {
                 $still = Type::fromAtomic(new ReferenceType(ReferenceTypeKind::Symbol, 'App\Still', null, null, null, null, null));
                 $context->refine(new ClassLikeRefinement($file->path, 'App\Maker', methods: [
-                    'make' => new SignatureRefinement(return: new RefinedType($still, $classLike->location->span)),
+                    'make' => new SignatureRefinement(returnType: new RefinedType($still, $classLike->location->span)),
                 ]));
             }
         }
@@ -1117,20 +1117,20 @@ final class NarrowsMake implements Plugin, CodebaseScanHook
 
 final class LogsFiles implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('logs-files', 'Logs files', 'Logs each file it sees.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -1294,41 +1294,41 @@ const HOST_LISTING_THE_OWNERS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Worker;
 
 final class ListsTheOwners implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('owners', 'Owners', 'Lists the classes that have an owner method.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $file = $context->analysis->file;
         file_put_contents('host.log', "seen {$file}\n", FILE_APPEND);
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $marker = strpos($contents, 'owners: ');
         if ($marker === false) {
             return;
@@ -1336,7 +1336,7 @@ final class ListsTheOwners implements Plugin, AfterFileAnalysisHook
 
         $owners = [];
         foreach ($context->codebase->findMethods(name: 'owner*', fields: MethodFields::NAMES) as $method) {
-            $owners[strtolower($method->method->class)] = true;
+            $owners[strtolower($method->method->className)] = true;
         }
         file_put_contents('host.log', "read {$file}\n", FILE_APPEND);
 
@@ -1468,40 +1468,40 @@ const HOST_READING_THE_PARENTS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Worker;
 
 final class ReadsTheParents implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('parents', 'Parents', 'Reads the parents of the class a file names.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
         $file = $context->analysis->file;
         file_put_contents('host.log', "seen {$file}\n", FILE_APPEND);
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $marker = strpos($contents, 'extends: ');
         if ($marker === false) {
             return;
@@ -1510,7 +1510,7 @@ final class ReadsTheParents implements Plugin, AfterFileAnalysisHook
         $start = $marker + strlen('extends: ');
         [$class, $parent] = explode(' ', str_replace('.', '\\', substr($contents, $start, strcspn($contents, '"', $start))), 2);
         $parents = [];
-        foreach ($context->codebase->getClass($class)?->parentClasses ?? [] as $read) {
+        foreach ($context->codebase->class($class)?->parentClasses ?? [] as $read) {
             $parents[strtolower($read)] = true;
         }
 
@@ -1573,20 +1573,20 @@ const HOST_REQUESTING_A_URL: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class RequestsAUrl implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('requests-a-url', 'Requests a URL', 'Requests the URL tools/url.txt names.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -1650,8 +1650,8 @@ const HOST_CONSTRUCTING_SYSTEM_FILES: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 spl_autoload_register(static function (string $class): void {
     $folders = ['App\\' => '/app/'];
@@ -1708,13 +1708,13 @@ const HOST_ASKING_A_RULE_AS_IT_LOADS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 spl_autoload_register(static function (string $class): void {
     $folders = ['App\\' => '/app/'];
@@ -1729,10 +1729,10 @@ final class LogsTheRule implements Plugin, BeforeAnalysisHook
 {
     public function __construct(private readonly string $message) {}
 
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('logs-the-rule', 'Logs the rule', 'Logs the message of App\Rules\Naming.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -2293,20 +2293,20 @@ const HOST_READING_THE_COMPILED_FILE_TWICE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class ReadsTheCompiledFileTwice implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('reads-twice', 'Reads twice', 'Reads app/Word.sharp compiled, twice.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -2391,20 +2391,20 @@ const HOST_LOGGING_AN_EXPRESSION: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class LogsAnExpression implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('logs-an-expression', 'Logs an expression', 'Logs what it reads.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -2689,20 +2689,20 @@ const HOST_DELETING_A_SOURCE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class DeletesASource implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('deletes-a-source', 'Deletes a source', 'Deletes app/Gone.sharp.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -2796,17 +2796,17 @@ const LINT_HOST_READING_THE_COMPILED_FILE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Extension;
-use Mago\Sdk\Linter\LintContext;
-use Mago\Sdk\Linter\Rule;
-use Mago\Sdk\Linter\RuleDefinition;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Linter\LintContext;
+use Sharp\Analysis\Linter\Rule;
+use Sharp\Analysis\Linter\RuleDefinition;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
 
 final class ReadsTheCompiledFile implements Rule
 {
-    public function getDefinition(): RuleDefinition
+    public RuleDefinition $definition { get
     {
         return new RuleDefinition(
             code: 'reader/reads-the-compiled-file',
@@ -2814,9 +2814,9 @@ final class ReadsTheCompiledFile implements Rule
             description: 'Reads app/Word.sharp compiled.',
             defaultLevel: Level::Warning,
             defaultEnabled: true,
-            targets: [NodeKind::Class_],
+            targets: [NodeKind::ClassDeclaration],
         );
-    }
+    } }
 
     public function lint(LintContext $context): void
     {
@@ -2868,22 +2868,22 @@ const HOST_LOGGING_ITS_PROCESS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 define('MAGO_TEST_WORKER', random_int(1, 0xFFFFFFFF));
 
 final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('logs-its-process', 'Logs its process', 'Logs its process id.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -2949,32 +2949,32 @@ const HOST_LOADING_ONLY_ITS_RULE: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 define('MAGO_TEST_WORKER', random_int(1, 0xFFFFFFFF));
 
 final class LogsEachFile implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('logs-each-file', 'Logs each file', 'Logs its process id for each file.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -3268,34 +3268,34 @@ const BOX_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class Boxes implements Plugin, MethodReturnTypeProvider
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('boxes', 'Boxes', 'Types the value of a box.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerMethodReturnTypeProvider($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::allMethods('App\\Box')];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         return $context->invocation->name === 'value' ? Type::string() : null;
     }
@@ -3349,20 +3349,20 @@ const STUB_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\InitializationContext;
-use Mago\Sdk\Analyzer\InitializationHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\InitializationContext;
+use Sharp\Analysis\Analyzer\InitializationHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class Stubs implements Plugin, InitializationHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('stubs', 'Stubs', 'Declares a stub.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -3414,38 +3414,38 @@ const MARKER_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\SourceLocation;
-use Mago\Sdk\Span;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\SourceLocation;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Worker;
 
 final class MarkerRule implements Plugin, AfterFileAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('acme', 'Acme rules', 'Reports each marker.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerAfterFileAnalysisHook($this);
     }
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
-        $contents = $context->analysis->getSourceFile()->contents;
+        $contents = $context->analysis->sourceFile()->contents;
         $found = strpos($contents, 'host-error-here');
         if ($found !== false) {
             $context->report(Level::Error, 'no-marker', Issue::at(
@@ -3703,20 +3703,20 @@ const HOST_LOOKING_FOR_THE_COMPILED_RUNNER: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class LooksForTheCompiledRunner implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('looks-for-the-compiled-runner', 'Looks for the compiled Runner', 'Looks for app/Runner.sharp compiled.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -3796,26 +3796,26 @@ const TYPING_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\FunctionReturnTypeProvider;
-use Mago\Sdk\Analyzer\FunctionTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\FunctionReturnTypeProvider;
+use Sharp\Analysis\Analyzer\FunctionTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class TypesHelpers implements FunctionReturnTypeProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [FunctionTarget::exact('App\\Helpers\\untyped')];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         return Type::string();
     }
@@ -3823,10 +3823,10 @@ final class TypesHelpers implements FunctionReturnTypeProvider
 
 final class Typing implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('typing', 'Typing', 'Types the helpers and loads App\Greeting.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -3856,42 +3856,42 @@ const SIGNING_HOST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\CallableSignatureProvider;
-use Mago\Sdk\Analyzer\CallableSignatureProviderContext;
-use Mago\Sdk\Analyzer\EffectiveCallableSignature;
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\CallableSignatureProvider;
+use Sharp\Analysis\Analyzer\CallableSignatureProviderContext;
+use Sharp\Analysis\Analyzer\EffectiveCallableSignature;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class Signing implements Plugin, MethodReturnTypeProvider, CallableSignatureProvider
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('signing', 'Signing', 'Signs one builder method.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerMethodReturnTypeProvider($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('App\\Builder', 'where')];
-    }
+    } }
 
-    public function getCallableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
+    public function callableSignature(CallableSignatureProviderContext $context): ?EffectiveCallableSignature
     {
         return null;
     }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         return null;
     }
@@ -6279,21 +6279,21 @@ const HOST_LISTING_THE_OWNERS_FIRST: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class ListsTheOwnersFirst implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('lists-the-owners-first', 'Lists the owners first', 'Lists the owner methods before the analysis.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -6303,7 +6303,7 @@ final class ListsTheOwnersFirst implements Plugin, BeforeAnalysisHook
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         foreach ($context->codebase->findMethods(name: 'owner*', fields: MethodFields::NAMES) as $method) {
-            file_put_contents('host.log', "{$method->method->class}\n", FILE_APPEND);
+            file_put_contents('host.log', "{$method->method->className}\n", FILE_APPEND);
         }
     }
 }
@@ -6353,20 +6353,20 @@ const HOST_REACHING_THE_UNUSED_CLASS: &str = r#"<?php
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class ReachesTheUnusedClass implements Plugin, BeforeAnalysisHook
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('reaches-the-unused-class', 'Reaches the unused class', 'Reaches App\Unused.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
