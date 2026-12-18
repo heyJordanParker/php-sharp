@@ -101,7 +101,7 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
             return null;
         }
 
-        $argument =  throw new RuntimeException(
+        $argument = $context->invocation->arguments[0] ?? throw new RuntimeException(
             'The function signature proof received no argument.',
         );
         if ($argument->type !== null || $argument->expression !== "'function'") {
@@ -125,7 +125,7 @@ final class InvocationFunctionProvider implements FunctionReturnTypeProvider, Ca
         }
 
         if ($invocation->name === 'collect') {
-            $argument =  throw new RuntimeException(
+            $argument = $invocation->arguments[0]->type ?? throw new RuntimeException(
                 'The function signature proof return provider received an untyped argument.',
             );
             InvocationAudit::record('function-signature-return');
@@ -177,7 +177,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
     {
         if (strtolower($context->invocation->name) === 'willimplement') {
             $receiver = $context->invocation->receiverType;
-            $receiverAtomic =  null;
+            $receiverAtomic = $receiver?->atomicTypes[0] ?? null;
             if (
                 $context->invocation->kind !== InvocationKind::InstanceMethod
                 || $receiver === null
@@ -195,7 +195,7 @@ final class InvocationMethodAssertionProvider implements MethodAssertionProvider
                     $receiverAtomic->variances,
                     $receiverAtomic->static,
                     $receiverAtomic->isThis,
-                    [...( []), $marker],
+                    [...($receiverAtomic->intersections ?? []), $marker],
                     $receiverAtomic->remappedParameters,
                 ),
                 $receiver->flags,
@@ -270,7 +270,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
         }
 
         if ($invocation->declaringClass === 'ExternalInterface' && $invocation->name === 'fetch') {
-            $receiver =  throw new RuntimeException(
+            $receiver = $invocation->receiverType ?? throw new RuntimeException(
                 'The unresolved interface method received no receiver type.',
             );
 
@@ -295,7 +295,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             && $invocation->name === 'resolve'
         ) {
             $declaringClass = $invocation->declaringClass;
-            $receiver =  throw new RuntimeException(
+            $receiver = $invocation->receiverType ?? throw new RuntimeException(
                 'The unresolved class method received no receiver type.',
             );
             $argument = $invocation->arguments[0] ?? throw new RuntimeException(
@@ -329,7 +329,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
             return null;
         }
 
-        $receiver =  throw new RuntimeException(
+        $receiver = $invocation->receiverType ?? throw new RuntimeException(
             'The method signature proof received no receiver type.',
         );
         $argument = $invocation->arguments[0] ?? throw new RuntimeException(
@@ -371,7 +371,7 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
     public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         $invocation = $context->invocation;
-        $receiver =  throw new RuntimeException(
+        $receiver = $invocation->receiverType ?? throw new RuntimeException(
             'A method provider received no receiver type.',
         );
         $named = self::named($receiver);
@@ -650,9 +650,8 @@ final class InvocationMethodProvider implements MethodReturnTypeProvider, Callab
     {
         if (
             strtolower($type->name) !== strtolower($name)
-            || count( []) !== $parameters
-            || count( []) !== $intersections
-            
+            || count($type->parameters ?? []) !== $parameters
+            || count($type->intersections ?? []) !== $intersections
         ) {
             throw new RuntimeException("Expected complete named object type `{$name}`.");
         }
@@ -830,7 +829,7 @@ final class InvocationCallKindHook implements NodeAnalysisHook
         InvocationAudit::record('call-kind-' . self::describe($context, $call));
         // A PHP# call of a plain PHP function names the function at its callee, `render` in `Pdf.render()`.
         if ($call->isFunction() && getenv('MAGO_INVOCATION_FUNCTION_NAMES') === '1') {
-            InvocationAudit::record('function-' . ($context->source->resolvedName($call->callee)?->name ));
+            InvocationAudit::record('function-' . ($context->source->resolvedName($call->callee)?->name ?? ''));
         }
 
         $receiver = $call->receiver === null ? null : CallExpression::fromExpression($context->source, $call->receiver);
@@ -983,7 +982,7 @@ final class InvocationCaseNamesHook implements NodeAnalysisHook
     {
         $source = $context->source;
         if ($context->node->kind === NodeKind::DottedIdentifier) {
-            $name = $source->resolvedName($context->node)?->name ;
+            $name = $source->resolvedName($context->node)?->name ?? 'none';
             InvocationAudit::record('name-' . $source->text($context->node) . '-' . $name);
 
             return;
