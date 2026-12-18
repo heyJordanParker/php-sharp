@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 require_once \dirname(__DIR__, 4) . '/vendor/autoload.php';
 
@@ -22,12 +22,12 @@ require_once \dirname(__DIR__, 4) . '/vendor/autoload.php';
  */
 final class CollectionProvider implements MethodReturnTypeProvider
 {
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::exact('Demo\\Tools', 'make_map'), MethodTarget::exact('Demo\\Tools', 'make_set')];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         return match ($context->invocation->name) {
             'make_map' => Type::namedObject('Sharp\\Map', Type::string(), Type::int()),
@@ -39,10 +39,10 @@ final class CollectionProvider implements MethodReturnTypeProvider
 
 final class CollectionPlugin implements Plugin
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('collection', 'Collection', 'Returns a Map and a Set.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
