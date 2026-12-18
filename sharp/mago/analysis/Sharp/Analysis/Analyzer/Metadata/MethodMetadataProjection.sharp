@@ -1,14 +1,14 @@
 namespace Sharp.Analysis.Analyzer.Metadata;
 
 import Sharp.Analysis.Analyzer.Assertion.Assertion;
-import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
-import Sharp.Analysis.Analyzer.Types.Visibility;
 import Sharp.Analysis.SourceLocation;
+import Sharp.Analysis.Types.FunctionLikeIdentifier;
+import Sharp.Analysis.Types.Visibility;
 
 // The selected field groups of one visible method and its declaration. `method` names the method as visible on the matched class, and `identifier` names its declaration; both are always there. Every other property is null when its group was not selected, and `has` tells an omitted group from a selected null.
 public struct MethodMetadataProjection
 {
-    internal MethodMetadataProjection(
+    public MethodMetadataProjection(
         public MemberIdentifier method { get; },
         public FunctionLikeIdentifier identifier { get; },
         public int fields { get; },
