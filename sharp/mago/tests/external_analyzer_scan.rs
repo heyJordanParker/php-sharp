@@ -236,7 +236,7 @@ fn a_sharp_attribute_argument_reaches_a_host_as_its_php_twin() {
     let order = || value("ClassName", "Lib\\Order".into(), None);
     let literal = |literal: serde_json::Value| value("Literal", literal, None);
     let unsupported = || value("Unsupported", serde_json::Value::Null, None);
-    let array = |items: serde_json::Value| serde_json::json!({ "kind": "Array_", "value": null, "constant": null, "items": items, "arguments": [] });
+    let array = |items: serde_json::Value| serde_json::json!({ "kind": "Array", "value": null, "constant": null, "items": items, "arguments": [] });
     let values = [
         (None, value("ClassConstant", "Lib\\Type".into(), Some("String"))),
         (Some("plan"), value("ClassConstant", "Lib\\Plan".into(), Some("Starter"))),
@@ -245,7 +245,7 @@ fn a_sharp_attribute_argument_reaches_a_host_as_its_php_twin() {
         (Some("map"), array(serde_json::json!([[literal("a".into()), literal(1.into())]]))),
         (
             Some("item"),
-            serde_json::json!({ "kind": "New_", "value": "Lib\\Type", "constant": null, "items": [], "arguments": [[null, order()]] }),
+            serde_json::json!({ "kind": "New", "value": "Lib\\Type", "constant": null, "items": [], "arguments": [[null, order()]] }),
         ),
         (None, value("Constant", "Vendor\\Pdf\\DEFAULT_DPI".into(), None)),
         (None, value("Constant", "APP_LIMIT".into(), None)),
