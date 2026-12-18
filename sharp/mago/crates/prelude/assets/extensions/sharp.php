@@ -1123,7 +1123,7 @@ function defaultValue(string $class, string $method, int $position): mixed {}
  * The listeners of `$event`, one function per listener that takes the event, as `emit` gives them to the dispatcher.
  * The standard library's `Sharp\Psr\ListenerProvider` returns them to a PSR-14 dispatcher.
  *
- * @return list<\Closure(object): void>
+ * @return list<\Closure(mixed): void>
  */
 function listenersFor(object $event): array {}
 
