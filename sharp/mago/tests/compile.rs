@@ -3611,44 +3611,31 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
 /// project's language.
 const PHP_SHARP_MARKER_RULE: &str = "namespace Tools;
 
-import Mago.Sdk.Analyzer.AfterFileAnalysisContext;
-import Mago.Sdk.Analyzer.AfterFileAnalysisHook;
-import Mago.Sdk.Analyzer.FileAnalysis;
-import Mago.Sdk.Analyzer.FileAnalysisRequirement;
-import Mago.Sdk.Analyzer.LifecycleContext;
-import Mago.Sdk.Analyzer.Plugin;
-import Mago.Sdk.Analyzer.PluginDefinition;
-import Mago.Sdk.Analyzer.PluginRegistry;
-import Mago.Sdk.Reporting.Issue;
-import Mago.Sdk.Reporting.Level;
-import Mago.Sdk.SourceLocation;
-import Mago.Sdk.Span;
-import Mago.Sdk.Syntax.SourceFile;
-
-extern AfterFileAnalysisContext uses none;
-extern FileAnalysis uses none;
-extern Issue uses none;
-extern LifecycleContext uses none;
-extern PluginDefinition uses none;
-extern PluginRegistry uses none;
-extern SourceFile uses none;
-extern SourceLocation uses none;
-extern Span uses none;
+import Sharp.Analysis.Analyzer.AfterFileAnalysisContext;
+import Sharp.Analysis.Analyzer.AfterFileAnalysisHook;
+import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
+import Sharp.Analysis.Analyzer.Plugin;
+import Sharp.Analysis.Analyzer.PluginDefinition;
+import Sharp.Analysis.Analyzer.PluginRegistry;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.SourceLocation;
+import Sharp.Analysis.Span;
 
 public class MarkerRule : Plugin, AfterFileAnalysisHook
 {
-    public PluginDefinition getDefinition() => new PluginDefinition(\"acme\", \"Acme rules\", \"Reports each marker.\");
+    public PluginDefinition definition => new PluginDefinition(\"acme\", \"Acme rules\", \"Reports each marker.\");
 
     public void register(PluginRegistry registry)
     {
         registry.registerAfterFileAnalysisHook(this);
     }
 
-    public List<FileAnalysisRequirement> getRequirements() => [];
+    public List<FileAnalysisRequirement> requirements => [];
 
     public void afterFileAnalysis(AfterFileAnalysisContext context)
     {
-        const found = context.analysis.getSourceFile().contents.indexOf(\"host-error-here\");
+        const found = context.analysis.sourceFile().contents.indexOf(\"host-error-here\");
         if (found != null) {
             context.report(
                 Level.Error,
