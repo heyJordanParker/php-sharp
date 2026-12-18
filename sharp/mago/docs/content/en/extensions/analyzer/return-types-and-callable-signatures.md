@@ -16,7 +16,7 @@ Place callable providers under `src/Mago/Analyzer/Providers/`.
 Function providers return `FunctionTarget` values:
 
 ```php
-use Mago\Sdk\Analyzer\FunctionTarget;
+use Sharp\Analysis\Analyzer\FunctionTarget;
 
 return [
     FunctionTarget::exact('collect'),
@@ -30,7 +30,7 @@ Method providers return `MethodTarget` values:
 ```php
 use Acme\Framework\Container;
 use Acme\Framework\DynamicProxy;
-use Mago\Sdk\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\MethodTarget;
 
 return [
     MethodTarget::exact(Container::class, 'get'),
@@ -57,22 +57,23 @@ namespace Acme\Mago\Analyzer\Providers;
 use Acme\Framework\Cache;
 use Acme\Framework\Container;
 use Acme\Framework\Logger;
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
 
 final class ContainerReturnTypes implements MethodReturnTypeProvider
 {
-    public function getTargets(): array
-    {
-        return [MethodTarget::exact(Container::class, 'get')];
+    public array $targets {
+        get {
+            return [MethodTarget::exact(Container::class, 'get')];
+        }
     }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
-        $id = $context->invocation->getArgument(0, '$id');
-        $service = $id?->type?->getLiteralString();
+        $id = $context->invocation->argument(0, '$id');
+        $service = $id?->type?->literalStringValue;
 
         return match ($service) {
             'logger' => Type::namedObject(Logger::class),
@@ -100,7 +101,7 @@ Returning `null` delegates to the next matching provider and ultimately preserve
 | `span` | Complete call span |
 | `arguments` | Arguments in source order |
 
-Each `Argument` contains its optional name, unpacked and placeholder flags, source span, exact expression text, and inferred type. `Invocation::getArgument($index, ...$names)` first accepts an unnamed positional argument at the requested index, then searches named arguments by parameter name.
+Each `Argument` contains its optional name, unpacked and placeholder flags, source span, exact expression text, and inferred type. `Invocation::argument($index, ...$names)` first accepts an unnamed positional argument at the requested index, then searches named arguments by parameter name.
 
 Use the inferred `Argument::$type` for semantics. Expression text is useful for constructs whose widened type loses a source-level constant expression, but it should not be reparsed as a substitute for Mago's type system.
 
@@ -109,13 +110,13 @@ Use the inferred `Argument::$type` for semantics. Expression text is useful for 
 A registered function or method return-type provider may additionally implement `CallableSignatureProvider`. Mago asks for a signature before analyzing arguments when it cannot resolve a declared callable:
 
 ```php
-use Mago\Sdk\Analyzer\CallableSignatureProvider;
-use Mago\Sdk\Analyzer\CallableSignatureProviderContext;
-use Mago\Sdk\Analyzer\EffectiveCallableSignature;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\CallableParameter;
+use Sharp\Analysis\Analyzer\CallableSignatureProvider;
+use Sharp\Analysis\Analyzer\CallableSignatureProviderContext;
+use Sharp\Analysis\Analyzer\EffectiveCallableSignature;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\CallableParameter;
 
-public function getCallableSignature(
+public function callableSignature(
     CallableSignatureProviderContext $context,
 ): ?EffectiveCallableSignature {
     if ($context->invocation->name !== 'where') {
