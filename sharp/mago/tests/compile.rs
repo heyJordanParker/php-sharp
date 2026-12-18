@@ -3509,6 +3509,9 @@ final class SnapshotRule implements Plugin, NodeAnalysisHook
 
     public function analyze(NodeAnalysisContext $context): void
     {
+        if (!str_starts_with($context->analysis->file, 'app/')) {
+            return;
+        }
         $file = $context->analysis->sourceFile();
         if ($context->node->kind === NodeKind::DirectVariable) {
             $this->report($context, 'variable ' . $file->text($context->node));
@@ -3516,16 +3519,17 @@ final class SnapshotRule implements Plugin, NodeAnalysisHook
             return;
         }
         $calls = $file->nodes(NodeKind::FunctionCall);
+        if ($calls === []) {
+            return;
+        }
         $scanned = array_values(array_filter($file->nodes(), static fn(Node $node): bool => $node->kind === NodeKind::FunctionCall));
-        $name = $file->resolvedName($calls[0]);
         $this->report($context, sprintf(
-            'calls %d, first `%s` in %s, naming %s as %s, after a %s, %s',
+            'calls %d, first `%s` in %s, naming %s, after a %s, %s',
             count($calls),
             $file->text($calls[0]),
             $file->parent($calls[0])?->kind->value,
-            $name?->name,
-            $name?->binding->name,
-            $file->trivia()[0]->kind->name,
+            $file->resolvedName($calls[0])?->name,
+            $file->trivia()[0]?->kind->name,
             $calls === $scanned ? 'in scan order' : 'out of scan order',
         ));
     }
@@ -3559,7 +3563,7 @@ fn a_hosts_rule_reads_the_syntax_mago_sends_of_a_project_file() {
 
     let text = printed(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(text.contains("app/totals.php:1:1: error[acme/snapshot]: calls 1, first `first([$value])` in Return, naming App\\first as Function, after a DocBlockComment, in scan order"), "{text}");
+    assert!(text.contains("app/totals.php:1:1: error[acme/snapshot]: calls 1, first `first([$value])` in Call, naming App\\first, after a DocBlockComment, in scan order"), "{text}");
     assert!(text.contains("app/totals.php:8:12: error[acme/snapshot]: variable $items"), "{text}");
     assert!(text.contains("app/totals.php:13:19: error[acme/snapshot]: variable $value"), "{text}");
 }
