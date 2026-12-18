@@ -6,6 +6,10 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Span;
 use mago_text_edit::TextEdit;
+use mago_word::Word;
+use mago_word::word;
+
+use mago_codex::metadata::class_like::ClassLikeMetadata;
 
 use crate::code::IssueCode;
 use crate::context::Context;
@@ -67,4 +71,91 @@ pub(crate) fn check_sdk_names(context: &mut Context<'_, '_>) {
 
         context.collector.report_with_code(IssueCode::RenamedSdkName, issue);
     }
+}
+
+/// Reports a call of `method`, a `getX` method the analysis SDK's class `class` no longer has, when the class has `x`:
+/// a property, read with no call, when the old method took no argument, or a method. The edit writes the new member in
+/// place of the old one. Gives whether it reported.
+pub(crate) fn report_renamed_getter(context: &mut Context<'_, '_>, class: Word, method: Word, selector: Span) -> bool {
+    let name = class.as_str_lossy();
+    let old = method.as_str_lossy();
+    let Some(rest) = old.strip_prefix("get") else {
+        return false;
+    };
+    if !name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) || rest.is_empty() {
+        return false;
+    }
+    let mut renamed = rest.to_owned();
+    renamed[..1].make_ascii_lowercase();
+    let source = context.source_file.sharp_source();
+    let after = source.get(selector.end.offset as usize..).unwrap_or_default();
+    let called_bare = after.starts_with(b"()");
+    let is_property = context.codebase.property_exists(class, word(&renamed));
+    if !is_property && !context.codebase.method_exists(class, word(&renamed)) {
+        return false;
+    }
+    let mut edits = vec![TextEdit::replace(selector, renamed.clone())];
+    let new = if is_property && called_bare {
+        edits.push(TextEdit::delete(selector.end.offset..selector.end.offset + 2));
+        renamed.clone()
+    } else {
+        format!("{renamed}(…)")
+    };
+    if is_property && !called_bare {
+        return false;
+    }
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("`{old}()` is gone: the analysis SDK names it `{new}` now."))
+            .with_annotation(Annotation::primary(selector).with_message("Named here."))
+            .with_help(format!("Write `{new}`."))
+            .with_file_edits(context.source_file.id, edits),
+    );
+
+    true
+}
+
+/// Reports `case`, a case the analysis SDK's enum `metadata` no longer has, when the enum has its new name: the old
+/// trailing underscore dropped, a class-like kind's `Declaration` name, `ClassLikeStringKind`'s `ClassString`, or the
+/// PascalCase of an upper-case name. The edit writes the new name in place of the old one. Gives whether it reported.
+pub(crate) fn report_renamed_case(
+    context: &mut Context<'_, '_>,
+    metadata: &ClassLikeMetadata,
+    case: Word,
+    span: Span,
+) -> bool {
+    let enumeration = metadata.original_name.as_str_lossy();
+    if !metadata.kind.is_enum()
+        || !enumeration.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\"))
+    {
+        return false;
+    }
+    let old = case.as_str_lossy();
+    let bare = old.trim_end_matches('_');
+    let pascal: String = bare
+        .split('_')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let lower = part.to_ascii_lowercase();
+            let mut letters = lower.chars();
+            letters.next().map_or_else(String::new, |first| first.to_ascii_uppercase().to_string() + letters.as_str())
+        })
+        .collect();
+    let candidates = [format!("{bare}Declaration"), format!("{bare}String"), bare.to_owned(), pascal];
+    let Some(new) = candidates.into_iter().find(|candidate| {
+        candidate.as_str() != old.as_ref() && metadata.enum_cases.contains_key(&word(candidate))
+    }) else {
+        return false;
+    };
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("The case `{old}` is gone: the analysis SDK names it `{new}` now."))
+            .with_annotation(Annotation::primary(span).with_message("Named here."))
+            .with_help(format!("Write `{new}`."))
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, new.clone())]),
+    );
+
+    true
 }
