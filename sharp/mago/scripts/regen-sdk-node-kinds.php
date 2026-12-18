@@ -34,8 +34,8 @@ if ($names === []) {
 
 $cases = '';
 foreach ($names as $name) {
-    // `NodeKind.class` reads the enum's class, so the case of the node `Class` is `ClassDeclaration`.
-    $case = $name === 'Class' ? 'ClassDeclaration' : $name;
+    // The class-like kinds take Roslyn's SyntaxKind names, since `NodeKind.class` reads the enum's class.
+    $case = in_array($name, ['Class', 'Interface', 'Trait', 'Enum'], true) ? "{$name}Declaration" : $name;
     $cases .= "    case {$case} = \"{$name}\";\n";
 }
 
