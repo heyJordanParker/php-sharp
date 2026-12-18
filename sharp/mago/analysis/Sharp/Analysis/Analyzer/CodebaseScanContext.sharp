@@ -8,13 +8,13 @@ import Sharp.Analysis.PHPVersion;
 // derived when `firstBatch` is true, and provider requests start only after the batch whose `lastBatch` is true.
 public class CodebaseScanContext
 {
-    private List<ClassLikeRefinement|FunctionLikeRefinement> added = [];
-
-    internal CodebaseScanContext(
+    public CodebaseScanContext(
         public PHPVersion phpVersion { get; },
         public List<CodebaseScanFile> files { get; },
         public bool firstBatch { get; },
         public bool lastBatch { get; },
+        // Receives each refinement.
+        private Function<void(ClassLikeRefinement|FunctionLikeRefinement)> receiveRefinement { get; },
     ) {}
 
     // Refines a class-like or function-like declared in one of this batch's files. Every worker gets the same batch and
@@ -24,8 +24,6 @@ public class CodebaseScanContext
         if (!this.files.any(file => file.path == refinement.file)) {
             throw new ArgumentException(`A refinement names \`${refinement.file}\`, which is not in this batch.`, "refinement");
         }
-        this.added.add(refinement);
+        this.receiveRefinement(refinement);
     }
-
-    internal List<ClassLikeRefinement|FunctionLikeRefinement> refinements => this.added;
 }
