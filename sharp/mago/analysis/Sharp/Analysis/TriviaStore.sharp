@@ -1,7 +1,7 @@
-namespace Sharp.Analysis.Syntax;
+namespace Sharp.Analysis;
 
-import Sharp.Analysis.ProtocolViolationException;
-import Sharp.Analysis.Span;
+import Sharp.Analysis.Syntax.Trivia;
+import Sharp.Analysis.Syntax.TriviaKind;
 
 // The comments of a source snapshot, read from what mago sends: a 9-byte record each, its kind in one byte, then its
 // start and end in four bytes each, big-endian.

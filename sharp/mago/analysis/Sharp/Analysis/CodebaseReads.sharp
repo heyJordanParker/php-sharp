@@ -1,4 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
 // The codebase reads one file's hooks and providers made, so mago runs them again when what they read changes. A read is
 // the codebase query that answers it: a class-like, function or constant query names one symbol, and a listing query
