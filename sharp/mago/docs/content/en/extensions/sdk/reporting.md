@@ -7,7 +7,7 @@ nav_subsection = "PHP SDK"
 +++
 # Reporting issues and suggested edits
 
-Linter rules and analyzer hooks report the same immutable `Mago\Sdk\Reporting\Issue` value. The surrounding callback supplies the issue code and severity.
+Linter rules and analyzer hooks report the same immutable `Sharp\Analysis\Reporting\Issue` value. The surrounding callback supplies the issue code and severity.
 
 ## Create an issue
 

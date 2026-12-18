@@ -7,7 +7,7 @@ nav_subsection = "PHP SDK"
 +++
 # Extensions and workers
 
-`Mago\Sdk\Extension` describes one logical package. `Mago\Sdk\Worker` registers one or more of those packages and serves Mago requests until shutdown.
+`Sharp\Analysis\Extension` describes one logical package. `Sharp\Analysis\Worker` registers one or more of those packages and serves Mago requests until shutdown.
 
 ## Defining an extension
 
@@ -19,7 +19,7 @@ namespace Vendor\Framework\Mago;
 use Vendor\Framework\Mago\Analyzer\FrameworkAnalyzerPlugin;
 use Vendor\Framework\Mago\Linter\Rules\FrameworkRule;
 use Vendor\Framework\Mago\Worker\MetricsReducer;
-use Mago\Sdk\Extension;
+use Sharp\Analysis\Extension;
 
 final class FrameworkExtension
 {
@@ -58,7 +58,7 @@ Extension identifiers and analyzer plugin selectors are compared ASCII case-inse
 
 ```php
 use Vendor\Framework\Mago\FrameworkExtension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Worker;
 
 (new Worker(
     FrameworkExtension::create(strict: true),
@@ -108,7 +108,7 @@ Key an analysis cache on a plugin's object by `Codebase::generation()`, and fill
 
 ## PHP version
 
-Mago sends its configured target PHP version during registration. It is exposed as `Mago\Sdk\PHPVersion` through `SourceFile` and analyzer contexts.
+Mago sends its configured target PHP version during registration. It is exposed as `Sharp\Analysis\PHPVersion` through `SourceFile` and analyzer contexts.
 
 ```php
 if ($context->phpVersion->isAtLeast(PHPVersion::fromParts(8, 4))) {
