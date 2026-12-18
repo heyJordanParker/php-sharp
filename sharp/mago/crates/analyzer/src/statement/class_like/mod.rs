@@ -1565,6 +1565,15 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
                         );
 
                         break;
+                    } else if !is_implemented
+                        && crate::sdk_names::report_implemented_getter(
+                            context,
+                            parent_metadata,
+                            members,
+                            *property_name,
+                        )
+                    {
+                        break;
                     } else if !is_implemented {
                         let fqcn = parent_metadata.original_name;
                         let hook_span = hook_metadata.span;
