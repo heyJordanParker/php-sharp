@@ -7667,6 +7667,25 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
     }
 }
 
+/// `avoid-catching-error` warns on a catch of a PHP engine `Error`, and never on an exception PHP# code declares, as
+/// `ArgumentException`, though it extends `ValueError`, or a project exception that extends it.
+#[test]
+fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
+    let directory = library_project(&[
+        ("app/BadAmount.sharp", "namespace App;\n\npublic class BadAmount : ArgumentException\n{\n}\n"),
+        (
+            "app/Payments.sharp",
+            "namespace App;\n\nimport TypeError;\n\npublic final class Payments\n{\n    public int parse(string text)\n    {\n        try {\n            return this.read(text);\n        } catch (BadAmount e) {\n            return 1;\n        } catch (ArgumentException e) {\n            return 0;\n        }\n    }\n\n    public int guard(string text)\n    {\n        try {\n            return this.read(text);\n        } catch (TypeError e) {\n            return 0;\n        }\n    }\n\n    private int read(string text) => text.length() > 0 ? 1 : throw new BadAmount(\"empty\");\n}\n",
+        ),
+    ]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(text.matches("warning[avoid-catching-error]").count(), 1, "{text}");
+    assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
+}
+
 /// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
 /// refuses as `php-exception-name`, its `new` without PHP's code `0` and with the previous throwable each type takes,
 /// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
