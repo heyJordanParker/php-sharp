@@ -2775,7 +2775,8 @@ fn project_server(configuration: &Configuration, orchestrator: &Orchestrator<'_>
     server_over(database.into_static(), configuration, orchestrator)
 }
 
-/// The [`project_server`] over `database`, the project's files as the loader read them.
+/// The [`project_server`] over `database`, the project's files as the loader read them, which reports in the files the
+/// compile's own analysis reports in: every file but the packages' `.sharp` files.
 ///
 /// # Errors
 ///
@@ -2790,7 +2791,8 @@ fn server_over(
 
     Ok(Server::new(database, decode_prelude, server_settings(orchestrator))
         .with_library(codex)
-        .with_included_files(included))
+        .with_included_files(included.clone())
+        .scoped_to(move |file: &File| !included.contains(&file.id)))
 }
 
 /// The [`project_server`] with the analysis the last compile of the project left restored while every input of that

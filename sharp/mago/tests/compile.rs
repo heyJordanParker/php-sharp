@@ -357,6 +357,41 @@ fn an_async_method_that_implements_a_plain_php_method_is_refused() {
     );
 }
 
+/// A compile over the analysis the last compile stored gives the fresh compile's result, as a developer's edit loop
+/// compiles over it: a PHP# class that implements an interface member with the generic method of a package class
+/// Composer's autoload maps serve builds again.
+#[test]
+fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
+    let directory = library_project(&[
+        (
+            "app/Relation.sharp",
+            "namespace App;\n\npublic class Relation\n{\n    public string name { get; }\n\n    public Relation(string name)\n    {\n        this.name = name;\n    }\n}\n",
+        ),
+        ("app/Related.sharp", "namespace App;\n\npublic interface Related\n{\n    Relation first();\n}\n"),
+        (
+            "app/Article.sharp",
+            "namespace App;\n\nimport Acme.Collection;\n\npublic class Article : Collection<int, Relation>, Related\n{\n    public string viaThis() => this.first().name;\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "vendor/composer/autoload_psr4.php",
+        "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    'Acme\\\\' => array($vendorDir . '/acme/collections/src'),\n);\n",
+    );
+    write(
+        root,
+        "vendor/acme/collections/src/Collection.php",
+        "<?php\n\nnamespace Acme;\n\n/**\n * @template TKey of array-key\n * @template TValue\n */\nclass Collection\n{\n    /** @var array<TKey, TValue> */\n    protected array $items = [];\n\n    /**\n     * @template TFirstDefault\n     *\n     * @param  (callable(TValue, TKey): bool)|null  $callback\n     * @param  TFirstDefault|(\\Closure(): TFirstDefault)  $default\n     * @return TValue|TFirstDefault\n     */\n    public function first(?callable $callback = null, $default = null)\n    {\n        foreach ($this->items as $key => $value) {\n            if ($callback === null || $callback($value, $key)) {\n                return $value;\n            }\n        }\n\n        return $default instanceof \\Closure ? $default() : $default;\n    }\n}\n",
+    );
+
+    let first = compile(root);
+    let second = compile(root);
+
+    assert!(first.status.success(), "{}", printed(&first));
+    assert!(second.status.success(), "{}", printed(&second));
+}
+
 /// The engine links a plain PHP class against the PHP# types it extends whatever declares each method the class takes:
 /// the class, a trait of the project, or a class or trait of a package in `vendor/`, as Eloquent's `Model` gives
 /// `unsetRelation()` from its `HasRelationships` trait. Each PHP# call of a PHP# interface's member checks its result,
