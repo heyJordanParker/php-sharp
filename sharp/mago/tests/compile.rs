@@ -7315,6 +7315,89 @@ fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
     );
 }
 
+/// Spec section 34: an `async` body that gives an `Async<T>` where its `T` is needed, as an expression-bodied lambda's
+/// call or a block body's `return`, gives an `Async` nothing awaits, so the build refuses each one with the `await` it
+/// lacks.
+const RETURNS_ASYNC: &str = "namespace App;\n\ninternal class Steps\n{\n    internal async int first() => await Steps.awaited(async () => this.inner());\n\n    internal async int second()\n    {\n        const open = async () => {\n            const unused = 1;\n\n            return this.inner();\n        };\n\n        return await open();\n    }\n\n    private async int inner() => 5;\n\n    private static async int awaited(Function<Async<int>()> work) => await work();\n}\n";
+
+fn sharp_in(root: &Path, arguments: &[&str]) -> std::process::Output {
+    let cache = tempfile::tempdir().unwrap();
+    process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--threads", "2"])
+            .args(arguments)
+            .env("XDG_CACHE_HOME", cache.path())
+            .current_dir(root),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_async_lambda_that_gives_an_async_call_is_refused() {
+    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+
+    let shown = printed(&sharp_in(directory.path(), &["build"]));
+
+    assert!(
+        shown.contains("error[async-needs-await]: `this.inner()` is an Async<int> that is never awaited, so it never runs. Write `await this.inner()`.")
+            && shown.contains("app/Steps.sharp:5:67"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_async_block_that_returns_an_async_call_is_refused() {
+    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+
+    let shown = printed(&sharp_in(directory.path(), &["build"]));
+
+    assert!(
+        shown.matches("is an Async<int> that is never awaited, so it never runs. Write `await this.inner()`.").count()
+            == 2
+            && shown.contains("app/Steps.sharp:12:20"),
+        "{shown}"
+    );
+}
+
+/// `sharp format` drops the `async` of a lambda whose whole body is the call, which then gives the call's `Async`
+/// itself, and awaits a block body's returned call.
+#[test]
+fn format_fixes_an_async_body_that_gives_an_async_call() {
+    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+    let root = directory.path();
+
+    let formatted = sharp_in(root, &["format"]);
+    let fixed = std::fs::read_to_string(root.join("app/Steps.sharp")).unwrap();
+    let built = sharp_in(root, &["build"]);
+
+    assert!(
+        fixed.contains("await Steps.awaited(() => this.inner());") && fixed.contains("return await this.inner();"),
+        "{fixed}\n{}",
+        printed(&formatted)
+    );
+    assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
+}
+
+/// A method passed where a `Function<Async<void>()>` is taken becomes a lambda that gives the method's call, with no
+/// `async`, so a method that turns `async` in the same `sharp format` is not left in an `async` lambda unawaited.
+#[test]
+fn format_writes_a_method_group_as_a_lambda_without_async() {
+    let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.each(this.step);\n    }\n\n    internal void step()\n    {\n        this.record(await this.load());\n    }\n\n    private async int load() => 1;\n\n    private void record(int loaded) {}\n\n    private static async void each(Function<Async<void>()> work) => await work();\n}\n";
+    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let root = directory.path();
+
+    let formatted = sharp_in(root, &["format"]);
+    let fixed = std::fs::read_to_string(root.join("app/Steps.sharp")).unwrap();
+    let built = sharp_in(root, &["build"]);
+
+    assert!(
+        fixed.contains("await Steps.each(() => this.step());") && !fixed.contains("async () => this.step()"),
+        "{fixed}\n{}",
+        printed(&formatted)
+    );
+    assert!(built.status.success() && !printed(&built).contains("error["), "{fixed}\n{}", printed(&built));
+}
+
 /// A local that holds an `Async` made before a loop and read in it is awaited where the loop reads it each time round,
 /// so `sharp format` awaits it once where it is made, and the build refuses no second `await` of it.
 #[test]

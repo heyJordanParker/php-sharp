@@ -1012,6 +1012,50 @@ pub(crate) fn report_dropped<'arena>(
     });
 }
 
+/// Spec section 34: refuses `value`, the value an `async` body gives, where it is an `Async<T>` and the body's own result
+/// `declared` is no `Async`: an `Async` nothing awaits, as `async () => this.inner()` gives. The fix drops the `async` of
+/// a lambda whose whole body is the call, which then gives that `Async` itself, and awaits the value otherwise.
+pub(crate) fn report_given_async<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    value: &mago_syntax::cst::Expression<'arena>,
+    declared: Option<&TUnion>,
+) {
+    use mago_syntax::cst::Expression;
+
+    if !context.dialect.is_sharp() {
+        return;
+    }
+    let Some(body) = block_context.scope.get_function_like().filter(|body| body.is_async) else {
+        return;
+    };
+    if declared.is_some_and(|declared| async_value(context.codebase, declared).is_some()) {
+        return;
+    }
+    let Some(given) = artifacts.get_expression_type(value).and_then(|given| async_value(context.codebase, given))
+    else {
+        return;
+    };
+    let call = text(context, value.span());
+    let compound = is_compound(value);
+    let issue = Issue::error(format!(
+        "`{call}` is an Async<{}> that is never awaited, so it never runs. Write `{}`.",
+        display_type(context, &given),
+        awaited_text(&call, compound)
+    ))
+    .with_annotation(Annotation::primary(value.span()).with_message("This `Async` never runs."));
+    let lambda_async = (body.kind.is_arrow_function() && matches!(value.unparenthesized(), Expression::Call(_)))
+        .then(|| text(context, body.span))
+        .and_then(|lambda| lambda.strip_prefix("async").map(|rest| lambda.len() - rest.trim_start().len()))
+        .map(|length| Span::new(body.span.file_id, body.span.start, body.span.start.forward(length as u32)));
+
+    context.collector.propose_with_code(IssueCode::AsyncNeedsAwait, issue, |edits| match lambda_async {
+        Some(keyword) => edits.push(TextEdit::delete(keyword)),
+        None => edits.extend(await_edits(value.span(), compound, false)),
+    });
+}
+
 /// The value of each `Async` a dropped value of type `dropped` may hold, as a nullsafe call or a `??` gives one beside
 /// `null` or a fallback, and `None` when it holds no `Async`.
 fn dropped_async_value(codebase: &CodebaseMetadata, dropped: &TUnion) -> Option<TUnion> {
