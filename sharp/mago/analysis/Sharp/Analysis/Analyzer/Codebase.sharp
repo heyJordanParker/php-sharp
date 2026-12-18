@@ -4,13 +4,14 @@ import Sharp.Analysis.Analyzer.Metadata.ClassConstantMetadata;
 import Sharp.Analysis.Analyzer.Metadata.ClassLikeMetadata;
 import Sharp.Analysis.Analyzer.Metadata.ConstantMetadata;
 import Sharp.Analysis.Analyzer.Metadata.EnumCaseMetadata;
-import Sharp.Analysis.Analyzer.Metadata.FunctionLikeKind;
 import Sharp.Analysis.Analyzer.Metadata.FunctionLikeMetadata;
 import Sharp.Analysis.Analyzer.Metadata.MemberIdentifier;
 import Sharp.Analysis.Analyzer.Metadata.MethodFields;
 import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
 import Sharp.Analysis.Analyzer.Metadata.PropertyMetadata;
 import Sharp.Analysis.Analyzer.Types.FunctionLikeIdentifier;
+import Sharp.Analysis.Analyzer.Types.FunctionLikeKind;
+import Sharp.Analysis.AnalyzerProtocol;
 import Sharp.Analysis.CodebaseReads;
 import Sharp.Analysis.HostClient;
 import Sharp.Analysis.MetadataCache;
@@ -43,100 +44,100 @@ public class Codebase
     public SourceFile parse(string name, string text)
     {
         const generation = this.cache.generation;
-        const response = this.host.request(Protocol.writeParseRequest(generation, name, text));
+        const response = this.host.request(AnalyzerProtocol.writeParseRequest(generation, name, text));
 
-        return Protocol.readParseResponse(response, generation, name, this.phpVersion, this.nodeKinds);
+        return AnalyzerProtocol.readParseResponse(response, generation, name, this.phpVersion, this.nodeKinds);
     }
 
     public bool classExists(string name) => this.checkMultipleClassesExist([name])[0];
 
-    public List<bool> checkMultipleClassesExist(List<string> names) => this.checkExistence(Protocol.EXISTS_CLASS, names);
+    public List<bool> checkMultipleClassesExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_CLASS, names);
 
     public bool interfaceExists(string name) => this.checkMultipleInterfacesExist([name])[0];
 
-    public List<bool> checkMultipleInterfacesExist(List<string> names) => this.checkExistence(Protocol.EXISTS_INTERFACE, names);
+    public List<bool> checkMultipleInterfacesExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_INTERFACE, names);
 
     public bool traitExists(string name) => this.checkMultipleTraitsExist([name])[0];
 
-    public List<bool> checkMultipleTraitsExist(List<string> names) => this.checkExistence(Protocol.EXISTS_TRAIT, names);
+    public List<bool> checkMultipleTraitsExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_TRAIT, names);
 
     public bool enumExists(string name) => this.checkMultipleEnumsExist([name])[0];
 
-    public List<bool> checkMultipleEnumsExist(List<string> names) => this.checkExistence(Protocol.EXISTS_ENUM, names);
+    public List<bool> checkMultipleEnumsExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_ENUM, names);
 
     public bool classLikeExists(string name) => this.checkMultipleClassLikesExist([name])[0];
 
-    public List<bool> checkMultipleClassLikesExist(List<string> names) => this.checkExistence(Protocol.EXISTS_CLASS_LIKE, names);
+    public List<bool> checkMultipleClassLikesExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_LIKE, names);
 
     public bool classOrTraitExists(string name) => this.checkMultipleClassesOrTraitsExist([name])[0];
 
-    public List<bool> checkMultipleClassesOrTraitsExist(List<string> names) => this.checkExistence(Protocol.EXISTS_CLASS_OR_TRAIT, names);
+    public List<bool> checkMultipleClassesOrTraitsExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_OR_TRAIT, names);
 
     public bool classOrInterfaceExists(string name) => this.checkMultipleClassesOrInterfacesExist([name])[0];
 
-    public List<bool> checkMultipleClassesOrInterfacesExist(List<string> names) => this.checkExistence(Protocol.EXISTS_CLASS_OR_INTERFACE, names);
+    public List<bool> checkMultipleClassesOrInterfacesExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_OR_INTERFACE, names);
 
     public bool namespaceExists(string name) => this.checkMultipleNamespacesExist([name])[0];
 
-    public List<bool> checkMultipleNamespacesExist(List<string> names) => this.checkExistence(Protocol.EXISTS_NAMESPACE, names);
+    public List<bool> checkMultipleNamespacesExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_NAMESPACE, names);
 
-    public List<string> classNames => this.listNames(Protocol.LIST_CLASS_LIKES, Protocol.CLASS_LIKE_CLASS);
+    public List<string> classNames => this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.CLASS_LIKE_CLASS);
 
-    public List<string> interfaceNames => this.listNames(Protocol.LIST_CLASS_LIKES, Protocol.CLASS_LIKE_INTERFACE);
+    public List<string> interfaceNames => this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.CLASS_LIKE_INTERFACE);
 
-    public List<string> traitNames => this.listNames(Protocol.LIST_CLASS_LIKES, Protocol.CLASS_LIKE_TRAIT);
+    public List<string> traitNames => this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.CLASS_LIKE_TRAIT);
 
-    public List<string> enumNames => this.listNames(Protocol.LIST_CLASS_LIKES, Protocol.CLASS_LIKE_ENUM);
+    public List<string> enumNames => this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.CLASS_LIKE_ENUM);
 
-    public List<string> classLikeNames => this.listNames(Protocol.LIST_CLASS_LIKES, Protocol.ANY_CLASS_LIKE);
+    public List<string> classLikeNames => this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.ANY_CLASS_LIKE);
 
     public List<string> getDirectClassDescendants(string name) => this.getMultipleDirectClassDescendants([name])[0];
 
-    public List<List<string>> getMultipleDirectClassDescendants(List<string> names) => this.getRelations(Protocol.DIRECT_DESCENDANTS, names);
+    public List<List<string>> getMultipleDirectClassDescendants(List<string> names) => this.getRelations(AnalyzerProtocol.DIRECT_DESCENDANTS, names);
 
     public List<string> getClassDescendants(string name) => this.getMultipleClassDescendants([name])[0];
 
-    public List<List<string>> getMultipleClassDescendants(List<string> names) => this.getRelations(Protocol.ALL_DESCENDANTS, names);
+    public List<List<string>> getMultipleClassDescendants(List<string> names) => this.getRelations(AnalyzerProtocol.ALL_DESCENDANTS, names);
 
     public List<string> getClassAncestors(string name) => this.getMultipleClassAncestors([name])[0];
 
-    public List<List<string>> getMultipleClassAncestors(List<string> names) => this.getRelations(Protocol.ALL_ANCESTORS, names);
+    public List<List<string>> getMultipleClassAncestors(List<string> names) => this.getRelations(AnalyzerProtocol.ALL_ANCESTORS, names);
 
     public ClassLikeMetadata? getClass(string name) => this.getMultipleClasses([name])[0];
 
     public List<ClassLikeMetadata?> getMultipleClasses(List<string> names) =>
-        this.queryNames(Protocol.GET_CLASS_LIKES, names, Protocol.CLASS_LIKE_CLASS).map(found => found as ClassLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_CLASS).map(found => found as ClassLikeMetadata);
 
     public ClassLikeMetadata? getInterface(string name) => this.getMultipleInterfaces([name])[0];
 
     public List<ClassLikeMetadata?> getMultipleInterfaces(List<string> names) =>
-        this.queryNames(Protocol.GET_CLASS_LIKES, names, Protocol.CLASS_LIKE_INTERFACE).map(found => found as ClassLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_INTERFACE).map(found => found as ClassLikeMetadata);
 
     public ClassLikeMetadata? getTrait(string name) => this.getMultipleTraits([name])[0];
 
     public List<ClassLikeMetadata?> getMultipleTraits(List<string> names) =>
-        this.queryNames(Protocol.GET_CLASS_LIKES, names, Protocol.CLASS_LIKE_TRAIT).map(found => found as ClassLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_TRAIT).map(found => found as ClassLikeMetadata);
 
     public ClassLikeMetadata? getEnum(string name) => this.getMultipleEnums([name])[0];
 
     public List<ClassLikeMetadata?> getMultipleEnums(List<string> names) =>
-        this.queryNames(Protocol.GET_CLASS_LIKES, names, Protocol.CLASS_LIKE_ENUM).map(found => found as ClassLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_ENUM).map(found => found as ClassLikeMetadata);
 
     public ClassLikeMetadata? getClassLike(string name) => this.getMultipleClassLikes([name])[0];
 
     public List<ClassLikeMetadata?> getMultipleClassLikes(List<string> names) =>
-        this.queryNames(Protocol.GET_CLASS_LIKES, names, Protocol.ANY_CLASS_LIKE).map(found => found as ClassLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.ANY_CLASS_LIKE).map(found => found as ClassLikeMetadata);
 
     public FunctionLikeMetadata? getFunction(string name) => this.getMultipleFunctions([name])[0];
 
     public bool functionExists(string name) => this.checkMultipleFunctionsExist([name])[0];
 
-    public List<bool> checkMultipleFunctionsExist(List<string> names) => this.checkExistence(Protocol.EXISTS_FUNCTION, names);
+    public List<bool> checkMultipleFunctionsExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_FUNCTION, names);
 
-    public List<string> functionNames => this.listNames(Protocol.LIST_FUNCTIONS);
+    public List<string> functionNames => this.listNames(AnalyzerProtocol.LIST_FUNCTIONS);
 
     public List<FunctionLikeMetadata?> getMultipleFunctions(List<string> names) =>
-        this.queryNames(Protocol.GET_FUNCTIONS, names, null).map(found => found as FunctionLikeMetadata);
+        this.queryNames(AnalyzerProtocol.GET_FUNCTIONS, names, null).map(found => found as FunctionLikeMetadata);
 
     public FunctionLikeMetadata? getFunctionLike(FunctionLikeIdentifier identifier) =>
         this.getMultipleFunctionLikes([identifier])[0];
@@ -147,17 +148,17 @@ public class Codebase
         for (const identifier of identifiers) {
             const className = identifier.className ?? "";
             if (identifier.kind == FunctionLikeKind.Function) {
-                this.reads?.record(Protocol.GET_FUNCTIONS, 0, identifier.name);
+                this.reads?.record(AnalyzerProtocol.GET_FUNCTIONS, 0, identifier.name);
                 keys.add(`f\0${identifier.name.lowercase()}`);
             } else if (identifier.kind == FunctionLikeKind.Method) {
-                this.reads?.record(Protocol.GET_METHODS, 0, `${className}\0${identifier.name}`);
+                this.reads?.record(AnalyzerProtocol.GET_METHODS, 0, `${className}\0${identifier.name}`);
                 keys.add(`m\0${className}\0${identifier.name}`);
             } else {
                 keys.add(`c\0${identifier.name}`);
             }
         }
 
-        return this.query(Protocol.GET_FUNCTION_LIKES, null, identifiers, keys).map(found => found as FunctionLikeMetadata);
+        return this.query(AnalyzerProtocol.GET_FUNCTION_LIKES, null, identifiers, keys).map(found => found as FunctionLikeMetadata);
     }
 
     public FunctionLikeMetadata? getMethod(string className, string method) =>
@@ -167,16 +168,16 @@ public class Codebase
         this.checkMultipleMethodsExist([new MemberIdentifier(className, method)])[0];
 
     public List<bool> checkMultipleMethodsExist(List<MemberIdentifier> methods) =>
-        this.checkMemberExistence(Protocol.EXISTS_METHOD, methods);
+        this.checkMemberExistence(AnalyzerProtocol.EXISTS_METHOD, methods);
 
     public FunctionLikeMetadata? getDeclaringMethod(string className, string method) =>
         this.getMultipleDeclaringMethods([new MemberIdentifier(className, method)])[0];
 
     public List<FunctionLikeMetadata?> getMultipleDeclaringMethods(List<MemberIdentifier> methods) =>
-        this.queryMembers(Protocol.GET_DECLARING_METHODS, methods).map(found => found as FunctionLikeMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_DECLARING_METHODS, methods).map(found => found as FunctionLikeMetadata);
 
     public List<FunctionLikeMetadata?> getMultipleMethods(List<MemberIdentifier> methods) =>
-        this.queryMembers(Protocol.GET_METHODS, methods).map(found => found as FunctionLikeMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_METHODS, methods).map(found => found as FunctionLikeMetadata);
 
     // Finds visible methods, with only the metadata fields the extension selects. At most one of `className` and
     // `descendantsOf` is given. Attribute filters match any of them. `name` is an exact name or ends in one `*`.
@@ -213,20 +214,20 @@ public class Codebase
         const attributes = withAnyAttribute.toSet().toList().sortedBy(attribute => attribute);
         // A search names each class, method and attribute as written, and mago keys it as the codebase does: a PHP# name
         // exactly, and a plain PHP one in any case.
-        const search = Protocol.writeMethodSearch(className, descendantsOf, name, attributes, fields, declaredOnly);
+        const search = AnalyzerProtocol.writeMethodSearch(className, descendantsOf, name, attributes, fields, declaredOnly);
         // A search across classes depends on every class it searched, so it records the search, whose result mago
         // compares when the codebase changes.
         if (className == null) {
-            this.reads?.record(Protocol.FIND_METHODS, 0, search);
+            this.reads?.record(AnalyzerProtocol.FIND_METHODS, 0, search);
         } else {
-            this.reads?.record(Protocol.GET_CLASS_LIKES, 0, className);
+            this.reads?.record(AnalyzerProtocol.GET_CLASS_LIKES, 0, className);
         }
         const known = this.cache.methodProjections[search] ?? null;
         if (known != null) {
             return known;
         }
-        const response = this.host.request(Protocol.writeCodebaseFindMethodsRequest(this.cache.generation, search));
-        const methods = Protocol.readCodebaseFindMethodsResponse(response, this.cache.generation, fields);
+        const response = this.host.request(AnalyzerProtocol.writeCodebaseFindMethodsRequest(this.cache.generation, search));
+        const methods = AnalyzerProtocol.readCodebaseFindMethodsResponse(response, this.cache.generation, fields);
         this.cache.methodProjections[search] = methods;
 
         return methods;
@@ -236,58 +237,58 @@ public class Codebase
 
     public bool constantExists(string name) => this.checkMultipleConstantsExist([name])[0];
 
-    public List<bool> checkMultipleConstantsExist(List<string> names) => this.checkExistence(Protocol.EXISTS_CONSTANT, names);
+    public List<bool> checkMultipleConstantsExist(List<string> names) => this.checkExistence(AnalyzerProtocol.EXISTS_CONSTANT, names);
 
-    public List<string> constantNames => this.listNames(Protocol.LIST_CONSTANTS);
+    public List<string> constantNames => this.listNames(AnalyzerProtocol.LIST_CONSTANTS);
 
     public List<ConstantMetadata?> getMultipleConstants(List<string> names) =>
-        this.queryNames(Protocol.GET_CONSTANTS, names, null).map(found => found as ConstantMetadata);
+        this.queryNames(AnalyzerProtocol.GET_CONSTANTS, names, null).map(found => found as ConstantMetadata);
 
     public PropertyMetadata? getProperty(string className, string property) => this.getMultipleProperties([new MemberIdentifier(className, property)])[0];
 
     public bool propertyExists(string className, string property) => this.checkMultiplePropertiesExist([new MemberIdentifier(className, property)])[0];
 
-    public List<bool> checkMultiplePropertiesExist(List<MemberIdentifier> members) => this.checkMemberExistence(Protocol.EXISTS_PROPERTY, members);
+    public List<bool> checkMultiplePropertiesExist(List<MemberIdentifier> members) => this.checkMemberExistence(AnalyzerProtocol.EXISTS_PROPERTY, members);
 
     public List<PropertyMetadata?> getMultipleProperties(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_PROPERTIES, members).map(found => found as PropertyMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_PROPERTIES, members).map(found => found as PropertyMetadata);
 
     public PropertyMetadata? getDeclaringProperty(string className, string property) => this.getMultipleDeclaringProperties([new MemberIdentifier(className, property)])[0];
 
     public List<PropertyMetadata?> getMultipleDeclaringProperties(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_DECLARING_PROPERTIES, members).map(found => found as PropertyMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_DECLARING_PROPERTIES, members).map(found => found as PropertyMetadata);
 
     public PropertyMetadata? getMagicProperty(string className, string property) => this.getMultipleMagicProperties([new MemberIdentifier(className, property)])[0];
 
     public bool magicPropertyExists(string className, string property) => this.checkMultipleMagicPropertiesExist([new MemberIdentifier(className, property)])[0];
 
-    public List<bool> checkMultipleMagicPropertiesExist(List<MemberIdentifier> members) => this.checkMemberExistence(Protocol.EXISTS_MAGIC_PROPERTY, members);
+    public List<bool> checkMultipleMagicPropertiesExist(List<MemberIdentifier> members) => this.checkMemberExistence(AnalyzerProtocol.EXISTS_MAGIC_PROPERTY, members);
 
     public List<PropertyMetadata?> getMultipleMagicProperties(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_MAGIC_PROPERTIES, members).map(found => found as PropertyMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_MAGIC_PROPERTIES, members).map(found => found as PropertyMetadata);
 
     public PropertyMetadata? getDeclaringMagicProperty(string className, string property) => this.getMultipleDeclaringMagicProperties([new MemberIdentifier(className, property)])[0];
 
     public List<PropertyMetadata?> getMultipleDeclaringMagicProperties(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_DECLARING_MAGIC_PROPERTIES, members).map(found => found as PropertyMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_DECLARING_MAGIC_PROPERTIES, members).map(found => found as PropertyMetadata);
 
     public ClassConstantMetadata? getClassConstant(string className, string constant) => this.getMultipleClassConstants([new MemberIdentifier(className, constant)])[0];
 
     public bool classConstantExists(string className, string constant) => this.checkMultipleClassConstantsExist([new MemberIdentifier(className, constant)])[0];
 
-    public List<bool> checkMultipleClassConstantsExist(List<MemberIdentifier> members) => this.checkMemberExistence(Protocol.EXISTS_CLASS_CONSTANT, members);
+    public List<bool> checkMultipleClassConstantsExist(List<MemberIdentifier> members) => this.checkMemberExistence(AnalyzerProtocol.EXISTS_CLASS_CONSTANT, members);
 
     public List<ClassConstantMetadata?> getMultipleClassConstants(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_CLASS_CONSTANTS, members).map(found => found as ClassConstantMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_CLASS_CONSTANTS, members).map(found => found as ClassConstantMetadata);
 
     public EnumCaseMetadata? getEnumCase(string enumName, string caseName) => this.getMultipleEnumCases([new MemberIdentifier(enumName, caseName)])[0];
 
     public bool enumCaseExists(string enumName, string caseName) => this.checkMultipleEnumCasesExist([new MemberIdentifier(enumName, caseName)])[0];
 
-    public List<bool> checkMultipleEnumCasesExist(List<MemberIdentifier> members) => this.checkMemberExistence(Protocol.EXISTS_ENUM_CASE, members);
+    public List<bool> checkMultipleEnumCasesExist(List<MemberIdentifier> members) => this.checkMemberExistence(AnalyzerProtocol.EXISTS_ENUM_CASE, members);
 
     public List<EnumCaseMetadata?> getMultipleEnumCases(List<MemberIdentifier> members) =>
-        this.queryMembers(Protocol.GET_ENUM_CASES, members).map(found => found as EnumCaseMetadata);
+        this.queryMembers(AnalyzerProtocol.GET_ENUM_CASES, members).map(found => found as EnumCaseMetadata);
 
     private List<Any?> queryNames(int operation, List<string> names, int? classLikeKind)
     {
@@ -297,7 +298,7 @@ public class Codebase
         this.reads?.recordAll(operation, 0, names);
         // A function is one name in any case, and a class-like or constant the codebase keys may not be: a PHP#
         // class-like is keyed by its exact name.
-        const keys = operation == Protocol.GET_FUNCTIONS ? names.map(name => name.lowercase()) : names;
+        const keys = operation == AnalyzerProtocol.GET_FUNCTIONS ? names.map(name => name.lowercase()) : names;
 
         return this.query(operation, classLikeKind, names, keys);
     }
@@ -318,7 +319,7 @@ public class Codebase
             return [];
         }
         const bucketId = (operation << 4) | (classLikeKind ?? 0);
-        Map<string, Object?> bucket = this.cache.values[bucketId] ?? [:];
+        Map<string, Any?> bucket = this.cache.values[bucketId] ?? [:];
         List<Any?> missingRequests = [];
         List<string> missingKeys = [];
         for (let index = 0; index < keys.count(); index++) {
@@ -329,14 +330,14 @@ public class Codebase
             missingKeys.add(keys[index]);
         }
         if (!missingRequests.isEmpty()) {
-            const payload = Protocol.writeCodebaseQueryRequest(
+            const payload = AnalyzerProtocol.writeCodebaseQueryRequest(
                 this.cache.generation,
                 operation,
                 missingRequests,
                 classLikeKind,
             );
             const response = this.host.request(payload);
-            const answers = Protocol.readCodebaseQueryResponse(response, this.cache.generation, operation, classLikeKind);
+            const answers = AnalyzerProtocol.readCodebaseQueryResponse(response, this.cache.generation, operation, classLikeKind);
             if (answers.count() != missingKeys.count()) {
                 throw new ProtocolViolationException("A codebase query response contains the wrong result count.");
             }
@@ -358,9 +359,9 @@ public class Codebase
             return known;
         }
         const response = this.host.request(
-            Protocol.writeCodebaseListRequest(this.cache.generation, operation, classLikeKind),
+            AnalyzerProtocol.writeCodebaseListRequest(this.cache.generation, operation, classLikeKind),
         );
-        const names = Protocol.readCodebaseListResponse(response, this.cache.generation, operation, classLikeKind);
+        const names = AnalyzerProtocol.readCodebaseListResponse(response, this.cache.generation, operation, classLikeKind);
         this.cache.lists[bucketId] = names;
 
         return names;
@@ -379,17 +380,17 @@ public class Codebase
             if (name.isEmpty()) {
                 throw new ArgumentException("Codebase metadata names cannot be empty.", "names");
             }
-            if (predicate == Protocol.EXISTS_NAMESPACE) {
-                this.reads?.record(Protocol.CHECK_EXISTENCE, predicate, name);
-            } else if (predicate == Protocol.EXISTS_FUNCTION) {
-                this.reads?.record(Protocol.GET_FUNCTIONS, 0, name);
-            } else if (predicate == Protocol.EXISTS_CONSTANT) {
-                this.reads?.record(Protocol.GET_CONSTANTS, 0, name);
+            if (predicate == AnalyzerProtocol.EXISTS_NAMESPACE) {
+                this.reads?.record(AnalyzerProtocol.CHECK_EXISTENCE, predicate, name);
+            } else if (predicate == AnalyzerProtocol.EXISTS_FUNCTION) {
+                this.reads?.record(AnalyzerProtocol.GET_FUNCTIONS, 0, name);
+            } else if (predicate == AnalyzerProtocol.EXISTS_CONSTANT) {
+                this.reads?.record(AnalyzerProtocol.GET_CONSTANTS, 0, name);
             } else {
-                this.reads?.record(Protocol.GET_CLASS_LIKES, 0, name);
+                this.reads?.record(AnalyzerProtocol.GET_CLASS_LIKES, 0, name);
             }
             // A namespace and a function are one name in any case, and a class-like or constant may not be.
-            const key = predicate == Protocol.EXISTS_NAMESPACE || predicate == Protocol.EXISTS_FUNCTION
+            const key = predicate == AnalyzerProtocol.EXISTS_NAMESPACE || predicate == AnalyzerProtocol.EXISTS_FUNCTION
                 ? name.lowercase()
                 : name;
             keys.add(key);
@@ -399,8 +400,8 @@ public class Codebase
             }
         }
         if (!missingNames.isEmpty()) {
-            const payload = Protocol.writeCodebaseExistenceRequest(this.cache.generation, predicate, missingNames);
-            const results = Protocol.readCodebaseExistenceResponse(
+            const payload = AnalyzerProtocol.writeCodebaseExistenceRequest(this.cache.generation, predicate, missingNames);
+            const results = AnalyzerProtocol.readCodebaseExistenceResponse(
                 this.host.request(payload),
                 this.cache.generation,
                 predicate,
@@ -428,7 +429,7 @@ public class Codebase
         List<MemberIdentifier> missingMembers = [];
         List<string> missingKeys = [];
         for (const member of members) {
-            this.reads?.record(Protocol.GET_CLASS_LIKES, 0, member.className);
+            this.reads?.record(AnalyzerProtocol.GET_CLASS_LIKES, 0, member.className);
             const key = `${member.className}\0${member.member}`;
             keys.add(key);
             if (!bucket.has(key)) {
@@ -437,8 +438,8 @@ public class Codebase
             }
         }
         if (!missingMembers.isEmpty()) {
-            const payload = Protocol.writeCodebaseMemberExistenceRequest(this.cache.generation, predicate, missingMembers);
-            const results = Protocol.readCodebaseMemberExistenceResponse(
+            const payload = AnalyzerProtocol.writeCodebaseMemberExistenceRequest(this.cache.generation, predicate, missingMembers);
+            const results = AnalyzerProtocol.readCodebaseMemberExistenceResponse(
                 this.host.request(payload),
                 this.cache.generation,
                 predicate,
@@ -469,10 +470,10 @@ public class Codebase
                 throw new ArgumentException("Codebase metadata names cannot be empty.", "names");
             }
             // Ancestors are part of the class, and descendants are a set of other classes.
-            if (relation == Protocol.ALL_ANCESTORS) {
-                this.reads?.record(Protocol.GET_CLASS_LIKES, 0, name);
+            if (relation == AnalyzerProtocol.ALL_ANCESTORS) {
+                this.reads?.record(AnalyzerProtocol.GET_CLASS_LIKES, 0, name);
             } else {
-                this.reads?.record(Protocol.GET_CLASS_LIKE_RELATIONS, relation, name);
+                this.reads?.record(AnalyzerProtocol.GET_CLASS_LIKE_RELATIONS, relation, name);
             }
             // As written: a PHP# class-like is keyed by its exact name.
             if (!bucket.has(name)) {
@@ -480,8 +481,8 @@ public class Codebase
             }
         }
         if (!missingNames.isEmpty()) {
-            const payload = Protocol.writeCodebaseRelationsRequest(this.cache.generation, relation, missingNames);
-            const results = Protocol.readCodebaseRelationsResponse(
+            const payload = AnalyzerProtocol.writeCodebaseRelationsRequest(this.cache.generation, relation, missingNames);
+            const results = AnalyzerProtocol.readCodebaseRelationsResponse(
                 this.host.request(payload),
                 this.cache.generation,
                 relation,
