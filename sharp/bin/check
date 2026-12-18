@@ -34,9 +34,9 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 # pays them (#1880, #2199). One run scored 1.09, 1.03 and 1.179 against its jobs' baselines though its commit added no
 # work, as one job's CPU for the same work spread from 991 to 1576 s on one processor model with no steal (#2746), so no
 # single run is judged: the median of 5 runs takes its place. It prints both medians and the 5 jobs whose median CPU
-# rose most, and exits 1 when the ratio passes its bar, with the pull requests the newest 5 runs landed, which
-# landed.yml's LANDED_COST opens an issue for. GraphQL reads the runs' jobs and notices 10 runs a query, at once, each read
-# through sharp/bin/network.
+# rose most, and exits 1 when the ratio passes its bar, with the commits the newest 5 runs landed, each by short hash
+# and subject, which landed.yml's LANDED_COST opens an issue for. GraphQL reads the runs' jobs and notices 10 runs a
+# query, at once, each read through sharp/bin/network.
 #
 # The bar is #1845's 1.18. Its rule, twice the largest distance from 1 among the windows that changed no workflow,
 # sharp/bin, sharp/docker, Cargo or test file, holds no window of 5 landed runs: every one of the 51 windows over the 75 runs
@@ -75,8 +75,7 @@ ci_cost() {
   fi
   (cd "$root" && sharp/bin/network gh api --paginate \
     "repos/{owner}/{repo}/compare/$(jq -r '.[5].sha' "$fetched/runs")...$(jq -r '.[0].sha' "$fetched/runs")" \
-    --jq '.commits[] | select((.parents | length) == 2 and (.commit.message | startswith("Merge pull request #")))
-      | .commit.message | capture("^Merge pull request #(?<n>[0-9]+)").n' > "$fetched/pulls") &
+    --jq '.commits[] | "\(.sha[:11]) \(.commit.message | split("\n")[0])"' > "$fetched/commits") &
   pids+=($!)
   while read -r suites_json; do
     suites=()
@@ -99,10 +98,10 @@ ci_cost() {
   rm -r "$fetched"
   return "$status"
 }
-# Prints the comparison of the `nodes` and `pulls` files of a folder, as ci_cost fetches them, the newest run first, and
+# Prints the comparison of the `nodes` and `commits` files of a folder, as ci_cost fetches them, the newest run first, and
 # exits 1 when the ratio of the medians passes its bar.
 ci_cost_report() {
-  jq -n -r --slurpfile nodes "$1/nodes" --rawfile pulls "$1/pulls" --argjson cpu_bar "$CI_COST_CPU_BAR" \
+  jq -n -r --slurpfile nodes "$1/nodes" --rawfile commits "$1/commits" --argjson cpu_bar "$CI_COST_CPU_BAR" \
     -f /dev/stdin <<'JQ'
 def median: sort | if length % 2 == 1 then .[length / 2 | floor] else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def jobs: [.checkRuns.nodes[] | select(.name != "CI_PASSED" and .name != "LAND")];
@@ -124,7 +123,7 @@ def medians($runs): $runs | map(.[]) | group_by(.name) | map({key: .[0].name, va
   ($now | to_entries | sort_by(-(.value - ($then[.key] // 0)))[:5][]
     | "- \(.key): \(.value) CPU-s, against \($then[.key] // 0) before"),
   (if $ratio > $cpu_bar then
-     "The pull requests those 5 runs landed: \($pulls | split("\n") | map(select(. != "") | "#" + .) | join(", ")).\nThe landed runs cost more than the ones before them.\n" | halt_error(1) else empty end)
+     "The commits those 5 runs landed:\n\($commits | split("\n") | map(select(. != "") | "- " + .) | join("\n"))\nThe landed runs cost more than the ones before them.\n" | halt_error(1) else empty end)
 JQ
 }
 if [[ ${1:-} == ci-cost ]]; then
@@ -1119,7 +1118,7 @@ declared_test_parts() {
   done
   [[ -z $refused ]]
 }
-# sharp/bin/fixtures/ci-cost/landed holds the `nodes` and `pulls` of the 25 staging runs master had landed on 12-14, as
+# sharp/bin/fixtures/ci-cost/landed holds the `nodes` and `commits` of the 25 staging runs master had landed on 12-14, as
 # ci_cost fetches them, the newest first. The newest 5 cost 1.143 times the 20 before them, under the bar, and the
 # comparison passes.
 ci_cost_landed_history_passes() {
@@ -1130,11 +1129,11 @@ ci_cost_landed_history_passes() {
     return 1
   }
 }
-# The same history with the CPU of its newest 5 runs 30% higher fails, and names the pull requests those 5 runs landed.
-ci_cost_landed_rise_names_pull_requests() {
-  local folder printed pull
+# The same history with the CPU of its newest 5 runs 30% higher fails, and names the commits those 5 runs landed.
+ci_cost_landed_rise_names_commits() {
+  local folder printed commit
   folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
-  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/commits" "$folder/commits"
   jq -c '.[:5] |= map(.checkRuns.nodes |= map(.annotations.nodes |= map(if .title == "usage"
     then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber * 1.3 | floor)") else . end)))' \
     "$root/sharp/bin/fixtures/ci-cost/landed/nodes" > "$folder/nodes"
@@ -1144,14 +1143,14 @@ ci_cost_landed_rise_names_pull_requests() {
     rm -r "$folder"
     return 1
   fi
-  while read -r pull; do
-    if [[ $printed != *"#$pull"* ]]; then
-      echo "sharp/bin/check ci-cost --landed named no #$pull, which the newest 5 saved runs landed, and printed:" >&2
+  while read -r commit; do
+    if [[ $printed != *"- $commit"* ]]; then
+      echo "sharp/bin/check ci-cost --landed named no $commit, which the newest 5 saved runs landed, and printed:" >&2
       echo "$printed" >&2
       rm -r "$folder"
       return 1
     fi
-  done < "$folder/pulls"
+  done < "$folder/commits"
   rm -r "$folder"
 }
 # A package is built once per key, so the CPU of a `package build` notice is no cost of the run that builds it, and the
@@ -1159,7 +1158,7 @@ ci_cost_landed_rise_names_pull_requests() {
 ci_cost_landed_leaves_out_package_builds() {
   local folder printed
   folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
-  cp "$root/sharp/bin/fixtures/ci-cost/landed/pulls" "$folder/pulls"
+  cp "$root/sharp/bin/fixtures/ci-cost/landed/commits" "$folder/commits"
   jq -c '.[:5] |= map(.checkRuns.nodes[0].annotations.nodes |= (map(if .title == "usage"
     then .message |= gsub("cpu_seconds=(?<n>[0-9]+)"; "cpu_seconds=\(.n | tonumber + 20000)") else . end)
     + [{title: "package build", message: "cpu_seconds=20000 seconds=900"}]))' \
@@ -1451,7 +1450,7 @@ gate_workflows() {
   step build_once
   step artifact_names
   step ci_cost_landed_history_passes
-  step ci_cost_landed_rise_names_pull_requests
+  step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
   step speed_baseline_downloads_the_baseline_sharp
   step relocation
