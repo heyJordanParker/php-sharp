@@ -4838,7 +4838,7 @@ fn dispatcher_module(namespace: &str) -> String {
 /// below the top one is refused, and the table still names the top one.
 #[test]
 fn compile_names_the_app_module_that_binds_the_dispatcher() {
-    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Function<void(Any)>> listeners) { }\n}\n";
+    let recorder = "namespace App;\n\nimport Sharp.Dispatcher;\n\npublic class Recorder : Dispatcher\n{\n    public async void dispatch(Any emitted, List<Any> listeners) { }\n}\n";
     let shop = dispatcher_module("App.Shop");
     let [composer, dispatcher] = LIBRARY_DISPATCHER;
     let directory =
