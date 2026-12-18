@@ -1692,6 +1692,9 @@ case $mode in
       mkdir -p "$folder"
       cp -R "$published/composer/.sharp/library-code/." "$folder"
     done
+    # The analysis SDK's code goes beside sharp alone, since only sharp's extension hosts run it.
+    mkdir -p "$(dirname "$built")/analysis-code"
+    cp -R "$published/composer/.sharp/analysis-code/." "$(dirname "$built")/analysis-code"
     engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
     for sapi in cli phpdbg http; do
       mkdir -p "$engine_folder/sapi/$sapi"
