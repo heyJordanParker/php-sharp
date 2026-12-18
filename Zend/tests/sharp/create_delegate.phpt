@@ -94,5 +94,5 @@ the function a function result gives: 1
 a closure of a function result is its result: false
 the function a function result gives is its type: true
 declared pure: 'boom'
-declared effect: Sharp\ArgumentException: `Sharp.Psr.Container.has` has the effect `App.Delegates.Database`, and `Function<bool(Sharp.Psr.Container, string)>` allows none.
+declared effect: Sharp\ArgumentException: `Psr.Container.ContainerInterface.has` has the effect `App.Delegates.Database`, and `Function<bool(Psr.Container.ContainerInterface, string)>` allows none.
 declared effect allowed: false
