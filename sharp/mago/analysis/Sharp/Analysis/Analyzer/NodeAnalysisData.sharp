@@ -1,0 +1,19 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.Syntax.NodeKind;
+
+// What mago sends with one targeted node of a node-analysis batch.
+internal struct NodeAnalysisData
+{
+    internal NodeAnalysisData(
+        internal Type? targetType { get; },
+        internal Type? receiverType { get; },
+        internal List<Type?> argumentTypes { get; },
+        internal Map<string, VariableDefinedness>? variableDefinedness { get; },
+        internal List<int> targetedHookIndices { get; },
+        // The kind of node a PHP# method call means when it is not a method call: `StaticMethodCall` for
+        // `Calc.make()`, `FunctionCall` for `global.max()` or `Pdf.render()` after `import Vendor.Pdf;`, and
+        // `Instantiation` for `PaymentResult.Declined(…)`, which builds an enum case.
+        internal NodeKind? meaning { get; },
+    ) {}
+}
