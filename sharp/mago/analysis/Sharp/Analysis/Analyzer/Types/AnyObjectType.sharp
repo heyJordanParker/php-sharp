@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Types;
-
-public struct AnyObjectType : AtomicType
-{
-    public string toString() => "object";
-}
