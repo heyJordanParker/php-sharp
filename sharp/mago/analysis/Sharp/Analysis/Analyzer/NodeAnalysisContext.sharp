@@ -1,0 +1,54 @@
+namespace Sharp.Analysis.Analyzer;
+
+import Sharp.Analysis.Syntax.Node;
+import Sharp.Analysis.Syntax.SourceFile;
+
+// What a node-analysis hook gets for one targeted node, after its file is analyzed.
+public class NodeAnalysisContext : LifecycleContext
+{
+    public FileAnalysis analysis { get; }
+
+    // The references every hook that targets this file shares.
+    public ReferenceRegistry references { get; }
+
+    // The target's inferred type, when the hook requires `TargetExpressionTypes`.
+    public Type? targetType { get; }
+
+    // The direct call receiver's type, when the hook requires `ReceiverType`.
+    public Type? receiverType { get; }
+
+    // The direct argument value types, in source order, when the hook requires `ArgumentTypes`.
+    public List<Type?> argumentTypes { get; }
+
+    private Map<string, VariableDefinedness>? variableDefinedness { get; }
+
+    internal NodeAnalysisContext(
+        AfterFileAnalysisContext context,
+        public SourceFile source { get; },
+        public Node node { get; },
+        NodeAnalysisData data,
+    ) : super(context.phpVersion, context.codebase, context.types)
+    {
+        this.analysis = context.analysis;
+        this.references = context.references;
+        this.targetType = data.targetType;
+        this.receiverType = data.receiverType;
+        this.argumentTypes = data.argumentTypes;
+        this.variableDefinedness = data.variableDefinedness;
+    }
+
+    // Whether a local variable exists just before the target node runs, or null when the hook doesn't require
+    // `VariableDefinedness`. The name may come with or without its leading `$`.
+    public VariableDefinedness? getVariableDefinedness(string variable)
+    {
+        if (variable.isEmpty() || variable == "$") {
+            throw new ArgumentException("A variable name cannot be empty.", "variable");
+        }
+        const definedness = this.variableDefinedness;
+        if (definedness == null) {
+            return null;
+        }
+
+        return definedness[variable.startsWith("$") ? variable : `$${variable}`] ?? VariableDefinedness.Undefined;
+    }
+}
