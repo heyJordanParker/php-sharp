@@ -3,12 +3,12 @@ namespace Sharp.Analysis.Analyzer;
 import Sharp.Analysis.AnalyzerProtocol;
 import Sharp.Analysis.HostClient;
 import Sharp.Analysis.Memo;
-import Sharp.Analysis.NodeAnalysisData;
 import Sharp.Analysis.PHPVersion;
 import Sharp.Analysis.Span;
 import Sharp.Analysis.Syntax.Node;
 import Sharp.Analysis.Syntax.NodeKind;
 import Sharp.Analysis.Syntax.SourceFile;
+import Sharp.Analysis.Type;
 import Sharp.Analysis.TypeCodec;
 import Sharp.Analysis.ValueReader;
 
@@ -28,8 +28,7 @@ public class FileAnalysis
 
     // `expressionTypeRecords` holds each expression's span and the place and length of its type, four 32-bit big-endian
     // integers, sorted by span.
-    internal FileAnalysis(
-        private HostClient host { get; },
+    public FileAnalysis(
         private int generation { get; },
         private PHPVersion phpVersion { get; },
         private List<NodeKind> nodeKinds { get; },
@@ -47,9 +46,9 @@ public class FileAnalysis
         public ReferenceSummary references { get; },
     ) {}
 
-    public Type? getExpressionType(Node|Span selection) => this.getMultipleExpressionTypes([selection])[0];
+    public Type? expressionType(Node|Span selection) => this.multipleExpressionTypes([selection])[0];
 
-    public List<Type?> getMultipleExpressionTypes(List<Node|Span> selections)
+    public List<Type?> multipleExpressionTypes(List<Node|Span> selections)
     {
         const spans = selections.map(selection => selection is Node node ? node.span : selection as Span);
         Map<string, Span> missing = [:];
@@ -65,7 +64,7 @@ public class FileAnalysis
             }
         }
         if (!missing.isEmpty() && !this.hasLocalExpressionTypes) {
-            const response = this.host.request(
+            const response = HostClient.request(
                 AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, AnalyzerProtocol.GET_EXPRESSION_TYPES, missing.values()),
             );
             const [types, prefetchedTypes] = AnalyzerProtocol.readOptionalAnalysisTypeQueryResponse(
@@ -88,7 +87,7 @@ public class FileAnalysis
 
     // The exact source mago analyzed in memory, with its whole syntax and resolved names. When the lifecycle batch did
     // not hold it, the first read asks mago for it. It is never built again from the file system.
-    public SourceFile sourceFile => this.loadedSourceFile.get(() => this.loadSourceFile());
+    public SourceFile sourceFile() => this.loadedSourceFile.get(() => this.loadSourceFile());
 
     internal SourceFile nodeSourceFile =>
         this.targetSourceFile ?? throw new InvalidOperationException("This file analysis contains no targeted node syntax.");
@@ -97,7 +96,7 @@ public class FileAnalysis
 
     private SourceFile loadSourceFile()
     {
-        const response = this.host.request(
+        const response = HostClient.request(
             AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, AnalyzerProtocol.GET_SOURCE_FILE),
         );
 
@@ -108,30 +107,27 @@ public class FileAnalysis
         this.nodeAnalysisData.getOrNull(index)
             ?? throw new InvalidOperationException(`This file analysis contains no target data at index ${index}.`);
 
-    public List<ExpressionType> allExpressionTypes
+    public List<ExpressionType> allExpressionTypes()
     {
-        get
-        {
-            const response = this.host.request(
-                AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, AnalyzerProtocol.GET_ALL_EXPRESSION_TYPES),
-            );
+        const response = HostClient.request(
+            AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, AnalyzerProtocol.GET_ALL_EXPRESSION_TYPES),
+        );
 
-            return AnalyzerProtocol.readAllExpressionTypesResponse(response, this.generation, this.file);
-        }
+        return AnalyzerProtocol.readAllExpressionTypesResponse(response, this.generation, this.file);
     }
 
-    public List<Type> inferredReturnTypes =>
+    public List<Type> inferredReturnTypes() =>
         this.inferredReturns.get(() => this.inferred(AnalyzerProtocol.GET_INFERRED_RETURN_TYPES));
 
-    public List<Type> inferredYieldKeyTypes =>
+    public List<Type> inferredYieldKeyTypes() =>
         this.inferredYieldKeys.get(() => this.inferred(AnalyzerProtocol.GET_INFERRED_YIELD_KEY_TYPES));
 
-    public List<Type> inferredYieldValueTypes =>
+    public List<Type> inferredYieldValueTypes() =>
         this.inferredYieldValues.get(() => this.inferred(AnalyzerProtocol.GET_INFERRED_YIELD_VALUE_TYPES));
 
     private List<Type> inferred(int operation)
     {
-        const response = this.host.request(AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, operation));
+        const response = HostClient.request(AnalyzerProtocol.writeAnalysisTypeQuery(this.generation, this.file, operation));
 
         return AnalyzerProtocol.readAnalysisTypeQueryResponse(response, this.generation, this.file, operation);
     }

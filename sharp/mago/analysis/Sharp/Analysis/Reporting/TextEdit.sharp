@@ -6,15 +6,12 @@ import Sharp.Analysis.Span;
 // A change to a source file that fixes a reported issue: the text that takes the place of a span.
 public struct TextEdit
 {
-    private TextEdit(
+    public TextEdit(
         public Span span { get; },
         public string newText { get; },
         public Safety safety { get; },
         public string? file { get; },
     ) {}
-
-    internal static TextEdit fromPayload(Span span, string newText, Safety safety, string? file) =>
-        new TextEdit(span, newText, safety, file);
 
     public static TextEdit delete(Span span) => new TextEdit(span, "", Safety.Safe, null);
 

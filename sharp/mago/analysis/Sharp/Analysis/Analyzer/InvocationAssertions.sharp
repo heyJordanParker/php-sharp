@@ -20,7 +20,7 @@ public struct InvocationAssertions
         InvocationAssertions.validate(ifFalseAssertions);
     }
 
-    internal bool isEmpty() =>
+    public bool isEmpty() =>
         this.assertions.isEmpty() && this.ifTrueAssertions.isEmpty() && this.ifFalseAssertions.isEmpty();
 
     private static void validate(Map<string, List<Assertion>> assertions)
