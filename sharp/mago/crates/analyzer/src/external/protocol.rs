@@ -1988,7 +1988,7 @@ impl SnapshotObjects {
 
     fn function_like(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let (kind, name, class, sharp, exact_names) = match self.tag()? {
-            1 => ("Function_", self.bytes()?, Value::Null, false, false),
+            1 => ("Function", self.bytes()?, Value::Null, false, false),
             2 => {
                 let class = self.bytes()?;
                 let name = self.bytes()?;
@@ -2276,7 +2276,7 @@ impl SnapshotObjects {
                 ("PropertiesOf", vec![self.nested()?])
             }
             6 => ("IndexAccess", vec![self.nested()?, self.nested()?]),
-            7 => ("New_", vec![self.nested()?]),
+            7 => ("New", vec![self.nested()?]),
             8 => ("TemplateType", vec![self.nested()?, self.nested()?, self.nested()?]),
             9 => {
                 let operands = vec![self.nested()?];
