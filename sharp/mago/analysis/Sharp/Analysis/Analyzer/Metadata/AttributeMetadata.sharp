@@ -3,10 +3,8 @@ namespace Sharp.Analysis.Analyzer.Metadata;
 import ReflectionClass;
 import Sharp.Analysis.SourceLocation;
 
-extern ReflectionClass.newInstanceArgs uses any;
-
 // An attribute on a declaration: its class name, where it is written, and its arguments.
-public struct AttributeMetadata
+public class AttributeMetadata
 {
     internal AttributeMetadata(
         public string name { get; },
@@ -43,10 +41,10 @@ public struct AttributeMetadata
     // Creates the attribute as PHP's `ReflectionAttribute::newInstance()` does.
     public Object newInstance()
     {
-        if (!global.class_exists(this.name)) {
-            throw new InvalidOperationException(`The attribute class \`${this.name}\` does not exist.`);
-        }
+        const named = this.name as Class<Object>
+            ?? throw new InvalidOperationException(`The attribute class \`${this.name}\` does not exist.`);
 
-        return new ReflectionClass(this.name).newInstanceArgs(this.evaluateArguments());
+        return new ReflectionClass(named).newInstanceArgs(this.evaluateArguments())
+            ?? throw new InvalidOperationException(`The attribute class \`${this.name}\` was not created.`);
     }
 }
