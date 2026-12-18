@@ -2,40 +2,31 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Syntax;
+namespace Sharp\Analysis\Tests\Unit\Syntax;
 
-use Composer\InstalledVersions;
-use Mago\Sdk\Exception\ProtocolException;
-use Mago\Sdk\Internal\Protocol\ValueReader;
-use Mago\Sdk\Internal\Protocol\ValueWriter;
-use Mago\Sdk\Internal\Syntax\SourceFileCodec;
-use Mago\Sdk\Syntax\NodeKind;
-use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Sharp\Analysis\ValueReader;
+use Sharp\Analysis\ValueWriter;
+use Sharp\Analysis\SourceFileCodec;
 use PHPUnit\Framework\TestCase;
-use ReflectionProperty;
+use Sharp\Analysis\Syntax\NodeKind;
 
 use function array_slice;
 use function count;
-use function Mago\Internal\get_version;
+use Sharp\Analysis\ProtocolViolationException;
 
 final class SourceFileCodecTest extends TestCase
 {
-    private const FIX =
-        '. `mago` and heyjordanparker/mago-sharp must be the same release: run the `mago` that '
-            . 'heyjordanparker/mago-sharp installs, `vendor/bin/mago`, or require the heyjordanparker/mago-sharp release '
-            . '`mago --version` prints.';
+    private const FIX = '. Reinstall PHP#: the analysis code beside sharp is from another release.';
 
     public function testAMagoWithAnotherNumberOfNodeKindsNamesBothCountsAndTheFix(): void
     {
         $kinds = NodeKind::cases();
         $sent = array_slice($kinds, 0, count($kinds) - 1);
 
-        $this->expectExceptionObject(new ProtocolException(
-            '`mago` sent '
+        $this->expectExceptionObject(new ProtocolViolationException(
+            'mago sent '
             . count($sent)
-            . ' node kinds, and the extension SDK, heyjordanparker/mago-sharp '
-            . self::sdkVersion()
-            . ', knows '
+            . ' node kinds, and the analysis SDK knows '
             . count($kinds)
             . self::FIX,
         ));
@@ -48,47 +39,10 @@ final class SourceFileCodecTest extends TestCase
         $kinds = NodeKind::cases();
         $sent = [...array_slice($kinds, 0, 2), 'Renamed', ...array_slice($kinds, 3)];
 
-        $this->expectExceptionObject(new ProtocolException(
-            '`mago` names node kind 2 `Renamed`, and the extension SDK, heyjordanparker/mago-sharp '
-            . self::sdkVersion()
-            . ', names it `'
+        $this->expectExceptionObject(new ProtocolViolationException(
+            'mago names node kind 2 `Renamed`, and the analysis SDK names it `'
             . $kinds[2]->value
             . '`'
-            . self::FIX,
-        ));
-
-        SourceFileCodec::readNodeKinds(self::table($sent));
-    }
-
-    /**
-     * Composer gives no version for a package another package replaces, so the error names the SDK without one. The
-     * test runs alone, since it makes Composer read only the installed data it loads.
-     */
-    #[RunInSeparateProcess]
-    public function testAnSdkComposerGivesNoVersionIsNamedWithoutOne(): void
-    {
-        (new ReflectionProperty(InstalledVersions::class, 'canGetVendors'))->setValue(null, false);
-        InstalledVersions::reload([
-            'root' => [
-                'name' => 'acme/app',
-                'pretty_version' => '1.0.0',
-                'version' => '1.0.0.0',
-                'reference' => null,
-                'type' => 'project',
-                'install_path' => __DIR__,
-                'aliases' => [],
-                'dev' => false,
-            ],
-            'versions' => ['heyjordanparker/mago-sharp' => ['dev_requirement' => false, 'replaced' => ['*']]],
-        ]);
-        $kinds = NodeKind::cases();
-        $sent = array_slice($kinds, 0, count($kinds) - 1);
-
-        $this->expectExceptionObject(new ProtocolException(
-            '`mago` sent '
-            . count($sent)
-            . ' node kinds, and the extension SDK, heyjordanparker/mago-sharp, knows '
-            . count($kinds)
             . self::FIX,
         ));
 
@@ -120,8 +74,4 @@ final class SourceFileCodecTest extends TestCase
         return new ValueReader($writer->finish());
     }
 
-    private static function sdkVersion(): string
-    {
-        return get_version();
-    }
 }
