@@ -149,8 +149,8 @@ final class ValueTest extends TestCase
         self::assertTrue(Type::true()->literalBoolValue);
         self::assertFalse(Type::false()->literalBoolValue);
         self::assertSame('App\\Example', $classString->literalStringValue);
-        self::assertSame('App\\Example', $classString->getLiteralClassString());
-        self::assertNull(Type::literalString('App\\Example')->getLiteralClassString());
+        self::assertSame('App\\Example', $classString->literalClassStringValue);
+        self::assertNull(Type::literalString('App\\Example')->literalClassStringValue);
         self::assertNull(Type::string()->literalStringValue);
         self::assertNull(Type::bool()->literalBoolValue);
     }
