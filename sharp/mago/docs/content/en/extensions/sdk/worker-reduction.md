@@ -22,8 +22,8 @@ declare(strict_types=1);
 
 namespace Acme\Mago\Worker;
 
-use Mago\Sdk\WorkerReducer;
-use Mago\Sdk\WorkerReductionContext;
+use Sharp\Analysis\WorkerReducer;
+use Sharp\Analysis\WorkerReductionContext;
 
 final class CoverageReducer implements WorkerReducer
 {
