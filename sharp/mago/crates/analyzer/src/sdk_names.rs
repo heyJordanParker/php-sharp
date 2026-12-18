@@ -107,7 +107,7 @@ pub(crate) fn report_renamed_getter(context: &mut Context<'_, '_>, class: Word, 
     let source = context.source_file.sharp_source();
     let after = source.get(selector.end.offset as usize..).unwrap_or_default();
     let called_bare = after.starts_with(b"()");
-    let is_property = context.codebase.property_exists(class, word(&format!("${renamed}")));
+    let is_property = context.codebase.property_exists(class, word(format!("${renamed}")));
     if !is_property && !context.codebase.method_exists(class, word(&renamed)) {
         return false;
     }
@@ -156,7 +156,11 @@ pub(crate) fn report_renamed_case(
         .map(|part| {
             let lower = part.to_ascii_lowercase();
             let mut letters = lower.chars();
-            letters.next().map_or_else(String::new, |first| first.to_ascii_uppercase().to_string() + letters.as_str())
+            letters.next().map_or_else(String::new, |first| {
+                let mut word = first.to_ascii_uppercase().to_string();
+                word.push_str(letters.as_str());
+                word
+            })
         })
         .collect();
     let candidates = [format!("{bare}Declaration"), format!("{bare}String"), bare.to_owned(), pascal];
@@ -171,7 +175,7 @@ pub(crate) fn report_renamed_case(
         Issue::error(format!("The case `{old}` is gone: the analysis SDK names it `{new}` now."))
             .with_annotation(Annotation::primary(span).with_message("Named here."))
             .with_help(format!("Write `{new}`."))
-            .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, new.clone())]),
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, new)]),
     );
 
     true
@@ -262,7 +266,7 @@ pub(crate) fn report_implemented_method(
         Issue::error(format!("`{old}()` is gone: `{parent_name}` declares `{new}()` now."))
             .with_annotation(Annotation::primary(declared.name.span).with_message("Declared here."))
             .with_help(format!("Name the method `{new}`."))
-            .with_file_edits(context.source_file.id, vec![TextEdit::replace(declared.name.span, new.clone())]),
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(declared.name.span, new)]),
     );
 
     true
