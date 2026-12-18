@@ -984,12 +984,11 @@ jobs:
       run:
         working-directory: .
     steps:
-      # For the actions below, sharp/bin/record, which the usage action writes the job's line in the build record with,
-      # and the deploy key that moves production.
+      # Only for the actions below, and sharp/bin/record, which the usage action writes the job's line in the build
+      # record with.
       - name: git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-key: ${{ secrets.PHP_SHARP_DEPLOY_KEY }}
           sparse-checkout: |
             .github/actions
             sharp/bin
@@ -1135,10 +1134,13 @@ jobs:
           done
       # production holds the commit of the newest published release, as GitLab Flow's production branch holds what
       # production runs. master moves by fast-forwards alone, so each release's commit descends from the one production
-      # holds, and the push is a fast-forward.
+      # holds. GitHub's refs API moves it with force=false, which GitHub refuses unless it's a fast-forward, and needs no
+      # history in this job's checkout of the release's commit alone: a git push from it was refused with "(fetch first)",
+      # as git couldn't see that the commit descends from production's (#3087).
       - name: Move production to the released commit
         run: |
-          sharp/bin/network git push origin "$GITHUB_SHA:refs/heads/production"
+          sharp/bin/network gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/production" -f "sha=$GITHUB_SHA" \
+            -F force=false > /dev/null
           echo "production holds $GITHUB_SHA, release v$VERSION."
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
       # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago, as landed.yml

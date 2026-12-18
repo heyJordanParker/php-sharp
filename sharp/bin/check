@@ -478,6 +478,53 @@ release_takes_its_land_run_as_input() {
     return 1
   fi
 }
+# PUBLISH moves production to the released commit from its checkout of that commit alone, at depth 1, which holds no
+# copy of the commit production held: v0.24.14's git push was refused with "(fetch first)" (#3087). The step runs in such
+# a checkout of a fixture origin whose production is the released commit's parent, with a gh that updates the ref only
+# by a fast-forward, as GitHub's refs API does with force=false, and production must end at the released commit.
+publish_moves_production_without_its_history() {
+  local folder="$TMPDIR/production" origin released
+  mkdir -p "$folder/bin"
+  origin="$folder/origin.git"
+  git init -q --bare "$origin"
+  git init -q "$folder/seed"
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m held
+  git -C "$folder/seed" push -q "$origin" HEAD:refs/heads/production
+  git -C "$folder/seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m released
+  git -C "$folder/seed" push -q "$origin" HEAD:refs/heads/master
+  released="$(git -C "$folder/seed" rev-parse HEAD)"
+  git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout"
+  mkdir -p "$folder/checkout/sharp/bin"
+  cp "$root/sharp/bin/network" "$folder/checkout/sharp/bin/"
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'sha=; force=; for argument; do case $argument in sha=*) sha=${argument#sha=} ;; force=*) force=${argument#force=} ;; esac; done' \
+    '[[ $1 == api && " $* " == *" -X PATCH "* && " $* " == *"/git/refs/heads/production "* && $force == false ]] || exit 1' \
+    'git -C "$PRODUCTION_ORIGIN" merge-base --is-ancestor "$(git -C "$PRODUCTION_ORIGIN" rev-parse production)" "$sha" || exit 1' \
+    'git -C "$PRODUCTION_ORIGIN" update-ref refs/heads/production "$sha"' > "$folder/bin/gh"
+  chmod +x "$folder/bin/gh"
+  awk '
+    /^      - name: Move production to the released commit$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      [-#]/ { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "release.yml has no step that moves production to the released commit." >&2
+    return 1
+  fi
+  if ! (cd "$folder/checkout" && PATH="$folder/bin:$PATH" PRODUCTION_ORIGIN="$origin" GITHUB_SHA="$released" \
+    GITHUB_REPOSITORY=example/repository VERSION=1.2.3 __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+    bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
+    echo "release.yml's step that moves production failed in a checkout of the released commit alone, and printed:" >&2
+    tail -n 12 "$folder/step.log" >&2
+    return 1
+  fi
+  if [[ $(git -C "$origin" rev-parse production) != "$released" ]]; then
+    echo "release.yml's step that moves production left it at $(git -C "$origin" rev-parse production), not the released $released." >&2
+    return 1
+  fi
+}
 # release.yml's failure job deletes the draft release its run made when a job after RELEASE failed, since the next run takes
 # the next version and nothing fills it again (#2884). The step runs with a gh whose release is this run's draft, a draft
 # that targets another commit, a published release, and none: only the first is deleted.
@@ -1464,6 +1511,7 @@ gate_workflows() {
   step sparse_checkouts_suit_their_mode
   step release_takes_its_land_run_as_input
   step release_failure_deletes_only_its_own_draft
+  step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root
   step release_ships_one_sharp
   step red_master_issue_files_only_for_master_runs
