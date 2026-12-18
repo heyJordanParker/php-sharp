@@ -90,7 +90,7 @@ pub(crate) fn report_renamed_getter(context: &mut Context<'_, '_>, class: Word, 
     let source = context.source_file.sharp_source();
     let after = source.get(selector.end.offset as usize..).unwrap_or_default();
     let called_bare = after.starts_with(b"()");
-    let is_property = context.codebase.property_exists(class, word(&renamed));
+    let is_property = context.codebase.property_exists(class, word(&format!("${renamed}")));
     if !is_property && !context.codebase.method_exists(class, word(&renamed)) {
         return false;
     }
