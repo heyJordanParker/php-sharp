@@ -439,7 +439,7 @@ final class LifecycleProofPlugin implements
                 continue;
             }
 
-            if ($reference->target->class !== 'lifecycleclass0' || $reference->target->member !== 'frameworkaction') {
+            if ($reference->target->className !== 'lifecycleclass0' || $reference->target->member !== 'frameworkaction') {
                 continue;
             }
 
@@ -453,7 +453,7 @@ final class LifecycleProofPlugin implements
                 continue;
             }
 
-            if ($reference->target->class !== 'extensionprovided' || $reference->target->member !== 'answer') {
+            if ($reference->target->className !== 'extensionprovided' || $reference->target->member !== 'answer') {
                 continue;
             }
 
