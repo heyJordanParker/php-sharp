@@ -620,13 +620,13 @@ final class LifecycleProofPlugin implements
             || !$inheritedAnswerMethod->identifier->equals($answerMethod->identifier)
             || $methodAttribute?->name !== 'ExtensionMarker'
             || $methodValue === null
-            || $methodValue->valueType?->literalString() !== 'ExtensionProvided'
+            || $methodValue->valueType?->literalStringValue !== 'ExtensionProvided'
             || $methodValue->valueLocation === null
             || $methodEnabled === null
             || $methodEnabled->name !== 'enabled'
             || $methodEnabled->nameLocation === null
             || $methodEnabled->valueType?->literalBoolValue !== false
-            || $propertyValue?->valueType?->literalString() !== 'property'
+            || $propertyValue?->valueType?->literalStringValue !== 'property'
             || $missingFunctionLike !== null
             || $assertingFunction->assertionsInferred
             || !$assertion instanceof TypeAssertion
