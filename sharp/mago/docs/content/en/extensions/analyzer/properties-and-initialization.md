@@ -24,20 +24,21 @@ namespace Acme\Mago\Analyzer\Providers;
 
 use Acme\Framework\Database\Model;
 use DateTimeImmutable;
-use Mago\Sdk\Analyzer\PropertyTarget;
-use Mago\Sdk\Analyzer\PropertyType;
-use Mago\Sdk\Analyzer\PropertyTypeProvider;
-use Mago\Sdk\Analyzer\PropertyTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
+use Sharp\Analysis\Analyzer\PropertyTarget;
+use Sharp\Analysis\Analyzer\PropertyType;
+use Sharp\Analysis\Analyzer\PropertyTypeProvider;
+use Sharp\Analysis\Analyzer\PropertyTypeProviderContext;
+use Sharp\Analysis\Type;
 
 final class ModelProperties implements PropertyTypeProvider
 {
-    public function getTargets(): array
-    {
-        return [PropertyTarget::allProperties(Model::class)];
+    public array $targets {
+        get {
+            return [PropertyTarget::allProperties(Model::class)];
+        }
     }
 
-    public function getPropertyType(PropertyTypeProviderContext $context): ?PropertyType
+    public function propertyType(PropertyTypeProviderContext $context): ?PropertyType
     {
         if ($context->access->property !== 'created_at') {
             return null;
@@ -80,15 +81,16 @@ namespace Acme\Mago\Analyzer\Providers;
 
 use Acme\Framework\DependencyInjection\Inject;
 use Acme\Framework\Http\Controller;
-use Mago\Sdk\Analyzer\PropertyInitializationProvider;
-use Mago\Sdk\Analyzer\PropertyInitializationProviderContext;
-use Mago\Sdk\Analyzer\PropertyTarget;
+use Sharp\Analysis\Analyzer\PropertyInitializationProvider;
+use Sharp\Analysis\Analyzer\PropertyInitializationProviderContext;
+use Sharp\Analysis\Analyzer\PropertyTarget;
 
 final class InjectedProperties implements PropertyInitializationProvider
 {
-    public function getTargets(): array
-    {
-        return [PropertyTarget::allProperties(Controller::class)];
+    public array $targets {
+        get {
+            return [PropertyTarget::allProperties(Controller::class)];
+        }
     }
 
     public function isPropertyInitialized(
@@ -121,18 +123,19 @@ declare(strict_types=1);
 namespace Acme\Mago\Analyzer\Providers;
 
 use Acme\Framework\Component\Component;
-use Mago\Sdk\Analyzer\ClassInitializerProvider;
-use Mago\Sdk\Analyzer\ClassInitializerProviderContext;
-use Mago\Sdk\Analyzer\ClassTarget;
+use Sharp\Analysis\Analyzer\ClassInitializerProvider;
+use Sharp\Analysis\Analyzer\ClassInitializerProviderContext;
+use Sharp\Analysis\Analyzer\ClassTarget;
 
 final class ComponentInitializers implements ClassInitializerProvider
 {
-    public function getTargets(): array
-    {
-        return [ClassTarget::exact(Component::class)];
+    public array $targets {
+        get {
+            return [ClassTarget::exact(Component::class)];
+        }
     }
 
-    public function getClassInitializers(ClassInitializerProviderContext $context): array
+    public function classInitializers(ClassInitializerProviderContext $context): array
     {
         return $context->codebase->methodExists($context->class->name, 'mount')
             ? ['mount']
