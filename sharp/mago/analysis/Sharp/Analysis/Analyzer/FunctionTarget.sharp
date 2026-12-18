@@ -15,6 +15,5 @@ public struct FunctionTarget
 
     public static FunctionTarget prefix(string prefix) => new FunctionTarget(FunctionTargetKind.Prefix, prefix);
 
-    public static FunctionTarget namespace(string namespace) =>
-        new FunctionTarget(FunctionTargetKind.Namespace, namespace);
+    public static FunctionTarget namespace(string name) => new FunctionTarget(FunctionTargetKind.Namespace, name);
 }
