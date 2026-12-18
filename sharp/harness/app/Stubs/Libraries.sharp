@@ -41,7 +41,6 @@ extern Key uses none;
 extern LegacyCart uses any;
 extern LegacyEntity uses any;
 extern Listen uses none;
-extern ListenerProvider uses any;
 extern ListenerProviderInterface uses any;
 extern NotFound uses none;
 extern NotPaid uses none;
