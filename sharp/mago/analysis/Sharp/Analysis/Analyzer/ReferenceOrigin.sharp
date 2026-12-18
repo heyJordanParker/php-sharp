@@ -10,12 +10,12 @@ public struct ReferenceOrigin
         public string? file { get; },
     ) {}
 
-    public static ReferenceOrigin symbol(string|MemberIdentifier symbol) =>
+    public static ReferenceOrigin fromSymbol(string|MemberIdentifier symbol) =>
         symbol is string name && name.isEmpty()
             ? throw new ArgumentException("A reference source symbol cannot be empty.", "symbol")
             : new ReferenceOrigin(symbol, null);
 
-    public static ReferenceOrigin file(string file) =>
+    public static ReferenceOrigin fromFile(string file) =>
         file.isEmpty()
             ? throw new ArgumentException("A reference source file cannot be empty.", "file")
             : new ReferenceOrigin(null, file);
