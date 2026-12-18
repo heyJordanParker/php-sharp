@@ -5,18 +5,18 @@ import Sharp.Analysis.Analyzer.Metadata.MethodMetadataProjection;
 // The codebase answers one analysis generation keeps, so a worker asks mago each once.
 internal class MetadataCache
 {
-    internal Map<int, Map<string, Object?>> values { get; } = [:];
+    internal Map<int, Map<string, Object?>> values { get; set; } = [:];
 
-    internal Map<int, List<string>> lists { get; } = [:];
+    internal Map<int, List<string>> lists { get; set; } = [:];
 
-    internal Map<int, Map<string, bool>> existence { get; } = [:];
+    internal Map<int, Map<string, bool>> existence { get; set; } = [:];
 
-    internal Map<int, Map<string, List<string>>> relations { get; } = [:];
+    internal Map<int, Map<string, List<string>>> relations { get; set; } = [:];
 
-    internal Map<string, List<MethodMetadataProjection>> methodProjections { get; } = [:];
+    internal Map<string, List<MethodMetadataProjection>> methodProjections { get; set; } = [:];
 
     // Each comparison's result and the class-likes it named.
-    internal Map<string, ComparisonAnswer> typeComparisons { get; } = [:];
+    internal Map<string, ComparisonAnswer> typeComparisons { get; set; } = [:];
 
     internal MetadataCache(internal int generation { get; }) {}
 }
