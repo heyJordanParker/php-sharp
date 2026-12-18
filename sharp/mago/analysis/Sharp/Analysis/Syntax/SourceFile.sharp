@@ -1,7 +1,10 @@
 namespace Sharp.Analysis.Syntax;
 
+import Sharp.Analysis.NodeStore;
 import Sharp.Analysis.PHPVersion;
+import Sharp.Analysis.ResolvedNameStore;
 import Sharp.Analysis.Span;
+import Sharp.Analysis.TriviaStore;
 
 // An immutable syntax view of the exact source mago analyzed.
 public class SourceFile

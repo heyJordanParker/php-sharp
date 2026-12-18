@@ -1,4 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
+namespace Sharp.Analysis;
 
 import Sharp.Analysis.Analyzer.Assertion.ArrayKeyAssertion;
 import Sharp.Analysis.Analyzer.Assertion.ArrayKeyAssertionKind;
@@ -13,10 +13,9 @@ import Sharp.Analysis.Analyzer.Assertion.TypeAssertion;
 import Sharp.Analysis.Analyzer.Assertion.TypeAssertionKind;
 import Sharp.Analysis.Analyzer.Assertion.VariableAssertion;
 import Sharp.Analysis.Analyzer.Assertion.VariableAssertionKind;
+import Sharp.Analysis.Analyzer.InvocationAssertions;
 import Sharp.Analysis.Analyzer.Types.ArrayKey;
 import Sharp.Analysis.Analyzer.Types.ArrayKeyKind;
-import Sharp.Analysis.ProtocolViolationException;
-import Sharp.Analysis.ValueWriter;
 
 // Writes an invocation's assertions in the layout mago reads.
 internal class AssertionCodec

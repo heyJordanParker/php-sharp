@@ -1,6 +1,4 @@
-namespace Sharp.Analysis.Analyzer;
-
-import Sharp.Analysis.ValueWriter;
+namespace Sharp.Analysis;
 
 // The lists of codebase reads this interpreter sent mago in the analysis generation it serves now, each by the number
 // it sent it under. A provider or a file's hooks often read the same symbols on every call, so a list goes whole once a
