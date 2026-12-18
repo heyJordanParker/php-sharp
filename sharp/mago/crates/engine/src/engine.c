@@ -626,11 +626,26 @@ zval *engine_array_insert(zval *array, const char *key, size_t length)
 	return zend_symtable_str_update(Z_ARRVAL_P(array), key, length, &slot);
 }
 
-/* Writes an object of the loaded class `name` into `value`, with no constructor run, and returns whether one is loaded
- * that can be built. It never autoloads. */
+/* The class `name`, loaded by the interpreter's autoloaders when no file declared it yet, as the analysis SDK's classes
+ * load from the project's autoloader, or NULL. */
+static zend_class_entry *engine_class(const char *name, size_t length)
+{
+	zend_string *class_name = zend_string_init(name, length, 0);
+	zend_class_entry *class = zend_lookup_class(class_name);
+	zend_string_release(class_name);
+	if (EG(exception)) {
+		zend_clear_exception();
+		return NULL;
+	}
+
+	return class;
+}
+
+/* Writes an object of the class `name` into `value`, with no constructor run, and returns whether one loads that can
+ * be built. */
 bool engine_value_object(zval *value, const char *name, size_t length)
 {
-	zend_class_entry *class = zend_hash_str_find_ptr_lc(EG(class_table), name, length);
+	zend_class_entry *class = engine_class(name, length);
 	if (class == NULL
 		|| (class->ce_flags
 			& (ZEND_ACC_INTERFACE | ZEND_ACC_TRAIT | ZEND_ACC_ENUM | ZEND_ACC_IMPLICIT_ABSTRACT_CLASS
@@ -711,10 +726,10 @@ const char *engine_object_unset(const zval *object, size_t *length)
 	return NULL;
 }
 
-/* Writes the case `name` of the loaded enum `enumeration` into `value`, and returns whether the enum has that case. */
+/* Writes the case `name` of the enum `enumeration` into `value`, and returns whether the enum loads and has that case. */
 bool engine_value_case(zval *value, const char *enumeration, size_t length, const char *name, size_t name_length)
 {
-	zend_class_entry *class = zend_hash_str_find_ptr_lc(EG(class_table), enumeration, length);
+	zend_class_entry *class = engine_class(enumeration, length);
 	if (class == NULL || (class->ce_flags & ZEND_ACC_ENUM) == 0) {
 		return false;
 	}
