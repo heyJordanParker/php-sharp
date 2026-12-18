@@ -17,7 +17,7 @@ internal class CodebaseReads
     internal void recordAll(int operation, int argument, List<string> names)
     {
         const query = `${operation}:${argument}`;
-        const known = this.reads[query] ?? [];
+        Set<string> known = this.reads[query] ?? [];
         for (const name of names) {
             known.add(name);
         }
