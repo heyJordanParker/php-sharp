@@ -398,8 +398,12 @@ impl<'config> DatabaseLoader<'config> {
         let has_path_excludes = !canonical_excludes.is_empty();
         let has_glob_excludes = !glob_excludes.is_empty();
         // Whether the file at `path` is listed, by its path alone, so a file the listing leaves out costs no metadata
-        // read: one of `extensions`, or one a root names exactly, that no exclude leaves out.
+        // read: one a root names exactly, whatever an exclude covers, as `tsc` compiles a file its command line names
+        // whatever `exclude` says, or one of `extensions` that no exclude leaves out.
         let is_listed = |path: &Path, exact: bool| {
+            if exact {
+                return true;
+            }
             if has_glob_excludes
                 && (glob_excludes.is_match(path)
                     || glob_excludes.is_match(workspace_relative_string(path, canonical_workspace.as_path())))
@@ -407,7 +411,7 @@ impl<'config> DatabaseLoader<'config> {
                 return false;
             }
 
-            if !exact && !path.extension().is_some_and(|extension| extensions.contains(extension)) {
+            if !path.extension().is_some_and(|extension| extensions.contains(extension)) {
                 return false;
             }
 
