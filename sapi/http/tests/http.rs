@@ -4201,3 +4201,55 @@ fn a_handler_s_bytes_reach_the_client_unchanged() {
     assert_eq!(reply.status, 200);
     assert_eq!(reply.bytes, (0..=255u8).collect::<Vec<u8>>());
 }
+
+/// PHP's `define`, `defined`, `zend_thread_id` and `strval`, which the constants app calls.
+const CONSTANTS_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
+                             [Import(\"define\")]\n    internal static bool defineLong(string name, int value);\n\n    \
+                             [Import(\"defined\")]\n    internal static bool isDefined(string name);\n\n    \
+                             [Import(\"zend_thread_id\")]\n    internal static int threadId();\n\n    \
+                             [Import(\"strval\")]\n    internal static string text(int value);\n}\n";
+
+/// A front controller that answers with the id of the PHP thread that serves the request, then, on `/define`, whether
+/// it defined a constant, and on every other path whether that constant is defined and whether `E_ALL`, a constant the
+/// engine registered at startup, is.
+const CONSTANTS_WEB: &str = r#"namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.write(Php.text(Php.threadId()));
+        if (context.request.url.endsWith("/define")) {
+            context.response.write(Php.defineLong("APP_REQUEST_CONSTANT", 7) ? " defined" : " refused");
+
+            return;
+        }
+        context.response.write(Php.isDefined("APP_REQUEST_CONSTANT") ? " defined" : " undefined");
+        context.response.write(Php.isDefined("E_ALL") ? " startup" : " missing");
+    }
+}
+"#;
+
+/// A constant a request defines is undefined on every other PHP thread, while a constant the engine registered at
+/// startup, which every PHP thread reads from one shared table, reads as defined on each (#2851).
+#[test]
+fn a_constant_one_request_defines_is_undefined_on_the_other_threads_while_startup_constants_read_on_each() {
+    let project = Project::new("constants", &[("app/Php.sharp", CONSTANTS_PHP), ("app/Web.sharp", CONSTANTS_WEB)]);
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+
+    let defined = server.get("/define", &[]);
+    let (definer, defined_body) = defined.body.split_once(' ').expect("a thread and an answer");
+    let read: Vec<String> = (0..8 * worker_threads()).map(|_| server.get("/read", &[]).body).collect();
+    let others: Vec<&str> = read
+        .iter()
+        .filter_map(|body| body.split_once(' ').filter(|(thread, _)| *thread != definer).map(|(_, answer)| answer))
+        .collect();
+    let startup: Vec<bool> = read.iter().map(|body| body.ends_with(" startup")).collect();
+
+    assert_eq!((defined.status, defined_body), (200, "defined"));
+    assert!(!others.is_empty(), "every request ran on the thread that defined the constant: {read:?}");
+    assert_eq!(others, vec!["undefined startup"; others.len()]);
+    assert_eq!(startup, vec![true; read.len()]);
+}
