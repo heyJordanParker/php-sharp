@@ -129,16 +129,29 @@ pub fn host(
         deadline,
         backstop,
         environment: environment.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
-        ini: Default::default(),
+        ini: built_code(),
     };
     let sdk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk");
+    let autoload = repository.join("vendor/autoload.php");
 
     Box::new(
-        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None, None)
+        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None, Some(autoload))
             .expect("the extension host starts")
             .hosts()
             .remove(0),
     )
+}
+
+/// The PHP settings that point a test's engine at the library's and the analysis SDK's code, which
+/// `sharp/bin/build-mago` writes beside mago, one folder above the test binaries in `deps`.
+pub fn built_code() -> std::collections::BTreeMap<String, String> {
+    let executable = std::env::current_exe().expect("the test binary has a path");
+    let profile = executable.parent().and_then(Path::parent).expect("the test binary is in the profile's deps");
+
+    [("sharp.library_code", "library-code"), ("sharp.analysis_code", "analysis-code")]
+        .into_iter()
+        .map(|(setting, folder)| (setting.to_owned(), profile.join(folder).to_string_lossy().into_owned()))
+        .collect()
 }
 
 pub fn database_configuration(

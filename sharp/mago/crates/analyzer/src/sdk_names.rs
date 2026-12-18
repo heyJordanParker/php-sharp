@@ -82,6 +82,20 @@ pub(crate) fn check_sdk_names(context: &mut Context<'_, '_>) {
 pub(crate) fn report_renamed_getter(context: &mut Context<'_, '_>, class: Word, method: Word, selector: Span) -> bool {
     let name = class.as_str_lossy();
     let old = method.as_str_lossy();
+    if let Some((_, new)) = RENAMED_METHODS.iter().find(|(renamed, _)| renamed.eq_ignore_ascii_case(&old))
+        && name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\"))
+        && context.codebase.method_exists(class, word(new))
+    {
+        context.collector.report_with_code(
+            IssueCode::RenamedSdkName,
+            Issue::error(format!("`{old}()` is gone: the analysis SDK names it `{new}()` now."))
+                .with_annotation(Annotation::primary(selector).with_message("Named here."))
+                .with_help(format!("Write `{new}`."))
+                .with_file_edits(context.source_file.id, vec![TextEdit::replace(selector, (*new).to_owned())]),
+        );
+
+        return true;
+    }
     let Some(rest) = old.strip_prefix("get") else {
         return false;
     };
@@ -214,6 +228,118 @@ pub(crate) fn report_implemented_getter(
             .with_annotation(Annotation::primary(method.name.span).with_message("Declared here."))
             .with_help(format!("Give the property `{bare}` with this method's body as its `get`."))
             .with_file_edits(context.source_file.id, edits),
+    );
+
+    true
+}
+
+/// Reports the method `getX` among `members` that implemented `method`, the abstract method `x` the analysis SDK's type
+/// `parent` declares now, as `getReturnType()` implemented `returnType()`. The edit renames the method. Gives whether it
+/// reported.
+pub(crate) fn report_implemented_method(
+    context: &mut Context<'_, '_>,
+    parent: &ClassLikeMetadata,
+    members: &[ClassLikeMember<'_>],
+    method: Word,
+) -> bool {
+    let parent_name = parent.original_name.as_str_lossy();
+    if !parent_name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) {
+        return false;
+    }
+    let new = method.as_str_lossy().into_owned();
+    let mut capitalized = new.clone();
+    capitalized[..1].make_ascii_uppercase();
+    let old = format!("get{capitalized}");
+    let Some(declared) = members.iter().find_map(|member| match member {
+        ClassLikeMember::Method(declared) if declared.name.value.eq_ignore_ascii_case(old.as_bytes()) => Some(declared),
+        _ => None,
+    }) else {
+        return false;
+    };
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("`{old}()` is gone: `{parent_name}` declares `{new}()` now."))
+            .with_annotation(Annotation::primary(declared.name.span).with_message("Declared here."))
+            .with_help(format!("Name the method `{new}`."))
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(declared.name.span, new.clone())]),
+    );
+
+    true
+}
+
+/// The names the analysis SDK gave the methods whose plain PHP names its rulings changed: `ReferenceOrigin`'s factories
+/// and `Type`'s text.
+const RENAMED_METHODS: [(&str, &str); 3] = [("symbol", "fromSymbol"), ("file", "fromFile"), ("__toString", "toString")];
+
+/// The names the analysis SDK gave the members whose plain PHP names are keywords of PHP#: a boolean takes `is`, a
+/// class name `className`, an enum case's name `caseName`, and a signature's `return` `returnType`.
+const RENAMED_MEMBERS: [(&str, &str); 8] = [
+    ("class", "className"),
+    ("case", "caseName"),
+    ("static", "isStatic"),
+    ("final", "isFinal"),
+    ("abstract", "isAbstract"),
+    ("readonly", "isReadOnly"),
+    ("sealed", "isSealed"),
+    ("return", "returnType"),
+];
+
+/// The name `old`, a member or parameter of the analysis SDK's class `class`, has now, when the class has it.
+pub(crate) fn renamed_member(context: &Context<'_, '_>, class: Word, old: &str) -> Option<&'static str> {
+    let name = class.as_str_lossy();
+    if !name.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) {
+        return None;
+    }
+    let (_, new) = RENAMED_MEMBERS.iter().find(|(renamed, _)| *renamed == old)?;
+
+    context.codebase.property_exists(class, word(format!("${new}"))).then_some(*new)
+}
+
+/// Reports the read or write of `property`, a property the analysis SDK's class `class` gives under a new name now.
+/// The edit writes the new name. Gives whether it reported.
+pub(crate) fn report_renamed_property(context: &mut Context<'_, '_>, class: Word, property: Word, span: Span) -> bool {
+    let old = property.as_str_lossy();
+    let old = old.trim_start_matches('$');
+    let Some(new) = renamed_member(context, class, old) else {
+        return false;
+    };
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("The property `{old}` is gone: the analysis SDK names it `{new}` now."))
+            .with_annotation(Annotation::primary(span).with_message("Named here."))
+            .with_help(format!("Write `{new}`."))
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, new.to_owned())]),
+    );
+
+    true
+}
+
+/// Reports the named argument `name` of a call of `target`, a method of the analysis SDK, when the method takes it
+/// under a new name now, as `declares` says. The edit writes the new name. Gives whether it reported.
+pub(crate) fn report_renamed_argument(
+    context: &mut Context<'_, '_>,
+    target: &str,
+    name: &[u8],
+    span: Span,
+    declares: impl Fn(&str) -> bool,
+) -> bool {
+    let target = target.trim_start_matches('\\');
+    if !target.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Sharp\\Analysis\\")) {
+        return false;
+    }
+    let old = String::from_utf8_lossy(name);
+    let Some((_, new)) = RENAMED_MEMBERS.iter().find(|(renamed, new)| *renamed == old && declares(new)) else {
+        return false;
+    };
+
+    context.collector.report_with_code(
+        IssueCode::RenamedSdkName,
+        Issue::error(format!("The argument `{old}` is gone: the analysis SDK names it `{new}` now."))
+            .with_annotation(Annotation::primary(span).with_message("Named here."))
+            .with_help(format!("Write `{new}:`."))
+            .with_file_edits(context.source_file.id, vec![TextEdit::replace(span, (*new).to_owned())]),
     );
 
     true
