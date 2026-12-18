@@ -16624,11 +16624,59 @@ static bool sharp_scope_holds(const char *type, size_t length, const zend_class_
 	return true;
 }
 
+/* Spec section 27: the report of a throw that escapes a PHP# entry point, on stderr, as Rust reports a panic: "error: "
+ * with the exception's type and message, then "  at " with the file and line it came from, the file relative to the
+ * working folder when it is inside it. Its stack trace follows only when SHARP_BACKTRACE is 1, as RUST_BACKTRACE gives
+ * Rust's. It clears the throw. */
+static void sharp_report_uncaught(void)
+{
+	zend_object *exception = EG(exception);
+	GC_ADDREF(exception);
+	zend_clear_exception();
+	zend_class_entry *base = zend_get_exception_base(exception);
+	zval read;
+	zend_string *message =
+		zval_get_string(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_MESSAGE), true, &read));
+	zend_string *file = zval_get_string(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_FILE), true, &read));
+	zend_long line = zval_get_long(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_LINE), true, &read));
+	const char *type = ZSTR_VAL(exception->ce->name);
+	const char *separator = strrchr(type, '\\');
+	const char *shown = ZSTR_VAL(file);
+	char folder[MAXPATHLEN];
+	char real[MAXPATHLEN];
+	if (VCWD_GETCWD(folder, sizeof(folder)) && VCWD_REALPATH(folder, real)) {
+		size_t length = strlen(real);
+		if (strncmp(shown, real, length) == 0 && shown[length] == '/') {
+			shown += length + 1;
+		}
+	}
+	fprintf(stderr, "error: %s: %s\n  at %s:" ZEND_LONG_FMT "\n", separator ? separator + 1 : type, ZSTR_VAL(message),
+		shown, line);
+	char *backtrace = sapi_getenv("SHARP_BACKTRACE", sizeof("SHARP_BACKTRACE") - 1);
+	const char *setting = backtrace ? backtrace : getenv("SHARP_BACKTRACE");
+	if (setting && strcmp(setting, "1") == 0) {
+		zval trace;
+		zend_call_method_with_0_params(exception, exception->ce, NULL, "gettraceasstring", &trace);
+		if (Z_TYPE(trace) == IS_STRING) {
+			fprintf(stderr, "Stack trace:\n%s\n", Z_STRVAL(trace));
+		}
+		zval_ptr_dtor(&trace);
+		zend_clear_exception();
+	}
+	if (backtrace) {
+		efree(backtrace);
+	}
+	fflush(stderr);
+	zend_string_release(file);
+	zend_string_release(message);
+	OBJ_RELEASE(exception);
+}
+
 /* Spec section 27: program_class, which declares main, built through the container, as a listener's is, and its
  * main called. Each way the program ends exits with its code, after Rust's Termination: a void main returns to PHP, as a
  * front controller or auto_prepend_file does, and an ExitCode or Result main ends the run with the status
  * sharp_program_status reads. A throw that escapes main reaches the exception handler a plain PHP caller installed, or
- * PHP's report of an uncaught throw, and the engine stopping the program ends it too: each exits 101, as Rust's panic
+ * sharp_report_uncaught's report, and the engine stopping the program ends it too: each exits 101, as Rust's panic
  * does, never 0. A time limit's fatal error bails out through zend_catch, and running out of memory unwinds as an exit
  * once zend_handle_delayed_oom reports it. Process.exit's own exit passes through with its code. A main that takes the
  * request's HttpContext is called with `context`, and with no context, as the CLI runs it, the program exits 1 before
@@ -16843,7 +16891,7 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 			return;
 		}
 		if (EG(exception)) {
-			zend_exception_error(EG(exception), E_ERROR);
+			sharp_report_uncaught();
 		}
 		EG(exit_status) = 101;
 		zend_throw_unwind_exit();
