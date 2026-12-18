@@ -527,7 +527,7 @@ fn get_caught_classes<'ctx, 'arena>(
                                     .with_message(format!("`{name}` may be a type that is never thrown.")),
                             )
                             .with_help(format!(
-                                "Bound `{name}` by an exception class or interface, as in `<{name} : RuntimeException>`."
+                                "Bound `{name}` by an exception class or interface, as in `<{name} : IOException>`."
                             )),
                     );
                     bound_classes = vec![throwable];

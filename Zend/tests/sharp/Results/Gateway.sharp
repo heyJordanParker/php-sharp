@@ -1,7 +1,5 @@
 namespace Demo;
 
-import RuntimeException;
-
 public class Gateway
 {
     public int amount { get; set; } = 0;
@@ -89,8 +87,8 @@ public class Gateway
     public Result<int, ChargeError> caught(int total)
     {
         try {
-            throw new RuntimeException("boom");
-        } catch (RuntimeException failure) {
+            throw new IOException("boom");
+        } catch (IOException failure) {
             return Result.Ok((try this.charge(total)).total);
         }
     }

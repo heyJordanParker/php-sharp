@@ -37,11 +37,11 @@ outcome(fn () => SecretCalls::encoded('hunter2'));
 --EXPECTF--
 string(7) "hunter2"
 string(7) "hunter2"
-LogicException: token: the encrypted text is not one SHARP_KEYS decrypts for Demo.Relay.token
-LogicException: password: the encrypted text is not one SHARP_KEYS decrypts for Demo.SmtpAccount.password
-Error: `serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
+Sharp\InvalidOperationException: token: the encrypted text is not one SHARP_KEYS decrypts for Demo.Relay.token
+Sharp\InvalidOperationException: password: the encrypted text is not one SHARP_KEYS decrypts for Demo.SmtpAccount.password
+Sharp\InvalidOperationException: `serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` writes, and a Secret is stored only in a field of a class or struct, whose name its encryption is bound to.
 object(Sharp\Security\Secret)#%d (1) {
   [0]=>
   string(10) "**********"
 }
-RuntimeException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp new key`.
+Sharp\InvalidOperationException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp new key`.

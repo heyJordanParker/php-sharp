@@ -494,7 +494,7 @@ fn compile_proves_a_transition_law_with_a_class_as_its_event() {
 /// The machine of spec section 20.2's specimen, whose `pay` runs `check` before it gives `Paid`.
 fn order_status(check: &str) -> String {
     format!(
-        "namespace App.Shop;\n\nextern ValueError uses none;\n\npublic machine OrderStatus : string\n{{\n    case Draft = \"draft\"\n    {{\n        public OrderStatus.Paid pay(int cents)\n        {{\n{check}            return OrderStatus.Paid(cents);\n        }}\n\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }}\n\n    case Paid(int cents) = \"paid\"\n    {{\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }}\n\n    final case Shipped = \"shipped\";\n    final case Cancelled = \"cancelled\";\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n\n    law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;\n}}\n"
+        "namespace App.Shop;\n\nimport DomainException;\nextern DomainException uses none;\n\npublic machine OrderStatus : string\n{{\n    case Draft = \"draft\"\n    {{\n        public OrderStatus.Paid pay(int cents)\n        {{\n{check}            return OrderStatus.Paid(cents);\n        }}\n\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }}\n\n    case Paid(int cents) = \"paid\"\n    {{\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }}\n\n    final case Shipped = \"shipped\";\n    final case Cancelled = \"cancelled\";\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n\n    law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;\n}}\n"
     )
 }
 
@@ -503,7 +503,7 @@ fn order_status(check: &str) -> String {
 /// `paidIsPositive` holds after it.
 #[test]
 fn compile_proves_a_machine_s_invariant_after_each_move_that_gives_its_case() {
-    let checked = "            if (cents <= 0) {\n                throw new ValueError(\"A payment is positive.\");\n            }\n";
+    let checked = "            if (cents <= 0) {\n                throw new DomainException(\"A payment is positive.\");\n            }\n";
     let directory = lawful_project(&[("app/Shop/OrderStatus.sharp", &order_status(checked))]);
     let root = directory.path();
 
@@ -567,7 +567,7 @@ fn a_machine_s_invariant_holds_on_the_case_each_move_starts_from() {
 /// `pay(7)`, is refused by its name and the names of its parameters.
 #[test]
 fn a_move_that_breaks_a_machine_s_invariant_on_no_small_value_is_refused_by_name() {
-    let checked = "            if (cents <= 0) {\n                throw new ValueError(\"A payment is positive.\");\n            }\n            if (cents == 7) {\n                return OrderStatus.Paid(0);\n            }\n";
+    let checked = "            if (cents <= 0) {\n                throw new DomainException(\"A payment is positive.\");\n            }\n            if (cents == 7) {\n                return OrderStatus.Paid(0);\n            }\n";
     let directory = lawful_project(&[("app/Shop/OrderStatus.sharp", &order_status(checked))]);
 
     let output = compile(directory.path());
@@ -2638,7 +2638,7 @@ fn a_law_testing_the_identity_of_objects_is_refused() {
 #[test]
 fn a_law_reaching_a_try_catch_is_refused() {
     assert_unmodeled(
-        "namespace App.Shared;\n\nimport DivisionByZeroError;\n\npublic class Shape\n{\n    public static int share(int a)\n    {\n        try {\n            return 10 / a;\n        } catch (DivisionByZeroError e) {\n            return 0;\n        }\n    }\n\n    law shared(int a) => Shape.share(a) >= 0;\n}\n",
+        "namespace App.Shared;\n\n\n\npublic class Shape\n{\n    public static int share(int a)\n    {\n        try {\n            return 10 / a;\n        } catch (Throwable e) {\n            return 0;\n        }\n    }\n\n    law shared(int a) => Shape.share(a) >= 0;\n}\n",
         "Law shared reaches a try/catch in Shape.share. Return a value that tells the failure apart, such as `null` or an enum case, in place of the exception.",
     );
 }
@@ -2878,7 +2878,7 @@ fn retry(law: &str) -> String {
     )
 }
 
-/// A `List` read `x[i]` is the element at `i`, and throws `OutOfRangeException` at an index outside the list, as the
+/// A `List` read `x[i]` is the element at `i`, and throws `ArgumentOutOfRangeException` at an index outside the list, as the
 /// engine does, and a throw does not break a law. So a law proves through its own guards, and a law without them proves
 /// where the read is in range, at an index the law leaves open, over every list an enum's method returns.
 #[test]
@@ -4168,7 +4168,7 @@ fn a_law_reaching_a_named_constructor_is_refused() {
 #[test]
 fn a_law_reaching_a_constructor_body_that_does_more_than_check_and_throw_is_refused() {
     assert_unmodeled(
-        "namespace App.Shared;\n\nimport ValueError;\n\npublic class Shape\n{\n    public Shape(public int sides { get; })\n    {\n        const least = 3;\n        if (sides < least) {\n            throw new ValueError(\"A shape has 3 sides or more.\");\n        }\n    }\n\n    law threeSides(int unused) => new Shape(3).sides == 3;\n}\n",
+        "namespace App.Shared;\n\nimport DomainException;\n\npublic class Shape\n{\n    public Shape(public int sides { get; })\n    {\n        const least = 3;\n        if (sides < least) {\n            throw new DomainException(\"A shape has 3 sides or more.\");\n        }\n    }\n\n    law threeSides(int unused) => new Shape(3).sides == 3;\n}\n",
         "Law threeSides reaches the body of the constructor of Shape in new Shape. Write the constructor with promoted properties and a body that only checks its arguments and throws, and compute the values in a static method that calls `new`.",
     );
 }
@@ -4264,6 +4264,7 @@ fn refunding_order(laws: &str) -> String {
     format!(
         r#"namespace App.Store;
 
+import DomainException;
 import Sharp.Key;
 import Sharp.Tag;
 
@@ -4287,7 +4288,7 @@ public machine OrderStatus : Variant
     {{
         public OrderStatus.PartiallyRefunded|OrderStatus.Refunded refund(int cents, int amount)
         {{
-            if (cents <= 0 || cents > amount) {{ throw new ValueError(`A refund takes between 1 and ${{amount}}, not ${{cents}}.`); }}
+            if (cents <= 0 || cents > amount) {{ throw new DomainException(`A refund takes between 1 and ${{amount}}, not ${{cents}}.`); }}
             return cents == amount ? OrderStatus.Refunded(this.payment) : OrderStatus.PartiallyRefunded(cents, this.payment);
         }}
         public OrderStatus.Disputed dispute() => OrderStatus.Disputed(0, this.payment);
@@ -4297,11 +4298,11 @@ public machine OrderStatus : Variant
     {{
         public OrderStatus.PartiallyRefunded|OrderStatus.Refunded refund(int cents, int amount)
         {{
-            if (cents <= 0 || this.refundedCents + cents > amount) {{ throw new ValueError(`A refund takes between 1 and ${{amount - this.refundedCents}}, not ${{cents}}.`); }}
+            if (cents <= 0 || this.refundedCents + cents > amount) {{ throw new DomainException(`A refund takes between 1 and ${{amount - this.refundedCents}}, not ${{cents}}.`); }}
             return this.refundedCents + cents == amount ? OrderStatus.Refunded(this.payment) : OrderStatus.PartiallyRefunded(this.refundedCents + cents, this.payment);
         }}
         public OrderStatus.Disputed dispute()
-            => this.refundedCents >= 0 ? OrderStatus.Disputed(this.refundedCents, this.payment) : throw new ValueError(`${{this.refundedCents}} is below 0.`);
+            => this.refundedCents >= 0 ? OrderStatus.Disputed(this.refundedCents, this.payment) : throw new DomainException(`${{this.refundedCents}} is below 0.`);
         public OrderStatus.PartiallyRefunded pay(Receipt payment) => this;
     }}
     [Key("disputed")] case Disputed([Key("refunded_amount")] int refundedCents, [Key("payment")] Receipt payment)
@@ -4309,7 +4310,7 @@ public machine OrderStatus : Variant
         public OrderStatus.Paid|OrderStatus.PartiallyRefunded win()
             => this.refundedCents > 0 ? OrderStatus.PartiallyRefunded(this.refundedCents, this.payment) : OrderStatus.Paid(this.payment);
         public OrderStatus.Refunded lose(int cents, int amount)
-            => this.refundedCents + cents == amount ? OrderStatus.Refunded(this.payment) : throw new ValueError(`A lost dispute takes all ${{amount - this.refundedCents}}, not ${{cents}}.`);
+            => this.refundedCents + cents == amount ? OrderStatus.Refunded(this.payment) : throw new DomainException(`A lost dispute takes all ${{amount - this.refundedCents}}, not ${{cents}}.`);
         public OrderStatus.Disputed pay(Receipt payment) => this;
     }}
     [Key("failed")] case Failed([Key("failure_reason")] string? failureReason, [Key("payment")] Receipt payment)
@@ -4320,7 +4321,7 @@ public machine OrderStatus : Variant
     {{
         public OrderStatus.Canceled receiveLatePayment(Receipt payment) => OrderStatus.Canceled(this.failureReason, payment);
         public OrderStatus.Refunded refund(int cents, int amount)
-            => cents == amount ? OrderStatus.Refunded(this.payment) : throw new ValueError(`Refunded only in full, ${{amount}}, not ${{cents}}.`);
+            => cents == amount ? OrderStatus.Refunded(this.payment) : throw new DomainException(`Refunded only in full, ${{amount}}, not ${{cents}}.`);
     }}
     [Key("refunded")] case Refunded([Key("payment")] Receipt payment)
     {{ public OrderStatus.Refunded pay(Receipt payment) => this; }}

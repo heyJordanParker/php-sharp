@@ -74,4 +74,4 @@ indent 4:
     "none": {}
 }
 bool(true)
-ValueError: Json.encode: indent is -1, and it must be 0 or more
+Sharp\ArgumentException: Json.encode: indent is -1, and it must be 0 or more

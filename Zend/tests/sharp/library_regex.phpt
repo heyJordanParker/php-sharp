@@ -96,5 +96,5 @@ array(2) {
 string(9) "a\.b\/c\*"
 NULL
 bool(true)
-LogicException: Regex.parse: "/[/" does not compile: Compilation failed: missing terminating ] for character class at offset 1
-ValueError: Regex.matches: the pattern failed: Backtrack limit exhausted
+Sharp\InvalidOperationException: Regex.parse: "/[/" does not compile: Compilation failed: missing terminating ] for character class at offset 1
+Sharp\ArgumentException: Regex.matches: the pattern failed: Backtrack limit exhausted

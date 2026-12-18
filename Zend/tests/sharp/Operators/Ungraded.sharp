@@ -1,8 +1,6 @@
 namespace Billing;
 
-import LogicException;
-
-public class Ungraded : LogicException
+public class Ungraded : InvalidOperationException
 {
     public Ungraded(string reason) : super(reason) {}
 }

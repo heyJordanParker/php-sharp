@@ -29,7 +29,7 @@ public class Probe
         try {
             await this.http.get("BASE/slow");
             this.console.writeLine("returned");
-        } catch (Exception error) {
+        } catch (Throwable error) {
             this.console.writeLine("catch");
         } finally {
             const answer = await this.http.get("BASE/fast");

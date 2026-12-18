@@ -54,6 +54,7 @@
 #include "php_sharp.h"
 #include "sharp_table.h"
 #include "sharp_async.h"
+#include "sharp_exceptions.h"
 
 /* ext/json exports JsonException's class entry, and php_json.h declares only JsonSerializable's. */
 extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
@@ -62,6 +63,115 @@ extern PHP_JSON_API zend_class_entry *php_json_exception_ce;
 #include "sharp_build_id.h"
 #include "sharp_native.h"
 #include "sharp_version.h"
+
+zend_class_entry *sharp_exception_class(const char *name, size_t length, zend_class_entry *host)
+{
+	zend_string *qualified = zend_string_concat2(ZEND_STRL("Sharp\\"), name, length);
+	zend_class_entry *found = zend_lookup_class(qualified);
+	zend_string_release(qualified);
+
+	return found != NULL ? found : host;
+}
+
+/* Throws `Sharp\<name>`, built through its constructor as every PHP# object is, with the message `format` gives and
+ * `parameter`, which the argument types' constructors take, or `host` with the message before the library loads. A
+ * `code` other than 0 is the exception's code, as JSON's error codes are. */
+static ZEND_COLD void sharp_throw_with(const char *name, size_t length, zend_class_entry *host, const char *parameter,
+	zend_long code, const char *format, va_list arguments)
+{
+	zend_class_entry *class = sharp_exception_class(name, length, host);
+	zval message, exception;
+	ZVAL_STR(&message, zend_vstrpprintf(0, format, arguments));
+	/* The argument types' constructors take the message and the parameter in their own orders, so each goes by name. */
+	HashTable *parameters = NULL;
+	if (class != host && zend_hash_str_exists(&class->properties_info, ZEND_STRL("parameter"))) {
+		zval named;
+		parameters = zend_new_array(2);
+		zend_hash_str_add_new(parameters, ZEND_STRL("message"), &message);
+		if (parameter != NULL) {
+			ZVAL_STRING(&named, parameter);
+		} else {
+			ZVAL_NULL(&named);
+		}
+		zend_hash_str_add_new(parameters, ZEND_STRL("parameter"), &named);
+	}
+	zend_result built = parameters != NULL ? object_init_with_constructor(&exception, class, 0, NULL, parameters)
+		: object_init_with_constructor(&exception, class, 1, &message, NULL);
+	if (parameters != NULL) {
+		zend_array_release(parameters);
+	} else {
+		zval_ptr_dtor(&message);
+	}
+	if (built == FAILURE) {
+		return;
+	}
+	if (code != 0) {
+		zend_update_property_long(zend_ce_exception, Z_OBJ(exception), ZEND_STRL("code"), code);
+	}
+	zend_throw_exception_object(&exception);
+}
+
+ZEND_COLD void sharp_throw_exception(const char *name, size_t length, zend_class_entry *host, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(name, length, host, NULL, 0, format, arguments);
+	va_end(arguments);
+}
+
+ZEND_COLD void sharp_throw_invalid_operation(const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(ZEND_STRL("InvalidOperationException"), spl_ce_LogicException, NULL, 0, format, arguments);
+	va_end(arguments);
+}
+
+ZEND_COLD void sharp_throw_argument(const char *parameter, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(ZEND_STRL("ArgumentException"), zend_ce_value_error, parameter, 0, format, arguments);
+	va_end(arguments);
+}
+
+ZEND_COLD void sharp_throw_argument_out_of_range(const char *parameter, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(ZEND_STRL("ArgumentOutOfRangeException"), zend_ce_value_error, parameter, 0, format, arguments);
+	va_end(arguments);
+}
+
+ZEND_COLD void sharp_throw_argument_value(uint32_t argument, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	zend_string *problem = zend_vstrpprintf(0, format, arguments);
+	va_end(arguments);
+	zend_string *function = get_active_function_or_method_name();
+	const char *name = get_active_function_arg_name(argument);
+	sharp_throw_argument(name, "%s(): Argument #%" PRIu32 "%s%s%s %s", ZSTR_VAL(function), argument, name ? " ($" : "",
+		name ? name : "", name ? ")" : "", ZSTR_VAL(problem));
+	zend_string_release(function);
+	zend_string_release(problem);
+}
+
+ZEND_COLD void sharp_throw_format(zend_long code, const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(ZEND_STRL("FormatException"), php_json_exception_ce, NULL, code, format, arguments);
+	va_end(arguments);
+}
+
+ZEND_COLD void sharp_throw_io(const char *format, ...)
+{
+	va_list arguments;
+	va_start(arguments, format);
+	sharp_throw_with(ZEND_STRL("IOException"), spl_ce_RuntimeException, NULL, 0, format, arguments);
+	va_end(arguments);
+}
 
 /* The key a hash table holds the object at `address` by. A table indexes an integer key by its low bits, which every
  * allocation's alignment leaves zero, so an address used as it is crowds its keys into a fraction of the table's slots. */
@@ -2898,7 +3008,7 @@ static void sharp_first(zend_array *elements, zend_fcall_info *fci, zend_fcall_i
 	if (element) {
 		ZVAL_COPY_DEREF(return_value, element);
 	} else if (!EG(exception)) {
-		zend_throw_exception(spl_ce_OutOfRangeException, "`first` finds an element the predicate matches, and none does.", 0);
+		sharp_throw_invalid_operation("`first` finds an element the predicate matches, and none does.");
 	}
 	zend_array_release(elements);
 }
@@ -3414,7 +3524,7 @@ static zend_object_iterator *sharp_sequence_get_iterator(zend_class_entry *ce, z
 	zend_object_iterator *source = NULL;
 
 	if (by_ref) {
-		zend_throw_error(NULL, "An iterator cannot be used with foreach by reference");
+		sharp_throw_invalid_operation("An iterator cannot be used with foreach by reference");
 		return NULL;
 	}
 	if (Z_TYPE(sequence->source) == IS_OBJECT) {
@@ -3504,7 +3614,7 @@ ZEND_METHOD(Sharp_Internal_Sequence, take)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (count < 0) {
-		zend_argument_value_error(1, "must be greater than or equal to 0");
+		sharp_throw_argument_value(1, "must be greater than or equal to 0");
 		RETURN_THROWS();
 	}
 
@@ -3589,12 +3699,12 @@ static void sharp_flat_map(zend_array *elements, zend_fcall_info *fci, zend_fcal
 
 static ZEND_COLD void sharp_throw_empty_list(void)
 {
-	zend_throw_exception(spl_ce_OutOfRangeException, "The list is empty.", 0);
+	sharp_throw_invalid_operation("The list is empty.");
 }
 
 static ZEND_COLD void sharp_throw_missing_index(zend_long index)
 {
-	zend_throw_exception_ex(spl_ce_OutOfRangeException, 0, "Undefined array key " ZEND_LONG_FMT, index);
+	sharp_throw_argument_out_of_range("index", "Undefined array key " ZEND_LONG_FMT, index);
 }
 
 /* Whether `list`, the first argument of each function here, is a list, and a ValueError that names the function when it
@@ -3605,7 +3715,7 @@ static bool sharp_list_argument(const HashTable *list)
 	if (EXPECTED(zend_array_is_list(list))) {
 		return true;
 	}
-	zend_argument_value_error(1, "must be a list");
+	sharp_throw_argument_value(1, "must be a list");
 
 	return false;
 }
@@ -3938,9 +4048,9 @@ ZEND_FUNCTION(Sharp_Internal_headers)
 		zend_string *value = zval_get_string(&bucket->value);
 		zend_string *lowered = NULL;
 		if (sharp_has_line_break(name)) {
-			zend_value_error("HttpRequest: a header name holds a line break");
+			sharp_throw_argument(NULL, "HttpRequest: a header name holds a line break");
 		} else if (sharp_has_line_break(value)) {
-			zend_value_error("HttpRequest: the value of the header \"%s\" holds a line break", ZSTR_VAL(name));
+			sharp_throw_argument(NULL, "HttpRequest: the value of the header \"%s\" holds a line break", ZSTR_VAL(name));
 		} else {
 			lowered = zend_string_tolower(name);
 			zval held;
@@ -3959,7 +4069,7 @@ ZEND_FUNCTION(Sharp_Internal_headers)
 					}
 					zend_string_release(candidate);
 				} SHARP_TABLE_FOREACH_END();
-				zend_value_error("HttpRequest: the headers `%s` and `%s` differ only in case", ZSTR_VAL(first), ZSTR_VAL(name));
+				sharp_throw_argument(NULL, "HttpRequest: the headers `%s` and `%s` differ only in case", ZSTR_VAL(first), ZSTR_VAL(name));
 				if (first != name) {
 					zend_string_release(first);
 				}
@@ -4227,7 +4337,7 @@ ZEND_FUNCTION(Sharp_Internal_indexOf)
 	}
 }
 
-/* The List itself, or OutOfRangeException when it is empty: `last`, `max` and `min` read their element after it. */
+/* The List itself, or InvalidOperationException when it is empty: `last`, `max` and `min` read their element after it. */
 ZEND_FUNCTION(Sharp_Internal_nonEmpty)
 {
 	zval *list;
@@ -4583,7 +4693,7 @@ ZEND_FUNCTION(Sharp_Internal_sortedWith)
 }
 
 /* `minBy` and `maxBy`: the first element whose key is the smallest, or the largest where `sign` is -1, by the key order
- * the bridge passes, and OutOfRangeException for an empty collection, as `max()` throws. */
+ * the bridge passes, and InvalidOperationException for an empty collection, as `max()` throws. */
 static void sharp_internal_extreme_by(INTERNAL_FUNCTION_PARAMETERS, int sign)
 {
 	zval *collection;
@@ -4711,7 +4821,7 @@ static ZEND_FUNCTION(Sharp_Internal_requireNative)
 	if (!zend_string_equals_literal(fingerprint, SHARP_NATIVE)) {
 		zend_string *refusal = sharp_native_refusal(ZSTR_VAL(version), ZSTR_LEN(version));
 
-		zend_throw_error(NULL, "%s", ZSTR_VAL(refusal));
+		sharp_throw_invalid_operation("%s", ZSTR_VAL(refusal));
 		zend_string_release(refusal);
 	}
 }
@@ -5654,10 +5764,10 @@ bool sharp_class_takes(const zend_class_entry *ce, const sharp_type *arguments)
 		return true;
 	}
 	if (!count) {
-		zend_throw_error(NULL, "Class %s declares no type parameters, so new cannot give it <%s>",
+		sharp_throw_invalid_operation("Class %s declares no type parameters, so new cannot give it <%s>",
 			ZSTR_VAL(ce->name), ZSTR_VAL(arguments->text));
 	} else {
-		zend_throw_error(NULL, "Class %s declares %" PRIu32 " type parameter%s, so new cannot give it <%s>",
+		sharp_throw_invalid_operation("Class %s declares %" PRIu32 " type parameter%s, so new cannot give it <%s>",
 			ZSTR_VAL(ce->name), count, count == 1 ? "" : "s", ZSTR_VAL(arguments->text));
 	}
 
@@ -7566,7 +7676,7 @@ static zend_class_entry *sharp_reflection_class(const char *name, size_t length)
 {
 	zend_class_entry *ce = sharp_library_class(name, length);
 	if (!ce && !EG(exception)) {
-		zend_throw_error(NULL, "%s does not load, so reflection has no value to give", name);
+		sharp_throw_invalid_operation("%s does not load, so reflection has no value to give", name);
 	}
 
 	return ce;
@@ -7653,7 +7763,7 @@ static bool sharp_visibility_case(const sharp_reflection *reflection, const char
 			return true;
 		}
 	}
-	zend_throw_error(NULL, "PHP# reads the visibility %.*s, which is no access modifier. This is a bug in PHP#",
+	sharp_throw_invalid_operation("PHP# reads the visibility %.*s, which is no access modifier. This is a bug in PHP#",
 		(int) length, word);
 
 	return false;
@@ -7740,7 +7850,7 @@ static const sharp_type *sharp_function_parameters(zval *parameters, sharp_refle
 {
 	const sharp_type *types = sharp_method_declared_types(func, ce, arguments, words, &reflection->indexes);
 	if (!types) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::%s(). This is a bug in PHP#",
+		sharp_throw_invalid_operation("PHP# reads no type for %s::%s(). This is a bug in PHP#",
 			ZSTR_VAL(func->common.scope->name), ZSTR_VAL(func->common.function_name));
 		return NULL;
 	}
@@ -7892,7 +8002,7 @@ static const sharp_type *sharp_extern_type(const zend_property_info *carrier, co
 		? sharp_declared_types(line->type, line->type_length, carrier->ce, ce, arguments)
 		: NULL;
 	if (!types) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(carrier->ce->name),
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(carrier->ce->name),
 			ZSTR_VAL(*name));
 		return NULL;
 	}
@@ -7974,7 +8084,7 @@ static bool sharp_add_field(zval *list, const sharp_reflection *reflection, cons
 	}
 	const sharp_type *types = sharp_declaration_types(property->declaration, property->ce, property->arguments);
 	if (!types) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(property->declaring),
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(property->declaring),
 			property->name);
 		return false;
 	}
@@ -8004,7 +8114,7 @@ static bool sharp_add_reflected(zval *list, const sharp_reflection *reflection, 
 {
 	if (!declaration) {
 		smart_str_free(words);
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(property->declaring),
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(property->declaring),
 			property->name);
 		return false;
 	}
@@ -8241,7 +8351,7 @@ static bool sharp_property_named(const zend_class_entry *ce, zend_string *name, 
 		: NULL;
 	found->carrier = !found->info && !found->get ? sharp_extern_carrier(ce, name) : NULL;
 	if (!found->info && !found->get && !found->carrier) {
-		zend_throw_error(NULL, "Property %s::$%s does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Property %s::$%s does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
 		return false;
 	}
 
@@ -8273,7 +8383,7 @@ static const sharp_type *sharp_named_property_type(
 		: sharp_property_declared_type(found->info, ce, arguments, &words, NULL);
 	smart_str_free(&words);
 	if (!type) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#",
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#",
 			ZSTR_VAL(sharp_named_property_declaring(found)->name), ZSTR_VAL(name));
 	}
 
@@ -8327,7 +8437,7 @@ static bool sharp_reflected_method(zend_class_entry *ce, zend_string *name, cons
 	}
 	*func = sharp_method_named(ce, name);
 	if (!*func) {
-		zend_throw_error(NULL, "Method %s::%s() does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Method %s::%s() does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
 		return false;
 	}
 
@@ -8367,7 +8477,7 @@ ZEND_FUNCTION(Sharp_Internal_methodType)
 		smart_str_free(&words);
 		type = types ? types->members[0] : NULL;
 		if (!type) {
-			zend_throw_error(NULL, "PHP# reads no type for %s::%s(). This is a bug in PHP#",
+			sharp_throw_invalid_operation("PHP# reads no type for %s::%s(). This is a bug in PHP#",
 				ZSTR_VAL(func->common.scope->name), ZSTR_VAL(func->common.function_name));
 		}
 	}
@@ -8529,7 +8639,7 @@ static bool sharp_method_modifiers(zend_string *value, zend_string *name, smart_
 		smart_str_free(&declaration.written);
 	}
 	if (!declared) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#",
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#",
 			ZSTR_VAL(sharp_named_property_declaring(&found)->name), ZSTR_VAL(property));
 	}
 	zend_string_release_ex(property, false);
@@ -8813,14 +8923,14 @@ ZEND_FUNCTION(Sharp_Internal_hiddenMethod)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (!memchr(ZSTR_VAL(name), '#', ZSTR_LEN(name))) {
-		zend_argument_value_error(2, "must name a method the compile made, whose name holds \"#\", \"%s\" given",
+		sharp_throw_argument_value(2, "must name a method the compile made, whose name holds \"#\", \"%s\" given",
 			ZSTR_VAL(name));
 		RETURN_THROWS();
 	}
 	zend_class_entry *ce = zend_lookup_class(class_name);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Class \"%s\" not found", ZSTR_VAL(class_name));
+			sharp_throw_invalid_operation("Class \"%s\" not found", ZSTR_VAL(class_name));
 		}
 		RETURN_THROWS();
 	}
@@ -8859,7 +8969,7 @@ static bool sharp_reaches_method(const zend_execute_data *caller, const zend_fun
 	const zend_string *code = zend_sharp_frame_code_name(caller);
 	if ((flags & ZEND_ACC_SHARP_INTERNAL) && !zend_sharp_code_reaches_internal(func->common.scope, code)) {
 		zend_string *outside = zend_sharp_code_outside_namespace(func->common.scope, code);
-		zend_throw_error(NULL, "Call to internal method %s::%s()%s", ZSTR_VAL(func->common.scope->name),
+		sharp_throw_invalid_operation("Call to internal method %s::%s()%s", ZSTR_VAL(func->common.scope->name),
 			ZSTR_VAL(name), ZSTR_VAL(outside));
 		zend_string_release_ex(outside, false);
 		return false;
@@ -8873,7 +8983,7 @@ static zend_class_entry *sharp_reflected_class(zend_object *receiver, zend_strin
 {
 	zend_class_entry *ce = zend_lookup_class(name);
 	if (!ce) {
-		zend_throw_error(NULL, "Class \"%s\" not found", ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Class \"%s\" not found", ZSTR_VAL(name));
 		return NULL;
 	}
 	if (!instanceof_function(receiver->ce, ce)) {
@@ -8918,7 +9028,7 @@ static bool sharp_reaches_property(const zend_execute_data *caller, const zend_c
 	const zend_string *code = zend_sharp_frame_code_name(caller);
 	if (info && (info->flags & ZEND_ACC_SHARP_INTERNAL) && !zend_sharp_code_reaches_internal(info->ce, code)) {
 		zend_string *outside = zend_sharp_code_outside_namespace(info->ce, code);
-		zend_throw_error(NULL, "Cannot access internal property %s::$%s%s", ZSTR_VAL(info->ce->name), ZSTR_VAL(name),
+		sharp_throw_invalid_operation("Cannot access internal property %s::$%s%s", ZSTR_VAL(info->ce->name), ZSTR_VAL(name),
 			ZSTR_VAL(outside));
 		zend_string_release_ex(outside, false);
 		return false;
@@ -8936,7 +9046,7 @@ static zend_class_entry *sharp_property_class(
 {
 	zend_class_entry *ce = zend_lookup_class(class_name);
 	if (!ce) {
-		zend_throw_error(NULL, "Class \"%s\" not found", ZSTR_VAL(class_name));
+		sharp_throw_invalid_operation("Class \"%s\" not found", ZSTR_VAL(class_name));
 		return NULL;
 	}
 	const zend_property_info *info = zend_hash_find_ptr(&ce->properties_info, name);
@@ -8946,7 +9056,7 @@ static zend_class_entry *sharp_property_class(
 		return ce;
 	}
 	if (!receiver) {
-		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+		sharp_throw_argument(NULL,
 			"`%s` uses the instance property %s::$%s of a receiver, and was given null.", member, ZSTR_VAL(ce->name),
 			ZSTR_VAL(name));
 		return NULL;
@@ -8966,10 +9076,10 @@ static void sharp_static_accessor_call(const zend_class_entry *scope, zend_funct
 			|| ((flags & ZEND_ACC_PROTECTED) && !zend_check_protected(accessor->common.scope, scope))) {
 		const char *visibility = zend_visibility_string(flags);
 		if (value) {
-			zend_throw_error(NULL, "Cannot modify %s(set) property %s::$%s from %s%s", visibility, ZSTR_VAL(ce->name),
+			sharp_throw_invalid_operation("Cannot modify %s(set) property %s::$%s from %s%s", visibility, ZSTR_VAL(ce->name),
 				ZSTR_VAL(name), scope ? "scope " : "global scope", scope ? ZSTR_VAL(scope->name) : "");
 		} else {
-			zend_throw_error(NULL, "Cannot access %s property %s::$%s", visibility, ZSTR_VAL(ce->name), ZSTR_VAL(name));
+			sharp_throw_invalid_operation("Cannot access %s property %s::$%s", visibility, ZSTR_VAL(ce->name), ZSTR_VAL(name));
 		}
 		return;
 	}
@@ -9044,7 +9154,7 @@ static void sharp_extern_call(const zend_execute_data *caller, zend_object *rece
 			return;
 		}
 		if (line.words_length < strlen("set ") || memcmp(line.words, "set ", strlen("set ")) != 0) {
-			zend_throw_error(NULL, "Property %s::$%s is read-only", ZSTR_VAL(carrier->ce->name), ZSTR_VAL(name));
+			sharp_throw_invalid_operation("Property %s::$%s is read-only", ZSTR_VAL(carrier->ce->name), ZSTR_VAL(name));
 			return;
 		}
 		bool internal;
@@ -9055,7 +9165,7 @@ static void sharp_extern_call(const zend_execute_data *caller, zend_object *rece
 		if (internal && caller && sharp_function_is_sharp(caller->func)
 				&& !zend_sharp_code_reaches_internal(carrier->ce, code)) {
 			zend_string *outside = zend_sharp_code_outside_namespace(carrier->ce, code);
-			zend_throw_error(NULL, "Cannot modify internal(set) property %s::$%s%s", ZSTR_VAL(carrier->ce->name),
+			sharp_throw_invalid_operation("Cannot modify internal(set) property %s::$%s%s", ZSTR_VAL(carrier->ce->name),
 				ZSTR_VAL(name), ZSTR_VAL(outside));
 			zend_string_release_ex(outside, false);
 			return;
@@ -9065,11 +9175,11 @@ static void sharp_extern_call(const zend_execute_data *caller, zend_object *rece
 			|| ((flags & ZEND_ACC_PROTECTED) && !zend_check_protected(carrier->ce, scope))) {
 		const char *visibility = zend_visibility_string(flags);
 		if (value) {
-			zend_throw_error(NULL, "Cannot modify %s(set) property %s::$%s from %s%s", visibility,
+			sharp_throw_invalid_operation("Cannot modify %s(set) property %s::$%s from %s%s", visibility,
 				ZSTR_VAL(carrier->ce->name), ZSTR_VAL(name), scope ? "scope " : "global scope",
 				scope ? ZSTR_VAL(scope->name) : "");
 		} else {
-			zend_throw_error(NULL, "Cannot access %s property %s::$%s", visibility, ZSTR_VAL(carrier->ce->name),
+			sharp_throw_invalid_operation("Cannot access %s property %s::$%s", visibility, ZSTR_VAL(carrier->ce->name),
 				ZSTR_VAL(name));
 		}
 		return;
@@ -9172,7 +9282,7 @@ static void sharp_reflected_write(zend_execute_data *execute_data, zend_object *
 		return;
 	}
 	if (sharp_static_accessor(ce, ZSTR_VAL(name), ZEND_PROPERTY_HOOK_GET) && !zend_hash_exists(&ce->properties_info, name)) {
-		zend_throw_error(NULL, "Property %s::$%s is read-only", ZSTR_VAL(ce->name), ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Property %s::$%s is read-only", ZSTR_VAL(ce->name), ZSTR_VAL(name));
 		RETURN_THROWS();
 	}
 	sharp_static_write(scope, ce, name, value);
@@ -9223,7 +9333,7 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
 	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
 			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
-		zend_throw_error(NULL, "`fill` is for the code of Sharp.Data alone.");
+		sharp_throw_invalid_operation("`fill` is for the code of Sharp.Data alone.");
 		RETURN_THROWS();
 	}
 	bool is_static;
@@ -9231,7 +9341,7 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 	const zend_property_info *info = ce ? zend_hash_find_ptr(&ce->properties_info, name) : NULL;
 	if (!ce || is_static || !info) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "`fill` writes an instance property, and %s::$%s is none.", ZSTR_VAL(class_name), ZSTR_VAL(name));
+			sharp_throw_invalid_operation("`fill` writes an instance property, and %s::$%s is none.", ZSTR_VAL(class_name), ZSTR_VAL(name));
 		}
 		RETURN_THROWS();
 	}
@@ -9296,7 +9406,7 @@ static void sharp_storage_use(zend_execute_data *execute_data, zend_object *rece
 	zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
 	if (is_static) {
 		if (sharp_statics_run_code(ce)) {
-			zend_throw_error(NULL, "`%s` %s the storage of %s::$%s, and the statics of %s have not run their initial "
+			sharp_throw_invalid_operation("`%s` %s the storage of %s::$%s, and the statics of %s have not run their initial "
 				"values yet, which `%s` never runs", member, use, ZSTR_VAL(ce->name), ZSTR_VAL(name), ZSTR_VAL(ce->name),
 				member);
 			RETURN_THROWS();
@@ -9319,13 +9429,13 @@ static void sharp_storage_use(zend_execute_data *execute_data, zend_object *rece
 		RETURN_THROWS();
 	}
 	if (info && info->hooks) {
-		zend_throw_error(NULL, "`%s` %s the storage of %s::$%s, and %s gives it an accessor, which `%s` never runs",
+		sharp_throw_invalid_operation("`%s` %s the storage of %s::$%s, and %s gives it an accessor, which `%s` never runs",
 			member, use, ZSTR_VAL(ce->name), ZSTR_VAL(name), ZSTR_VAL(receiver->ce->name), member);
 		RETURN_THROWS();
 	}
 	if (value && info && IS_VALID_PROPERTY_OFFSET(info->offset) && sharp_is_init(info, name)) {
 		if (!Z_ISUNDEF_P(OBJ_PROP(receiver, info->offset))) {
-			zend_throw_error(NULL, "`set` writes the storage of %s::$%s, which `init` lets the object's creation write "
+			sharp_throw_invalid_operation("`set` writes the storage of %s::$%s, which `init` lets the object's creation write "
 				"once, and it holds a value", ZSTR_VAL(info->ce->name), ZSTR_VAL(name));
 			RETURN_THROWS();
 		}
@@ -9409,9 +9519,9 @@ static const zend_function *sharp_parameter_function(zend_class_entry *ce, zend_
 
 /* Spec section 25: `Parameter.defaultValue()`, the default of the parameter at `position` of the method `method` that
  * `class_name` declares, evaluated as PHP's ReflectionParameter::getDefaultValue evaluates it, in the scope of the
- * class that declares the method. A default that runs code, see sharp_ast_runs_code, throws ValueError before any of it
+ * class that declares the method. A default that runs code, see sharp_ast_runs_code, throws ArgumentException before any of it
  * runs, so the read is pure, spec section 29, and `Parameter.hasConstantDefault` tells such a default apart first. A
- * parameter with none, a required or a variadic one, throws OutOfRangeException, as `List.first()` does. */
+ * parameter with none, a required or a variadic one, throws ArgumentOutOfRangeException. */
 ZEND_FUNCTION(Sharp_Internal_defaultValue)
 {
 	zend_string *class_name;
@@ -9427,27 +9537,27 @@ ZEND_FUNCTION(Sharp_Internal_defaultValue)
 	zend_class_entry *ce = zend_lookup_class(class_name);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Class \"%s\" not found", ZSTR_VAL(class_name));
+			sharp_throw_invalid_operation("Class \"%s\" not found", ZSTR_VAL(class_name));
 		}
 		RETURN_THROWS();
 	}
 	const zend_function *func = sharp_parameter_function(ce, method);
 	uint32_t count = func ? func->common.num_args + !!(func->common.fn_flags & ZEND_ACC_VARIADIC) : 0;
 	if (position < 0 || (zend_ulong) position >= count) {
-		zend_throw_error(NULL, "PHP# reads no parameter %d of %s::%s. This is a bug in PHP#", (int) position,
+		sharp_throw_invalid_operation("PHP# reads no parameter %d of %s::%s. This is a bug in PHP#", (int) position,
 			ZSTR_VAL(ce->name), ZSTR_VAL(method));
 		RETURN_THROWS();
 	}
 	zval value;
 	if (!sharp_parameter_default(func, (uint32_t) position, &value)) {
-		zend_throw_exception_ex(spl_ce_OutOfRangeException, 0,
+		sharp_throw_argument_out_of_range("name",
 			"`defaultValue` reads a parameter that has a default, and `%s` of `%s` has none.",
 			sharp_parameter_name(func, (uint32_t) position), ZSTR_VAL(method));
 		RETURN_THROWS();
 	}
 	if (Z_TYPE(value) == IS_CONSTANT_AST && sharp_ast_runs_code(Z_ASTVAL(value))) {
 		zval_ptr_dtor(&value);
-		zend_value_error("`defaultValue` reads a default that runs no code, and `%s` of `%s` has one that runs code, "
+		sharp_throw_argument(NULL, "`defaultValue` reads a default that runs no code, and `%s` of `%s` has one that runs code, "
 			"which `defaultValue` never runs", sharp_parameter_name(func, (uint32_t) position), ZSTR_VAL(method));
 		RETURN_THROWS();
 	}
@@ -9499,7 +9609,7 @@ static const sharp_type *sharp_class_value_of(const zend_string *value)
 	type = node ? sharp_type_node_interned(node, &reader) : NULL;
 	zend_arena_destroy(reader.arena);
 	if (!type) {
-		zend_value_error("\"%s\" is no class value: it names no type", ZSTR_VAL(value));
+		sharp_throw_argument(NULL, "\"%s\" is no class value: it names no type", ZSTR_VAL(value));
 		return NULL;
 	}
 	if (ZSTR_IS_INTERNED(value)) {
@@ -9901,7 +10011,7 @@ ZEND_FUNCTION(Sharp_Internal_makeGenericType)
 	}
 	uint32_t arity = type->kind == SHARP_TYPE_NAMED && !type->count ? sharp_type_arity(type) : 0;
 	if (zend_hash_num_elements(given) != arity) {
-		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+		sharp_throw_argument(NULL,
 			"%s takes %" PRIu32 " type argument%s, and makeGenericType gave it %" PRIu32,
 			ZSTR_VAL(type->text), arity, arity == 1 ? "" : "s", zend_hash_num_elements(given));
 		RETURN_THROWS();
@@ -9933,7 +10043,7 @@ ZEND_FUNCTION(Sharp_Internal_makeGenericType)
 	ZEND_ASSERT(made && reader.at == reader.end);
 	zend_class_entry *ce = type->class_name ? zend_lookup_class(type->class_name) : NULL;
 	if (ce && !sharp_type_arguments_fit(made, ce, &reader)) {
-		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+		sharp_throw_argument(NULL,
 			"%s gives %s type arguments outside the bounds of its type parameters", ZSTR_VAL(text.s), ZSTR_VAL(ce->name));
 		smart_str_free(&text);
 		zend_arena_destroy(reader.arena);
@@ -10060,7 +10170,7 @@ static zend_function *sharp_attributed_method(zend_class_entry *ce, zend_string 
 		zend_string_release(property);
 	}
 	if (!function) {
-		zend_throw_error(NULL, "Method %s::%s() does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Method %s::%s() does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
 	}
 
 	return function;
@@ -10136,14 +10246,14 @@ static bool sharp_attributes_read(zend_string *type, zend_string *kind, zend_str
 	} else if (zend_string_equals_literal(kind, "constant")) {
 		zend_class_constant *constant = zend_hash_find_ptr(CE_CONSTANTS_TABLE(ce), name);
 		if (!constant) {
-			zend_throw_error(NULL, "Constant %s::%s does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
+			sharp_throw_invalid_operation("Constant %s::%s does not exist", ZSTR_VAL(ce->name), ZSTR_VAL(name));
 			return false;
 		}
 		reads->attributes = constant->attributes;
 		reads->scope = constant->ce;
 		reads->target = ZEND_ATTRIBUTE_TARGET_CLASS_CONST;
 	} else {
-		zend_argument_value_error(2, "must be \"class\", \"method\", \"parameter\", \"property\" or \"constant\"");
+		sharp_throw_argument_value(2, "must be \"class\", \"method\", \"parameter\", \"property\" or \"constant\"");
 		return false;
 	}
 	if (EG(exception)) {
@@ -10231,14 +10341,14 @@ static bool sharp_attribute_call(const zend_attribute *found, HashTable *given, 
 	zend_class_entry *ce = zend_lookup_class_ex(found->name, found->lcname, 0);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Attribute class \"%s\" not found", ZSTR_VAL(found->name));
+			sharp_throw_invalid_operation("Attribute class \"%s\" not found", ZSTR_VAL(found->name));
 		}
 		return false;
 	}
 	const zend_function *constructor = ce->constructor;
 	uint32_t count = constructor ? constructor->common.num_args : 0;
 	if (!constructor && (zend_hash_num_elements(given) || zend_hash_num_elements(named))) {
-		zend_throw_error(NULL, "Attribute class %s does not have a constructor, cannot pass arguments", ZSTR_VAL(ce->name));
+		sharp_throw_invalid_operation("Attribute class %s does not have a constructor, cannot pass arguments", ZSTR_VAL(ce->name));
 		return false;
 	}
 	for (uint32_t i = 0; i < count; i++) {
@@ -10263,7 +10373,7 @@ static bool sharp_attribute_call(const zend_attribute *found, HashTable *given, 
 	}
 	zend_string *unknown;
 	ZEND_HASH_FOREACH_STR_KEY(named, unknown) {
-		zend_throw_error(NULL, "Unknown named parameter $%s", ZSTR_VAL(unknown));
+		sharp_throw_argument(NULL, "Unknown named parameter $%s", ZSTR_VAL(unknown));
 		return false;
 	} ZEND_HASH_FOREACH_END();
 	zend_ulong index;
@@ -10418,7 +10528,7 @@ ZEND_FUNCTION(Sharp_Internal_constants)
 		const sharp_type *type = sharp_constant_declared_type(constant, name, ce, arguments);
 		if (!type) {
 			zend_string_release_ex(key, false);
-			zend_throw_error(NULL, "PHP# reads no type for %s::%s. This is a bug in PHP#", ZSTR_VAL(constant->ce->name),
+			sharp_throw_invalid_operation("PHP# reads no type for %s::%s. This is a bug in PHP#", ZSTR_VAL(constant->ce->name),
 				ZSTR_VAL(name));
 			zval_ptr_dtor(return_value);
 			RETVAL_NULL();
@@ -11419,7 +11529,7 @@ static void sharp_bytes_wrap(zval *value)
 	zend_string_release(name);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Sharp.Bytes is not loaded, and a plain PHP string crosses into a Bytes place");
+			sharp_throw_invalid_operation("Sharp.Bytes is not loaded, and a plain PHP string crosses into a Bytes place");
 		}
 		return;
 	}
@@ -11470,7 +11580,7 @@ static ZEND_COLD void sharp_keys_refuse_collision(const zend_string *first, cons
 	sharp_text_append(&message, second, true);
 	smart_str_appends(&message, "\"`, which are one key once each byte sequence that is not UTF-8 becomes U+FFFD");
 	smart_str_0(&message);
-	zend_value_error("%s", ZSTR_VAL(message.s));
+	sharp_throw_argument(NULL, "%s", ZSTR_VAL(message.s));
 	smart_str_free(&message);
 }
 
@@ -11740,7 +11850,7 @@ static const sharp_type *sharp_caller_type_list(
 	const sharp_type *method = is_user_code ? sharp_frame_method_type_arguments(caller) : NULL;
 	const char *problem = sharp_caller_type_text_problem(text, count, object, method);
 	if (problem) {
-		zend_argument_value_error(argument, "%s", problem);
+		sharp_throw_argument_value(argument, "%s", problem);
 		return NULL;
 	}
 
@@ -11750,7 +11860,7 @@ static const sharp_type *sharp_caller_type_list(
 	const sharp_type *list = sharp_type_list_of_frame(
 		&spelled, object, method, false, is_user_code ? caller->func->common.scope : NULL, NULL, cache);
 	if (!list && !EG(exception)) {
-		zend_argument_value_error(argument, "must name only type parameters the calling code has type arguments for");
+		sharp_throw_argument_value(argument, "must name only type parameters the calling code has type arguments for");
 	}
 
 	return list;
@@ -11802,7 +11912,7 @@ ZEND_COLD void sharp_throw_unset_property(const zend_class_entry *ce, const zend
 	smart_str_append(&member, name);
 	smart_str_0(&member);
 
-	zend_throw_error(NULL, "%s is read before its first write.", ZSTR_VAL(member.s));
+	sharp_throw_invalid_operation("%s is read before its first write.", ZSTR_VAL(member.s));
 	smart_str_free(&member);
 }
 
@@ -11828,7 +11938,7 @@ ZEND_COLD void sharp_throw_static_constructor_failure(
 	zend_string *message = zval_get_string(zend_read_property_ex(
 		zend_get_exception_base(failure), failure, ZSTR_KNOWN(ZEND_STR_MESSAGE), true, &rv));
 
-	zend_throw_error(NULL, "The static constructor of %s threw %s: %s",
+	sharp_throw_invalid_operation("The static constructor of %s threw %s: %s",
 		ZSTR_VAL(class.s), ZSTR_VAL(thrown.s), ZSTR_VAL(message));
 	GC_ADDREF(failure);
 	zend_exception_set_previous(EG(exception), failure);
@@ -11864,7 +11974,7 @@ ZEND_FUNCTION(Sharp_Internal_statics)
 
 	zend_property_info *info = zend_hash_find_ptr(&ce->properties_info, sharp_statics_key);
 	if (!info || info->ce != ce || !(info->flags & ZEND_ACC_SHARP_HIDDEN)) {
-		zend_argument_value_error(1, "must be a generic PHP# class that declares static fields");
+		sharp_throw_argument_value(1, "must be a generic PHP# class that declares static fields");
 		RETURN_THROWS();
 	}
 	if (UNEXPECTED(!(ce->ce_flags & ZEND_ACC_CONSTANTS_UPDATED)) && zend_update_class_constants(ce) != SUCCESS) {
@@ -11888,7 +11998,7 @@ ZEND_FUNCTION(Sharp_Internal_statics)
 		if (init && init->common.scope == ce) {
 			arguments = sharp_type_list(ZSTR_VAL(key), ZSTR_LEN(key));
 			if (UNEXPECTED(!arguments)) {
-				zend_argument_value_error(2, "must be the text of type arguments");
+				sharp_throw_argument_value(2, "must be the text of type arguments");
 				RETURN_THROWS();
 			}
 		}
@@ -11918,7 +12028,7 @@ ZEND_FUNCTION(Sharp_Internal_statics)
 		}
 	}
 	if (field && UNEXPECTED(!zend_hash_exists(Z_ARRVAL_P(Z_ISREF_P(entry) ? Z_REFVAL_P(entry) : entry), field))) {
-		zend_throw_error(NULL, "Typed static property %s::$%s must not be accessed before initialization",
+		sharp_throw_invalid_operation("Typed static property %s::$%s must not be accessed before initialization",
 			ZSTR_VAL(ce->name), ZSTR_VAL(field));
 		RETURN_THROWS();
 	}
@@ -11949,7 +12059,7 @@ ZEND_FUNCTION(Sharp_Internal_equals)
 /* Throws the JsonException json_encode throws for `code` with JSON_THROW_ON_ERROR. */
 static ZEND_COLD bool sharp_refuse_json(php_json_error_code code)
 {
-	zend_throw_exception(php_json_exception_ce, php_json_get_error_msg(code), code);
+	sharp_throw_format(code, "%s", php_json_get_error_msg(code));
 
 	return false;
 }
@@ -12151,7 +12261,7 @@ ZEND_FUNCTION(Sharp_Internal_jsonEncode)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (indent < 0 || indent > INT_MAX) {
-		zend_argument_value_error(3, "must be between 0 and %d", INT_MAX);
+		sharp_throw_argument_value(3, "must be between 0 and %d", INT_MAX);
 		RETURN_THROWS();
 	}
 	php_json_encoder encoder;
@@ -12164,7 +12274,7 @@ ZEND_FUNCTION(Sharp_Internal_jsonEncode)
 		&encoder);
 	if (encoder.error_code != PHP_JSON_ERROR_NONE) {
 		smart_str_free(&text);
-		zend_throw_exception(php_json_exception_ce, php_json_get_error_msg(encoder.error_code), encoder.error_code);
+		sharp_throw_format(encoder.error_code, "%s", php_json_get_error_msg(encoder.error_code));
 		RETURN_THROWS();
 	}
 	RETURN_STR(smart_str_extract(&text));
@@ -12232,7 +12342,7 @@ static bool sharp_json_decode(const zend_string *json, zval *value)
 		PHP_JSON_PARSER_DEFAULT_DEPTH, &methods);
 	if (php_json_parse(&parser)) {
 		php_json_error_code code = php_json_parser_error_code(&parser);
-		zend_throw_exception(php_json_exception_ce, php_json_get_error_msg(code), code);
+		sharp_throw_format(code, "%s", php_json_get_error_msg(code));
 		return false;
 	}
 
@@ -12368,7 +12478,7 @@ ZEND_FUNCTION(Sharp_Internal_resolve)
 	hints.ai_socktype = SOCK_STREAM;
 	int failure = getaddrinfo(host, NULL, &hints, &found);
 	if (failure != 0) {
-		zend_throw_exception_ex(spl_ce_RuntimeException, 0, "Dns.addresses: \"%s\" cannot be resolved: %s", host,
+		sharp_throw_io("Dns.addresses: \"%s\" cannot be resolved: %s", host,
 			gai_strerror(failure));
 		RETURN_THROWS();
 	}
@@ -12499,7 +12609,7 @@ static int sharp_compare_values(zval *left, zval *right)
 			? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_Comparison"))
 			: zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_comparison"));
 		if (!operator) {
-			zend_value_error("%s declares no operator <=>, so it has no order: give the collection a comparison",
+			sharp_throw_argument(NULL, "%s declares no operator <=>, so it has no order: give the collection a comparison",
 				ZSTR_VAL(ce->name));
 			return 0;
 		}
@@ -12597,7 +12707,7 @@ bool sharp_returned(zend_execute_data *caller, zval *result, zval *value, zval *
 	 * parameter as any type, since a call from plain PHP gives the method none. Plain PHP may write the call itself. */
 	const char *problem = sharp_caller_type_text_problem(Z_STR_P(types), 0, object, true);
 	if (problem) {
-		zend_value_error("Sharp\\Internal\\returned(): Argument #4 ($types) %s", problem);
+		sharp_throw_argument(NULL, "Sharp\\Internal\\returned(): Argument #4 ($types) %s", problem);
 		ZVAL_UNDEF(result);
 		return false;
 	}
@@ -12661,7 +12771,7 @@ ZEND_FUNCTION(Sharp_Internal_returned)
 /* Throws the Error for the type arguments of a frame that ZEND_SHARP_TYPE_ARGS could not spell. */
 static ZEND_COLD void sharp_type_list_unknown_error(void)
 {
-	zend_throw_error(NULL, "Cannot read the type arguments of the class a lambda is written in from an object of another class");
+	sharp_throw_invalid_operation("Cannot read the type arguments of the class a lambda is written in from an object of another class");
 }
 
 /* The member of `type` that holds `value`, as sharp_type_holds tests it: the member of `T?`, and the first member of a
@@ -12776,11 +12886,11 @@ zend_class_entry *sharp_new_class(const zval *created, const sharp_type **argume
 		}
 		type = list->members[0];
 	} else {
-		zend_throw_error(NULL, "Class name must be a valid object or a string");
+		sharp_throw_argument(NULL, "Class name must be a valid object or a string");
 		return NULL;
 	}
 	if (UNEXPECTED(type->kind != SHARP_TYPE_NAMED || !type->class_name)) {
-		zend_throw_error(NULL, "Cannot create %s with new, because it is not a class", ZSTR_VAL(type->text));
+		sharp_throw_invalid_operation("Cannot create %s with new, because it is not a class", ZSTR_VAL(type->text));
 		return NULL;
 	}
 
@@ -12851,14 +12961,14 @@ static bool sharp_build(zend_class_entry *ce, const sharp_type *arguments, HashT
 	return true;
 }
 
-/* Throws the InvalidArgumentException of `Class<T>.createInstance` for `ce`, with the reason `format` gives. */
+/* Throws the ArgumentException of `Class<T>.createInstance` for `ce`, with the reason `format` gives. */
 static ZEND_COLD void sharp_create_refused(const zend_class_entry *ce, const char *format, ...)
 {
 	va_list arguments;
 	va_start(arguments, format);
 	zend_string *reason = zend_vstrpprintf(0, format, arguments);
 	va_end(arguments);
-	zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0, "`createInstance` cannot create %s: %s.",
+	sharp_throw_argument(NULL, "`createInstance` cannot create %s: %s.",
 		ZSTR_VAL(ce->name), ZSTR_VAL(reason));
 	zend_string_release_ex(reason, false);
 }
@@ -12908,7 +13018,7 @@ ZEND_FUNCTION(Sharp_Internal_createInstance)
 	}
 	if (sharp_build_refused(ce, "createInstance", return_value)) {
 		if (Z_TYPE_P(return_value) == IS_STRING) {
-			zend_throw_exception(spl_ce_InvalidArgumentException, Z_STRVAL_P(return_value), 0);
+			sharp_throw_argument(NULL, "%s", Z_STRVAL_P(return_value));
 			zval_ptr_dtor(return_value);
 		}
 		RETVAL_NULL();
@@ -13138,7 +13248,7 @@ ZEND_COLD void sharp_refuse_named_variadic(const zend_function *func, const Hash
 	smart_str_appendc(&message, '.');
 	smart_str_0(&message);
 
-	zend_throw_error(NULL, "%s", ZSTR_VAL(message.s));
+	sharp_throw_invalid_operation("%s", ZSTR_VAL(message.s));
 	smart_str_free(&message);
 }
 
@@ -13151,7 +13261,7 @@ ZEND_API void sharp_async_settled(zval *value)
 	zend_string_release(name);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Sharp\\Internal\\Settled is missing: install the standard library.");
+			sharp_throw_invalid_operation("Sharp\\Internal\\Settled is missing: install the standard library.");
 		}
 		return;
 	}
@@ -13695,7 +13805,7 @@ static ZEND_COLD void sharp_delegate_refuse(const zend_function *func, const cha
 	va_start(arguments, format);
 	zend_string *reason = zend_vstrpprintf(0, format, arguments);
 	va_end(arguments);
-	zend_value_error("`%s` %s", ZSTR_VAL(name.s), ZSTR_VAL(reason));
+	sharp_throw_argument(NULL, "`%s` %s", ZSTR_VAL(name.s), ZSTR_VAL(reason));
 	zend_string_release_ex(reason, false);
 	smart_str_free(&name);
 }
@@ -13857,7 +13967,7 @@ static zend_function *sharp_declared_method(zend_string *class_name, zend_string
 	zend_class_entry *declaring = zend_lookup_class(class_name);
 	zend_function *func = declaring ? sharp_method_named(declaring, name) : NULL;
 	if (!func && !EG(exception)) {
-		zend_throw_error(NULL, "Call to undefined method %s::%s()", ZSTR_VAL(class_name), ZSTR_VAL(name));
+		sharp_throw_invalid_operation("Call to undefined method %s::%s()", ZSTR_VAL(class_name), ZSTR_VAL(name));
 	}
 
 	return func;
@@ -13884,7 +13994,7 @@ static zend_function *sharp_delegate_method(const zend_execute_data *caller, zen
 	const sharp_type *types = sharp_method_declared_types(func, ce, arguments, &words, NULL);
 	smart_str_free(&words);
 	if (!types) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::%s(). This is a bug in PHP#",
+		sharp_throw_invalid_operation("PHP# reads no type for %s::%s(). This is a bug in PHP#",
 			ZSTR_VAL(func->common.scope->name), ZSTR_VAL(name));
 		return NULL;
 	}
@@ -13907,7 +14017,7 @@ static zend_function *sharp_delegate_accessor(const zend_execute_data *caller, z
 		: info->hooks ? info->hooks[kind] : NULL;
 	const char *accessor = kind == ZEND_PROPERTY_HOOK_GET ? "get" : "set";
 	if (!func) {
-		zend_throw_error(NULL, "Property %s::$%s has no %s", ZSTR_VAL(ce->name), ZSTR_VAL(property), accessor);
+		sharp_throw_invalid_operation("Property %s::$%s has no %s", ZSTR_VAL(ce->name), ZSTR_VAL(property), accessor);
 		return NULL;
 	}
 	if (!sharp_reaches_property(caller, ce, property)) {
@@ -13919,7 +14029,7 @@ static zend_function *sharp_delegate_accessor(const zend_execute_data *caller, z
 		: sharp_property_declared_type(info, ce, arguments, &words, NULL);
 	smart_str_free(&words);
 	if (!type) {
-		zend_throw_error(NULL, "PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(ce->name),
+		sharp_throw_invalid_operation("PHP# reads no type for %s::$%s. This is a bug in PHP#", ZSTR_VAL(ce->name),
 			ZSTR_VAL(property));
 		return NULL;
 	}
@@ -14037,7 +14147,7 @@ static void sharp_delegate_make(INTERNAL_FUNCTION_PARAMETERS, const char *member
 
 	const sharp_type *type = sharp_class_value_of(value);
 	if (type && type->kind != SHARP_TYPE_FUNCTION) {
-		zend_value_error("`%s` makes a value of a function type, and was given `%s`.", member, ZSTR_VAL(value));
+		sharp_throw_argument(NULL, "`%s` makes a value of a function type, and was given `%s`.", member, ZSTR_VAL(value));
 	}
 	if (EG(exception)) {
 		RETURN_THROWS();
@@ -14147,7 +14257,7 @@ ZEND_FUNCTION(Sharp_Internal_makeGenericMethod)
 	sharp_delegate_name(&method, func);
 	smart_str_0(&method);
 	if (zend_hash_num_elements(given) != arity) {
-		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+		sharp_throw_argument(NULL,
 			"`%s` takes %" PRIu32 " type argument%s, and makeGenericMethod gave it %" PRIu32,
 			ZSTR_VAL(method.s), arity, arity == 1 ? "" : "s", zend_hash_num_elements(given));
 		smart_str_free(&method);
@@ -14182,7 +14292,7 @@ ZEND_FUNCTION(Sharp_Internal_makeGenericMethod)
 	}
 	zend_arena_destroy(reader.arena);
 	if (!fits) {
-		zend_throw_exception_ex(spl_ce_InvalidArgumentException, 0,
+		sharp_throw_argument(NULL,
 			"`%s<%s>` gives `%s` type arguments outside the bounds of its type parameters", ZSTR_VAL(method.s),
 			ZSTR_VAL(text.s), ZSTR_VAL(method.s));
 		smart_str_free(&text);
@@ -14253,7 +14363,7 @@ static bool sharp_invoker_takes(const zend_function *func, uint32_t given)
 		zend_argument_count_error("`%s` takes at most %" PRIu32 " argument%s, and was given %" PRIu32 ".",
 			ZSTR_VAL(name.s), takes, takes == 1 ? "" : "s", given);
 	} else if (runs_code) {
-		zend_value_error("`%s` gives `%s` a default that runs code, which an invoker never runs, and was given no value "
+		sharp_throw_argument(NULL, "`%s` gives `%s` a default that runs code, which an invoker never runs, and was given no value "
 			"for it.", ZSTR_VAL(name.s), left_out);
 	} else {
 		zend_argument_count_error("`%s` takes `%s`, and was given no value for it.", ZSTR_VAL(name.s), left_out);
@@ -15217,7 +15327,7 @@ ZEND_FUNCTION(Sharp_Internal_writeGlobal)
 	if (Z_TYPE_P(array) == IS_NULL) {
 		array_init(array);
 	} else if (Z_TYPE_P(array) != IS_ARRAY) {
-		zend_value_error("PhpGlobals.write: $%s holds %s, not an array", ZSTR_VAL(name), zend_zval_value_name(array));
+		sharp_throw_argument(NULL, "PhpGlobals.write: $%s holds %s, not an array", ZSTR_VAL(name), zend_zval_value_name(array));
 		RETURN_THROWS();
 	}
 	SEPARATE_ARRAY(array);
@@ -15243,7 +15353,7 @@ ZEND_FUNCTION(Sharp_Internal_includeGlobal)
 	zend_op_array *op_array = VCWD_STAT(ZSTR_VAL(path), &status) == 0 ? compile_filename(ZEND_INCLUDE, path) : NULL;
 	if (!op_array) {
 		if (!EG(exception)) {
-			zend_throw_exception_ex(spl_ce_RuntimeException, 0, "PhpGlobals.include: \"%s\" cannot be read",
+			sharp_throw_io("PhpGlobals.include: \"%s\" cannot be read",
 				ZSTR_VAL(path));
 		}
 		RETURN_THROWS();
@@ -15357,7 +15467,7 @@ static void sharp_container_read_library(void)
 {
 	zend_string *library = SHARP_G(container_library);
 	if (library && !sharp_container_read("Sharp\\Module", sizeof("Sharp\\Module") - 1, &SHARP_G(container_bindings))) {
-		zend_throw_error(NULL, "Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(library));
+		sharp_throw_invalid_operation("Sharp\\Internal\\readModule: no module file at %s", ZSTR_VAL(library));
 	}
 }
 
@@ -15925,7 +16035,7 @@ ZEND_FUNCTION(Sharp_Internal_openScopeWith)
 
 	zend_class_entry *ce = zend_lookup_class(type);
 	if (!ce) {
-		zend_value_error("openScopeWith() takes the name of a class, and no class is named %s", ZSTR_VAL(type));
+		sharp_throw_argument("type", "openScopeWith() takes the name of a class, and no class is named %s", ZSTR_VAL(type));
 		RETURN_THROWS();
 	}
 	sharp_scope *scope = sharp_scope_open_child();
@@ -15947,7 +16057,7 @@ ZEND_FUNCTION(Sharp_Internal_closeScope)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (!zend_hash_index_exists(&SHARP_G(open_scopes), (zend_ulong) handle)) {
-		zend_value_error("closeScope() takes a scope openScope() or openScopeWith() gave, which no closeScope() ended");
+		sharp_throw_argument(NULL, "closeScope() takes a scope openScope() or openScopeWith() gave, which no closeScope() ended");
 		RETURN_THROWS();
 	}
 	sharp_scope_shut((sharp_scope *) (uintptr_t) handle);
@@ -18159,7 +18269,7 @@ static ZEND_COLD void sharp_throw_problems(zval *problems)
 		smart_str_append(&message, Z_STR_P(problem));
 	} ZEND_HASH_FOREACH_END();
 	smart_str_0(&message);
-	zend_throw_exception(zend_ce_value_error, message.s ? ZSTR_VAL(message.s) : "", 0);
+	sharp_throw_argument(NULL, "%s", message.s ? ZSTR_VAL(message.s) : "");
 	smart_str_free(&message);
 }
 
@@ -18708,7 +18818,7 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 	zend_class_entry *row_class = rows ? sharp_library_class(ZEND_STRL("Sharp\\Net\\McpToolRow")) : NULL;
 	if (!row_class) {
 		if (rows && !EG(exception)) {
-			zend_throw_error(NULL, "Sharp\\Net\\McpToolRow does not load, so an MCP server lists no tool");
+			sharp_throw_invalid_operation("Sharp\\Net\\McpToolRow does not load, so an MCP server lists no tool");
 		}
 		RETURN_THROWS();
 	}
@@ -18766,7 +18876,7 @@ ZEND_FUNCTION(Sharp_Internal_callTool)
 			return;
 		}
 	} ZEND_HASH_FOREACH_END();
-	zend_throw_error(NULL, "%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
+	sharp_throw_invalid_operation("%s has no MCP tool named %s", ZSTR_VAL(tools->ce->name), ZSTR_VAL(name));
 }
 
 /* Spec section 29: [the receiver, the method's name] of `function_value`, a closure of a method, as a route's handler
@@ -18779,7 +18889,7 @@ static bool sharp_route_target(zend_object *function_value, zval *target)
 	ZVAL_OBJ(&closure, function_value);
 	zval *receiver = zend_get_closure_this_ptr(&closure);
 	if (!function->common.scope || !(function->common.fn_flags & ZEND_ACC_FAKE_CLOSURE)) {
-		zend_throw_error(NULL, "Routes takes a method or a lambda as a handler, and got %s", ZSTR_VAL(function->common.function_name));
+		sharp_throw_argument("handler", "Routes takes a method or a lambda as a handler, and got %s", ZSTR_VAL(function->common.function_name));
 		return false;
 	}
 	array_init_size(target, 2);
@@ -18871,7 +18981,7 @@ static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval
 	zend_class_entry *ce = Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJCE_P(receiver) : zend_lookup_class(Z_STR_P(receiver));
 	zend_function *function = ce ? sharp_method_named(ce, method) : NULL;
 	if (!function) {
-		zend_throw_error(NULL, "The route's handler %s.%s is gone: run vendor/bin/sharp build",
+		sharp_throw_invalid_operation("The route's handler %s.%s is gone: run vendor/bin/sharp build",
 			ce ? ZSTR_VAL(ce->name) : "?", ZSTR_VAL(method));
 		return;
 	}
@@ -18893,7 +19003,7 @@ ZEND_FUNCTION(Sharp_Internal_callEndpoint)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY) {
-		zend_throw_error(NULL, "No route matched, so no route runs");
+		sharp_throw_invalid_operation("No route matched, so no route runs");
 		RETURN_THROWS();
 	}
 	HashTable *endpoint = Z_ARRVAL(SHARP_G(route_endpoint));
@@ -19271,7 +19381,7 @@ static zend_string *sharp_stored_text(zval *value)
 	if (EG(exception) || encoder.error_code != PHP_JSON_ERROR_NONE) {
 		smart_str_free(&text);
 		if (!EG(exception)) {
-			zend_throw_exception(php_json_exception_ce, php_json_get_error_msg(encoder.error_code), encoder.error_code);
+			sharp_throw_format(encoder.error_code, "%s", php_json_get_error_msg(encoder.error_code));
 		}
 		return NULL;
 	}
@@ -19286,7 +19396,7 @@ static bool sharp_call_function(const char *name, zval *result, uint32_t count, 
 	zend_function *function = zend_hash_str_find_ptr(EG(function_table), name, strlen(name));
 	ZVAL_UNDEF(result);
 	if (!function) {
-		zend_throw_error(NULL, "Secret and Hashed need the PHP function %s(), which this build of PHP# lacks", name);
+		sharp_throw_invalid_operation("Secret and Hashed need the PHP function %s(), which this build of PHP# lacks", name);
 		return false;
 	}
 	zend_call_known_function(function, NULL, NULL, result, count, arguments, NULL);
@@ -19306,9 +19416,9 @@ static zend_string *sharp_ring_key(const char *id, size_t id_length, zend_string
 		ring = process ? estrdup(process) : NULL;
 	}
 	if (!ring || !*ring) {
-		zend_throw_exception(spl_ce_RuntimeException,
+		sharp_throw_invalid_operation(
 			"a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with "
-			"`vendor/bin/sharp new key`.", 0);
+			"`vendor/bin/sharp new key`.");
 		if (ring) {
 			efree(ring);
 		}
@@ -19328,7 +19438,7 @@ static zend_string *sharp_ring_key(const char *id, size_t id_length, zend_string
 			if (key) {
 				zend_string_release(key);
 			}
-			zend_value_error("SHARP_KEYS: entry %" PRIu32 " is not `<id>:<base64 of 32 bytes>`", number);
+			sharp_throw_format(0, "SHARP_KEYS: entry %" PRIu32 " is not `<id>:<base64 of 32 bytes>`", number);
 			break;
 		}
 		size_t named_length = colon - entry;
@@ -19439,7 +19549,7 @@ static bool sharp_decrypt(const zend_string *stored, const zend_string *path, zv
 		zend_string_release(payload);
 	}
 	if (!read && !EG(exception)) {
-		zend_value_error("the encrypted text is not one SHARP_KEYS decrypts for %s", ZSTR_VAL(path));
+		sharp_throw_argument(NULL, "the encrypted text is not one SHARP_KEYS decrypts for %s", ZSTR_VAL(path));
 	}
 
 	return read;
@@ -19491,7 +19601,7 @@ static void sharp_read_sealed(zend_class_entry *ce, const sharp_type *arguments,
 	if (!stored) {
 		ZVAL_COPY(&held, value);
 	} else if (!read->holder) {
-		zend_value_error("an encrypted Secret is read only in the field that holds it, whose name it is encrypted for");
+		sharp_throw_argument(NULL, "an encrypted Secret is read only in the field that holds it, whose name it is encrypted for");
 		sharp_read_failed(read);
 		zval_ptr_dtor(&fields);
 		return;
@@ -19718,7 +19828,7 @@ static void sharp_parse_result(const sharp_type *type, bool ok, zval *held, zval
 	if (!ce || object_init_with_constructor(return_value, ce, 1, held, NULL) != SUCCESS) {
 		zval_ptr_dtor(held);
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Sharp\\Result does not load, so a parse has no Result to give");
+			sharp_throw_invalid_operation("Sharp\\Result does not load, so a parse has no Result to give");
 		}
 		ZVAL_NULL(return_value);
 		return;
@@ -19741,7 +19851,7 @@ static void sharp_parse_failure(const sharp_type *type, zval *problems, zval *re
 	if (!ce || object_init_with_constructor(&error, ce, 1, problems, NULL) != SUCCESS) {
 		zval_ptr_dtor(problems);
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Sharp\\ParseError does not load, so a parse has no failure to give");
+			sharp_throw_invalid_operation("Sharp\\ParseError does not load, so a parse has no failure to give");
 		}
 		ZVAL_NULL(return_value);
 		return;
@@ -19808,7 +19918,7 @@ ZEND_COLD void sharp_refuse_creation(const zend_class_entry *ce)
 	smart_str name = {0};
 	sharp_class_text(&name, ce);
 	smart_str_0(&name);
-	zend_throw_error(NULL, "%s is built only through its constructor, which this creation doesn't run",
+	sharp_throw_invalid_operation("%s is built only through its constructor, which this creation doesn't run",
 		ZSTR_VAL(name.s));
 	smart_str_free(&name);
 }
@@ -19831,7 +19941,7 @@ static ZEND_COLD void sharp_refuse_storage(const zend_class_entry *ce, const cha
 	smart_str name = {0};
 	sharp_class_text(&name, ce);
 	smart_str_0(&name);
-	zend_throw_error(NULL, "`serialize` writes the stored form of %s, the fields `Json.encode` writes, and %s.",
+	sharp_throw_invalid_operation("`serialize` writes the stored form of %s, the fields `Json.encode` writes, and %s.",
 		ZSTR_VAL(name.s), ZSTR_VAL(why));
 	smart_str_free(&name);
 	zend_string_release_ex(why, false);
@@ -20367,7 +20477,7 @@ static void sharp_emitted(const char *method, size_t length, zval *argument, zva
 	ZVAL_NULL(result);
 	if (!ce) {
 		if (!EG(exception)) {
-			zend_throw_error(NULL, "Sharp\\Internal\\Emitted is missing: install the standard library.");
+			sharp_throw_invalid_operation("Sharp\\Internal\\Emitted is missing: install the standard library.");
 		}
 		return;
 	}
@@ -20578,7 +20688,7 @@ static bool sharp_close_hold(zval *hold)
 	uint32_t holds = zend_hash_num_elements(&SHARP_G(held_emits));
 
 	if (!holds) {
-		zend_throw_error(NULL, "No emit is held: Database.transaction opens the hold each release or drop closes.");
+		sharp_throw_invalid_operation("No emit is held: Database.transaction opens the hold each release or drop closes.");
 		return false;
 	}
 	ZVAL_COPY(hold, zend_hash_index_find(&SHARP_G(held_emits), holds - 1));
@@ -21156,7 +21266,7 @@ static ZEND_COLD void sharp_table_refuse_collision(zend_object *object)
 	} SHARP_TABLE_FOREACH_END();
 	zend_hash_destroy(&seen);
 	smart_str_0(&message);
-	zend_value_error("%s", ZSTR_VAL(message.s));
+	sharp_throw_argument(NULL, "%s", ZSTR_VAL(message.s));
 	smart_str_free(&message);
 }
 
@@ -21378,7 +21488,7 @@ static bool sharp_reference_holds(const zend_property_info *info, zend_object *o
 		return true;
 	}
 	if (!EG(exception)) {
-		zend_throw_error(NULL, "Cannot rebuild property %s::$%s from the array its reference holds",
+		sharp_throw_invalid_operation("Cannot rebuild property %s::$%s from the array its reference holds",
 			ZSTR_VAL(info->ce->name), zend_get_unmangled_property_name(info->name));
 	}
 
@@ -21754,11 +21864,11 @@ static bool sharp_table_entry(zend_object *object, zval *offset, zval *value, zv
 static zval *sharp_table_read_dimension(zend_object *object, zval *offset, int type, zval *rv)
 {
 	if (object->ce == sharp_ce_set) {
-		zend_throw_error(NULL, "A Set has no index: test for an element with isset($set[$element])");
+		sharp_throw_invalid_operation("A Set has no index: test for an element with isset($set[$element])");
 		return NULL;
 	}
 	if (!offset) {
-		zend_throw_error(NULL, "A Map read needs a key");
+		sharp_throw_invalid_operation("A Map read needs a key");
 		return NULL;
 	}
 
@@ -21809,7 +21919,7 @@ static void sharp_table_write_dimension(zend_object *object, zval *offset, zval 
 	zval key, element;
 	if (object->ce == sharp_ce_set) {
 		if (offset) {
-			zend_throw_error(NULL, "A Set adds an element with $set[] = $element");
+			sharp_throw_invalid_operation("A Set adds an element with $set[] = $element");
 			return;
 		}
 		if (!sharp_table_entry(object, NULL, value, NULL, &element)) {
@@ -21822,7 +21932,7 @@ static void sharp_table_write_dimension(zend_object *object, zval *offset, zval 
 		return;
 	}
 	if (!offset) {
-		zend_throw_error(NULL, "A Map write needs a key");
+		sharp_throw_invalid_operation("A Map write needs a key");
 		return;
 	}
 	if (!sharp_table_entry(object, offset, value, &key, &element)) {
@@ -21935,7 +22045,7 @@ static const zend_object_iterator_funcs sharp_table_iterator_funcs = {
 static zend_object_iterator *sharp_table_get_iterator(zend_class_entry *ce, zval *object, int by_ref)
 {
 	if (by_ref) {
-		zend_throw_error(NULL, "A %s can't be looped over by reference", ce == sharp_ce_set ? "Set" : "Map");
+		sharp_throw_invalid_operation("A %s can't be looped over by reference", ce == sharp_ce_set ? "Set" : "Map");
 		return NULL;
 	}
 	if (!sharp_table_entries(Z_OBJ_P(object))) {
@@ -22057,7 +22167,7 @@ ZEND_METHOD(Sharp_Table, offsetSet)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_throw_error(NULL, "A %s is written through its index, which copies a shared one first", ZSTR_VAL(Z_OBJCE_P(ZEND_THIS)->name));
+	sharp_throw_invalid_operation("A %s is written through its index, which copies a shared one first", ZSTR_VAL(Z_OBJCE_P(ZEND_THIS)->name));
 }
 
 ZEND_METHOD(Sharp_Table, offsetUnset)
@@ -22068,7 +22178,7 @@ ZEND_METHOD(Sharp_Table, offsetUnset)
 		Z_PARAM_ZVAL(offset)
 	ZEND_PARSE_PARAMETERS_END();
 
-	zend_throw_error(NULL, "A %s is written through its index, which copies a shared one first", ZSTR_VAL(Z_OBJCE_P(ZEND_THIS)->name));
+	sharp_throw_invalid_operation("A %s is written through its index, which copies a shared one first", ZSTR_VAL(Z_OBJCE_P(ZEND_THIS)->name));
 }
 
 /* The text JSON writes for a key: an int, a string, or the value of a backed enum case or of a struct backed by an
@@ -22098,7 +22208,7 @@ static zend_string *sharp_table_json_key(zval *key)
 		zval_ptr_dtor(&value);
 	}
 
-	zend_throw_exception_ex(php_json_exception_ce, 0, "A JSON object key is text, and %s is not",
+	sharp_throw_format(0, "A JSON object key is text, and %s is not",
 		Z_TYPE_P(key) == IS_OBJECT ? ZSTR_VAL(Z_OBJCE_P(key)->name) : zend_zval_value_name(key));
 	return NULL;
 }
@@ -22151,7 +22261,7 @@ ZEND_METHOD(Sharp_Table, toArray)
 		if (!unheld) {
 			RETURN_THROWS();
 		}
-		zend_value_error("A PHP array key is an int or a string, and this Map holds a key of type %s",
+		sharp_throw_argument(NULL, "A PHP array key is an int or a string, and this Map holds a key of type %s",
 			Z_TYPE_P(unheld) == IS_OBJECT ? ZSTR_VAL(Z_OBJCE_P(unheld)->name) : zend_zval_value_name(unheld));
 		RETURN_THROWS();
 	}
@@ -22223,7 +22333,7 @@ static sharp_table *sharp_table_to_fill(zend_object *object)
 {
 	sharp_table *table = sharp_table_of(object);
 	if (table->size) {
-		zend_throw_error(NULL, "A %s that holds entries is written through its index, which copies a shared one first",
+		sharp_throw_invalid_operation("A %s that holds entries is written through its index, which copies a shared one first",
 			ZSTR_VAL(object->ce->name));
 		return NULL;
 	}
@@ -22271,7 +22381,7 @@ ZEND_METHOD(Sharp_Map, __construct)
 		return;
 	}
 	if (!sharp_is_keys_and_values(keys_and_values)) {
-		zend_argument_value_error(1, "must be a list of keys each followed by its value");
+		sharp_throw_argument_value(1, "must be a list of keys each followed by its value");
 		RETURN_THROWS();
 	}
 	if (!sharp_map_fill(Z_OBJ_P(ZEND_THIS), keys_and_values)) {
@@ -22288,7 +22398,7 @@ ZEND_METHOD(Sharp_Map, __unserialize)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (!sharp_is_keys_and_values(data)) {
-		zend_value_error("A serialized Map must hold each key followed by its value");
+		sharp_throw_argument(NULL, "A serialized Map must hold each key followed by its value");
 		RETURN_THROWS();
 	}
 	if (!sharp_map_fill(Z_OBJ_P(ZEND_THIS), data)) {
@@ -22437,7 +22547,7 @@ ZEND_METHOD(Sharp_Set, __unserialize)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (!zend_array_is_list(data)) {
-		zend_value_error("A serialized Set must hold a list of its elements");
+		sharp_throw_argument(NULL, "A serialized Set must hold a list of its elements");
 		RETURN_THROWS();
 	}
 	if (!sharp_set_fill(Z_OBJ_P(ZEND_THIS), data)) {

@@ -78,7 +78,7 @@ array(3) {
   [0]=>
   string(56) "Error: Cannot access private property Fields\Row::$total"
   [1]=>
-  string(126) "Error: `set` writes the storage of Fields\Row::$code, which `init` lets the object's creation write once, and it holds a value"
+  string(152) "Sharp.InvalidOperationException: `set` writes the storage of Fields\Row::$code, which `init` lets the object's creation write once, and it holds a value"
   [2]=>
   string(73) "TypeError: Cannot assign int to property Fields\Row::$name of type string"
 }

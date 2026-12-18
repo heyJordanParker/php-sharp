@@ -70,7 +70,7 @@ public static class Facts
                     .methods()
                     .first(method => method.name == "total")
                     .parameters()[1].defaultValue();
-            } catch (ValueError failure) {
+            } catch (ArgumentException failure) {
                 facts.add(failure.getMessage());
             }
         }

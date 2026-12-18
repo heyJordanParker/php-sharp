@@ -50,8 +50,8 @@ leveled defaultValue: 'Map<Level, int> of 1: Low=1'
 marked defaultValue: 'Set<string> of 2'
 marked invoked with []: 2
 drafted hasConstantDefault: false
-drafted defaultValue: ValueError: `defaultValue` reads a default that runs no code, and `draft` of `drafted` has one that runs code, which `defaultValue` never runs
-drafted invoked with []: ValueError: `ConstantDefaults.Make.drafted` gives `draft` a default that runs code, which an invoker never runs, and was given no value for it.
+drafted defaultValue: Sharp\ArgumentException: `defaultValue` reads a default that runs no code, and `draft` of `drafted` has one that runs code, which `defaultValue` never runs
+drafted invoked with []: Sharp\ArgumentException: `ConstantDefaults.Make.drafted` gives `draft` a default that runs code, which an invoker never runs, and was given no value for it.
 counted hasConstantDefault: false
-counted defaultValue: ValueError: `defaultValue` reads a default that runs no code, and `counts` of `counted` has one that runs code, which `defaultValue` never runs
-counted invoked with []: ValueError: `ConstantDefaults.Make.counted` gives `counts` a default that runs code, which an invoker never runs, and was given no value for it.
+counted defaultValue: Sharp\ArgumentException: `defaultValue` reads a default that runs no code, and `counts` of `counted` has one that runs code, which `defaultValue` never runs
+counted invoked with []: Sharp\ArgumentException: `ConstantDefaults.Make.counted` gives `counts` a default that runs code, which an invoker never runs, and was given no value for it.

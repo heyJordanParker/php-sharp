@@ -46,7 +46,6 @@ SHARP,
     'app/Slow.sharp' => <<<'SHARP'
 namespace App;
 
-import RuntimeException;
 import Sharp.Net.HttpResponse;
 import Sharp.Testing.FakeHttp;
 import Sharp.Time.Clock;
@@ -62,7 +61,7 @@ internal class Slow
         await this.clock.sleep(Duration.ofSeconds(2));
         const response = await new FakeHttp([new HttpResponse(200, [:], "ok".toBytes())]).get("/slow");
         if (fail) {
-            throw new RuntimeException("the inner call failed");
+            throw new IOException("the inner call failed");
         }
 
         return response.body.toText();
@@ -109,7 +108,6 @@ namespace App.Console;
 
 import App.Legacy;
 import App.Slow;
-import RuntimeException;
 import Sharp.IO.Console;
 import Sharp.System.ExitCode;
 import Sharp.Time.Clock;
@@ -148,7 +146,7 @@ public class Probe
     {
         try {
             return Legacy.transact(this.slow, fail);
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             return `caught ${failure.getMessage()}`;
         }
     }

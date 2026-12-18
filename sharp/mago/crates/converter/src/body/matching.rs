@@ -515,7 +515,11 @@ impl Converter<'_, '_> {
         // Rendering takes the subject's edits, so its text goes back in their place.
         let value = self.render(subject);
         self.edits.replace(subject.span(), value.clone());
-        let thrown = format!("throw new UnhandledMatchError(`Unhandled match case ${{{value}}}`)");
+        let unhandled = match self.imports.name_of("UnhandledMatchError") {
+            Ok(unhandled) => unhandled,
+            Err(reason) => return self.refuse(r#match.span(), reason),
+        };
+        let thrown = format!("throw new {unhandled}(`Unhandled match case ${{{value}}}`)");
         let arm = if statement { format!("default => {{ {thrown}; }}") } else { format!("default => {thrown}") };
         let trailing = r#match.arms.tokens.len() == r#match.arms.len();
         let end = last.span().end.offset;
@@ -603,7 +607,10 @@ impl Converter<'_, '_> {
         // `int`, whose value PHP's message holds.
         let otherwise = match arms.iter().position(|(test, _)| test.is_none()) {
             Some(default) => arms.remove(default).1,
-            None => format!("throw new UnhandledMatchError(`Unhandled match case ${{{subject_text}}}`)"),
+            None => match self.imports.name_of("UnhandledMatchError") {
+                Ok(unhandled) => format!("throw new {unhandled}(`Unhandled match case ${{{subject_text}}}`)"),
+                Err(reason) => return self.refuse(r#match.span(), reason),
+            },
         };
         let tested: Vec<(String, String)> =
             arms.into_iter().filter_map(|(test, value)| test.map(|test| (test, value))).collect();

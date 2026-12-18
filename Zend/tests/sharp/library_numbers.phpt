@@ -67,6 +67,6 @@ string(17) "-8000000000000000"
 bool(true)
 bool(false)
 bool(false)
-ArithmeticError: `abs` of the smallest int is larger than the largest int.
-ValueError: `clamp` needs a minimum no larger than its maximum, and the minimum is larger.
-ValueError: `clamp` needs a minimum no larger than its maximum, and the minimum is larger.
+Sharp\OverflowException: `abs` of the smallest int is larger than the largest int.
+Sharp\ArgumentException: `clamp` needs a minimum no larger than its maximum, and the minimum is larger.
+Sharp\ArgumentException: `clamp` needs a minimum no larger than its maximum, and the minimum is larger.

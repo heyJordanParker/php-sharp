@@ -6219,28 +6219,32 @@ fn compiled_as_the_engine_finds_it(root: &Path, name: &str) -> PathBuf {
     newest_generation(folder).join(source.strip_prefix(folder).unwrap()).with_extension("sharpc")
 }
 
-/// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in `Sharp`
-/// never changes what the library's code names: `Sharp.Int` throws PHP's `ValueError`, not the package's.
+/// The standard library resolves its names when PHP# releases it, so a plain PHP class a package declares in a
+/// namespace of `Sharp` never changes what the library's code names: `Sharp.Data.SaveChangesError` takes PHP's
+/// `Throwable`, not the package's.
 #[test]
-fn a_plain_php_sharp_value_error_leaves_the_standard_library_throwing_php_s_value_error() {
+fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php_s_class() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(
         root,
-        "vendor/acme/shadow/ValueError.php",
-        "<?php\n\nnamespace Sharp;\n\nclass ValueError extends \\ValueError\n{\n}\n",
+        "vendor/acme/shadow/Throwable.php",
+        "<?php\n\nnamespace Sharp\\Data;\n\ninterface Throwable extends \\Throwable\n{\n}\n",
     );
 
     compile_succeeds(root);
 
-    let int = generation_file(&compiled_as_the_engine_finds_it(
+    let error = generation_file(&compiled_as_the_engine_finds_it(
         root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Data/SaveChangesError.sharp",
     ))
     .unwrap();
-    let names = |name: &[u8]| int.windows(name.len()).any(|window| window == name);
-    assert!(names(b"ValueError"), "Sharp.Int names no ValueError");
-    assert!(!names(b"Sharp\\ValueError"), "Sharp.Int throws the package's Sharp\\ValueError");
+    let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
+    assert!(names(b"Throwable"), "Sharp.Data.SaveChangesError names no Throwable");
+    assert!(
+        !names(b"Sharp\\Data\\Throwable"),
+        "Sharp.Data.SaveChangesError takes the package's Sharp\\Data\\Throwable"
+    );
 }
 
 /// A compiled file of the standard library names the release that compiled it, and every `mago` of another release
@@ -7554,4 +7558,49 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
         assert!(!printed(&formatted).contains("was rejected"), "{upgraded}\n{}", printed(&formatted));
         assert!(upgraded.contains(fixed), "{upgraded}\n{}", printed(&formatted));
     }
+}
+
+/// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
+/// refuses as `php-exception-name`, its `new` without PHP's code `0` and with the previous throwable each type takes,
+/// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
+#[test]
+fn format_writes_the_php_sharp_exception_type_in_place_of_a_host_exception_name() {
+    let directory = library_project(&[(
+        "app/Gauge.sharp",
+        "namespace App;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"x\");\n\n    public void load(Throwable cause)\n    {\n        throw new LogicException(\"y\", 0, cause);\n    }\n\n    public void check(Throwable cause)\n    {\n        throw new InvalidArgumentException(\"z\", 0, cause);\n    }\n\n    public void stop(int code)\n    {\n        throw new RuntimeException(\"w\", code);\n    }\n\n    public void read(Throwable cause)\n    {\n        throw new RuntimeException(message: \"v\", code: 0, previous: cause);\n    }\n}\n",
+    )]);
+    let root = directory.path();
+    let sharp = |command: &str| {
+        printed(
+            &process::output(
+                Command::new(env!("CARGO_BIN_EXE_sharp"))
+                    .args(["--no-version-check", "--no-extensions", "--colors", "never", command])
+                    .env_remove("GITHUB_ACTIONS")
+                    .current_dir(root),
+            )
+            .unwrap(),
+        )
+    };
+
+    let refused = sharp("build");
+    let formatted = sharp("format");
+    let built = sharp("build");
+
+    assert!(
+        refused
+            .contains("error[php-exception-name]: `ValueError` is no PHP# exception type. Write `ArgumentException`."),
+        "{refused}"
+    );
+    let gauge = std::fs::read_to_string(root.join("app/Gauge.sharp")).unwrap();
+    assert!(gauge.contains("throw new ArgumentException(\"x\");"), "{gauge}\n{formatted}");
+    assert!(gauge.contains("throw new InvalidOperationException(\"y\", cause);"), "{gauge}");
+    assert!(gauge.contains("throw new ArgumentException(\"z\", null, cause);"), "{gauge}");
+    assert!(gauge.contains("throw new RuntimeException(\"w\", code);"), "{gauge}");
+    assert!(gauge.contains("throw new IOException(message: \"v\", previous: cause);"), "{gauge}");
+    assert_eq!(built.matches("error[php-exception-name]").count(), 1, "{built}");
+    assert!(built.contains("`RuntimeException` is no PHP# exception type. Write `IOException`."), "{built}");
+    assert!(
+        built.contains("`IOException` takes no code, so write the code `code` into the message and pass only the message and the previous throwable."),
+        "{built}"
+    );
 }

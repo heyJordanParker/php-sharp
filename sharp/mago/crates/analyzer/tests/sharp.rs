@@ -1984,7 +1984,7 @@ fn null_coalescing_assignment_makes_a_local_non_null_as_in_php() {
 /// A `??` whose right side never returns narrows its left side, and each error inside the left side is reported once.
 #[test]
 fn an_error_on_the_left_of_null_coalescing_with_a_throw_is_reported_once() {
-    let sharp = "namespace Demo;\n\nimport Lib.Calc;\nimport RuntimeException;\n\nclass Report\n{\n    public static Any? find(string id) => null;\n\n    public static Calc run()\n    {\n        return Report.find(5) as Calc ?? throw new RuntimeException(\"m\");\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nimport Lib.Calc;\n\n\nclass Report\n{\n    public static Any? find(string id) => null;\n\n    public static Calc run()\n    {\n        return Report.find(5) as Calc ?? throw new IOException(\"m\");\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[("src/Lib/Calc.php", CALC)]), ["12:28 invalid-argument"]);
 }
@@ -3496,7 +3496,7 @@ fn a_pattern_that_compares_a_function_is_an_error_as_its_equality_is() {
 
 /// Spec section 2: a constant's value is known before the code runs, so an index outside the list a constant holds is
 /// an error that names the index and the list's size, in a constant's value, a template of one and a pattern's value. A
-/// method body's index runs, and throws `OutOfRangeException` when it misses.
+/// method body's index runs, and throws `ArgumentOutOfRangeException` when it misses.
 #[test]
 fn an_index_outside_a_constant_list_in_a_constant_value_is_an_error_that_names_the_size() {
     let code = "namespace App;\n\npublic class Billing\n{\n    public const List<string> PLANS = [\"free\", \"pro\"];\n    public const string SECOND = Billing.PLANS[1];\n    public const string MISSING = Billing.PLANS[5];\n    public const string MISSING_IN_TEMPLATE = `${Billing.PLANS[2]}`;\n    public const List<string> NONE = [];\n    public const string NONE_FIRST = Billing.NONE[0];\n\n    public static bool first(string plan) => plan is == Billing.PLANS[3];\n\n    public static string body() => Billing.PLANS[5];\n}\n";
@@ -4355,8 +4355,8 @@ fn an_arrow_read_of_a_class_string_stays_an_error_in_php() {
 
 #[test]
 fn a_catch_variable_has_the_caught_classes_as_its_type_as_in_php() {
-    let sharp = "namespace Demo;\n\nimport RuntimeException;\nimport LogicException;\n\nclass Report\n{\n    public static int total(int given)\n    {\n        let extra = given;\n        try {\n            if (extra < 0) {\n                throw new RuntimeException(\"negative\");\n            }\n        } catch (RuntimeException | LogicException failure) {\n            return failure.getLine();\n        } finally {\n            extra += 1;\n        }\n        return extra;\n    }\n}\n";
-    let php = "<?php\n\nnamespace Demo;\n\nuse RuntimeException;\nuse LogicException;\n\nclass Report\n{\n    public static function total(int $extra): int\n    {\n        try {\n            if ($extra < 0) {\n                throw new RuntimeException(\"negative\");\n            }\n        } catch (RuntimeException | LogicException $failure) {\n            return $failure->getLine();\n        } finally {\n            $extra += 1;\n        }\n        return $extra;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public static int total(int given)\n    {\n        let extra = given;\n        try {\n            if (extra < 0) {\n                throw new IOException(\"negative\");\n            }\n        } catch (IOException | InvalidOperationException failure) {\n            return failure.getLine();\n        } finally {\n            extra += 1;\n        }\n        return extra;\n    }\n}\n";
+    let php = "<?php\n\nnamespace Demo;\n\nuse Sharp\\IOException;\nuse Sharp\\InvalidOperationException;\n\nclass Report\n{\n    public static function total(int $extra): int\n    {\n        try {\n            if ($extra < 0) {\n                throw new IOException(\"negative\");\n            }\n        } catch (IOException | InvalidOperationException $failure) {\n            return $failure->getLine();\n        } finally {\n            $extra += 1;\n        }\n        return $extra;\n    }\n}\n";
 
     let sharp_issues = issues(("src/Demo/Report.sharp", sharp), &[]);
     let php_issues = issues(("src/Demo/Report.php", php), &[]);
@@ -4782,7 +4782,7 @@ fn a_for_update_step_reads_what_its_condition_proved() {
 /// `else` all run. A `.php` file keeps Mago's help.
 #[test]
 fn a_statement_that_can_never_run_is_refused() {
-    let sharp = "namespace Demo;\n\nimport RuntimeException;\n\nclass Flow\n{\n    public static int afterReturn()\n    {\n        return 1;\n        return 2;\n    }\n\n    public static int afterThrow()\n    {\n        throw new RuntimeException(\"no\");\n        return 3;\n    }\n\n    public static void afterNever()\n    {\n        Halt.now();\n        return;\n    }\n\n    public static void afterBreak()\n    {\n        while (true) {\n            break;\n            Halt.note(\"never\");\n        }\n    }\n\n    public static void afterContinue(List<int> items)\n    {\n        for (const item of items) {\n            continue;\n            Halt.note(item);\n        }\n    }\n\n    public static int bareCall()\n    {\n        return 4;\n        strlen(\"never\");\n    }\n\n    public static int afterEveryBranch(bool up)\n    {\n        if (up) {\n            return 5;\n        } else {\n            return 6;\n        }\n        return 7;\n    }\n\n    public static void conditionNeverFinishes()\n    {\n        if (Halt.now()) {\n            Halt.note(\"never\");\n        }\n    }\n\n    public static int afterReturnThree()\n    {\n        return 8;\n        Halt.note(\"one\");\n        Halt.note(\"two\");\n        Halt.note(\"three\");\n    }\n\n    public static int doNeverEnds(bool again)\n    {\n        do {\n            return 9;\n        } while (again);\n        return 10;\n    }\n\n    public static int loopNeverEnds()\n    {\n        while (true) {\n            Halt.note(\"again\");\n        }\n        return 11;\n    }\n\n    public static int finallyAfterReturn()\n    {\n        try {\n            return 12;\n        } finally {\n            Halt.note(\"done\");\n        }\n    }\n\n    public static int afterLoopWithBreak()\n    {\n        while (true) {\n            break;\n        }\n        return 13;\n    }\n\n    public static int afterIfWithoutElse(bool up)\n    {\n        if (up) {\n            return 14;\n        }\n        return 15;\n    }\n\n    public static int catchAfterReturningTry()\n    {\n        try {\n            return 16;\n        } catch (RuntimeException failure) {\n            return 17;\n        }\n    }\n\n    public static int doThatBreaks(bool stop, bool again)\n    {\n        do {\n            if (stop) {\n                break;\n            }\n            return 18;\n        } while (again);\n        return 19;\n    }\n\n    public static void conditionNeverFinishesWithElse()\n    {\n        if (Halt.now()) {\n            Halt.note(\"never\");\n        } else {\n            Halt.note(\"never either\");\n        }\n    }\n\n    public static void iterableNeverFinishes()\n    {\n        for (const item of Halt.now()) {\n            Halt.note(\"never\");\n        }\n    }\n\n    public static void whileConditionNeverFinishes()\n    {\n        while (Halt.now()) {\n            Halt.note(\"never\");\n        }\n        Halt.note(\"after\");\n    }\n\n    public static void forConditionNeverFinishes()\n    {\n        for (int step = 0; Halt.now(); step++) {\n            Halt.note(\"never\");\n        }\n        Halt.note(\"after\");\n    }\n\n    public static void neverInForOfBody(List<int> items)\n    {\n        for (const item of items) {\n            Halt.now();\n            Halt.note(item);\n        }\n    }\n\n    public static void neverInWhileBody(bool again)\n    {\n        while (again) {\n            Halt.now();\n            Halt.note(\"never\");\n        }\n    }\n}\n";
+    let sharp = "namespace Demo;\n\n\n\nclass Flow\n{\n    public static int afterReturn()\n    {\n        return 1;\n        return 2;\n    }\n\n    public static int afterThrow()\n    {\n        throw new IOException(\"no\");\n        return 3;\n    }\n\n    public static void afterNever()\n    {\n        Halt.now();\n        return;\n    }\n\n    public static void afterBreak()\n    {\n        while (true) {\n            break;\n            Halt.note(\"never\");\n        }\n    }\n\n    public static void afterContinue(List<int> items)\n    {\n        for (const item of items) {\n            continue;\n            Halt.note(item);\n        }\n    }\n\n    public static int bareCall()\n    {\n        return 4;\n        strlen(\"never\");\n    }\n\n    public static int afterEveryBranch(bool up)\n    {\n        if (up) {\n            return 5;\n        } else {\n            return 6;\n        }\n        return 7;\n    }\n\n    public static void conditionNeverFinishes()\n    {\n        if (Halt.now()) {\n            Halt.note(\"never\");\n        }\n    }\n\n    public static int afterReturnThree()\n    {\n        return 8;\n        Halt.note(\"one\");\n        Halt.note(\"two\");\n        Halt.note(\"three\");\n    }\n\n    public static int doNeverEnds(bool again)\n    {\n        do {\n            return 9;\n        } while (again);\n        return 10;\n    }\n\n    public static int loopNeverEnds()\n    {\n        while (true) {\n            Halt.note(\"again\");\n        }\n        return 11;\n    }\n\n    public static int finallyAfterReturn()\n    {\n        try {\n            return 12;\n        } finally {\n            Halt.note(\"done\");\n        }\n    }\n\n    public static int afterLoopWithBreak()\n    {\n        while (true) {\n            break;\n        }\n        return 13;\n    }\n\n    public static int afterIfWithoutElse(bool up)\n    {\n        if (up) {\n            return 14;\n        }\n        return 15;\n    }\n\n    public static int catchAfterReturningTry()\n    {\n        try {\n            return 16;\n        } catch (IOException failure) {\n            return 17;\n        }\n    }\n\n    public static int doThatBreaks(bool stop, bool again)\n    {\n        do {\n            if (stop) {\n                break;\n            }\n            return 18;\n        } while (again);\n        return 19;\n    }\n\n    public static void conditionNeverFinishesWithElse()\n    {\n        if (Halt.now()) {\n            Halt.note(\"never\");\n        } else {\n            Halt.note(\"never either\");\n        }\n    }\n\n    public static void iterableNeverFinishes()\n    {\n        for (const item of Halt.now()) {\n            Halt.note(\"never\");\n        }\n    }\n\n    public static void whileConditionNeverFinishes()\n    {\n        while (Halt.now()) {\n            Halt.note(\"never\");\n        }\n        Halt.note(\"after\");\n    }\n\n    public static void forConditionNeverFinishes()\n    {\n        for (int step = 0; Halt.now(); step++) {\n            Halt.note(\"never\");\n        }\n        Halt.note(\"after\");\n    }\n\n    public static void neverInForOfBody(List<int> items)\n    {\n        for (const item of items) {\n            Halt.now();\n            Halt.note(item);\n        }\n    }\n\n    public static void neverInWhileBody(bool again)\n    {\n        while (again) {\n            Halt.now();\n            Halt.note(\"never\");\n        }\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Flow\n{\n    public static function afterReturn(): int\n    {\n        return 1;\n        return 2;\n    }\n}\n";
     let halt = "<?php\n\nnamespace Demo;\n\nfinal class Halt\n{\n    public static function now(): never\n    {\n        exit(1);\n    }\n\n    public static function note(int|string $value): void\n    {\n    }\n}\n";
 
@@ -6433,7 +6433,7 @@ fn a_lambda_reads_and_writes_the_locals_around_it_as_its_php_closure_does() {
 /// `Function<int()>` takes, and one whose every path throws returns `never`, which every result type takes.
 #[test]
 fn a_lambda_that_ends_in_a_bare_return_returns_void_and_one_that_always_throws_returns_never() {
-    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(ValueError error)\n    {\n        Function<int()> skip = () => { return; };\n        Function<int()> fail = () => { throw error; };\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Report\n{\n    public void run(ArgumentException error)\n    {\n        Function<int()> skip = () => { return; };\n        Function<int()> fail = () => { throw error; };\n    }\n}\n";
 
     assert_eq!(issues(("src/Demo/Report.sharp", sharp), &[]), ["7:32 invalid-local-assignment-value"]);
 }
@@ -6887,7 +6887,10 @@ fn a_lambda_parameter_keeps_its_declared_type_where_the_function_type_passes_a_n
     let sharp = "namespace Demo;\n\nclass Report\n{\n    public static void each(Function<void(Order, int)> visit) { }\n\n    public static Function<int(Order)> counter() => (Any? item) => item is Order ? 1 : 0;\n\n    public void run()\n    {\n        Report.each((Any? item, int i) => { const order = item as Order ?? throw new Missing(); });\n        Function<void(Order, int)> visit = (Any? item, int i) => { const order = item as Order ?? throw new Missing(); };\n    }\n}\n";
     let declared = [
         ("src/Demo/Order.sharp", "namespace Demo;\n\npublic class Order\n{\n}\n"),
-        ("src/Demo/Missing.sharp", "namespace Demo;\n\npublic class Missing : Exception\n{\n}\n"),
+        (
+            "src/Demo/Missing.sharp",
+            "namespace Demo;\n\npublic class Missing : InvalidOperationException\n{\n    public Missing() : super(\"missing\") {}\n}\n",
+        ),
     ];
 
     assert_eq!(explained(("src/Demo/Report.sharp", sharp), &declared), Vec::<String>::new());
@@ -7495,7 +7498,7 @@ const SCROLL_INTERACTION: (&str, &str) = (
 #[test]
 fn a_branch_that_leaves_on_a_type_test_narrows_the_rest_of_the_block_to_the_other_types() {
     let level = ("src/App/Level.sharp", "namespace App;\n\npublic enum Level\n{\n    case Low;\n    case High;\n}\n");
-    let sharp = "namespace App;\n\npublic class Shop\n{\n    public static string returned(Level|Interaction audience)\n    {\n        if (audience is Level level) {\n            return level.name;\n        }\n        return audience.name();\n    }\n\n    public static string thrown(Interaction|Level audience)\n    {\n        if (audience is Level level) {\n            throw new Exception(level.name);\n        }\n        return audience.name();\n    }\n\n    public static string ended(Level|Interaction audience)\n    {\n        if (audience is Level level) {\n            Shop.fail(level);\n        }\n        return audience.name();\n    }\n\n    public static string level(Interaction|Level audience)\n    {\n        if (audience is Interaction interaction) {\n            return interaction.name();\n        }\n        return audience.name;\n    }\n\n    public static string plain(Level|Interaction audience)\n    {\n        if (audience is Level) {\n            return \"level\";\n        }\n        return audience.name();\n    }\n\n    public static string scalar(int|Interaction audience)\n    {\n        if (audience is int count) {\n            return \"count\";\n        }\n        return audience.name();\n    }\n\n    public static string inside(Level|Interaction audience)\n    {\n        if (audience is Interaction interaction) {\n            return audience.name() + interaction.name();\n        }\n        return \"level\";\n    }\n\n    public static string kept(Level|Interaction audience)\n    {\n        if (audience is not Level level) {\n            return \"interaction\";\n        }\n        return level.name + audience.name;\n    }\n\n    public static never fail(Level level) => throw new Exception(level.name);\n}\n";
+    let sharp = "namespace App;\n\npublic class Shop\n{\n    public static string returned(Level|Interaction audience)\n    {\n        if (audience is Level level) {\n            return level.name;\n        }\n        return audience.name();\n    }\n\n    public static string thrown(Interaction|Level audience)\n    {\n        if (audience is Level level) {\n            throw new InvalidOperationException(level.name);\n        }\n        return audience.name();\n    }\n\n    public static string ended(Level|Interaction audience)\n    {\n        if (audience is Level level) {\n            Shop.fail(level);\n        }\n        return audience.name();\n    }\n\n    public static string level(Interaction|Level audience)\n    {\n        if (audience is Interaction interaction) {\n            return interaction.name();\n        }\n        return audience.name;\n    }\n\n    public static string plain(Level|Interaction audience)\n    {\n        if (audience is Level) {\n            return \"level\";\n        }\n        return audience.name();\n    }\n\n    public static string scalar(int|Interaction audience)\n    {\n        if (audience is int count) {\n            return \"count\";\n        }\n        return audience.name();\n    }\n\n    public static string inside(Level|Interaction audience)\n    {\n        if (audience is Interaction interaction) {\n            return audience.name() + interaction.name();\n        }\n        return \"level\";\n    }\n\n    public static string kept(Level|Interaction audience)\n    {\n        if (audience is not Level level) {\n            return \"interaction\";\n        }\n        return level.name + audience.name;\n    }\n\n    public static never fail(Level level) => throw new InvalidOperationException(level.name);\n}\n";
 
     assert_eq!(issues(("src/App/Shop.sharp", sharp), &[INTERACTION, POPUP_INTERACTION, level]), Vec::<String>::new());
 }
@@ -10314,7 +10317,7 @@ fn every_required_property_is_set_where_its_object_is_created() {
         ),
         (
             "src/Demo/Ticket.sharp",
-            "namespace Demo;\n\nimport RuntimeException;\n\nclass Ticket\n{\n    public required string kind { get; init; }\n    public required int price { get; init; }\n    public required int seats { get; init; }\n    public required string note { get; set; }\n\n    public Ticket(int code)\n    {\n        match (code) {\n            1 => { this.kind = \"adult\"; },\n            default => { this.kind = \"child\"; },\n        }\n        match (code) {\n            1 => { this.price = 10; },\n            default => {},\n        }\n        if (code < 0) {\n            throw new RuntimeException(\"negative\");\n        } else {\n            this.seats = code;\n        }\n        this.annotate();\n    }\n\n    public void annotate()\n    {\n        this.note = \"\";\n    }\n}\n",
+            "namespace Demo;\n\nclass Ticket\n{\n    public required string kind { get; init; }\n    public required int price { get; init; }\n    public required int seats { get; init; }\n    public required string note { get; set; }\n\n    public Ticket(int code)\n    {\n        match (code) {\n            1 => { this.kind = \"adult\"; },\n            default => { this.kind = \"child\"; },\n        }\n        match (code) {\n            1 => { this.price = 10; },\n            default => {},\n        }\n        if (code < 0) {\n            throw new IOException(\"negative\");\n        } else {\n            this.seats = code;\n        }\n        this.annotate();\n    }\n\n    public void annotate()\n    {\n        this.note = \"\";\n    }\n}\n",
         ),
         (
             "src/Demo/Point.sharp",
@@ -11896,7 +11899,7 @@ fn never_is_a_method_return_type() {
         worded(("src/App/Probe/Errors.sharp", errors), &imports),
         [
             "12:5 missing-return-statement `Errors.stop` is `never`, and it reaches its closing brace when no `throw` runs before it. | It returns here when no `throw` runs. | End every path with a `throw` or a call of a `never` method.",
-            "21:40 missing-return-statement `Errors.returning` is `never`, and its body returns a value. | Returned here. | Throw instead, as in `=> throw new ValueError(\"…\")`, or call a `never` method.",
+            "21:40 missing-return-statement `Errors.returning` is `never`, and its body returns a value. | Returned here. | Throw instead, as in `=> throw new ArgumentException(\"…\")`, or call a `never` method.",
         ]
     );
     assert_eq!(
@@ -12060,7 +12063,7 @@ fn a_null_safe_access_on_an_index_reads_a_missing_key_as_null() {
     assert_eq!(each_file(issues, &[("src/Demo/Shelf.sharp", sharp), item], &[]), vec![Vec::<String>::new(); 2]);
 }
 
-/// Spec section 12: "`x[i] = v` on a `List` replaces the element at `i`, and throws `OutOfRangeException` past the
+/// Spec section 12: "`x[i] = v` on a `List` replaces the element at `i`, and throws `ArgumentOutOfRangeException` past the
 /// end. Appending is `add`." So `=`, `+=`, `++` and `--` write a `List` index, on a local, a parameter, a property
 /// and an element of another `List`, and PHP's `list[] = v` fails as a typo does, at its `[`. A write into a `List`'s
 /// element is a change through its index, which the index change rule decides. PHP# has no `x[] = v` on any collection,
@@ -12167,7 +12170,7 @@ fn a_list_read_with_an_index_of_a_type_int_contains_is_accepted_and_another_inde
 }
 
 /// `strict_list_index_checks` asks a plain PHP `list<int>` for a `non-negative-int` index. A PHP# `List` is indexed by
-/// any `int`, and the engine throws `OutOfRangeException` for `items[-1]` as for any index past the end.
+/// any `int`, and the engine throws `ArgumentOutOfRangeException` for `items[-1]` as for any index past the end.
 #[test]
 fn a_list_read_takes_any_int_index_under_strict_list_index_checks() {
     let sharp = "namespace Demo;\n\nclass Lookup\n{\n    public int read(List<int> items, int index) => items[index] + items[-1];\n}\n";
@@ -14018,7 +14021,7 @@ fn a_struct_declares_a_built_in_backing_type_and_the_value_and_parse_its_stored_
     let sharp = [
         (
             "src/Demo/Email.sharp",
-            "namespace Demo;\n\ninternal struct Email : string\n{\n    public Email(string value)\n    {\n        if (value.isEmpty()) {\n            throw new ValueError(\"no email address\");\n        }\n    }\n}\n",
+            "namespace Demo;\n\ninternal struct Email : string\n{\n    public Email(string value)\n    {\n        if (value.isEmpty()) {\n            throw new ArgumentException(\"no email address\");\n        }\n    }\n}\n",
         ),
         (
             "src/Demo/Address.sharp",
@@ -14911,7 +14914,7 @@ fn a_list_literal_becomes_the_tuple_a_lambda_or_a_map_carries() {
     let reference = "namespace Demo;\n\nclass Reference\n{\n    public Reference(public string path { get; }) { }\n\n    public static Reference copy(Media media) => new Reference(media.path);\n}\n";
     let store =
         "namespace Demo;\n\nclass Store\n{\n    public static T atomically<T>(Function<T()> work) => work();\n}\n";
-    let sharp = "namespace Demo;\n\nclass Tuples\n{\n    public [Map<string, int> data, List<Reference> references] copied(Map<string, int> data, Map<string, Media> media)\n    {\n        return [data, media.values().map((Media r) => Reference.copy(r))];\n    }\n\n    public int saved(Reference saved, List<string> issues)\n    {\n        [Reference saved, List<string> issues] result = Store.atomically(() => { return [saved, issues]; });\n        return result.issues.count();\n    }\n\n    public string tagged(Map<string, [string tag, string? attribute, string value]> tags, string k)\n    {\n        const [tag, named, value] = tags.get(k) ?? throw new OutOfRangeException(\"no tag\");\n        return tag + (named ?? \"\") + value;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\nclass Tuples\n{\n    public [Map<string, int> data, List<Reference> references] copied(Map<string, int> data, Map<string, Media> media)\n    {\n        return [data, media.values().map((Media r) => Reference.copy(r))];\n    }\n\n    public int saved(Reference saved, List<string> issues)\n    {\n        [Reference saved, List<string> issues] result = Store.atomically(() => { return [saved, issues]; });\n        return result.issues.count();\n    }\n\n    public string tagged(Map<string, [string tag, string? attribute, string value]> tags, string k)\n    {\n        const [tag, named, value] = tags.get(k) ?? throw new InvalidOperationException(\"no tag\");\n        return tag + (named ?? \"\") + value;\n    }\n}\n";
 
     assert_eq!(
         reported(
@@ -17139,7 +17142,7 @@ fn a_local_a_lambda_assigns_is_never_narrowed_and_a_lambda_keeps_a_narrowing_no_
 /// error says so in the words of the code, never naming the type `never` it did not write there.
 #[test]
 fn an_argument_that_never_gets_a_value_is_an_error_that_names_no_type() {
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static never fail() => throw new Exception(\"no\");\n\n    public static int take(int value) => value;\n\n    public static int called() => Report.take(Report.fail());\n\n    public static int thrown() => Report.take(throw new Exception(\"no\"));\n}\n";
+    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static never fail() => throw new InvalidOperationException(\"no\");\n\n    public static int take(int value) => value;\n\n    public static int called() => Report.take(Report.fail());\n\n    public static int thrown() => Report.take(throw new InvalidOperationException(\"no\"));\n}\n";
 
     let explained: Vec<(String, String, Vec<String>, Option<String>)> =
         analyze(&PLUGIN_REGISTRY, settings(), ("src/Demo/Report.sharp", sharp), &[])
@@ -17164,9 +17167,9 @@ fn an_argument_that_never_gets_a_value_is_an_error_that_names_no_type() {
 fn a_catch_variable_a_lambda_captures_follows_the_rules_of_any_local() {
     let late = (
         "src/Demo/Late.sharp",
-        "namespace Demo;\n\npublic class Late : Exception\n{\n    public int delay() => 1;\n}\n",
+        "namespace Demo;\n\npublic class Late : InvalidOperationException\n{\n    public Late() : super(\"late\") {}\n\n    public int delay() => 1;\n}\n",
     );
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int writtenAfter()\n    {\n        try {\n            throw new Late();\n        } catch (Exception e) {\n            if (e is Late) {\n                Function<int()> f = () => e.delay();\n                e = new Exception(\"other\");\n                return f();\n            }\n            return 0;\n        }\n    }\n\n    public static int writtenInside()\n    {\n        try {\n            throw new Late();\n        } catch (Exception e) {\n            Function<void()> reset = () => { e = new Exception(\"other\"); };\n            if (e is Late) {\n                reset();\n                return e.delay();\n            }\n            return 0;\n        }\n    }\n}\n";
+    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public static int writtenAfter()\n    {\n        try {\n            throw new Late();\n        } catch (InvalidOperationException e) {\n            if (e is Late) {\n                Function<int()> f = () => e.delay();\n                e = new InvalidOperationException(\"other\");\n                return f();\n            }\n            return 0;\n        }\n    }\n\n    public static int writtenInside()\n    {\n        try {\n            throw new Late();\n        } catch (InvalidOperationException e) {\n            Function<void()> reset = () => { e = new InvalidOperationException(\"other\"); };\n            if (e is Late) {\n                reset();\n                return e.delay();\n            }\n            return 0;\n        }\n    }\n}\n";
 
     assert_eq!(
         issues(("src/Demo/Report.sharp", sharp), &[late]),
@@ -17582,7 +17585,7 @@ fn a_type_new_a_type_test_and_a_static_member_name_the_type_arguments_of_a_gener
         ("src/Demo/Plain.sharp", "namespace Demo;\n\ninternal class Plain\n{\n}\n"),
         (
             "src/Demo/Failure.sharp",
-            "namespace Demo;\n\nimport RuntimeException;\n\ninternal class Failure<TItem> : RuntimeException\n{\n    public TItem? first() => null;\n}\n",
+            "namespace Demo;\n\ninternal class Failure<TItem> : IOException\n{\n    public TItem? first() => null;\n}\n",
         ),
     ];
     let tests = "namespace Demo;\n\ninternal class Report\n{\n    public static bool held(Any? value) => value is Box;\n\n    public static Any? kept(Any? value) => value as Box;\n\n    public static int matched(Any? value) => match (value) { Box => 1, default => 0 };\n\n    public static bool plain(Any? value) => value is Plain;\n\n    public static int run()\n    {\n        try {\n            return 1;\n        } catch (Failure failure) {\n            return 0;\n        }\n    }\n\n    public Report(public Box<int> box { get; }) { }\n\n    public Report.empty() : this(new Box()) { }\n\n    public static Box<int>? narrowed(Any? value) => value as Box;\n\n    public static Box<int> made() => new Box();\n}\n";
@@ -18442,7 +18445,7 @@ fn a_pattern_variable_over_a_type_parameter_has_the_pattern_type() {
 /// still is one. The PHP twin keeps Mago's issues.
 #[test]
 fn a_null_guard_on_an_unbounded_type_parameter_rejects_no_nullable_parameter() {
-    let sharp = "namespace Demo;\n\nimport InvalidArgumentException;\n\npublic class Box<TItem>\n{\n    public List<TItem> items { get; set; } = [];\n\n    public string label { get; set; } = \"\";\n\n    public void put(TItem item)\n    {\n        if (item == null) {\n            throw new InvalidArgumentException(\"null\");\n        }\n        this.items.add(item);\n    }\n\n    public void name(string? name)\n    {\n        if (name == null) {\n            throw new InvalidArgumentException(\"null\");\n        }\n        this.label = name;\n    }\n}\n";
+    let sharp = "namespace Demo;\n\n\n\npublic class Box<TItem>\n{\n    public List<TItem> items { get; set; } = [];\n\n    public string label { get; set; } = \"\";\n\n    public void put(TItem item)\n    {\n        if (item == null) {\n            throw new ArgumentException(\"null\");\n        }\n        this.items.add(item);\n    }\n\n    public void name(string? name)\n    {\n        if (name == null) {\n            throw new ArgumentException(\"null\");\n        }\n        this.label = name;\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nuse InvalidArgumentException;\n\n/** @template TItem */\nclass Box\n{\n    /** @var list<TItem> */\n    public array $items = [];\n\n    public string $label = '';\n\n    /** @param TItem $item */\n    public function put(mixed $item): void\n    {\n        if ($item == null) {\n            throw new InvalidArgumentException('null');\n        }\n        $this->items[] = $item;\n    }\n\n    public function name(?string $name): void\n    {\n        if ($name == null) {\n            throw new InvalidArgumentException('null');\n        }\n        $this->label = $name;\n    }\n}\n";
 
     assert_eq!(
@@ -18612,13 +18615,13 @@ fn a_bound_sees_the_bound_of_a_type_parameter_it_names() {
 /// parameter's type, and the type parameter's bound must be a `Throwable`, as C#'s CS0155 requires an `Exception`.
 #[test]
 fn a_catch_clause_of_a_type_parameter_catches_what_its_bound_holds() {
-    let sharp = "namespace Demo;\n\nimport RuntimeException;\n\npublic class Report\n{\n    public static int run<TError : RuntimeException>(int extra)\n    {\n        try {\n            return extra;\n        } catch (TError failure) {\n            return failure;\n        }\n    }\n\n    public static int open<TItem>(int extra)\n    {\n        try {\n            return extra;\n        } catch (TItem) {\n            return 0;\n        }\n    }\n}\n";
+    let sharp = "namespace Demo;\n\n\n\npublic class Report\n{\n    public static int run<TError : IOException>(int extra)\n    {\n        try {\n            return extra;\n        } catch (TError failure) {\n            return failure;\n        }\n    }\n\n    public static int open<TItem>(int extra)\n    {\n        try {\n            return extra;\n        } catch (TItem) {\n            return 0;\n        }\n    }\n}\n";
 
     assert_eq!(
         worded(("src/Demo/Report.sharp", sharp), &[]),
         [
             "12:20 invalid-return-statement Invalid return type for method `Report.run`: expected `int`, but found `TError`. | This has type `TError` | The type `TError` returned here is not compatible with the declared return type `int`. | Change the return value to match `int`, or update the method's return type declaration.",
-            "20:18 catch-type-not-throwable `TItem` is caught, so its bound must be a `Throwable`. | `TItem` may be a type that is never thrown. | Bound `TItem` by an exception class or interface, as in `<TItem : RuntimeException>`.",
+            "20:18 catch-type-not-throwable `TItem` is caught, so its bound must be a `Throwable`. | `TItem` may be a type that is never thrown. | Bound `TItem` by an exception class or interface, as in `<TItem : IOException>`.",
         ]
     );
 }
@@ -21105,12 +21108,14 @@ fn effect_issues_beside(library: &Prelude, files: &[(&'static str, &'static str)
 fn a_project_s_extern_of_what_the_standard_library_declares_is_refused_on_the_project_s_line() {
     let stubs = (
         "app/Stubs/Exceptions.sharp",
-        "namespace App.Stubs;\n\nimport LogicException;\n\nextern LogicException uses none;\n",
+        "namespace App.Stubs;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n",
     );
 
     assert_eq!(
         reported(stubs, &[BUILTINS]),
-        ["5:1 duplicate-extern `LogicException` is already declared pure by the standard library: delete this line."]
+        [
+            "5:1 duplicate-extern `BadMethodCallException` is already declared pure by the standard library: delete this line."
+        ]
     );
     assert_eq!(analyze(&PLUGIN_REGISTRY, settings(), BUILTINS, &[stubs]).len(), 0);
 }
@@ -22522,7 +22527,7 @@ const BUILTINS: (&str, &str) = (
 fn creating_a_built_in_exception_is_pure() {
     let gauge = (
         "app/Shop/Gauge.sharp",
-        "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"empty\");\n\n    public int parsed(string text) => text.isNotEmpty() ? 1 : throw new JsonException(\"blank\");\n\n    law firstOfOne(Gauge gauge) => gauge.first([1]) == 1;\n\n    law parsedOfOne(Gauge gauge) => gauge.parsed(\"1\") == 1;\n}\n",
+        "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ArgumentException(\"empty\");\n\n    public int parsed(string text) => text.isNotEmpty() ? 1 : throw new FormatException(\"blank\");\n\n    law firstOfOne(Gauge gauge) => gauge.first([1]) == 1;\n\n    law parsedOfOne(Gauge gauge) => gauge.parsed(\"1\") == 1;\n}\n",
     );
     let seeds = (
         "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp",
@@ -22537,8 +22542,6 @@ fn creating_a_built_in_exception_is_pure() {
     assert_eq!(
         effect_issues_beside(&package_library(&undeclared), &[gauge, seeds]),
         [
-            "app/Shop/Gauge.sharp:5:82 missing-extern: `ValueError` has no `extern` line. Help: Declare it in a .sharp file, such as `extern ValueError uses any;`, and name its effects in place of `any` when you know them.",
-            "app/Shop/Gauge.sharp:7:69 missing-extern: `JsonException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern JsonException uses any;`, and name its effects in place of `any` when you know them.",
             "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp:7:60 missing-extern: `RandomException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern RandomException uses any;`, and name its effects in place of `any` when you know them.",
         ]
     );
@@ -22598,29 +22601,29 @@ fn a_name_lookup_of_php_has_the_effect_dns() {
 }
 
 /// Decision 83: a plain PHP library hands PHP# code an `SplFileInfo`, as a file finder's results are one or a subclass
-/// of one, so it is a standard class a `.sharp` file names bare, with no import and no `extern` line of its own. The
-/// standard library declares it `uses Files`, and each member that reads only the path it holds `uses none`, so a
+/// of one, so it is a standard class a `.sharp` file names through `import SplFileInfo;`, with no `extern` line of its
+/// own. The standard library declares it `uses Files`, and each member that reads only the path it holds `uses none`, so a
 /// method a pure interface declares reads the path, of a package's subclass too, and is refused the size.
 #[test]
-fn a_sharp_file_names_spl_file_info_bare_and_reads_its_path_purely() {
+fn a_sharp_file_names_spl_file_info_through_its_import_and_reads_its_path_purely() {
     let found = (
         "vendor/acme/finder/src/FoundFile.php",
         "<?php\n\nnamespace Acme\\Finder;\n\nclass FoundFile extends \\SplFileInfo\n{\n    public function getRelativePath(): string\n    {\n        return '';\n    }\n}\n",
     );
     let paths = (
         "app/Shop/Paths.sharp",
-        "namespace App.Shop;\n\nimport Acme.Finder.FoundFile;\n\npublic interface Paths\n{\n    string path(SplFileInfo file);\n\n    string named(FoundFile file);\n\n    Any size(SplFileInfo file);\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Finder.FoundFile;\nimport SplFileInfo;\n\npublic interface Paths\n{\n    string path(SplFileInfo file);\n\n    string named(FoundFile file);\n\n    Any size(SplFileInfo file);\n}\n",
     );
     let scan = (
         "app/Shop/Scan.sharp",
-        "namespace App.Shop;\n\nimport Acme.Finder.FoundFile;\n\npublic class Scan : Paths\n{\n    public string path(SplFileInfo file) => file.getPathname();\n\n    public string named(FoundFile file) => file.getFilename();\n\n    public Any size(SplFileInfo file) => file.getSize();\n}\n",
+        "namespace App.Shop;\n\nimport Acme.Finder.FoundFile;\nimport SplFileInfo;\n\npublic class Scan : Paths\n{\n    public string path(SplFileInfo file) => file.getPathname();\n\n    public string named(FoundFile file) => file.getFilename();\n\n    public Any size(SplFileInfo file) => file.getSize();\n}\n",
     );
 
     assert_eq!(worded(scan, &[paths, found, BUILTINS]), Vec::<String>::new());
     assert_eq!(
         effect_issues(&[scan, paths, found, BUILTINS]),
         [
-            "app/Shop/Scan.sharp:11:42 incompatible-effects: `Scan.size` calls `SplFileInfo.getSize`, which has the effect `Files`, so the pure `Paths.size` cannot accept it."
+            "app/Shop/Scan.sharp:12:42 incompatible-effects: `Scan.size` calls `SplFileInfo.getSize`, which has the effect `Files`, so the pure `Paths.size` cannot accept it."
         ]
     );
 }
@@ -22817,10 +22820,11 @@ fn a_sharp_file_imports_the_xml_dom_the_standard_library_names() {
     assert_eq!(issues(feed, &[]), Vec::<String>::new());
 }
 
-/// Spec section 23: a bare name of a standard exception class names PHP's own with no import, as `Sharp`'s names do. A
-/// class of the file's namespace, or one it imports, wins over it, so `kind()`, which only those declare, resolves.
+/// Spec section 23: PHP# throws its own exception types, so a bare or imported name of the host's exception classes
+/// is refused, naming the PHP# type to write. A class of the file's namespace, or one it imports from
+/// a package, of the same short name is no host class, so `kind()`, which only those declare, resolves.
 #[test]
-fn a_standard_exception_needs_no_import_and_a_class_of_the_namespace_or_an_import_wins_over_it() {
+fn a_bare_php_exception_name_is_refused_naming_the_php_sharp_type() {
     let own = (
         "app/Shop/ValueError.sharp",
         "namespace App.Shop;\n\npublic class ValueError\n{\n    public ValueError(public string reason { get; }) { }\n\n    public string kind() => \"shop\";\n}\n",
@@ -22830,14 +22834,27 @@ fn a_standard_exception_needs_no_import_and_a_class_of_the_namespace_or_an_impor
         "<?php\n\nnamespace Lib;\n\nfinal class ValueError extends \\Exception\n{\n    public function kind(): string\n    {\n        return 'lib';\n    }\n}\n",
     );
 
-    for (row, analyzed, others) in [
+    for (row, analyzed, others, expected) in [
         (
-            "a bare ValueError in a namespaced file",
+            "a bare ValueError",
             (
                 "app/Shop/Gauge.sharp",
                 "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"empty\");\n}\n",
             ),
             vec![BUILTINS],
+            vec!["`ValueError` is no PHP# exception type. Write `ArgumentException`."],
+        ),
+        (
+            "an imported LogicException",
+            (
+                "app/Shop/Gauge.sharp",
+                "namespace App.Shop;\n\nimport LogicException;\n\npublic class Gauge\n{\n    public int first(Function<int()> read)\n    {\n        try {\n            return read();\n        } catch (LogicException e) {\n            return 0;\n        }\n    }\n}\n",
+            ),
+            vec![BUILTINS],
+            vec![
+                "`LogicException` is no PHP# exception type. Write `InvalidOperationException`.",
+                "`LogicException` is no PHP# exception type. Write `InvalidOperationException`.",
+            ],
         ),
         (
             "a ValueError of the file's namespace",
@@ -22846,25 +22863,19 @@ fn a_standard_exception_needs_no_import_and_a_class_of_the_namespace_or_an_impor
                 "namespace App.Shop;\n\npublic class Gauge\n{\n    public string kind() => new ValueError(\"empty\").kind();\n}\n",
             ),
             vec![BUILTINS, own],
+            vec![],
         ),
         (
-            "an imported ValueError",
+            "an imported Lib.ValueError",
             (
                 "app/Shop/Gauge.sharp",
                 "namespace App.Shop;\n\nimport Lib.ValueError;\n\npublic class Gauge\n{\n    public string kind() => new ValueError(\"empty\").kind();\n}\n",
             ),
             vec![BUILTINS, imported],
-        ),
-        (
-            "a catch of OutOfRangeException",
-            (
-                "app/Shop/Gauge.sharp",
-                "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(Function<int()> read)\n    {\n        try {\n            return read();\n        } catch (OutOfRangeException e) {\n            return 0;\n        }\n    }\n}\n",
-            ),
-            vec![BUILTINS],
+            vec![],
         ),
     ] {
-        assert_eq!(issues(analyzed, &others), Vec::<String>::new(), "{row}");
+        assert_eq!(messages(analyzed, &others), expected, "{row}");
     }
 }
 
@@ -27216,7 +27227,7 @@ fn a_lambda_a_plain_php_call_takes_receives_a_bound_class_as_its_parameter() {
     let module =
         ("app/Shop/Module.sharp", "namespace App.Shop;\n\nmodule\n{\n    singleton StoreService = StoreService;\n}\n");
     let kernel = "<?php\n\nnamespace Lib;\n\nfinal class Kernel\n{\n    public function call(callable $callback): mixed\n    {\n        return $callback();\n    }\n}\n";
-    let console = "namespace App.Shop;\n\nimport Lib.Kernel;\nimport LogicException;\n\npublic class Console\n{\n    internal int used(Kernel kernel) => kernel.call((StoreService store) => 1) as int ?? throw new LogicException(\"no exit code\");\n\n    internal int? cast(Kernel kernel) => kernel.call((StoreService store) => 1) as int;\n\n    internal bool tested(Kernel kernel) => kernel.call((StoreService store) => 1) is int;\n\n    internal StoreService? narrowed(Kernel kernel) => kernel.call(() => 1) as StoreService;\n\n    internal bool narrowedTest(Kernel kernel) => kernel.call(() => 1) is StoreService;\n\n    internal List<StoreService>? listed(Kernel kernel) => kernel.call(() => 1) as List<StoreService>;\n}\n";
+    let console = "namespace App.Shop;\n\nimport Lib.Kernel;\npublic class Console\n{\n    internal int used(Kernel kernel) => kernel.call((StoreService store) => 1) as int ?? throw new InvalidOperationException(\"no exit code\");\n\n    internal int? cast(Kernel kernel) => kernel.call((StoreService store) => 1) as int;\n\n    internal bool tested(Kernel kernel) => kernel.call((StoreService store) => 1) is int;\n\n    internal StoreService? narrowed(Kernel kernel) => kernel.call(() => 1) as StoreService;\n\n    internal bool narrowedTest(Kernel kernel) => kernel.call(() => 1) is StoreService;\n\n    internal List<StoreService>? listed(Kernel kernel) => kernel.call(() => 1) as List<StoreService>;\n}\n";
     let others = [store, module, ("src/Lib/Kernel.php", kernel)];
     let message =
         "`StoreService` is bound in `App.Shop`'s module, so it reaches code through a constructor or a parameter.";
@@ -27248,7 +27259,7 @@ fn a_binding_takes_the_plain_php_class_it_binds_from_plain_php() {
         (
             "app/Shop/Module.sharp",
             leak(format!(
-                "namespace App.Shop;\n\nimport Lib;\nimport Framework.Request;\nimport Framework.Application;\nimport Framework.Migrator;\nimport Framework.Worker;\nimport RuntimeException;\n\nmodule\n{{\n{members}\n}}\n"
+                "namespace App.Shop;\n\nimport Lib;\nimport Framework.Request;\nimport Framework.Application;\nimport Framework.Migrator;\nimport Framework.Worker;\nmodule\n{{\n{members}\n}}\n"
             )),
         )
     };
@@ -27266,7 +27277,7 @@ fn a_binding_takes_the_plain_php_class_it_binds_from_plain_php() {
         ("    scoped Request = Lib.request();", false),
         (
             leak(format!(
-                "{application}    singleton Migrator(Application app) = app.make(\"migrator\") as Migrator ?? throw new RuntimeException(\"migrator\");"
+                "{application}    singleton Migrator(Application app) = app.make(\"migrator\") as Migrator ?? throw new IOException(\"migrator\");"
             )),
             false,
         ),
@@ -28361,13 +28372,13 @@ fn try_returns_from_a_method_or_a_get_accessor_and_reads_either_case() {
 /// call keeps the `Order` its argument fixes, and `Result.Err` still takes `PaymentError` from the declared type.
 #[test]
 fn a_generic_call_beside_null_keeps_the_type_argument_its_argument_fixes() {
-    let code = "namespace App;\n\nclass Charges\n{\n    public static Order? answered(bool failed, Result<Order, PaymentError> parsed) => failed ? null : Charges.unwrapped(parsed);\n\n    public static T unwrapped<T>(Result<T, PaymentError> parsed) => match (parsed) {\n        Result.Ok(T value) => value,\n        Result.Err(PaymentError error) => throw new UnexpectedValueException(error.message),\n    };\n\n    public Result<Order, PaymentError> declined() => Result.Err(PaymentError.Declined(\"card expired\"));\n}\n";
+    let code = "namespace App;\n\nclass Charges\n{\n    public static Order? answered(bool failed, Result<Order, PaymentError> parsed) => failed ? null : Charges.unwrapped(parsed);\n\n    public static T unwrapped<T>(Result<T, PaymentError> parsed) => match (parsed) {\n        Result.Ok(T value) => value,\n        Result.Err(PaymentError error) => throw new FormatException(error.message),\n    };\n\n    public Result<Order, PaymentError> declined() => Result.Err(PaymentError.Declined(\"card expired\"));\n}\n";
     let analyzed = ("src/App/Charges.sharp", code);
     let reply = (
         "src/App/Reply.sharp",
         "namespace App;\n\npublic enum Reply<T>\n{\n    case Given(T value);\n    case Refused;\n}\n",
     );
-    let replies = "namespace App;\n\nclass Replies\n{\n    public static Order? answered(bool failed, Reply<Order> parsed) => failed ? null : Replies.unwrapped(parsed);\n\n    public static T unwrapped<T>(Reply<T> parsed) => match (parsed) {\n        Reply.Given(T value) => value,\n        Reply.Refused => throw new UnexpectedValueException(\"refused\"),\n    };\n}\n";
+    let replies = "namespace App;\n\nclass Replies\n{\n    public static Order? answered(bool failed, Reply<Order> parsed) => failed ? null : Replies.unwrapped(parsed);\n\n    public static T unwrapped<T>(Reply<T> parsed) => match (parsed) {\n        Reply.Given(T value) => value,\n        Reply.Refused => throw new FormatException(\"refused\"),\n    };\n}\n";
     let others: Vec<_> = payments().into_iter().chain([reply]).collect();
 
     assert_eq!(recorded_type_arguments(analyzed, &payments(), "Charges.unwrapped(parsed)"), ["App\\Order|null"]);
@@ -28438,7 +28449,7 @@ fn match_and_is_on_a_result_take_the_subjects_type_arguments() {
 /// named `Error`, or an import of one, shadows it, as every default name is shadowed, as in Kotlin and Java.
 #[test]
 fn error_names_the_standard_library_interface_unless_a_class_shadows_it() {
-    let code = "namespace App;\n\nclass Errors\n{\n    public string render(Error error) => error.message;\n\n    public string payment(PaymentError error) => this.render(error);\n\n    public void guarded()\n    {\n        try {\n            throw new LogicException(\"x\");\n        } catch (Error failure) {\n        }\n    }\n}\n";
+    let code = "namespace App;\n\nclass Errors\n{\n    public string render(Error error) => error.message;\n\n    public string payment(PaymentError error) => this.render(error);\n\n    public void guarded()\n    {\n        try {\n            throw new InvalidOperationException(\"x\");\n        } catch (Error failure) {\n        }\n    }\n}\n";
 
     assert_eq!(issues(("src/App/Errors.sharp", code), &payments()), ["13:18 invalid-catch-type"]);
     assert_eq!(
@@ -28805,7 +28816,7 @@ const GENERIC_READS: [(&str, &str); 2] = [
 fn a_generic_attribute_read_is_pure_for_a_sharp_attribute_class() {
     let probe = (
         "app/Reads/Probe.sharp",
-        "namespace App.Reads;\n\ninternal class Probe : Marker\n{\n    public bool marked(Class<Object> type) => Probe.has<Renders>(type);\n\n    private static bool has<TAttribute : Object>(Class<Object> type) => type.attributes<TAttribute>().count() > 0;\n\n    public void main()\n    {\n        if (!this.marked(typeof(Renders))) {\n            throw new LogicException(\"Renders is not marked\");\n        }\n    }\n}\n",
+        "namespace App.Reads;\n\ninternal class Probe : Marker\n{\n    public bool marked(Class<Object> type) => Probe.has<Renders>(type);\n\n    private static bool has<TAttribute : Object>(Class<Object> type) => type.attributes<TAttribute>().count() > 0;\n\n    public void main()\n    {\n        if (!this.marked(typeof(Renders))) {\n            throw new InvalidOperationException(\"Renders is not marked\");\n        }\n    }\n}\n",
     );
     let [renders, marker] = GENERIC_READS;
     let [a, b, c, d, e, f, g] = REFLECTION;

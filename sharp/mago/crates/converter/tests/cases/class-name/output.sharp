@@ -5,7 +5,7 @@ import Lib.Mail.Message;
 import Lib.Chat.Message as ChatMessage;
 
 // A class prints by the name the file reaches it by: its import, its short name in the file's namespace, bare as a
-// root class of `Builtins.sharp`, or a new import, renamed when its short name is taken (spec section 23).
+// bare root class, or a new import, renamed when its short name is taken (spec section 23).
 internal final class Mailer
 {
     internal Doc document()
@@ -28,8 +28,8 @@ internal final class Mailer
         return new Draft();
     }
 
-    internal RuntimeException failure()
+    internal Throwable failure()
     {
-        return new UnexpectedValueException('no');
+        return new FormatException('no');
     }
 }

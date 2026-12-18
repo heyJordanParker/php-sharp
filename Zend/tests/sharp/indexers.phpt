@@ -38,6 +38,6 @@ figs
 bool(true)
 bool(false)
 string(5) "row 3"
-LogicException: `Indexers.Cart`'s indexer has no unset, as a C# indexer has none.
-LogicException: `Indexers.Shelf`'s indexer has no set, as a C# indexer has none.
+Sharp\InvalidOperationException: `Indexers.Cart`'s indexer has no unset, as a C# indexer has none.
+Sharp\InvalidOperationException: `Indexers.Shelf`'s indexer has no set, as a C# indexer has none.
 TypeError

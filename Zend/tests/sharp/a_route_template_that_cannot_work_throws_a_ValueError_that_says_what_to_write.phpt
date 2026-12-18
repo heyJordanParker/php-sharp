@@ -46,7 +46,7 @@ public class Probe
     {
         try {
             make();
-        } catch (ValueError failure) {
+        } catch (ArgumentException failure) {
             this.console.writeLine(failure.getMessage());
         }
     }

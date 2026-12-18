@@ -28,14 +28,14 @@ echo implode(",", $fiber->getReturn()), "\n";
 show($frames);
 ?>
 --EXPECTF--
-Demo\Inspection::{closure:Demo\Inspection::look():10}: no object
+Demo\Inspection::{closure:Demo\Inspection::look():8}: no object
 Sharp\Internal\filter: no object
 Demo\Inspection::look: no object
 3,4
 Fiber::suspend: no object
 {closure:{closure:%slambda_backtrace.php:%d}:%d}: no object
 Demo\Inspection::paused: no object
-Demo\Inspection::{closure:Demo\Inspection::pause():17}: no object
+Demo\Inspection::{closure:Demo\Inspection::pause():15}: no object
 Sharp\Internal\filter: no object
 Demo\Inspection::pause: no object
 {closure:%slambda_backtrace.php:%d}: no object

@@ -69,15 +69,15 @@ bool(true)
 bool(true)
 int(3000000000)
 int(2)
-ValueError: Clock.sleep: the duration is negative
-ValueError: Clock.elapsedSince: the start is later than now
+Sharp\ArgumentException: Clock.sleep: the duration is negative
+Sharp\ArgumentException: Clock.elapsedSince: the start is later than now
 bool(true)
 int(1792693805)
 int(250)
 int(5001000000)
 int(1)
 int(5)
-ValueError: FakeClock.sleep: the duration is negative
+Sharp\ArgumentException: FakeClock.sleep: the duration is negative
 bool(true)
 bool(true)
 int(5)
@@ -86,5 +86,5 @@ int(4)
 bool(true)
 bool(true)
 NULL
-ValueError: Random.nextInt: max 1 is less than min 3
-ValueError: Random.nextBytes: the length 0 is less than 1
+Sharp\ArgumentException: Random.nextInt: max 1 is less than min 3
+Sharp\ArgumentException: Random.nextBytes: the length 0 is less than 1

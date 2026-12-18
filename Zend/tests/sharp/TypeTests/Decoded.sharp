@@ -7,12 +7,12 @@ public static class Decoded
     private static T? read<T>(string json) => match (Decoded.decode(json, true)) {
             null => null,
             T value => value,
-            default => throw new UnexpectedValueException("another type"),
+            default => throw new FormatException("another type"),
         };
 
     private static T present<T>(string json) => match (Decoded.decode(json, true)) {
             T value => value,
-            default => throw new UnexpectedValueException("another type"),
+            default => throw new FormatException("another type"),
         };
 
     public static string direct(string json) =>

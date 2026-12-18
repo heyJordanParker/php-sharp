@@ -14,7 +14,7 @@ public class Courier
     {
         List<string> known = ["Information"];
         if (known.indexOf(level) == null) {
-            throw new ValueError(`Courier: the courier level "${level}" is not Information`);
+            throw new ArgumentException(`Courier: the courier level "${level}" is not Information`);
         }
 
         return new Courier();
@@ -88,6 +88,6 @@ remove_project($root);
 COURIER_LEVEL=info
   Sharp\ContainerError
   names the singleton
-ValueError
+Sharp\ArgumentException
 COURIER_LEVEL=Information
   served

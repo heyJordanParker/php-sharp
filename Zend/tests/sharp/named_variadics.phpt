@@ -17,7 +17,7 @@ echo $wrapper->wrap('p', 'x', 'y'), "\n";
 foreach ([fn () => $wrapper->render(), fn () => NamedVariadics\Wrapper::sum(1, b: 2)] as $call) {
     try {
         $call();
-    } catch (Error $error) {
+    } catch (Error|LogicException $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
 }
@@ -29,5 +29,5 @@ box{"width":3,"height":4}
 a{"href":"\/home"}
 {"Item":"NamedVariadics\\Page"}
 p2
-Error: `Wrapper.wrap` takes `...attributes` by position, and was given `class:` and `id:`.
-Error: `Wrapper.sum` takes `...values` by position, and was given `b:`.
+Sharp\InvalidOperationException: `Wrapper.wrap` takes `...attributes` by position, and was given `class:` and `id:`.
+Sharp\InvalidOperationException: `Wrapper.sum` takes `...values` by position, and was given `b:`.

@@ -31,7 +31,7 @@ public static class Report
         Any? made = Chain.maker();
         Any? same = new Chain().selfMaker();
         Any? failing = Linked.failer();
-        Any? throwing = () => throw new ValueError("never returns");
+        Any? throwing = () => throw new ArgumentException("never returns");
         return [
             made is Function<Chain()>,
             same is Function<Linked()>,

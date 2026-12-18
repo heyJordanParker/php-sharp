@@ -52,7 +52,7 @@ var_dump($maker === null ? null : $maker());
 foreach ([Queue::orders()->makerLater(), Queue::orders()->emptiedLater()] as $later) {
     try {
         var_dump(Closure::bind($later, null, App\Order::class)()());
-    } catch (Error $error) {
+    } catch (Error|LogicException $error) {
         echo $error::class, ': ', $error->getMessage(), "\n";
     }
 }
@@ -120,7 +120,7 @@ foreach ([
 ] as $make) {
     try {
         $make();
-    } catch (Error $error) {
+    } catch (Error|LogicException $error) {
         echo $error->getMessage(), "\n";
     }
 }

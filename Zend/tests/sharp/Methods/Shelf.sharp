@@ -6,11 +6,12 @@ import Illuminate.Support.Collection;
 // parameters, which reflection reads without running them.
 public class Shelf
 {
-    public Box<Order> boxed() => throw new LogicException("Reflection reads this method, and runs none.");
+    public Box<Order> boxed() => throw new InvalidOperationException("Reflection reads this method, and runs none.");
 
     public void keep(Box<Order> box) {}
 
-    public Collection<int, string> names() => throw new LogicException("Reflection reads this method, and runs none.");
+    public Collection<int, string> names() =>
+        throw new InvalidOperationException("Reflection reads this method, and runs none.");
 
     // Each generic method's result or parameter type, as its definition and its type arguments.
     public static List<string> describe()

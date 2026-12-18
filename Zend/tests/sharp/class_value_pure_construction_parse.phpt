@@ -14,7 +14,7 @@ echo 'createInstance PureChild: ', ChildBuilds::createPure(), "\n";
 ?>
 --EXPECT--
 parse ConnectionChild: Err App.Probe.ConnectionChild's constructor has an effect, so parse can't build it
-createInstance ConnectionChild: InvalidArgumentException: App.Probe.ConnectionChild's constructor has an effect, so createInstance can't build it
+createInstance ConnectionChild: ArgumentException: App.Probe.ConnectionChild's constructor has an effect, so createInstance can't build it
 parse PureChild: PureConnection's constructor ran
 Ok
 createInstance PureChild: PureConnection's constructor ran

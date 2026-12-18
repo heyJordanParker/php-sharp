@@ -4,7 +4,7 @@ import Demo.Parsing;
 import Sharp.IO.Console;
 
 // A parse returns its failure as a Result: a struct's parse gives an Err whose ParseError lists every bad field,
-// Int.parse gives an Ok or an Err, ok() gives null for an Err and unwrap() throws LogicException with the problem.
+// Int.parse gives an Ok or an Err, ok() gives null for an Err and unwrap() throws InvalidOperationException with the problem.
 public class ParseReturnsItsFailureAsAResult
 {
     public ParseReturnsItsFailureAsAResult(
@@ -22,7 +22,7 @@ public class ParseReturnsItsFailureAsAResult
         this.console.writeLine(maybe == null ? "NULL" : `int(${maybe})`);
         try {
             parsing.unwrapped("x");
-        } catch (LogicException error) {
+        } catch (InvalidOperationException error) {
             this.console.writeLine(`${Class.of(error).name()}: ${error.getMessage()}`);
         }
     }

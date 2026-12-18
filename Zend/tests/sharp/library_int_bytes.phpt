@@ -29,6 +29,6 @@ foreach (['', "\x01", str_repeat("\x00", 9)] as $bytes) {
 ffffffffffffffff 8000000000000000 ffffffffffffff7f
 same same same same same same same same same same same same
 258 258
-ValueError: Int.fromBytes: an int is 8 bytes, and the bytes hold 0
-ValueError: Int.fromBytes: an int is 8 bytes, and the bytes hold 1
-ValueError: Int.fromBytes: an int is 8 bytes, and the bytes hold 9
+Sharp\ArgumentException: Int.fromBytes: an int is 8 bytes, and the bytes hold 0
+Sharp\ArgumentException: Int.fromBytes: an int is 8 bytes, and the bytes hold 1
+Sharp\ArgumentException: Int.fromBytes: an int is 8 bytes, and the bytes hold 9

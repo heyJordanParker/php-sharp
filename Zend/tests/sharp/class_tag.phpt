@@ -31,4 +31,4 @@ string(1) "1"
 bool(true)
 bool(true)
 string(3) "V-7"
-LogicException: type: expected 1, bank or card, got string 'cash'
+Sharp\InvalidOperationException: type: expected 1, bank or card, got string 'cash'

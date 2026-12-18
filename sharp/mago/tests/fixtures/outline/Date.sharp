@@ -9,7 +9,9 @@ public struct Date
         public int day { get; },
     ) {
         if (month < 1 || month > 12 || day < 1 || day > Date.daysInMonth(year, month)) {
-            throw new ValueError(`\`Date\` takes a day of the calendar, and ${year}-${month}-${day} is not one.`);
+            throw new ArgumentException(
+                `\`Date\` takes a day of the calendar, and ${year}-${month}-${day} is not one.`,
+            );
         }
     }
 
@@ -84,7 +86,7 @@ public struct Date
     private static int tenTo(int power) => power <= 0 ? 1 : 10 * Date.tenTo(power - 1);
 
     public static Date parse(string text) =>
-        Date.tryParse(text) ?? throw new ValueError(
+        Date.tryParse(text) ?? throw new ArgumentException(
             `\`Date.parse\` reads an ISO-8601 day, such as "2026-10-22", and "${text}" is not.`,
         );
 

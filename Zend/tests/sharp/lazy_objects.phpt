@@ -21,7 +21,7 @@ final class PlainHolder
 $holder = new ReflectionClass(Holder::class);
 try {
     $holder->newLazyGhost(static function (Holder $holder): void {});
-} catch (Error $error) {
+} catch (LogicException $error) {
     echo 'a lazy ghost, which no constructor builds: ', $error->getMessage(), "\n";
 }
 $proxy = $holder->newLazyProxy(static fn (): Holder => new Holder());

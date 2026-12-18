@@ -11,7 +11,7 @@ echo json_encode(\Payloads\Reach::stat(\Payloads\Report::class, 'bytes'), JSON_U
 foreach ([[0, 9], [3, 2], [-1, 2]] as [$start, $end]) {
     try {
         Report::byteRange($start, $end);
-    } catch (OutOfRangeException $e) {
+    } catch (LogicException|ValueError $e) {
         echo get_class($e), ": ", $e->getMessage(), "\n";
     }
 }
@@ -30,9 +30,9 @@ try {
 ?>
 --EXPECT--
 [5,6,[195,169,99,111,108,101],"é","cole",[192,168,0,1],16,[],"�"]
-OutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
-OutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
-OutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
+Sharp\ArgumentOutOfRangeException: `slice` takes a range inside the bytes, and the range is outside it.
 ["sku","sku","sku--","/path","-a-","a"]
 {"url":"https://example.com/a","name":"école","total":1.0}
 {"url":"https:\/\/example.com\/a","name":"\u00e9cole","total":1}

@@ -25,7 +25,7 @@ for ($run = 0; $run < 2; $run++) {
 
     try {
         $product->price = -1;
-    } catch (InvalidArgumentException $error) {
+    } catch (ValueError $error) {
         echo $error->getMessage(), ' ', $product->price, "\n";
     }
     try {

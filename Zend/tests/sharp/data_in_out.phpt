@@ -73,14 +73,14 @@ Payment
 bool(true)
 bool(true)
 NULL
-LogicException: amount: Decimal.parse: "one" is not a decimal number, such as "-12.50"; method.type: expected bank or card, got string 'cash' in Result.sharp on line %d
+Sharp\InvalidOperationException: amount: Decimal.parse: "one" is not a decimal number, such as "-12.50"; method.type: expected bank or card, got string 'cash' in Result.sharp on line %d
 List
 int(2)
-LogicException: [1].return_url: missing; [1].paidAt: missing; [1].method: missing in Result.sharp on line %d
+Sharp\InvalidOperationException: [1].return_url: missing; [1].paidAt: missing; [1].method: missing in Result.sharp on line %d
 Families
 string(14) "DataInOut\Bank"
-LogicException: type: expected bank or card, got string 'cash' in Result.sharp on line %d
-LogicException: type: missing in Result.sharp on line %d
+Sharp\InvalidOperationException: type: expected bank or card, got string 'cash' in Result.sharp on line %d
+Sharp\InvalidOperationException: type: missing in Result.sharp on line %d
 string(14) "DataInOut\Card"
 NULL
 {"status":"paid","transactionId":"tx_1"}
@@ -88,7 +88,7 @@ object(DataInOut\PaymentResult\Paid)#%d (1) {
   ["transactionId"]=>
   string(4) "tx_1"
 }
-LogicException: status: expected declined or paid, got string 'refunded' in Result.sharp on line %d
+Sharp\InvalidOperationException: status: expected declined or paid, got string 'refunded' in Result.sharp on line %d
 {"kind":"letter","label":"to Ann"}
 string(16) "DataInOut\Letter"
 string(6) "to Ann"
@@ -98,7 +98,7 @@ string(16) "DataInOut\Letter"
 string(5) "to Bo"
 bool(true)
 bool(false)
-ValueError: No shipment is of the kind crate. in Shipment.sharp on line %d
+Sharp\ArgumentException: No shipment is of the kind crate. in Shipment.sharp on line %d
 Query
 object(DataInOut\Search)#%d (2) {
   ["q"]=>
@@ -107,8 +107,8 @@ object(DataInOut\Search)#%d (2) {
   int(2)
 }
 int(1)
-LogicException: page: expected int, got string 'x' in Result.sharp on line %d
-LogicException: page: expected int, got string '9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x…' in Result.sharp on line %d
+Sharp\InvalidOperationException: page: expected int, got string 'x' in Result.sharp on line %d
+Sharp\InvalidOperationException: page: expected int, got string '9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x9x…' in Result.sharp on line %d
 Union
 string(17) "DataInOut\Voucher"
 string(16) "DataInOut\Coupon"
@@ -118,7 +118,7 @@ int(3)
 float(1.5)
 bool(true)
 NULL
-LogicException: default: expected (bool|float|int|string)?, got List in Result.sharp on line %d
+Sharp\InvalidOperationException: default: expected (bool|float|int|string)?, got List in Result.sharp on line %d
 object(DataInOut\ComponentProperty)#%d (2) {
   ["default"]=>
   int(3)

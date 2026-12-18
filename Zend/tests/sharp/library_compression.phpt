@@ -21,4 +21,4 @@ try {
 --EXPECT--
 bool(true)
 string(17) "hello hello hello"
-ValueError: Compression.uncompress: the data is not zlib-compressed
+Sharp\ArgumentException: Compression.uncompress: the data is not zlib-compressed

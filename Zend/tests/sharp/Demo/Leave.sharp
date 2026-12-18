@@ -1,7 +1,5 @@
 namespace Demo;
 
-import RuntimeException;
-
 public class Leave
 {
     private int finished = 0;
@@ -50,14 +48,14 @@ public class Leave
 
     public int fail(string plan)
     {
-        throw new RuntimeException(`no ${plan}`);
+        throw new IOException(`no ${plan}`);
     }
 
     public int recovered(Map<string, int> prices, string plan)
     {
         try {
             return this.charge(`order ${plan}`, prices[plan] ?? return this.fail(plan));
-        } catch (RuntimeException failure) {
+        } catch (IOException failure) {
             return -2;
         }
     }
