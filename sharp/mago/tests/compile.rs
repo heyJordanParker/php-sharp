@@ -7686,6 +7686,29 @@ fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
     assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
 }
 
+/// Spec section 34: a sync method that calls its work inside a `try` with a `finally` gives back async work unstarted,
+/// and the `finally` runs before anything awaits it, so a call that hands it async work is refused, naming the async
+/// wrapper to write. The same call with sync work builds, and so does an async wrapper that awaits inside the `try`.
+#[test]
+fn a_sync_wrapper_s_finally_refuses_async_work() {
+    let directory = library_project(&[(
+        "app/Recorder.sharp",
+        "namespace App;\n\npublic synchronized class Recorder\n{\n    private bool inside = false;\n\n    private TResult scoped<TResult>(Function<TResult()> work)\n    {\n        this.inside = true;\n        try {\n            return work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async TResult awaited<TResult>(Function<Async<TResult>()> work)\n    {\n        this.inside = true;\n        try {\n            return await work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async void record()\n    {\n        this.inside = !this.inside;\n    }\n\n    private int count() => this.inside ? 1 : 0;\n\n    public async void run()\n    {\n        await this.scoped(() => this.record());\n        await this.awaited(() => this.record());\n    }\n\n    public int total() => this.scoped(() => this.count());\n}\n",
+    )]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains(
+            "app/Recorder.sharp:37:15: error[async-escapes-finally]: `scoped` returns its `TResult` from inside a `try` whose `finally` runs first, so this Async<void> would run after the `finally`. Await the work inside the `try` in an async method: `async TResult scoped<TResult>(Function<Async<TResult>()> work)`."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("error: found 1 issues"), "{text}");
+}
+
 /// Spec section 23: `sharp format` writes the PHP# exception type in place of a bare host exception name the build
 /// refuses as `php-exception-name`, its `new` without PHP's code `0` and with the previous throwable each type takes,
 /// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
