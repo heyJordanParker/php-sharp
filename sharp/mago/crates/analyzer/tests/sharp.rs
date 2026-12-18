@@ -5618,7 +5618,7 @@ fn a_namespace_of_the_standard_library_in_a_project_file_is_a_reserved_name() {
     let [order_event, order_paid] = ORDER_EVENTS;
     let inside = (
         "app/Sneak/Inside.sharp",
-        "namespace Sharp;\n\nimport App.Shop.OrderPaid;\n\npublic class Inside\n{\n    public Listening watch() => Internal.listen(typeof(OrderPaid), (OrderPaid e) => { });\n}\n",
+        "namespace Sharp;\n\nimport App.Shop.OrderPaid;\n\npublic class Inside\n{\n    public Listening watch(Function<Async<void>(OrderPaid)> listener) => Internal.listen(typeof(OrderPaid), listener);\n}\n",
     );
     let internal = ("app/Sneak/Listen.sharp", "namespace Sharp.Internal;\n\npublic class Listen\n{\n}\n");
     let sharpen = ("app/Sharpen/Knife.sharp", "namespace Sharpen;\n\npublic class Knife\n{\n}\n");
