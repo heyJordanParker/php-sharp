@@ -1,10 +1,10 @@
 namespace Sharp.Analysis.Analyzer;
 
 import Sharp.Analysis.AnalyzerProtocol;
-import Sharp.Analysis.CodebaseReads;
 import Sharp.Analysis.ComparisonAnswer;
 import Sharp.Analysis.HostClient;
 import Sharp.Analysis.MetadataCache;
+import Sharp.Analysis.Type;
 
 // Compares types with mago's own type system, knowing the codebase.
 public class TypeComparator
@@ -13,12 +13,12 @@ public class TypeComparator
 
     private Map<string, ComparisonAnswer> answers = [:];
 
-    // `reads` records a class-level read of every class-like a comparison names, cached or not, when the comparator
+    // `recordRead` records a class-level read of every class-like a comparison names, cached or not, when the comparator
     // serves one file's hooks or providers.
-    internal TypeComparator(
-        private HostClient host { get; },
-        private MetadataCache? cache { get; } = null,
-        private CodebaseReads? reads { get; } = null,
+    public TypeComparator(
+        // The analysis generation whose cache keeps each answer, or none when nothing keeps them.
+        private int? cacheGeneration { get; } = null,
+        private Function<void(int, int, List<string>)>? recordRead { get; } = null,
     ) {}
 
     public bool equals(Type left, Type right) => this.compareMultiple([TypeComparison.equal(left, right)])[0];
@@ -45,7 +45,7 @@ public class TypeComparator
         Map<string, TypeComparison> pending = [:];
         Map<string, List<int>> positions = [:];
         for (const comparison of comparisons) {
-            const key = comparison.cacheKey();
+            const key = global.serialize([comparison.kind.value, comparison.left.encode(), comparison.right.encode()]);
             const cached = this.cached(comparison, key);
             if (cached != null) {
                 this.recordClassLikes(cached.classLikes);
@@ -64,9 +64,9 @@ public class TypeComparator
         const requests = pending.values();
         const first = requests[0];
         const payload = requests.count() == 1
-            ? AnalyzerProtocol.writeTypeComparisonRequest(first.kind.value, first.encodeLeft(), first.encodeRight())
+            ? AnalyzerProtocol.writeTypeComparisonRequest(first.kind.value, first.left.encode(), first.right.encode())
             : AnalyzerProtocol.writeTypeComparisonBatchRequest(requests);
-        const response = this.host.request(payload);
+        const response = HostClient.request(payload);
         const found = requests.count() == 1
             ? [AnalyzerProtocol.readTypeComparisonResponse(response)]
             : AnalyzerProtocol.readTypeComparisonBatchResponse(response, requests.count());
@@ -86,7 +86,7 @@ public class TypeComparator
 
     private ComparisonAnswer? cached(TypeComparison comparison, string key)
     {
-        const cache = this.cache;
+        const cache = this.cacheGeneration is int generation ? MetadataCache.forGeneration(generation) : null;
         if (!comparison.left.isRequestReference() && !comparison.right.isRequestReference() && cache != null) {
             return cache.typeComparisons[key] ?? null;
         }
@@ -96,7 +96,7 @@ public class TypeComparator
 
     private void remember(TypeComparison comparison, string key, ComparisonAnswer answer)
     {
-        const cache = this.cache;
+        const cache = this.cacheGeneration is int generation ? MetadataCache.forGeneration(generation) : null;
         if (!comparison.left.isRequestReference() && !comparison.right.isRequestReference() && cache != null) {
             cache.typeComparisons[key] = answer;
 
@@ -108,6 +108,14 @@ public class TypeComparator
     // Records the class-likes one answered comparison named.
     private void recordClassLikes(List<string> classLikes)
     {
-        this.reads?.recordAll(AnalyzerProtocol.GET_CLASS_LIKES, 0, classLikes);
+        this.record(AnalyzerProtocol.GET_CLASS_LIKES, 0, classLikes);
+    }
+
+    private void record(int operation, int argument, List<string> names)
+    {
+        const recordRead = this.recordRead;
+        if (recordRead != null) {
+            recordRead(operation, argument, names);
+        }
     }
 }

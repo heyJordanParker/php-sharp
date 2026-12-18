@@ -1,13 +1,13 @@
 namespace Sharp.Analysis.Analyzer.Metadata;
 
-import Sharp.Analysis.Analyzer.Type;
-import Sharp.Analysis.Analyzer.Types.GenericParent;
-import Sharp.Analysis.Analyzer.Types.Variance;
+import Sharp.Analysis.Type;
+import Sharp.Analysis.Types.GenericParent;
+import Sharp.Analysis.Types.Variance;
 
 // A template a class-like or function-like declares.
 public struct TemplateMetadata
 {
-    internal TemplateMetadata(
+    public TemplateMetadata(
         public string name { get; },
         public GenericParent definingEntity { get; },
         public Type constraint { get; },

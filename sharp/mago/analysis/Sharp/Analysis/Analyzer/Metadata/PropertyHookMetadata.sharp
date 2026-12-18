@@ -5,7 +5,7 @@ import Sharp.Analysis.SourceLocation;
 // A get or set hook of a property.
 public struct PropertyHookMetadata
 {
-    internal PropertyHookMetadata(
+    public PropertyHookMetadata(
         public string name { get; },
         public SourceLocation location { get; },
         public MetadataFlags flags { get; },
