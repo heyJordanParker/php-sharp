@@ -20,12 +20,6 @@
 //!
 //! - **List Rules** (`--list-rules`): Display all currently enabled rules
 //! - **Explain Rule** (`--explain <CODE>`): Show detailed documentation for a specific rule
-//!
-//! # Baseline Support
-//!
-//! The linter integrates with baseline functionality to enable incremental adoption
-//! by ignoring pre-existing issues while catching new ones. See [`BaselineReportingArgs`]
-//! for baseline options.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,11 +37,8 @@ use mago_linter::rule::AnyRule;
 use mago_linter::rule_meta::RuleEntry;
 use mago_orchestrator::service::lint::LintMode;
 use mago_reporting::Level;
-use mago_reporting::baseline::BaselineVariant;
 
-use crate::commands::args::baseline_reporting::BaselineReportingArgs;
-use crate::commands::args::substitution::SubstitutionArgs;
-use crate::commands::args::substitution::substitute;
+use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::hosts_of_current_compile;
 use crate::commands::outcome::CommandOutcome;
@@ -186,7 +177,7 @@ pub struct LintCommand {
     /// currently staged for commit and lint only those files.
     ///
     /// Fails if not in a git repository.
-    #[arg(long, conflicts_with_all = ["path", "list_rules", "explain", "substitutions"])]
+    #[arg(long, conflicts_with_all = ["path", "list_rules", "explain"])]
     pub staged: bool,
 
     /// Read the file content from stdin and use the given path for baseline and reporting.
@@ -196,11 +187,7 @@ pub struct LintCommand {
     pub stdin_input: bool,
 
     #[clap(flatten)]
-    pub baseline_reporting: BaselineReportingArgs,
-
-    /// File-content substitutions (`--substitute ORIG=TEMP`).
-    #[clap(flatten)]
-    pub substitution: SubstitutionArgs,
+    pub reporting: ReportingArgs,
 
     /// The run's own compile of the extension hosts' folder is current, which `build` sets after its analysis.
     #[arg(skip)]
@@ -248,7 +235,6 @@ impl LintCommand {
         let editor_url = configuration.editor_url.take();
 
         let orchestrator_init_start = trace_enabled.then(Instant::now);
-        let substitutions = self.substitution.resolve()?;
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         orchestrator.add_exclude_patterns(configuration.host_files.iter());
@@ -264,7 +250,7 @@ impl LintCommand {
                 return Ok(ExitCode::SUCCESS.into());
             }
 
-            if self.baseline_reporting.reporting.fix {
+            if self.reporting.fix {
                 git::ensure_staged_files_are_clean(&configuration.source.workspace, &staged_paths)?;
             }
 
@@ -314,7 +300,6 @@ impl LintCommand {
 
             Ok((database?, external_linter))
         })?;
-        substitute(&substitutions, &mut database, &configuration.source.workspace)?;
         let load_database_duration = load_database_start.map(|s| s.elapsed());
 
         let mut service = orchestrator.get_lint_service(database.read_only());
@@ -354,15 +339,8 @@ impl LintCommand {
         let lint_run_duration = lint_run_start.map(|s| s.elapsed());
 
         let report_start = trace_enabled.then(Instant::now);
-        let processor = self.baseline_reporting.get_processor(
-            color_choice,
-            None,
-            BaselineVariant::default(),
-            editor_url,
-            Level::Error,
-            self.staged || !self.path.is_empty() || self.stdin_input,
-            &configuration.source.workspace,
-        );
+        let processor =
+            self.reporting.get_processor(color_choice, editor_url, Level::Error, &configuration.source.workspace);
 
         let (exit_code, changed_file_ids) = processor.process_issues(&orchestrator, &mut database, issues)?;
         let outcome = CommandOutcome::with_changes(exit_code, &database, changed_file_ids.iter().copied())?;

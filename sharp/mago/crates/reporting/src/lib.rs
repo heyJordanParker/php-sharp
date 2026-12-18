@@ -3,14 +3,13 @@
 //! Issue reporting and formatting for Mago.
 //!
 //! This crate provides functionality for reporting code issues identified by the linter and analyzer.
-//! It includes support for multiple output formats, baseline filtering, and rich terminal output.
+//! It includes support for multiple output formats and rich terminal output.
 //!
 //! # Core Types
 //!
 //! - [`Issue`]: Represents a single code issue with severity level, annotations, and optional fixes
 //! - [`IssueCollection`]: A collection of issues with filtering and sorting capabilities
 //! - [`reporter::Reporter`]: Handles formatting and outputting issues in various formats
-//! - [`baseline::Baseline`]: Manages baseline files to filter out known issues
 
 use std::cmp::Ordering;
 use std::iter::Once;
@@ -34,7 +33,6 @@ mod formatter;
 #[cfg(all(feature = "serde", feature = "renderers"))]
 mod internal;
 
-pub mod baseline;
 #[cfg(feature = "renderers")]
 pub mod color;
 #[cfg(feature = "renderers")]
@@ -471,7 +469,7 @@ impl Issue {
     /// Returns `true` when a suppression may hide this issue in the file named `file_name`.
     ///
     /// This is the one place Mago decides it. The language's own error in a PHP# file keeps the file from running, so
-    /// nothing hides it: not an analyzer `ignore` entry, not a baseline entry. Every other issue may be suppressed, an
+    /// nothing hides it: not an analyzer `ignore` entry. Every other issue may be suppressed, an
     /// extension host's at any level, as a C# project's `.editorconfig` turns off an analyzer's error but never the
     /// compiler's, and ESLint's configuration turns off a rule set to error. A host's issue is the one whose code names
     /// its host, `<host>/<rule>`, as ESLint names a plugin's rule.
@@ -486,7 +484,7 @@ impl Issue {
     /// `annotations` point at the suppression and the error.
     #[must_use]
     pub fn unsuppressible_error(annotations: impl IntoIterator<Item = Annotation>) -> Self {
-        Self::warning("An `ignore` entry or the baseline hides an extension host rule's error, never one of the language's errors.")
+        Self::warning("An `ignore` entry hides an extension host rule's error, never one of the language's errors.")
             .with_code(UNSUPPRESSIBLE_ERROR)
             .with_annotations(annotations)
             .with_help("Fix the error, then remove the suppression.")

@@ -7,7 +7,6 @@
 //! # Argument Groups
 //!
 //! - [`reporting::ReportingArgs`]: Core issue reporting and fixing options
-//! - [`baseline_reporting::BaselineReportingArgs`]: Baseline management combined with reporting
 //!
 //! # Design Pattern
 //!
@@ -16,8 +15,6 @@
 //! flatten these structs into their own argument definitions.
 //!
 //! This ensures consistent behavior and documentation across all commands that
-//! support reporting or baseline functionality.
+//! support reporting.
 
-pub mod baseline_reporting;
 pub mod reporting;
-pub mod substitution;

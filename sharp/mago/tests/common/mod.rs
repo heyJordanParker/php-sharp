@@ -26,7 +26,7 @@ use mago_extension_api::ExtensionHost;
 /// machine never reaches it, where `Duration::MAX` would overflow the engine's clock.
 pub const NO_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A `mago analyze --watch` that a test reads the log of as the watch writes it, so the test waits for the watch's own
+/// A `sharp build --watch` that a test reads the log of as the watch writes it, so the test waits for the watch's own
 /// events, each wait ending at the watch's deadline. Dropping it kills the watch.
 pub struct Watch {
     child: Child,

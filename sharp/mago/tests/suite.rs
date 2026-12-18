@@ -8,80 +8,45 @@
 )]
 
 use std::env;
-use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
 use libtest_mimic::Failed;
 use libtest_mimic::Trial;
 use mago_database::process;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-struct VerifyOutput {
-    new_issues: Vec<ChangeEntry>,
-    removed_issues: Vec<ChangeEntry>,
+/// The file in each case's folder that holds what `sharp build` reports there.
+const SNAPSHOT: &str = "snapshot.txt";
+
+/// Copies the case at `from` into `to`, so the build's `.sharp` folder lands outside the repository.
+fn copy_case(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_case(&entry.path(), &target);
+        } else if entry.file_name() != SNAPSHOT {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
-#[derive(Deserialize)]
-struct ChangeEntry {
-    file: String,
-    code: String,
-    start_line: u32,
-    end_line: u32,
-}
-
-fn invoke(bin: &Path, cmd: &str, dir: &Path, name: &str, extra_args: &[&str]) -> std::process::Output {
-    let baseline = format!("{}.baseline.toml", if cmd == "analyze" { "analyzer" } else { "linter" });
-
-    process::output(
+/// What `sharp build` reports for the case at `dir`, one issue to a line, sorted.
+fn report(bin: &Path, dir: &Path, name: &str) -> String {
+    let copy = tempfile::tempdir().unwrap();
+    copy_case(dir, copy.path());
+    let output = process::output(
         Command::new(bin)
-            .args(["--no-version-check", "--colors", "never", "--threads", "4", cmd, "--baseline", &baseline])
-            .args(extra_args)
-            .current_dir(dir),
+            .args(["--no-version-check", "--colors", "never", "--threads", "4", "build", "--reporting-format", "emacs"])
+            .current_dir(copy.path()),
     )
-    .unwrap_or_else(|e| panic!("[{name}] failed to spawn `mago {cmd}`: {e}"))
-}
+    .unwrap_or_else(|e| panic!("[{name}] failed to spawn `sharp build`: {e}"));
 
-fn generate_baseline(bin: &Path, cmd: &str, dir: &Path, name: &str) {
-    let output = invoke(bin, cmd, dir, name, &["--generate-baseline"]);
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        panic!("[{name}] `mago {cmd} --generate-baseline` failed:\n{stderr}");
-    }
-}
-
-fn verify_baseline(bin: &Path, cmd: &str, dir: &Path, name: &str) -> Result<(), String> {
-    let output = invoke(bin, cmd, dir, name, &["--reporting-format", "json", "--verify-baseline"]);
-    if output.status.success() {
-        return Ok(());
-    }
-
-    let stdout = output.stdout.trim_ascii();
-    if stdout.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("  [{cmd}] baseline verification failed:\n{stderr}"));
-    }
-
-    let verify: VerifyOutput = serde_json::from_slice(stdout).unwrap_or_else(|e| {
-        let raw = String::from_utf8_lossy(stdout);
-        panic!("[{name}] failed to parse `mago {cmd}` verify output: {e}\nstdout: {raw}");
-    });
-
-    let mut msg = String::new();
-    for e in &verify.new_issues {
-        let _ =
-            writeln!(msg, "  [{cmd}] {}: unexpected `{}` at lines {}..{}", e.file, e.code, e.start_line, e.end_line);
-    }
-    for e in &verify.removed_issues {
-        let _ = writeln!(
-            msg,
-            "  [{cmd}] {}: expected `{}` at lines {}..{}, not found",
-            e.file, e.code, e.start_line, e.end_line
-        );
-    }
-
-    Err(msg)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines: Vec<&str> = stdout.lines().filter(|line| !line.trim().is_empty()).collect();
+    lines.sort_unstable();
+    lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
 fn run(bin: &Path, dir: &Path) -> Result<(), String> {
@@ -91,42 +56,30 @@ fn run(bin: &Path, dir: &Path) -> Result<(), String> {
         panic!("[{name}] missing required composer.json");
     }
 
-    if env::var("MAGO_UPDATE_SNAPSHOTS").is_ok() {
-        generate_baseline(bin, "analyze", dir, name);
-        generate_baseline(bin, "lint", dir, name);
+    let first = report(bin, dir, name);
+    if env::var("SHARP_UPDATE_SNAPSHOTS").is_ok() {
+        std::fs::write(dir.join(SNAPSHOT), first).unwrap();
         return Ok(());
     }
 
-    let analyze1 = verify_baseline(bin, "analyze", dir, name);
-    let lint1 = verify_baseline(bin, "lint", dir, name);
-
-    // If either first run fails it's a correctness issue, not stability — report and stop.
-    if analyze1.is_err() || lint1.is_err() {
-        let mut msg = String::new();
-        if let Err(e) = analyze1 {
-            msg.push_str(&e);
-        }
-        if let Err(e) = lint1 {
-            msg.push_str(&e);
-        }
-        return Err(msg);
+    let expected = std::fs::read_to_string(dir.join(SNAPSHOT))
+        .unwrap_or_else(|e| panic!("[{name}] cannot read {SNAPSHOT}, run with SHARP_UPDATE_SNAPSHOTS=1: {e}"));
+    if first != expected {
+        return Err(format!("[{name}] `sharp build` reports differ from {SNAPSHOT}:\n{first}"));
     }
 
-    // Both first runs passed — run again to catch non-determinism.
-    let mut msg = String::new();
-    if let Err(e) = verify_baseline(bin, "analyze", dir, name) {
-        msg.push_str(&e);
+    let second = report(bin, dir, name);
+    if second != first {
+        return Err(format!("[{name}] a second `sharp build` reports differently:\n{second}"));
     }
-    if let Err(e) = verify_baseline(bin, "lint", dir, name) {
-        msg.push_str(&e);
-    }
-    if msg.is_empty() { Ok(()) } else { Err(msg) }
+
+    Ok(())
 }
 
 fn main() {
     let args = libtest_mimic::Arguments::from_args();
     let cases_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("cases");
-    let bin = Path::new(env!("CARGO_BIN_EXE_mago"));
+    let bin = Path::new(env!("CARGO_BIN_EXE_sharp"));
 
     let mut dirs: Vec<_> = std::fs::read_dir(&cases_dir)
         .unwrap_or_else(|e| panic!("cannot read cases dir {}: {e}", cases_dir.display()))

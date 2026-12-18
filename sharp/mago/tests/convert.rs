@@ -1,4 +1,4 @@
-//! Runs `mago convert --dry-run` on a project whose git `mago convert` can't read or run.
+//! Runs `sharp convert --dry-run` on a project whose git `sharp convert` can't read or run.
 
 use std::path::Path;
 use std::process::Command;
@@ -24,10 +24,10 @@ fn project(root: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// `mago convert --dry-run src` in `root`, with `environment` added to the environment.
+/// `sharp convert --dry-run src` in `root`, with `environment` added to the environment.
 fn convert(root: &Path, environment: &[(&str, &str)]) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "convert", "--dry-run", "src"])
             .env("MAGO_LOG", "info")
             .envs(environment.iter().copied())
@@ -61,7 +61,7 @@ fn a_worktree_whose_git_folder_is_missing_says_to_mount_it_or_run_in_a_plain_clo
 
     assert_eq!(output.status.code(), Some(2), "{}", printed(&output));
     let reason = format!(
-        "{} names the git folder /missing/.git/worktrees/design, which doesn't exist here, as in a container that mounts a git worktree alone. mago convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run mago convert in a plain clone.",
+        "{} names the git folder /missing/.git/worktrees/design, which doesn't exist here, as in a container that mounts a git worktree alone. sharp convert converts only files git holds, so mount the main repository's .git folder at the path it has where the worktree was made, so that folder exists, or run sharp convert in a plain clone.",
         root.join(".git").display()
     );
     assert!(logged(&output, "ERROR", &reason), "{}", printed(&output));

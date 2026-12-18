@@ -8,7 +8,7 @@
 //! names the checker's build, so no compile hashes the archive. Only a change to a file of `lean/` builds it again, and
 //! `lake` builds again only the modules that change touches. Every run in one profile builds in that one folder, as
 //! cargo builds a unit once per target folder: clippy's run, which cargo gives an `OUT_DIR` of its own, finds the
-//! test-run build's `lake build` done. Cargo holds the target folder's lock for the whole build, so no two runs write
+//! release build's `lake build` done. Cargo holds the target folder's lock for the whole build, so no two runs write
 //! the folder at once.
 
 use std::fmt::Write;

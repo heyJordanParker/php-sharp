@@ -106,7 +106,7 @@ const VERSION: u32 = 1;
     long_about = "Print each file's symbols as an indented tree, each with its kind, name and position, then its \
                   parse errors. `--json` prints its symbols, imports and outbound references in the Language Server \
                   Protocol's document-symbol shape, one object per line in the order given.\n\n\
-                  Each call's target is the declaration the last `mago compile` resolved it to, and a file that \
+                  Each call's target is the declaration the last `sharp build` resolved it to, and a file that \
                   changed since then gets none: outline compiles nothing. A file with syntax errors prints what the \
                   parser recovered, with its errors. It exits with an error only for a file it can't read."
 )]

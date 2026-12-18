@@ -17,13 +17,18 @@ fn repository_file(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
 }
 
-/// Runs `mago outline --json --stdin-input <label> < <file>`, as a shell runs it, in an empty folder with no `mago.toml`, so a
+/// Runs `sharp debug outline --json --stdin-input <label> < <file>`, as a shell runs it, in an empty folder with no `mago.toml`, so a
 /// run that read a project's configuration fails.
 fn outline_stdin(label: &str, file: &Path) -> Output {
     let folder = tempfile::tempdir().unwrap();
     process::output(
         Command::new("sh")
-            .args(["-c", r#"exec "$0" outline --json --stdin-input "$1" < "$2""#, env!("CARGO_BIN_EXE_mago"), label])
+            .args([
+                "-c",
+                r#"exec "$0" debug outline --json --stdin-input "$1" < "$2""#,
+                env!("CARGO_BIN_EXE_sharp"),
+                label,
+            ])
             .arg(file)
             .current_dir(folder.path()),
     )
@@ -40,12 +45,12 @@ fn outline_of_source(label: &str, source: &str) -> (Output, Value) {
     (output, outline)
 }
 
-/// `mago outline --json <path>` in the project at `root`, with the cache its compile used, so it reads that compile's
+/// `sharp debug outline --json <path>` in the project at `root`, with the cache its compile used, so it reads that compile's
 /// analysis.
 fn outline_in(root: &Path, path: &str) -> Value {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["outline", "--json", path])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["debug", "outline", "--json", path])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -395,8 +400,8 @@ fn a_batch_prints_each_file_in_the_order_given() {
 
     for threads in ["1", "4"] {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["outline", "--json", "--threads", threads])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--threads", threads, "debug", "outline", "--json"])
                 .args(paths)
                 .current_dir(repository_file("")),
         )

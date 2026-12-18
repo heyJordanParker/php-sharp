@@ -65,12 +65,15 @@ namespace App {
             return $event;
         }
     }
-}
 
-namespace {
-    $dispatcher = new App\Dispatcher();
-    $dispatcher->dispatch(new App\Paid(7));
-    $dispatcher->dispatch(new App\Saved());
+    function dispatchBoth(): void
+    {
+        $dispatcher = new Dispatcher();
+        $dispatcher->dispatch(new Paid(7));
+        $dispatcher->dispatch(new Saved());
+    }
+
+    dispatchBoth();
 }
 
 PHP,

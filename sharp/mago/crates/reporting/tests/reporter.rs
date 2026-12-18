@@ -50,7 +50,7 @@ pub(crate) fn report_text(
     let reporter = reporter_with(format, file, color_choice, editor_url);
     let mut buffer = Vec::new();
 
-    let Ok(_) = reporter.report_to(issues, None, &mut buffer) else {
+    let Ok(_) = reporter.report_to(issues, &mut buffer) else {
         panic!("reporting should succeed");
     };
 
@@ -74,7 +74,7 @@ fn report_hostile_values(format: ReportingFormat) -> Vec<u8> {
         .with_annotation(Annotation::primary(Span::new(file_id, 0u32.into(), 1u32.into())));
     let mut buffer = Vec::new();
 
-    let Ok(_) = reporter.report_to(IssueCollection::from([issue]), None, &mut buffer) else {
+    let Ok(_) = reporter.report_to(IssueCollection::from([issue]), &mut buffer) else {
         panic!("reporting hostile values should succeed");
     };
 
@@ -97,7 +97,7 @@ fn report_invalid_utf8_source(format: ReportingFormat) -> Vec<u8> {
     )));
     let mut buffer = Vec::new();
 
-    let Ok(_) = reporter.report_to(IssueCollection::from([issue]), None, &mut buffer) else {
+    let Ok(_) = reporter.report_to(IssueCollection::from([issue]), &mut buffer) else {
         panic!("reporting invalid UTF-8 source should succeed");
     };
 
@@ -108,7 +108,7 @@ fn report_empty(format: ReportingFormat) -> Vec<u8> {
     let reporter = reporter_for(format);
     let mut buffer = Vec::new();
 
-    let Ok(status) = reporter.report_to(IssueCollection::new(), None, &mut buffer) else {
+    let Ok(status) = reporter.report_to(IssueCollection::new(), &mut buffer) else {
         panic!("reporting an empty collection should succeed");
     };
 

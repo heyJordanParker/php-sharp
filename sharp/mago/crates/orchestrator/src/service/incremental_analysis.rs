@@ -357,8 +357,7 @@ struct Persisted<'state> {
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
-/// the [`REFERENCES`] blob of its tree, and which a scan-only service's [`IncrementalAnalysisService::restore`] never
-/// reads, since a scan analyzes no file.
+/// the [`REFERENCES`] blob of its tree.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ReferenceGraphs<'state> {
     native: Cow<'state, SymbolReferences>,
@@ -1159,7 +1158,6 @@ pub struct IncrementalAnalysisService {
     /// resolves its class names against.
     extern_namespaces: ExternNamespaces,
     use_progress_bars: bool,
-    scan_only: bool,
     /// Whether each analysis from scratch keeps what it gives the lowering of each PHP# file, which a compile lowers
     /// the file from without analyzing it again.
     keeps_lowering_inputs: bool,
@@ -1256,7 +1254,6 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("changing_members", &self.changing_members)
             .field("extern_namespaces", &self.extern_namespaces)
             .field("use_progress_bars", &self.use_progress_bars)
-            .field("scan_only", &self.scan_only)
             .field("keeps_lowering_inputs", &self.keeps_lowering_inputs)
             .field("keeps_scans", &self.keeps_scans)
             .field("scans", &self.scans)
@@ -1402,7 +1399,6 @@ impl IncrementalAnalysisService {
             changing_members: ChangingMembers::default(),
             extern_namespaces: ExternNamespaces::default(),
             use_progress_bars: false,
-            scan_only: false,
             keeps_lowering_inputs: false,
             keeps_scans: false,
             scans: Scans::default(),
@@ -1495,15 +1491,6 @@ impl IncrementalAnalysisService {
     #[must_use]
     pub fn with_progress_bars(mut self, use_progress_bars: bool) -> Self {
         self.use_progress_bars = use_progress_bars;
-        self
-    }
-
-    /// Builds the codebase and runs the before-analysis hooks, then analyzes no file.
-    ///
-    /// Each analysis then reports only the issues those hooks raise and each host file's parse errors.
-    #[must_use]
-    pub fn scan_only(mut self) -> Self {
-        self.scan_only = true;
         self
     }
 
@@ -1966,17 +1953,12 @@ impl IncrementalAnalysisService {
         let Some(Ok(state)) = bytes.strip_prefix(key).map(decode_part::<Persisted<'static>>) else {
             return Ok(false);
         };
-        let references = if self.scan_only {
-            None
-        } else {
-            let Some((id, Ok(references))) = tree
-                .get(REFERENCES)
-                .and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?)))
-                .map(|(id, bytes)| (id, decode_part::<ReferenceGraphs<'static>>(&bytes)))
-            else {
-                return Ok(false);
-            };
-            Some((id, references))
+        let Some((references_id, Ok(references))) = tree
+            .get(REFERENCES)
+            .and_then(|(_, id)| Some((id, objects.read_blob(id).ok()?)))
+            .map(|(id, bytes)| (id, decode_part::<ReferenceGraphs<'static>>(&bytes)))
+        else {
+            return Ok(false);
         };
         let project = hosts.and_then(|hosts| {
             let bytes = objects.read_blob(tree.get(HOSTED)?.1).ok()?;
@@ -2123,19 +2105,17 @@ impl IncrementalAnalysisService {
             self.checked_laws.clear();
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
-        if let Some((id, references)) = references {
-            self.native_symbol_references = Shared::new(references.native.into_owned());
-            self.external_symbol_references = Shared::new(references.external.into_owned());
-            self.late_symbol_references = Shared::new(references.late.into_owned());
-            *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
-                id,
-                graphs: [
-                    Shared::clone(&self.native_symbol_references),
-                    Shared::clone(&self.external_symbol_references),
-                    Shared::clone(&self.late_symbol_references),
-                ],
-            });
-        }
+        self.native_symbol_references = Shared::new(references.native.into_owned());
+        self.external_symbol_references = Shared::new(references.external.into_owned());
+        self.late_symbol_references = Shared::new(references.late.into_owned());
+        *self.stored_references.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredReferences {
+            id: references_id,
+            graphs: [
+                Shared::clone(&self.native_symbol_references),
+                Shared::clone(&self.external_symbol_references),
+                Shared::clone(&self.late_symbol_references),
+            ],
+        });
         self.pass_reads = state.pass_reads.into_owned();
         self.codebase_issues = state.codebase_issues.into_owned();
         self.lifecycle_issues = state.lifecycle_issues.into_owned();
@@ -2180,7 +2160,7 @@ impl IncrementalAnalysisService {
     ///
     /// Returns [`OrchestratorError`] when the extensions' codebase scan plan can't be made.
     pub fn start_from(&mut self, restored: &Self) -> Result<bool, OrchestratorError> {
-        if !restored.initialized || restored.scan_only != self.scan_only {
+        if !restored.initialized {
             return Ok(false);
         }
         self.codebase_scan_plan = self
@@ -2648,15 +2628,6 @@ impl IncrementalAnalysisService {
     fn collect_all_issues(&self) -> IssueCollection {
         let mut states = self.file_states.iter().collect::<Vec<_>>();
         states.sort_unstable_by_key(|(file_id, _)| **file_id);
-        if self.scan_only {
-            let mut issues = self.lifecycle_issues.clone();
-            for (_, state) in states {
-                issues.extend(state.parse_issues.iter().cloned());
-            }
-
-            return issues;
-        }
-
         let total: usize = self.codebase_issues.len()
             + self.lifecycle_issues.len()
             + self
@@ -2847,36 +2818,29 @@ impl IncrementalAnalysisService {
 
     /// Runs PHP#'s project-wide passes over the analysis the service holds, which read every file, the ones its last
     /// pass skipped included: the effect rules' solve over every file's summaries, so a body edit reaches the getters of
-    /// the files it skipped, and the too-wide and unused-class errors over every file's uses, which a scan analyzes
-    /// none of. Each file keeps the issues reported in it, and an issue in no file joins the lifecycle issues. Only the
+    /// the files it skipped, and the too-wide and unused-class errors over every file's uses. Each file keeps the issues reported in it, and an issue in no file joins the lifecycle issues. Only the
     /// analysis without the extension hosts runs them: the hosts' analysis takes their issues from it, spec section 27.
     fn check_project(&mut self) {
         let declarations = self.declarations_name();
         let solved = self.effects_over(declarations).issues(&self.codebase);
-        let too_wide = if self.scan_only {
-            IssueCollection::default()
-        } else {
-            let test_files = self.test_files();
-            let held = self.answered(
-                declarations,
-                self.use_findings.as_ref(),
-                |store| store.use_findings,
-                file_ids(&test_files),
-                || {
-                    self.count(|work| work.use_checks += 1);
-                    (
-                        too_wide_members(&self.codebase, self.symbol_references(), &test_files),
-                        unused_classes(&self.codebase, self.symbol_references(), &test_files),
-                    )
-                },
-            );
-            let (too_wide, unused) = &*held.answer;
-            let mut issues = too_wide.issues(&self.codebase);
-            issues.extend(unused.issues(&self.codebase));
-            self.use_findings = Some(held);
-
-            issues
-        };
+        let test_files = self.test_files();
+        let held = self.answered(
+            declarations,
+            self.use_findings.as_ref(),
+            |store| store.use_findings,
+            file_ids(&test_files),
+            || {
+                self.count(|work| work.use_checks += 1);
+                (
+                    too_wide_members(&self.codebase, self.symbol_references(), &test_files),
+                    unused_classes(&self.codebase, self.symbol_references(), &test_files),
+                )
+            },
+        );
+        let (too_wide, unused) = &*held.answer;
+        let mut too_wide = too_wide.issues(&self.codebase);
+        too_wide.extend(unused.issues(&self.codebase));
+        self.use_findings = Some(held);
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut in_no_file = IssueCollection::default();
         for issue in solved.into_iter().chain(too_wide) {
@@ -4992,14 +4956,11 @@ impl IncrementalAnalysisService {
         let external_session =
             self.plugin_registry.has_external_analyzer().then(|| self.external_session()).map(Arc::new);
         plugin_registry.prepare_external_analyzer().map_err(mago_analyzer::error::AnalysisError::from)?;
-        let after_file = !self.scan_only
-            && plugin_registry
-                .has_external_after_file_analysis_hooks()
-                .map_err(mago_analyzer::error::AnalysisError::from)?;
-        let after_analysis = !self.scan_only
-            && plugin_registry
-                .has_external_after_analysis_hooks()
-                .map_err(mago_analyzer::error::AnalysisError::from)?;
+        let after_file = plugin_registry
+            .has_external_after_file_analysis_hooks()
+            .map_err(mago_analyzer::error::AnalysisError::from)?;
+        let after_analysis =
+            plugin_registry.has_external_after_analysis_hooks().map_err(mago_analyzer::error::AnalysisError::from)?;
         let node_analysis_requirements =
             plugin_registry.external_node_analysis_requirements().map_err(mago_analyzer::error::AnalysisError::from)?;
         let declaring_files = self
@@ -5087,7 +5048,7 @@ impl IncrementalAnalysisService {
         let namespace_classes = &self.namespace_classes;
         let changing_members = &self.changing_members;
         let extern_namespaces = &self.extern_namespaces;
-        let analyzing_bar = (self.use_progress_bars && !self.scan_only && !host_files.is_empty())
+        let analyzing_bar = (self.use_progress_bars && !host_files.is_empty())
             .then(|| create_progress_bar(host_files.len(), "🔬 Analyzing", ProgressBarTheme::Green));
         #[cfg(not(target_arch = "wasm32"))]
         let hang_watcher = trace_enabled.then(|| HangWatcher::spawn(rayon::current_num_threads()));
@@ -5105,23 +5066,7 @@ impl IncrementalAnalysisService {
                 let mut analysis_result = AnalysisResult::new(SymbolReferences::new());
 
                 let program = parse_file_with_settings(arena, &source_file, parser_settings);
-                // A parse error is an error in every mode, so a scan, which analyzes no file, still reports it.
                 let parse_issues: IssueCollection = program.errors.iter().map(Issue::from).collect();
-                if self.scan_only {
-                    analysis_result.issues.extend(parse_issues.iter().cloned());
-                    arena.reset();
-
-                    return Ok((
-                        file_id,
-                        analysis_result,
-                        parse_issues,
-                        None,
-                        Vec::new(),
-                        HashSet::default(),
-                        None,
-                        None,
-                    ));
-                }
                 let resolved_names = NameResolver::new(arena).resolve_in(
                     program,
                     namespace_classes,
@@ -5369,7 +5314,7 @@ impl IncrementalAnalysisService {
         let references =
             SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);
 
-        let codebase_issues = if self.scan_only { IssueCollection::default() } else { codebase.take_issues(true) };
+        let codebase_issues = codebase.take_issues(true);
 
         if after_analysis {
             let mut project_files = snapshots.clone();
@@ -5422,12 +5367,10 @@ impl IncrementalAnalysisService {
             aggregated_result.issues.extend(after_issues.into_iter().filter(in_project));
         }
 
-        if !self.scan_only {
-            let reduced = plugin_registry
-                .run_external_worker_reducers(external_session.as_deref())
-                .map_err(mago_analyzer::error::AnalysisError::from)?;
-            aggregated_result.issues.extend(reduced.into_iter().filter(in_project));
-        }
+        let reduced = plugin_registry
+            .run_external_worker_reducers(external_session.as_deref())
+            .map_err(mago_analyzer::error::AnalysisError::from)?;
+        aggregated_result.issues.extend(reduced.into_iter().filter(in_project));
 
         if !after_analysis {
             snapshots.clear();

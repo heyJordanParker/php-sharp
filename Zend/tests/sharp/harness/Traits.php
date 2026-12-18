@@ -22,6 +22,7 @@ trait HasSlug
     }
 }
 
+/** @enum-interface */
 interface Aligned extends \BackedEnum
 {
     public function label(): string;

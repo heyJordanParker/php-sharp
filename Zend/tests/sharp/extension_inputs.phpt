@@ -13,7 +13,7 @@ const LOUD = "namespace App;\n\npublic static class Loud\n{\n    extension(strin
 const LIBRARY = 'vendor/heyjordanparker/php-sharp-composer';
 const WORDS_PATH = LIBRARY . '/library/Sharp/Text/Words.sharp';
 
-$root = compile_project('extension-inputs', []);
+$root = compile_project('extension-inputs', ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "' . LIBRARY . '/library/"]}}']);
 mkdir("$root/" . dirname(WORDS_PATH), recursive: true);
 mkdir("$root/App");
 file_put_contents("$root/" . LIBRARY . '/composer.json', '{"name": "heyjordanparker/php-sharp-composer"}');

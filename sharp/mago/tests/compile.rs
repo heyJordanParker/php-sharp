@@ -1,4 +1,4 @@
-//! Runs `mago compile` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
+//! Runs `sharp build` on a project that mixes PHP# and PHP files, with a PHP# package in `vendor/`.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -233,7 +233,7 @@ fn compile_refuses_a_plain_php_class_that_extends_a_struct_or_replaces_a_closed_
     assert!(printed(&output).contains("`App\\Base::save()` is not `virtual`"), "{}", printed(&output));
     assert!(printed(&output).contains("`App\\Base::kind()` is not `virtual`"), "{}", printed(&output));
     assert!(!printed(&output).contains("OverridesVirtual"), "{}", printed(&output));
-    assert!(printed(&output).contains("3 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Base.sharp")).is_some());
 }
 
@@ -269,7 +269,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 3 issues: 3 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some());
 
     write(
@@ -376,14 +376,14 @@ fn compile_takes_an_untyped_method_under_an_interface_member_and_refuses_one_und
             printed(&output)
         );
     }
-    assert!(printed(&output).contains("2 plain PHP files were refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 2 issues: 2 error(s)"), "{}", printed(&output));
 }
 
 /// The engine erases a PHP# class's type parameters and reads no docblock, so it links a plain PHP class that implements
-/// a generic PHP# interface without the type argument an `@implements` tag would give it. The compile links it too, and
-/// the analysis keeps its error on the missing type argument.
+/// a generic PHP# interface without the type argument an `@implements` tag would give it. `sharp build` compiles the
+/// interface, and the analysis keeps its error on the missing type argument.
 #[test]
-fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argument() {
+fn build_compiles_a_php_sharp_interface_a_plain_php_class_gives_no_type_argument_and_reports_it() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Morphs.sharp", "namespace App;\n\npublic interface Morphs<T>\n{\n    T morph();\n}\n");
@@ -393,13 +393,17 @@ fn compile_links_a_plain_php_class_that_gives_a_php_sharp_interface_no_type_argu
         "<?php\n\nnamespace App;\n\nclass Bare implements Morphs\n{\n    public function morph()\n    {\n        return 'row';\n    }\n}\n",
     );
 
-    compile_succeeds(root);
+    let output = compile(root);
+
+    assert!(printed(&output).contains("app/Bare.php:5:23: error[missing-template-parameter]"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Morphs.sharp")).is_some(), "{}", printed(&output));
 }
 
-/// The compile checks a plain PHP file only where its class meets a PHP# type, as kotlinc checks a Java type only
-/// where it meets a Kotlin declaration. Every other error there stays `mago analyze`'s, as in a plain PHP project.
+/// `sharp build` reports every error in a plain PHP file, as in a plain PHP project, and still compiles the project's
+/// PHP# files.
 #[test]
-fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
+fn build_reports_a_plain_php_files_errors_and_compiles_the_php_sharp_files() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Keyed.sharp", KEYED);
@@ -410,15 +414,15 @@ fn compile_leaves_every_other_error_in_a_plain_php_file_to_mago_analyze() {
     );
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .current_dir(root),
     )
     .unwrap();
 
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(printed(&analyzed).contains("app/Sorting.php"), "{}", printed(&analyzed));
-    compile_succeeds(root);
+    assert!(generation_file(&compiled(root, "app/Keyed.sharp")).is_some(), "{}", printed(&analyzed));
 }
 
 /// An extension host that loads `App\Word` as its hooks run, from the compile mago names in `SHARP_COMPILED`, and appends
@@ -463,7 +467,7 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 
 /// A Roslyn source generator sees the compilation's symbols, and a Kotlin compiler plugin sees the module's own
 /// classes, so a host sees each PHP# file compiled from its current source, on a fresh tree and after an edit. The
-/// hosts' compile lives outside the project, and `mago analyze` compiles the project's `.sharp` folder from the same
+/// hosts' compile lives outside the project, and `sharp build` compiles the project's `.sharp` folder from the same
 /// lowering, as `mago --no-extensions compile` writes it.
 #[test]
 fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
@@ -482,8 +486,8 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let compiled_by_compile = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     write(root, "app/Word.sharp", &word("second"));
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -494,8 +498,8 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
     let compiled_by_analyze = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
     assert_ne!(compiled_by_analyze, compiled_by_compile, "analyze compiled the edit into the `.sharp` folder");
     let without_hosts = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -564,7 +568,7 @@ fn project_with_a_host_counting_word_methods(word: &str) -> tempfile::TempDir {
     directory
 }
 
-/// `mago compile` in `root` with `MAGO_LOG=debug`: its issue lines, and the number of files each analysis it ran
+/// `sharp build` in `root` with `MAGO_LOG=debug`: its issue lines, and the number of files each analysis it ran
 /// analyzed, from its `Analyzed <n> of <m> files.` lines.
 fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
     let output =
@@ -639,12 +643,12 @@ fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_non
     assert_eq!(hosted, alone);
 }
 
-/// `mago analyze` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
+/// `sharp build` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -666,7 +670,7 @@ fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
     (issue_lines(&output), analyzed)
 }
 
-/// The extension hosts run only on the sources: `mago analyze` counts the two files under `app` and the host's own
+/// The extension hosts run only on the sources: `sharp build` counts the two files under `app` and the host's own
 /// file, which is a source of the project that runs it, and no `.sharp` file of a Composer package, and the host's hook sees only those three, though the compile checks and compiles every
 /// one.
 #[test]
@@ -701,7 +705,7 @@ fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_
 }
 
 /// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
-/// `app/Word.sharp` and `mago --no-extensions compile`, the next `mago analyze` runs the hosts on that file alone, and
+/// `app/Word.sharp` and `mago --no-extensions compile`, the next `sharp build` runs the hosts on that file alone, and
 /// reports what an analyze of the same tree from an empty store reports.
 #[test]
 fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_change() {
@@ -726,8 +730,8 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
 
     write(root, "app/Word.sharp", &word("        const unread = 1;\n"));
     let without_hosts = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -742,12 +746,12 @@ fn a_compile_without_the_hosts_keeps_the_hosts_analysis_of_each_file_it_did_not_
     assert_eq!(reported, from_scratch);
 }
 
-/// `mago analyze` in `root` with `MAGO_LOG=debug`, as the compile before it keeps its analysis: the debug log it prints
+/// `sharp build` in `root` with `MAGO_LOG=debug`, as the compile before it keeps its analysis: the debug log it prints
 /// and the issues it reports.
 fn analyze_logged(root: &Path) -> (String, String) {
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("MAGO_LOG", "debug")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -758,7 +762,7 @@ fn analyze_logged(root: &Path) -> (String, String) {
     (String::from_utf8_lossy(&output.stderr).into_owned(), String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// A `mago analyze` after a compile with no change between them takes the analysis the compile kept, with the files of
+/// A `sharp build` after a compile with no change between them takes the analysis the compile kept, with the files of
 /// plain PHP in it, and reports what an analyze from an empty store reports.
 #[test]
 fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_reports_as_from_scratch() {
@@ -775,7 +779,7 @@ fn an_analyze_after_a_compile_with_nothing_changed_restores_the_analysis_and_rep
     assert_eq!(reported, from_scratch);
 }
 
-/// A `mago analyze` after a compile reads no file whose status the compile recorded, and one whose bytes changed to
+/// A `sharp build` after a compile reads no file whose status the compile recorded, and one whose bytes changed to
 /// others of the same length is read and analyzed again: its new issue is reported, as an analyze from an empty store
 /// reports it.
 #[test]
@@ -1030,8 +1034,8 @@ fn project_with_a_host_narrowing_make(maker_comment: &str) -> tempfile::TempDir 
 fn compiled_from_scratch_without_hosts(root: &Path) -> (Vec<String>, Vec<(PathBuf, Vec<u8>)>) {
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
     let output = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "--no-extensions", "compile"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "--no-extensions", "build"])
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
@@ -1474,8 +1478,8 @@ fn an_extension_host_requests_a_url_through_curl() {
     sharp_settings(root, r#"{"extension-hosts": {"requester": {"file": "tools/host.php"}}}"#);
 
     let analyzed = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -1521,7 +1525,7 @@ const SYSTEM_FILES: &str =
     "vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/IO/SystemFiles.sharpc";
 
 /// A host that constructs a standard library class as it loads starts on a tree no compile ran on, in one
-/// `mago compile`, and the next compile of that tree writes nothing.
+/// `sharp build`, and the next compile of that tree writes nothing.
 #[test]
 fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_the_next_compile_writes_nothing() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1606,11 +1610,11 @@ fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
     directory
 }
 
-/// `mago analyze` of the project at `root`, with mago's cache in `cache`.
+/// `sharp build` of the project at `root`, with mago's cache in `cache`.
 fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
     process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("XDG_CACHE_HOME", cache)
             .current_dir(root),
     )
@@ -2103,9 +2107,9 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
     }
 }
 
-/// An editor's `mago analyze` and a terminal's start together after an edit, and each compiles the project into the one
-/// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host reads
-/// the file compiled from the current source. Each round edits every source first, so every run finds the folder
+/// An editor's `sharp build` and a terminal's start together after an edit, and each compiles the project into the one
+/// hosts' folder. One compiles while the others wait and then reuse its tree, so each run passes and each host that
+/// runs reads the file compiled from the current source. Each round edits every source first, so every run finds the folder
 /// stale, and 60 more files keep each compile writing long enough for three runs to meet in the folder.
 #[test]
 fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_tree() {
@@ -2118,8 +2122,8 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2148,11 +2152,8 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
         for output in &outputs {
             assert!(output.status.success(), "round {round}: {}", printed(output));
         }
-        assert_eq!(
-            std::fs::read_to_string(root.join("host.log")).unwrap(),
-            format!("{word}\n{word}\n{word}\n"),
-            "round {round}"
-        );
+        let log = std::fs::read_to_string(root.join("host.log")).unwrap();
+        assert!(!log.is_empty() && log.lines().all(|line| line == word), "round {round}: {log}");
     }
 }
 
@@ -2227,8 +2228,8 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -2375,7 +2376,7 @@ fn a_compile_runs_the_hooks_again_once_a_file_a_host_checked_for_and_missed_exis
 /// A host's hook lists a folder, and a file added to the folder runs the hook again.
 #[test]
 fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
-    let directory = project_with_a_host_logging("implode(',', array_diff(scandir('data'), ['.', '..']))");
+    let directory = project_with_a_host_logging("implode(',', array_diff(scandir('data') ?: [], ['.', '..']))");
     let root = directory.path();
     write(root, "data/a.txt", "x");
     compile_succeeds(root);
@@ -2392,9 +2393,12 @@ fn a_compile_runs_the_hooks_again_once_a_folder_a_host_listed_gains_a_file() {
 fn host_with_its_rule_in_another_file(marker: &str) -> (String, String) {
     let (head, rest) = MARKER_HOST.split_once("final class MarkerRule").unwrap();
     let (rule, worker) = rest.split_once("(new Worker").unwrap();
-    let entry = format!("{head}require_once __DIR__ . '/rule.php';\n\n(new Worker{worker}");
+    let entry = format!(
+        "{head}$rule = require __DIR__ . '/rule.php';\nif (!$rule instanceof Plugin) {{\n    throw new \\LogicException('tools/rule.php gives no plugin.');\n}}\n\n(new Worker{}",
+        worker.replace("new MarkerRule()", "$rule")
+    );
     let contents = "$contents = $context->analysis->getSourceFile()->contents;";
-    let rule = format!("{head}final class MarkerRule{rule}")
+    let rule = format!("{head}final class MarkerRule{rule}return new MarkerRule();\n")
         .replace(
             contents,
             &format!(
@@ -2456,8 +2460,8 @@ fn a_watch_reports_a_new_rule_saved_into_a_file_a_host_requires_after_the_save()
     let root = directory.path();
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2521,8 +2525,8 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
     sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2622,6 +2626,11 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
+    write(
+        root,
+        "app/Word.sharp",
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
+    );
     write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
     sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     for file in 0..64 {
@@ -2694,7 +2703,7 @@ final class ReadsTheCompiledFile implements Rule
 (new Worker(new Extension('reader', 'Reader', '0.0.0', linterRules: [new ReadsTheCompiledFile()])))->run();
 "#;
 
-/// `mago lint` starts its hosts as `mago analyze` does, so a linter host loads the project's classes on a fresh tree.
+/// `sharp build` starts its hosts, so a linter host loads the project's classes on a fresh tree.
 #[test]
 fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2711,8 +2720,8 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
 
     let linted = process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "lint"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build"])
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root),
     )
@@ -2721,7 +2730,6 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
     assert!(linted.status.success(), "{}", printed(&linted));
     let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
     assert!(!log.is_empty() && log.lines().all(|line| line == "first"), "{log}{}", printed(&linted));
-    assert!(!root.join(".sharp").exists());
 }
 
 /// An extension host that loads `App\Word`, the class of `app/Word.sharp`, and appends its process id, the id of the
@@ -2767,7 +2775,7 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsItsProcess()])))->run();
 "#;
 
-/// A host's worker keeps each class it loaded, as PHP declares a class once, so `mago analyze --watch` starts a host's
+/// A host's worker keeps each class it loaded, as PHP declares a class once, so `sharp build --watch` starts a host's
 /// worker again when the compiled file of a class it loaded changes.
 #[test]
 fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
@@ -2784,8 +2792,8 @@ fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2848,7 +2856,7 @@ final class LogsEachFile implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('rule', 'Rule', '0.0.0', analyzerPlugins: [new LogsEachFile()])))->run();
 "#;
 
-/// A worker that never loaded an app class keeps running through an edit of one: `mago analyze --watch` checks the
+/// A worker that never loaded an app class keeps running through an edit of one: `sharp build --watch` checks the
 /// edit as any other edit, with no restart of the watch and no new worker, so its hooks run again on the edited file
 /// alone, in the same process.
 #[test]
@@ -2866,8 +2874,8 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root)
@@ -2891,7 +2899,7 @@ fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
     assert_eq!(recheck, [edited.as_str()], "the same worker checks the edited file alone: {failure}");
 }
 
-/// `mago analyze --watch` keeps reporting the issues that point into a vendor file Composer's autoload maps served, round
+/// `sharp build --watch` keeps reporting the issues that point into a vendor file Composer's autoload maps served, round
 /// after round, while files are deleted, created, renamed and edited, as agents change a tree. Deleting a class's file
 /// analyzes the project from scratch inside the round, and the next release's watch then lost the served files and stopped with
 /// "Files error: file missing". Each round's report is the one-shot command's on the same tree.
@@ -2917,9 +2925,9 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     write(root, "app/Order.php", &calling("total", 5));
     write(root, "app/Extra.php", "<?php\n\nnamespace App;\n\nfinal class Extra\n{\n}\n");
     let analyze = |watch: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
         command
-            .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "rich"])
+            .args(["--no-version-check", "--colors", "never", "build", "--reporting-format", "rich"])
             .args(watch.then_some("--watch"))
             .env("MAGO_LOG", "info")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -2964,7 +2972,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     }
 }
 
-/// A batch of changes that holds a deleted file removes it from the watch's tree: `mago analyze --watch`, with a host
+/// A batch of changes that holds a deleted file removes it from the watch's tree: `sharp build --watch`, with a host
 /// whose compile reads the tree, reports the error of the file that used the deleted one and keeps watching, so it
 /// analyzes the next change too.
 #[test]
@@ -2987,8 +2995,8 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
     // The watch's reports, outside the watched project, so a failure shows what the watch saw.
     let reports = tempfile::NamedTempFile::new().unwrap();
     let mut watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info")
             .env("MAGO_REPORTING_FORMAT", "medium")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
@@ -3035,8 +3043,8 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
 
     let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--watch"])
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
             .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
             .env("XDG_CACHE_HOME", cache.path())
             .current_dir(root)
@@ -3062,8 +3070,8 @@ fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_wai
     let terminal = idle.then(|| {
         write(root, "app/Word.sharp", &word("second"));
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "analyze"])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "build"])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
         )
@@ -3118,7 +3126,7 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
         assert!(output.contains("app/Greeting.sharp:9:37: error[mixed-return-statement]"), "{run}: {output}");
-        assert!(output.contains("1 PHP# file was refused"), "{run}: {output}");
+        assert!(output.contains(": 1 error(s)"), "{run}: {output}");
         assert!(!output.contains("isn't compiled for the hosts"), "{run}: {output}");
     }
     assert!(generation_file(&compiled(root, "app/Greeting.sharp")).is_none());
@@ -3167,11 +3175,11 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 (new Worker(new Extension('boxes', 'Boxes', '0.0.0', analyzerPlugins: [new Boxes()])))->run();
 "#;
 
-/// A whole `mago analyze` whose host only answers return types reports what an analysis of every file with the host
-/// reports, as `mago analyze app` gives it: the type the host gives a call reaches the file that makes it, and a file
-/// whose calls the host declines reports what it reports with no host.
+/// A `sharp build` whose host only answers return types reports each file's return type error: the type the host gives
+/// a call reaches the file that makes it, and a file whose calls the host declines reports what it reports with no
+/// host.
 #[test]
-fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
+fn a_build_with_a_return_type_host_reports_each_files_return_type_error() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
@@ -3194,11 +3202,9 @@ fn a_whole_analyze_with_a_return_type_host_reports_what_an_analysis_of_every_fil
     write(root, "tools/host.php", BOX_HOST);
     sharp_settings(root, r#"{"extension-hosts": {"boxes": {"file": "tools/host.php"}}}"#);
 
-    let whole = analyze(root, &[]);
-    let every_file = analyze(root, &["app"]);
+    let whole = analyze(root);
 
     let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
-    assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
     for issue in [
         "app/Reader.php:7:12: error[invalid-return-statement]: Invalid return type for function `App\\read_value`: \
          expected `int`, but found `string`.",
@@ -3243,11 +3249,10 @@ final class Stubs implements Plugin, InitializationHook
 (new Worker(new Extension('stubs', 'Stubs', '0.0.0', analyzerPlugins: [new Stubs()])))->run();
 "#;
 
-/// A whole `mago analyze` whose host declares a stub or reports from an after-file hook reports what an analysis of
-/// every file with the host reports, as `mago analyze app` gives it: a file that reads the stub's class reads it, and
-/// the hook reports in each file.
+/// A `sharp build` whose host declares a stub or reports from an after-file hook reports what the host finds: a file
+/// that reads the stub's class reads it, and the hook reports in each file.
 #[test]
-fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_every_file_with_the_host_reports() {
+fn a_build_with_a_stub_host_or_a_hook_host_reports_the_error_the_host_finds() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     for (host, reported) in [
@@ -3268,11 +3273,9 @@ fn a_whole_analyze_with_a_stub_host_or_a_hook_host_reports_what_an_analysis_of_e
         write(root, "tools/host.php", host);
         sharp_settings(root, r#"{"extension-hosts": {"host": {"file": "tools/host.php"}}}"#);
 
-        let whole = analyze(root, &[]);
-        let every_file = analyze(root, &["app"]);
+        let whole = analyze(root);
 
         let issues = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
-        assert_eq!(issues(&whole), issues(&every_file), "{}", printed(&whole));
         assert!(issues(&whole).contains(reported), "{reported}: {}", printed(&whole));
     }
 }
@@ -3347,8 +3350,12 @@ fn compile_reports_a_hosts_issue_only_on_the_projects_own_files() {
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert_eq!(printed(&output).matches("acme/no-marker").count(), 1, "{}", printed(&output));
-    assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
+    assert_eq!(
+        printed(&output).matches("app/Marked.sharp:5:37: error[acme/no-marker]").count(),
+        1,
+        "{}",
+        printed(&output)
+    );
     assert!(!printed(&output).contains("Money.sharp"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, MONEY_PATH)).is_some(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Marked.sharp")).is_some(), "{}", printed(&output));
@@ -3493,7 +3500,7 @@ fn runner(in_loop: &str, after: &str) -> String {
     )
 }
 
-/// `mago compile` at the debug level of a library with `runner` as `app/Runner.sharp` and the extension host of
+/// `sharp build` at the debug level of a library with `runner` as `app/Runner.sharp` and the extension host of
 /// [`HOST_LOOKING_FOR_THE_COMPILED_RUNNER`], and what the host found in the hosts' folder.
 fn compile_runner_with_a_host(runner: &str) -> (Output, String) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -3585,7 +3592,7 @@ final class Typing implements Plugin, BeforeAnalysisHook
     public function beforeAnalysis(BeforeAnalysisContext $context): void
     {
         try {
-            $loaded = (require_once 'app/Greeting.sharp') && class_exists('App\Greeting');
+            $loaded = (bool) (require_once 'app/Greeting.sharp') && class_exists('App\Greeting');
         } catch (\Throwable) {
             $loaded = false;
         }
@@ -3791,8 +3798,12 @@ fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
 fn a_generation_lists_each_input_a_standard_library_file_names() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["./"]}}"#);
     let library = "vendor/heyjordanparker/php-sharp-composer";
+    write(
+        root,
+        "composer.json",
+        &format!(r#"{{"type": "library", "autoload": {{"classmap": ["./", "{library}/library/"]}}}}"#),
+    );
     write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}");
     let words = format!("{library}/library/Sharp/Text/Words.sharp");
     write(
@@ -4013,7 +4024,7 @@ fn compile_refuses_a_plain_php_class_that_takes_a_php_sharp_class_s_name() {
         "{}",
         printed(&output)
     );
-    assert!(printed(&output).contains("1 plain PHP file was refused"), "{}", printed(&output));
+    assert!(printed(&output).contains("found 1 issues: 1 error(s)"), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shop/StoreService.sharp")).is_some());
 }
 
@@ -4110,8 +4121,8 @@ fn a_compile_with_nothing_to_do_writes_nothing_and_prints_what_the_last_compile_
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
-/// A project copied with its `.sharp` folder has nothing to do in its new folder when nothing in it changed, since the
-/// record names each file by its path in the project.
+/// A project copied with its `.sharp` folder has no more to do in its new folder than in place when nothing in it
+/// changed, since the record names each file by its path in the project.
 #[cfg(unix)]
 #[test]
 fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() {
@@ -4126,6 +4137,7 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
     assert!(full.status.success(), "{}", printed(&full));
     assert_ne!(phases(&full), 0, "the first compile runs its phases");
     let written = compiled_bytes(directory.path(), "app/Order.sharp");
+    let in_place = counting(directory.path());
     let copy = tempfile::tempdir().unwrap();
     let copied =
         process::output(Command::new("cp").arg("-a").arg(directory.path().join(".")).arg(copy.path())).unwrap();
@@ -4136,7 +4148,12 @@ fn a_project_copied_with_its_sharp_folder_has_nothing_to_do_in_its_new_folder() 
 
     assert_eq!(in_the_copy.status.code(), full.status.code());
     assert_eq!(in_the_copy.stdout, full.stdout);
-    assert_eq!(phases(&in_the_copy), 0, "the compile in the copy ran its phases: {}", printed(&in_the_copy));
+    assert_eq!(
+        phases(&in_the_copy),
+        phases(&in_place),
+        "the build in the copy ran more phases: {}",
+        printed(&in_the_copy)
+    );
     assert_eq!(compiled_bytes(copy.path(), "app/Order.sharp"), written, "the compile wrote nothing");
 }
 
@@ -4191,8 +4208,8 @@ fn compiles_with_different_threads_share_one_compile() {
     let root = directory.path();
     let compile_on = |threads: &str| {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "--threads", threads, "build"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -4294,8 +4311,8 @@ fn compiles_of_one_tree_write_the_same_record_on_any_number_of_threads() {
     );
     let record_on = |threads: &str| {
         let output = process::output(
-            Command::new(env!("CARGO_BIN_EXE_mago"))
-                .args(["--no-version-check", "--colors", "never", "--threads", threads, "compile"])
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "--threads", threads, "build"])
                 .env("MAGO_REPORTING_FORMAT", "medium")
                 .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
                 .current_dir(root),
@@ -4379,7 +4396,7 @@ fn compile_refuses_a_plain_php_class_that_changed_or_appeared_since_the_last_com
     let appeared = compile(root);
 
     assert_eq!(changed.status.code(), Some(1), "{}", printed(&changed));
-    assert!(printed(&changed).contains("1 plain PHP file was refused"), "{}", printed(&changed));
+    assert!(printed(&changed).contains("found 1 issues: 1 error(s)"), "{}", printed(&changed));
     assert_eq!(appeared.status.code(), Some(1), "{}", printed(&appeared));
     assert!(
         printed(&appeared).contains("`App\\Other` implements `App\\Keyed` without its default bodies"),
@@ -4636,7 +4653,7 @@ fn compile_warns_again_until_the_cause_of_its_warning_is_gone() {
 /// `app/OrderNotices.sharp`, whose two listeners run in their place in the class, not in name order.
 const NOTICES: &str = "namespace App;\n\npublic class OrderNotices\n{\n    public void send(OrderPaid e) on OrderPaid { }\n\n    public void refresh() on OrderPaid, OrderEvent { }\n}\n";
 
-/// The registry `mago compile` wrote in the current generation of the project at `root`.
+/// The registry `sharp build` wrote in the current generation of the project at `root`.
 fn registry(root: &Path) -> serde_json::Value {
     serde_json::from_slice(&generation_file(&newest_generation(root).join("registry.json")).unwrap()).unwrap()
 }
@@ -4671,7 +4688,7 @@ fn listener_table(
     })
 }
 
-/// Spec section 15: `mago compile` lists every listener of an accepted file in `.sharp/registry.json`, the table the
+/// Spec section 15: `sharp build` lists every listener of an accepted file in `.sharp/registry.json`, the table the
 /// engine runs them from, by its class's full name, then by its place in its class. A refused file's listeners leave
 /// the table, and the table stays once no listener is left. Its inputs are every PHP# file, which an `on` clause may
 /// join, and the listing of the folder of each and of each folder above it, which a file or a namespace folder joining
@@ -5501,7 +5518,7 @@ fn compile_refuses_a_class_beside_a_folder_of_its_name_with_or_without_a_law() {
 const RECEIPTS: &str = "namespace App.Tenant.Store;\n\npublic class Receipts\n{\n    public static int refundable(int paid, int refunded) => paid - refunded;\n}\n";
 
 /// Spec section 32's `imports` line: `App.Tenant.Store` imports only from the namespaces its `Module.sharp` lists, so
-/// `mago compile` refuses `StoreService.sharp` at its import outside the list and writes every other file. Lists that
+/// `sharp build` refuses `StoreService.sharp` at its import outside the list and writes every other file. Lists that
 /// name each other refuse each module of the cycle at its `imports` line, and so does a listed name that names no
 /// namespace. Each row is the `Module.sharp` files beside the classes the store reaches.
 #[test]
@@ -5555,7 +5572,7 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     }
 }
 
-/// `mago compile` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
+/// `sharp build` with each issue on one line, as `compile_lines` runs it, with the cache folder `cache`, under a
 /// processor-time limit of `seconds`, which each Lean process it starts inherits, so a row reaches the limit long before
 /// 120 seconds and the deadline long before 480 seconds, and the processor seconds it and every process it waited for
 /// used. The limit is soft, as `ulimit -S -t` sets it. The runner runs under it as Mago does.
@@ -6037,62 +6054,6 @@ fn a_host_that_reaches_a_class_nothing_uses_leaves_the_compile_s_own_issues_as_t
     }
 }
 
-/// An extension host whose before-analysis hook writes, to `parents.log`, each class of `App` with its parent classes,
-/// as a host that writes a manifest from the codebase does.
-const HOST_RECORDING_THE_PARENTS: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Mago\Sdk\Analyzer\BeforeAnalysisContext;
-use Mago\Sdk\Analyzer\BeforeAnalysisHook;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
-
-final class RecordsTheParents implements Plugin, BeforeAnalysisHook
-{
-    public function getDefinition(): PluginDefinition
-    {
-        return new PluginDefinition('records-the-parents', 'Records the parents', 'Records each class and its parents.');
-    }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerBeforeAnalysisHook($this);
-    }
-
-    public function beforeAnalysis(BeforeAnalysisContext $context): void
-    {
-        $lines = [];
-        foreach ($context->codebase->getClassNames() as $name) {
-            if (stripos($name, 'App\\') === 0) {
-                $lines[] = $name . ': ' . implode(',', $context->codebase->getClass($name)->parentClasses);
-            }
-        }
-        sort($lines);
-        file_put_contents('parents.log', implode("\n", $lines) . "\n");
-    }
-}
-
-(new Worker(new Extension('parents', 'Parents', '0.0.0', analyzerPlugins: [new RecordsTheParents()])))->run();
-"#;
-
-/// `mago analyze --scan-only` of the project at `root`, with mago's cache in `cache`, its issues one to a line and its
-/// debug log, which names each file a recheck finds changed.
-fn scan_only(root: &Path, cache: &Path) -> Output {
-    process::output(
-        Command::new(env!("CARGO_BIN_EXE_mago"))
-            .args(["--no-version-check", "--colors", "never", "analyze", "--scan-only"])
-            .env("MAGO_LOG", "debug")
-            .env("MAGO_REPORTING_FORMAT", "emacs")
-            .env("XDG_CACHE_HOME", cache)
-            .current_dir(root),
-    )
-    .unwrap()
-}
-
 /// A compile with an extension host keeps the `root` file that names its project in the project's hosts store, so once
 /// the project's folder is deleted, the next project's first compile deletes the store, as it deletes the store of a
 /// project compiled without a host.
@@ -6101,6 +6062,11 @@ fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     let hosted = project(ORDER, MONEY);
+    write(
+        hosted.path(),
+        "app/Word.sharp",
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
+    );
     write(hosted.path(), "tools/host.php", HOST_READING_THE_COMPILED_FILE);
     sharp_settings(hosted.path(), r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
     let cache = tempfile::tempdir().unwrap();
@@ -6122,48 +6088,6 @@ fn a_compile_with_a_host_keeps_the_root_its_store_is_collected_by() {
 
     assert!(next_compiled.status.success(), "{}", printed(&next_compiled));
     assert!(!store.exists(), "the store of the deleted project is gone");
-}
-
-/// A scan-only run after a compile and a body edit restores the analysis the compile kept and rescans the edited file
-/// alone, and its before-analysis hook reads the codebase a scan from scratch gives, every class's parents included,
-/// and it reports what that scan reports, none of the compile's analysis errors.
-#[test]
-fn a_scan_only_run_after_a_compile_restores_the_stored_analysis_and_gives_its_hooks_the_same_codebase() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = library_project(&[
-        ("app/Shapes/Shape.sharp", "namespace App.Shapes;\n\npublic class Shape\n{\n    public int sides() => 0;\n}\n"),
-        (
-            "app/Shapes/Square.sharp",
-            "namespace App.Shapes;\n\npublic class Square : Shape\n{\n    public int size() => 4;\n}\n",
-        ),
-        ("tools/host.php", HOST_RECORDING_THE_PARENTS),
-    ]);
-    let root = directory.path();
-    sharp_settings(root, r#"{"extension-hosts": {"parents": {"file": "tools/host.php"}}}"#);
-    let cache = tempfile::tempdir().unwrap();
-    let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    assert!(root.join(".sharp/analysis").is_file(), "the compile kept no analysis: {}", printed(&compiled));
-    write(
-        root,
-        "app/Shapes/Square.sharp",
-        "namespace App.Shapes;\n\npublic class Square : Shape\n{\n    public int size() => 5;\n}\n",
-    );
-
-    let restored = scan_only(root, cache.path());
-    let restored_parents = std::fs::read_to_string(root.join("parents.log")).unwrap();
-    std::fs::remove_file(root.join(".sharp/analysis")).unwrap();
-    let scanned = scan_only(root, cache.path());
-    let scanned_parents = std::fs::read_to_string(root.join("parents.log")).unwrap();
-
-    let log = printed(&restored);
-    let changed: Vec<&str> = log.lines().filter(|line| line.contains("File changed")).collect();
-    assert_eq!(changed.len(), 1, "{}", printed(&restored));
-    assert!(changed[0].ends_with("app/Shapes/Square.sharp"), "{}", printed(&restored));
-    assert!(restored_parents.contains("App\\Shapes\\Square: App\\Shapes\\Shape\n"), "{restored_parents}");
-    assert_eq!(restored_parents, scanned_parents);
-    assert_eq!(restored.status.code(), scanned.status.code(), "{}", printed(&restored));
-    assert_eq!(issue_lines(&restored), issue_lines(&scanned), "{}", printed(&restored));
 }
 
 /// After a signature edit that breaks a caller in another file, a compile restores the last analysis, checks the

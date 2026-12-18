@@ -48,6 +48,6 @@ final class Pivot
 
     public static function json(mixed $value): string
     {
-        return json_encode($value instanceof \Traversable ? iterator_to_array($value) : $value);
+        return json_encode($value instanceof \Traversable ? iterator_to_array($value) : $value, JSON_THROW_ON_ERROR);
     }
 }

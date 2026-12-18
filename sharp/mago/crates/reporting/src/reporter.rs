@@ -5,7 +5,7 @@
 //! different formatting styles (rich, medium, short, JSON, etc.), and optional
 //! pagination for terminal output.
 //!
-//! The reporter can filter issues based on baseline files and severity levels,
+//! The reporter can filter issues by severity level,
 //! and can sort issues for better readability.
 
 use std::io::Write;
@@ -13,11 +13,8 @@ use std::io::Write;
 use mago_database::DatabaseReader;
 use mago_database::ReadDatabase;
 
-use crate::Issue;
 use crate::IssueCollection;
 use crate::Level;
-use crate::UNSUPPRESSIBLE_ERROR;
-use crate::baseline::Baseline;
 use crate::color::ColorChoice;
 use crate::error::ReportingError;
 use crate::formatter::FormatterConfig;
@@ -70,16 +67,9 @@ pub struct ReporterConfig {
 /// Status information returned after reporting issues.
 ///
 /// This struct provides detailed statistics about the reporting operation,
-/// including baseline filtering results and severity level information.
+/// including severity level information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReportStatus {
-    /// The number of baseline entries that no longer correspond to any current
-    /// issue (i.e. dead / stale entries). Zero when the baseline is up to date.
-    pub baseline_dead_issues: usize,
-
-    /// The number of issues that were filtered out by the baseline.
-    pub baseline_filtered_issues: usize,
-
     /// The highest severity level among the reported issues.
     pub highest_reported_level: Option<Level>,
 
@@ -93,8 +83,8 @@ pub struct ReportStatus {
 /// The main reporter that handles formatting and outputting issues.
 ///
 /// The reporter takes a collection of issues and outputs them according to
-/// the configured format and options. It can apply baseline filtering,
-/// severity filtering, and sorting before output.
+/// the configured format and options. It can apply severity filtering
+/// and sorting before output.
 #[derive(Debug)]
 pub struct Reporter {
     database: ReadDatabase,
@@ -110,15 +100,15 @@ impl Reporter {
 
     /// Report issues to the configured target.
     ///
-    /// This method applies baseline filtering, severity filtering, and sorting
+    /// This method applies severity filtering and sorting
     /// based on the reporter configuration, then formats and outputs the issues.
     ///
     /// # Errors
     ///
     /// Returns a [`ReportingError`] if formatting or writing the issues fails.
-    pub fn report(&self, issues: IssueCollection, baseline: Option<Baseline>) -> Result<ReportStatus, ReportingError> {
+    pub fn report(&self, issues: IssueCollection) -> Result<ReportStatus, ReportingError> {
         let mut writer = self.config.target.resolve();
-        let status = self.report_to(issues, baseline, &mut writer)?;
+        let status = self.report_to(issues, &mut writer)?;
         // When writing to pipes, some formatters do not flush the last line of json
         writer.flush()?;
 
@@ -134,36 +124,11 @@ impl Reporter {
     /// # Errors
     ///
     /// Returns a [`ReportingError`] if formatting or writing the issues fails.
-    pub fn report_to<W>(
-        &self,
-        mut issues: IssueCollection,
-        baseline: Option<Baseline>,
-        writer: &mut W,
-    ) -> Result<ReportStatus, ReportingError>
+    pub fn report_to<W>(&self, issues: IssueCollection, writer: &mut W) -> Result<ReportStatus, ReportingError>
     where
         W: Write,
     {
-        issues = in_contents(issues, &self.database);
-
-        // Apply baseline filtering
-        let mut baseline_dead_issues = 0;
-        let mut baseline_filtered_issues = 0;
-        if let Some(baseline) = baseline {
-            let is_unsuppressible_error = |issue: &&Issue| issue.code.as_deref() == Some(UNSUPPRESSIBLE_ERROR);
-            let original_count = issues.len();
-            let original_warnings: Vec<Issue> = issues.iter().filter(is_unsuppressible_error).cloned().collect();
-            let comparison = baseline.compare_with_issues(&issues, &self.database);
-            let filtered_issues = baseline.filter_issues(issues, &self.database);
-            let added_warnings = filtered_issues
-                .iter()
-                .filter(is_unsuppressible_error)
-                .filter(|issue| !original_warnings.contains(issue))
-                .count();
-
-            baseline_filtered_issues = original_count + added_warnings - filtered_issues.len();
-            baseline_dead_issues = comparison.removed_issues.len();
-            issues = filtered_issues;
-        }
+        let issues = in_contents(issues, &self.database);
 
         // Track reported issue stats before formatting
         let total_reported_issues = issues.len();
@@ -173,8 +138,6 @@ impl Reporter {
         // Early return if no issues to report
         if total_reported_issues == 0 && !self.config.format.requires_output_when_empty() {
             return Ok(ReportStatus {
-                baseline_dead_issues,
-                baseline_filtered_issues,
                 highest_reported_level: None,
                 lowest_reported_level: None,
                 total_reported_issues: 0,
@@ -194,13 +157,7 @@ impl Reporter {
         // Dispatch to the appropriate formatter
         dispatch_format(self.config.format, writer, &issues, &self.database, &formatter_config)?;
 
-        Ok(ReportStatus {
-            baseline_dead_issues,
-            baseline_filtered_issues,
-            highest_reported_level,
-            lowest_reported_level,
-            total_reported_issues,
-        })
+        Ok(ReportStatus { highest_reported_level, lowest_reported_level, total_reported_issues })
     }
 }
 

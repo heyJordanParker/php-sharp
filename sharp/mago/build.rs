@@ -1,5 +1,4 @@
 pub fn main() {
-    println!("cargo:rustc-env=TARGET={}", std::env::var("TARGET").unwrap());
     println!("cargo:rerun-if-changed=build.rs");
 
     // The release's version, which release.yml sets, or else the root package's 0.0.0, as rustc takes CFG_RELEASE.

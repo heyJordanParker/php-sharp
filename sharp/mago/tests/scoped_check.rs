@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::missing_panics_doc)]
 
-//! Runs `mago analyze` on projects with an extension host: on named paths of a project whose extension judges files
+//! Runs `sharp build` on projects with an extension host: on named paths of a project whose extension judges files
 //! against each other, and on a project whose host's file fails or logs while it loads.
 
 use std::io::Write;
@@ -37,9 +37,9 @@ fn workspace(repository: &Path) -> tempfile::TempDir {
 }
 
 fn command(workspace: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mago"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
-        .args(["--no-version-check", "--colors", "never", "analyze", "--reporting-format", "json"])
+        .args(["--no-version-check", "--colors", "never", "build", "--reporting-format", "json"])
         .args(arguments)
         .current_dir(workspace);
     command
@@ -103,7 +103,7 @@ fn the_named_check_is_the_whole_check() {
     let directory = workspace(repository);
 
     let whole = issues(&analyze(directory.path(), &[]));
-    let scoped_output = analyze(directory.path(), &["src/Second.php"]);
+    let scoped_output = analyze_stdin(directory.path(), &["--stdin-input", "src/Second.php"], SECOND);
     let scoped = issues(&scoped_output);
 
     assert!(
@@ -142,8 +142,8 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
 
     for (entry_point, issues) in [
         ("--staged", issues(&analyze(directory.path(), &["--staged"]))),
-        ("--stdin-input", issues(&analyze_stdin(directory.path(), &["src/Second.php", "--stdin-input"], SECOND))),
-        ("--watch", first_watch_report(directory.path(), &["--watch", "src/Second.php"])),
+        ("--stdin-input", issues(&analyze_stdin(directory.path(), &["--stdin-input", "src/Second.php"], SECOND))),
+        ("--watch", first_watch_report(directory.path(), &["--watch"])),
     ] {
         assert!(reports_the_duplicate_route_in(&issues, "src/Second.php"), "{entry_point}: {issues:#?}");
         assert!(
@@ -151,113 +151,6 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
             "{entry_point} reports in the unnamed file too: {issues:#?}"
         );
     }
-}
-
-#[test]
-fn a_substituted_file_is_checked_in_place_of_the_file_it_replaces() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let directory = workspace(repository);
-    let mutated = directory.path().join("tmp/Second.php");
-    std::fs::create_dir_all(directory.path().join("tmp")).expect("tmp directory");
-    std::fs::write(&mutated, SECOND.replace("return 2;", "return 'mutated';")).expect("mutated file");
-    let original = directory.path().join("src/Second.php");
-    let substitution = format!("{}={}", original.display(), mutated.display());
-
-    let issues = issues(&analyze(directory.path(), &["--substitute", &substitution, "src/Second.php"]));
-
-    assert!(
-        reports_the_duplicate_route_in(&issues, "src/Second.php"),
-        "the mutated file is checked against the rest of the project: {issues:#?}"
-    );
-    assert!(
-        issues
-            .iter()
-            .any(|issue| issue["code"] == "invalid-return-statement" && primary_file(issue) == Some("src/Second.php")),
-        "the mutated file's own issue is reported at the original's path: {issues:#?}"
-    );
-}
-
-/// The plain PHP class `App\Box` of a project whose `composer.json` maps `App` to `app/`, and `drafts/`, which its
-/// `autoload.exclude-from-classmap` leaves out.
-fn namespaced_project() -> tempfile::TempDir {
-    let directory = tempfile::tempdir().expect("temporary project");
-    std::fs::create_dir_all(directory.path().join("app")).expect("src directory");
-    std::fs::create_dir_all(directory.path().join("drafts")).expect("drafts directory");
-    std::fs::write(
-        directory.path().join("composer.json"),
-        r#"{"name": "acme/shop", "type": "project", "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["drafts/"],
-            "exclude-from-classmap": ["drafts"]}}"#,
-    )
-    .expect("composer.json");
-    std::fs::write(directory.path().join("app/Box.php"), "<?php\n\nnamespace App;\n\nfinal class Box\n{\n}\n")
-        .expect("Box.php");
-
-    directory
-}
-
-/// A PHP# draft of `Box` that declares a namespace its folder doesn't hold.
-const MISPLACED_BOX: &str = "namespace Other;\n\npublic final class Box\n{\n}\n";
-
-/// Each issue of `issues` as `file code: message`.
-fn located(issues: &[Value]) -> Vec<String> {
-    let mut located: Vec<String> = issues
-        .iter()
-        .map(|issue| {
-            format!(
-                "{} {}: {}",
-                primary_file(issue).unwrap_or_default(),
-                issue["code"].as_str().unwrap_or_default(),
-                issue["message"].as_str().unwrap_or_default()
-            )
-        })
-        .collect();
-    located.sort();
-
-    located
-}
-
-/// The issues the draft `MISPLACED_BOX` gets where it stands in place of `app/Box.php`, as `app/Box.sharp`.
-fn in_place_issues() -> Vec<String> {
-    let project = namespaced_project();
-    std::fs::remove_file(project.path().join("app/Box.php")).expect("the original moves aside");
-    std::fs::write(project.path().join("app/Box.sharp"), MISPLACED_BOX).expect("the draft in place");
-
-    located(&issues(&analyze(project.path(), &[])))
-}
-
-/// A draft is checked as the file it replaces would be at the original's path, whatever folder holds it: a draft
-/// outside the project takes the original's package and folder namespace, so it gets the folder-namespace error it
-/// gets in place, named at the original's path with the draft's own extension.
-#[test]
-fn a_draft_outside_the_project_is_checked_in_place_of_the_file_it_replaces() {
-    let in_place = in_place_issues();
-    assert!(
-        in_place.contains(&"app/Box.sharp semantics: This file's folder holds the namespace `App`, so the file declares `namespace App;`.".to_owned()),
-        "{in_place:#?}"
-    );
-
-    let project = namespaced_project();
-    let outside = tempfile::tempdir().expect("a folder outside the project");
-    let draft = outside.path().join("Box.sharp");
-    std::fs::write(&draft, MISPLACED_BOX).expect("the draft");
-    let substitution = format!("{}={}", project.path().join("app/Box.php").display(), draft.display());
-
-    assert_eq!(located(&issues(&analyze(project.path(), &["--substitute", &substitution]))), in_place);
-}
-
-/// A draft's own folder never excludes it: one in a folder the project excludes is checked as the original would be.
-#[test]
-fn a_draft_in_an_excluded_folder_is_checked_in_place_of_the_file_it_replaces() {
-    let in_place = in_place_issues();
-
-    let project = namespaced_project();
-    let draft = project.path().join("drafts/Box.sharp");
-    std::fs::write(&draft, MISPLACED_BOX).expect("the draft");
-    let substitution = format!("{}={}", project.path().join("app/Box.php").display(), draft.display());
-
-    assert_eq!(located(&issues(&analyze(project.path(), &["--substitute", &substitution]))), in_place);
 }
 
 /// A project of one source file and the host `acme`, whose file is `host`, the PHP after its `<?php`.
@@ -276,7 +169,7 @@ fn host_workspace(host: &str) -> tempfile::TempDir {
     directory
 }
 
-/// What `mago analyze` gives in `workspace` within `deadline`, which it fails to meet only when it hangs.
+/// What `sharp build` gives in `workspace` within `deadline`, which it fails to meet only when it hangs.
 fn analyze_within(workspace: &Path, deadline: Duration) -> Output {
     let mut command = command(workspace, &[]);
     let (sender, receiver) = mpsc::channel();
