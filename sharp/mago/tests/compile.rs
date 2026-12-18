@@ -6425,6 +6425,35 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
     );
 }
 
+/// A build that names no release, as every build of one version 0.0.0 is, compiles the standard library under the key
+/// of its stored entries' layout, so a library a build of another layout compiled is refused rather than decoded, and
+/// compiling the library's package again rebuilds it.
+#[test]
+fn a_standard_library_compiled_under_another_stored_entry_layout_is_refused_and_rebuilt() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    let package = std::fs::canonicalize(root).unwrap().join("vendor/heyjordanparker/php-sharp-composer");
+    let listed = package.join(".sharp/generations/1").join(GENERATION_INPUTS);
+    let mut bytes = generation_file(&listed).unwrap();
+    let version = env!("MAGO_RELEASE");
+    bytes[24..40].copy_from_slice(&release_checker(version));
+    replace_generation_file(&listed, &bytes);
+
+    let refused = compile(root);
+    release_library(&package);
+    let rebuilt = compile(root);
+
+    assert!(
+        printed(&refused).contains(&format!(
+            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
+            listed.display()
+        )),
+        "{}",
+        printed(&refused)
+    );
+    assert!(rebuilt.status.success(), "{}", printed(&rebuilt));
+}
+
 /// The refusal of a standard library whose codex was compiled from other sources than the library beside it.
 fn other_sources_refusal() -> String {
     format!(
