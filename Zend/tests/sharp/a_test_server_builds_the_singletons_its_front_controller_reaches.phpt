@@ -1,5 +1,5 @@
 --TEST--
-A TestServer's first request builds every singleton of the app's modules, so a test of the production module set whose front controller takes no Courier throws the ContainerError that names the singleton and holds the ValueError, and with a valid COURIER_LEVEL the request answers
+A TestServer's first request builds every singleton its front controller reaches, so a test of the production module set whose front controller takes a Courier throws the ContainerError that names the singleton and holds the ValueError, and with a valid COURIER_LEVEL the request answers
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -37,10 +37,13 @@ SHARP,
     'app/Web.sharp' => <<<'SHARP'
 namespace App;
 
+import App.Delivery.Courier;
 import Sharp.Net.HttpContext;
 
 public class Web
 {
+    public Web(private Courier courier) { }
+
     public void main(HttpContext context)
     {
         context.response.write("served");
