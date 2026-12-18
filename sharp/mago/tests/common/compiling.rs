@@ -49,6 +49,9 @@ pub fn sharp_settings(root: &Path, sharp: &str) {
         .unwrap_or_else(|_| serde_json::json!({}));
     manifest["extra"]["sharp"] = serde_json::from_str(sharp).unwrap();
     write(root, "composer.json", &manifest.to_string());
+    if sharp.contains("extension-hosts") {
+        install_analysis_sdk(root);
+    }
 }
 
 /// `sharp build` in `root`, which prints its issues in the medium format wherever it runs: sharp would pick another
