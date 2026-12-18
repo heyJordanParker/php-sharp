@@ -725,13 +725,16 @@ fn needed_await(read: &AsyncRead, position: &str, wrap: bool, fix: bool) -> (Str
         _ => {
             let call = &read.call;
             let value = &read.value;
-            let written = awaited_text(call, read.compound);
-            let message =
-                format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `{written}`.");
+            let message = needed_value(call, value, position, &awaited_text(call, read.compound));
 
             (message, if fix { awaited() } else { Vec::new() })
         }
     }
+}
+
+/// The message for `call`, an `Async<value>` used at `position`, which needs its `value`, with `written` in its place.
+fn needed_value(call: &str, value: &str, position: &str, written: &str) -> String {
+    format!("`{call}` gives an Async<{value}>, and {position} needs the {value}. Write `{written}`.")
 }
 
 /// Whether `await` written before `expression` would await only a part of it, as the condition of `first ? a : b`, or
@@ -1043,16 +1046,24 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
     };
     let call = text(context, value.span());
     let compound = is_compound(value);
-    let issue = Issue::error(format!(
-        "`{call}` is an Async<{}> that is never awaited, so it never runs. Write `{}`.",
-        display_type(context, &given),
-        awaited_text(&call, compound)
-    ))
-    .with_annotation(Annotation::primary(value.span()).with_message("This `Async` never runs."));
     let lambda_async = (body.kind.is_arrow_function() && matches!(value.unparenthesized(), Expression::Call(_)))
         .then(|| text(context, body.span))
         .and_then(|lambda| lambda.strip_prefix("async").map(|rest| lambda.len() - rest.trim_start().len()))
         .map(|length| Span::new(body.span.file_id, body.span.start, body.span.start.forward(length as u32)));
+    let value_shown = display_type(context, &given);
+    let message = match lambda_async {
+        Some(keyword) => {
+            let lambda = text(context, body.span);
+            let written = lambda[(keyword.end.offset - keyword.start.offset) as usize..].to_owned();
+            needed_value(&call, &value_shown, "this lambda's result", &written)
+        }
+        None if body.kind.is_arrow_function() => {
+            needed_value(&call, &value_shown, "this lambda's result", &awaited_text(&call, compound))
+        }
+        None => needed_value(&call, &value_shown, "this `return`", &awaited_text(&call, compound)),
+    };
+    let issue = Issue::error(message)
+        .with_annotation(Annotation::primary(value.span()).with_message("This `Async` needs an `await`."));
 
     context.collector.propose_with_code(IssueCode::AsyncNeedsAwait, issue, |edits| match lambda_async {
         Some(keyword) => edits.push(TextEdit::delete(keyword)),
