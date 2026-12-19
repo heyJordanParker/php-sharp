@@ -15,7 +15,7 @@ foreach (spl_autoload_functions() as $loader) {
     spl_autoload_unregister($loader);
 }
 spl_autoload_register(function (string $class) use ($root): void {
-    $library = "$root/vendor/heyjordanparker/php-sharp-composer/library";
+    $library = library_folder() . '/library';
     $file = str_replace('\\', '/', $class) . '.sharp';
     $path = str_starts_with($class, 'Sharp\\') ? "$library/$file" : "$root/" . lcfirst($file);
     if (is_file($path) && in_array(basename($path), scandir(dirname($path)), true)) {
