@@ -407,6 +407,7 @@ jobs:
           platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
           MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --release
           cp -R "sharp/build/$platform/mago/release/library-code" "$(dirname "$SHARP")/library-code"
+          cp -R "sharp/build/$platform/mago/release/library" "$(dirname "$SHARP")/library"
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # release sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's release build.
@@ -420,6 +421,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/target/release"
           cp "$SHARP" "$RUNNER_TEMP/target/release/sharp"
           cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/release/library-code"
+          cp -R "$(dirname "$SHARP")/library" "$RUNNER_TEMP/target/release/library"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       # php-http, the server an app runs in. A Linux archive ships the one the land run's PHP_HTTP built against the
