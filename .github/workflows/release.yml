@@ -60,6 +60,12 @@ jobs:
         working-directory: .
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 15 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -84,10 +90,16 @@ jobs:
     steps:
       # Every commit, with no tree but the tip's, so sharp/bin/release-notes reads the messages since the previous
       # Version trailer: a shallow history ended a release's notes at its boundary (#966).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+      - id: checkout
+        timeout-minutes: 2 # its longest: 24 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &crate-metadata-checkout
           fetch-depth: 0
           filter: tree:0
+      - if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *crate-metadata-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: extract crate information
@@ -131,6 +143,13 @@ jobs:
       contents: read
     steps:
       - name: Checkout source code
+        id: checkout
+        timeout-minutes: 1 # its longest: 11 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Checkout source code, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Measure the job's CPU-seconds and peak memory
@@ -202,6 +221,13 @@ jobs:
       # actions/checkout's clean removes every file an earlier job of the Mac runner's one work folder left, sharp/build
       # among them, so the job builds everything from its tree.
       - name: checkout source code
+        id: checkout
+        timeout-minutes: 3 # its longest: 53 s, on aarch64-apple-darwin
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: checkout source code, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Measure the job's CPU-seconds and peak memory
@@ -583,11 +609,18 @@ jobs:
       # The checkout is the job's first step, since its clean deletes every file the workspace holds: as a step after the
       # downloads, it deleted assets/, and run 45434990708 left its release a draft with no asset.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 2 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &release-checkout
           sparse-checkout: |
             .github/actions
             sharp/bin
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *release-checkout
       # The release is this run's commit, master's tip as landed.yml started the run, and this run and the commit's
       # land run built what the release publishes, and the land run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
       # runs through sharp/bin/network, which runs it again on a server's error, and the read is assigned before it is
@@ -742,9 +775,16 @@ jobs:
         working-directory: .
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 5 # its longest: 95 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &composer-checkout
           fetch-depth: 0
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *composer-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install splitsh-lite
@@ -757,12 +797,19 @@ jobs:
           splitsh-lite --prefix=sharp/composer --origin="tags/v$VERSION" --target=refs/heads/composer-release
           splitsh-lite --prefix=sharp/mago --origin="tags/v$VERSION" --target=refs/heads/mago-release
       - name: git checkout heyJordanParker/php-sharp-composer
+        id: checkout-php-sharp-composer
+        timeout-minutes: 1 # its longest: 15 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &php-sharp-composer-checkout
           repository: heyJordanParker/php-sharp-composer
           ssh-key: ${{ secrets.PHP_SHARP_COMPOSER_DEPLOY_KEY }}
           path: sharp/build/php-sharp-composer
           fetch-depth: 0
+      - name: git checkout heyJordanParker/php-sharp-composer, again after a failed first attempt
+        if: steps.checkout-php-sharp-composer.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *php-sharp-composer-checkout
       # A release's heyjordanparker/mago-sharp version is the split plus a commit that adds the release's SHA-256s as
       # composer/sha256sums.txt, and its version as composer/bin/version, which composer/bin/sharp downloads the binary
       # of, so `composer require --dev heyjordanparker/mago-sharp` alone gives a sharp that runs, where 0.8.4's refused
@@ -825,12 +872,19 @@ jobs:
       - name: Split sharp/mago
         run: splitsh-lite --prefix=sharp/mago --target=refs/heads/mago
       - name: git checkout heyJordanParker/mago-sharp
+        id: checkout-mago-sharp
+        timeout-minutes: 1 # its longest: 14 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &mago-sharp-checkout
           repository: heyJordanParker/mago-sharp
           ssh-key: ${{ secrets.MAGO_SHARP_DEPLOY_KEY }}
           path: sharp/build/mago-sharp
           fetch-depth: 0
+      - name: git checkout heyJordanParker/mago-sharp, again after a failed first attempt
+        if: steps.checkout-mago-sharp.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *mago-sharp-checkout
       # splitsh-lite starts the split at the commit that added sharp/mago, so a branch the mirror had before the move
       # isn't in the split, and its push is skipped until that branch is rewritten once. git subtree split would keep
       # that history, but it walks all of Mago's history in shell recursion and took more than 8 minutes without
@@ -893,13 +947,20 @@ jobs:
         working-directory: .
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 5 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &boot-checkout
           sparse-checkout: |
             .github/actions
             sharp/bin
             sharp/composer
             sharp/harness
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *boot-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install PHP
@@ -987,11 +1048,18 @@ jobs:
       # Only for the actions below, and sharp/bin/record, which the usage action writes the job's line in the build
       # record with.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 3 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &publish-checkout
           sparse-checkout: |
             .github/actions
             sharp/bin
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *publish-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Find the release's tree
@@ -1182,6 +1250,12 @@ jobs:
         working-directory: .
     steps:
       - name: checkout source code
+        id: checkout
+        timeout-minutes: 1 # its longest: 15 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checkout source code, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Open an issue for the failed release
         if: github.ref == 'refs/heads/master'

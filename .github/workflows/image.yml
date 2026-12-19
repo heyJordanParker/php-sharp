@@ -48,6 +48,12 @@ jobs:
     steps:
       # The builds' context, and sharp/bin/php-extensions.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 13 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
