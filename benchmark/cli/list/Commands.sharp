@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        List<int> numbers = [];
+        let i = 0;
+        while (i < 1000000) {
+            numbers.add((i * 7919) % 100003);
+            i++;
+        }
+        const sorted = numbers.filter((n) => n % 2 == 0).map((n) => n * 3).sortedWith((a, b) => a - b);
+        let total = 0;
+        for (const n of sorted) {
+            total += n;
+        }
+        this.console.writeLine(`${sorted.count()} ${total} ${sorted[0]} ${sorted[sorted.count() - 1]}`);
+
+        return ExitCode.success;
+    }
+}

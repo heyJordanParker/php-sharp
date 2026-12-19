@@ -1,0 +1,61 @@
+[package]
+name = "cli-twins"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "hello"
+path = "hello/main.rs"
+
+[[bin]]
+name = "fib"
+path = "fib/main.rs"
+
+[[bin]]
+name = "loop"
+path = "loop/main.rs"
+
+[[bin]]
+name = "wordcount"
+path = "wordcount/main.rs"
+
+[[bin]]
+name = "strings"
+path = "strings/main.rs"
+
+[[bin]]
+name = "list"
+path = "list/main.rs"
+
+[[bin]]
+name = "map"
+path = "map/main.rs"
+
+[[bin]]
+name = "set"
+path = "set/main.rs"
+
+[[bin]]
+name = "files"
+path = "files/main.rs"
+
+[[bin]]
+name = "json"
+path = "json/main.rs"
+
+[[bin]]
+name = "regex"
+path = "regex/main.rs"
+
+[[bin]]
+name = "console"
+path = "console/main.rs"
+
+[profile.release]
+opt-level = 3

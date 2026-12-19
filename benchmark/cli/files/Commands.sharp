@@ -1,0 +1,32 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.IO.Files;
+import Sharp.System.Environment;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Environment environment, private Files files, private Console console) {}
+
+    public async ExitCode main()
+    {
+        const path = this.environment.arguments()[1];
+        List<string> lines = [];
+        let i = 0;
+        while (i < 200000) {
+            lines.add(`line ${i}`);
+            i++;
+        }
+        await this.files.write(path, lines.join("\n") + "\n");
+        const read = await this.files.readLines(path) ?? [];
+        let length = 0;
+        for (const line of read) {
+            length += line.length();
+        }
+        await this.files.delete(path);
+        this.console.writeLine(`${read.count()} ${length}`);
+
+        return ExitCode.success;
+    }
+}

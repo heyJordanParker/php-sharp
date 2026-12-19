@@ -1,0 +1,22 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        let total = 0;
+        let i = 0;
+        while (i < 30000000) {
+            total += i % 7;
+            i++;
+        }
+        this.console.writeLine(`${total}`);
+
+        return ExitCode.success;
+    }
+}

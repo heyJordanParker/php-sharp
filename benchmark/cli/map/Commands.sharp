@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        const counts = new Map<int, int>();
+        let i = 0;
+        while (i < 1000000) {
+            const key = (i * 31) % 10007;
+            counts[key] = (counts[key] ?? 0) + 1;
+            i++;
+        }
+        let checked = 0;
+        let j = 0;
+        while (j < 20000) {
+            checked += counts[j] ?? 0;
+            j++;
+        }
+        this.console.writeLine(`${counts.count()} ${checked}`);
+
+        return ExitCode.success;
+    }
+}

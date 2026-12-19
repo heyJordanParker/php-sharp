@@ -1,0 +1,6 @@
+namespace App;
+
+internal struct Row
+{
+    public Row(public int id { get; }, public int value { get; }) { }
+}

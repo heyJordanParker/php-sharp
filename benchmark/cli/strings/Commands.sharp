@@ -1,0 +1,27 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        let hits = 0;
+        let length = 0;
+        let i = 0;
+        while (i < 300000) {
+            const item = `item-${i}`;
+            if (item.contains("99")) {
+                hits++;
+            }
+            length += item.uppercase().replace("ITEM", "row").length();
+            i++;
+        }
+        this.console.writeLine(`${hits} ${length}`);
+
+        return ExitCode.success;
+    }
+}

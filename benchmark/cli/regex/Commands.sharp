@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        const order = Regex.parse("^order-(\\d+)-(\\d+)$").unwrap();
+        let matched = 0;
+        let total = 0;
+        let i = 0;
+        while (i < 200000) {
+            const text = i % 3 == 0 ? `refund-${i}` : `order-${i}-${i * 3}`;
+            const groups = order.match(text);
+            if (groups != null) {
+                matched++;
+                total += Int.parse(groups[2] ?? "").unwrap();
+            }
+            i++;
+        }
+        this.console.writeLine(`${matched} ${total}`);
+
+        return ExitCode.success;
+    }
+}

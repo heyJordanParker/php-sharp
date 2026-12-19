@@ -1,0 +1,29 @@
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        List<Row> rows = [];
+        let i = 0;
+        while (i < 50000) {
+            rows.add(new Row(i, (i * 13) % 1000));
+            i++;
+        }
+        const encoded = Json.encode(rows);
+        const decoded = Json.parse<List<Row>>(encoded).unwrap();
+        let total = 0;
+        for (const row of decoded) {
+            total += row.value;
+        }
+        this.console.writeLine(`${encoded.length()} ${decoded.count()} ${total}`);
+
+        return ExitCode.success;
+    }
+}

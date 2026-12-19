@@ -1,0 +1,30 @@
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public ExitCode main()
+    {
+        Set<int> squares = [];
+        let i = 0;
+        while (i < 1000000) {
+            squares.add((i * i) % 100003);
+            i++;
+        }
+        let hits = 0;
+        let j = 0;
+        while (j < 200000) {
+            if (squares.contains(j)) {
+                hits++;
+            }
+            j++;
+        }
+        this.console.writeLine(`${squares.count()} ${hits}`);
+
+        return ExitCode.success;
+    }
+}
