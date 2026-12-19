@@ -6503,10 +6503,14 @@ static char sharp_class_variance(const zend_class_entry *ce, uint32_t index)
 static bool sharp_type_fits(sharp_type_node *type, sharp_type_node *bound, sharp_type_reader *reader);
 
 /* Whether `given`, a type argument for a type parameter of `variance`, is one the type argument `wanted` takes, spec
- * section 11.1: `wanted` itself, or for `out` a type within it, and for `in` a type it is within. */
+ * section 11.1: `wanted` itself, or for `out` a type within it, and for `in` a type it is within. `Any?` holds every
+ * type and `Any` every type but null, spec section 24, at any depth. */
 static bool sharp_type_argument_fits(
 	sharp_type_node *given, sharp_type_node *wanted, char variance, sharp_type_reader *reader)
 {
+	if (sharp_type_node_is(wanted, "Any?") || sharp_type_node_is(wanted, "Any")) {
+		return sharp_type_fits(given, wanted, reader);
+	}
 	switch (variance) {
 		case '+':
 			return sharp_type_fits(given, wanted, reader);
@@ -13998,7 +14002,7 @@ static bool sharp_delegate_fits(const zend_function *func, const zend_string *fi
 			(int) (wanted->text + wanted->length - rest), rest);
 		fits = false;
 	}
-	if (fits && !gives_async && !sharp_type_node_is(wanted->first, "void") && !sharp_type_node_is(wanted->first, "Any?")
+	if (fits && !gives_async && !sharp_type_node_is(wanted->first, "void")
 			&& !sharp_type_fits(own->first, wanted->first, &reader)) {
 		sharp_delegate_refuse(func, "returns `%.*s`, and `%.*s` returns `%.*s`.", (int) own->first->length,
 			own->first->text, length, wanted->text, (int) wanted->first->length, wanted->first->text);
