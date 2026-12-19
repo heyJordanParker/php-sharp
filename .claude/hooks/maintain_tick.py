@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -234,6 +235,29 @@ def shipped_open():
     return (f"SHIPPED, ACT FIRST: rerun each one's repro or count and close it naming the version, or put its next cut "
             f"on a lane line: {'; '.join(groups)}\n\n"
             if groups else "")
+
+
+def empty_trash():
+    """Empties this MacBook's Trash each tick, every entry no process names or works inside, as census.py empties the
+    test host's. census.py runs as a launchd agent, which macOS's privacy protection refuses `~/.Trash` ("Operation not
+    permitted", 12-19), while the orchestrator's session may read it. On 12-19 the Trash held 35 GB while the loop asked
+    the language owner each tick whether to empty it, though loop.md section 1 step 5 empties it ("YES EMPTY THE ...
+    TRASH ... AS FUCKING APPROVED 3000 FUCKING TIMES", 12-19 02:0xZ)."""
+    trash = os.path.expanduser("~/.Trash")
+    try:
+        entries = [os.path.join(trash, name) for name in os.listdir(trash) if name != ".DS_Store"]
+    except OSError as error:
+        return f"TRASH, ACT FIRST: this MacBook's Trash couldn't be read: {error}.\n\n"
+    running = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=10).stdout
+    left = []
+    for entry in entries:
+        if entry in running:
+            continue
+        try:
+            shutil.rmtree(entry) if os.path.isdir(entry) and not os.path.islink(entry) else os.unlink(entry)
+        except OSError as error:
+            left.append(f"{os.path.basename(entry)} ({error.strerror})")
+    return f"TRASH, ACT FIRST: these entries couldn't be deleted: {', '.join(left)}\n\n" if left else ""
 
 
 def finished_worktrees():
@@ -1104,6 +1128,7 @@ def state(session):
         unowned_f = pool.submit(unowned)
         failures_f = pool.submit(unlogged_failures)
         worktrees_f = pool.submit(finished_worktrees)
+        trash_f = pool.submit(empty_trash)
         shipped_f = pool.submit(shipped_open)
         mods_f = pool.submit(mods_off, session)
         archive_finished()
@@ -1127,7 +1152,7 @@ def state(session):
         # tick to 9,632 characters.
         status = "\n".join(line for line in status.split("\n")
                             if not re.match(r"\s+(box: |(ALL|\S+) \[[█░]+\])", line))
-        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{shipped_f.result()}{unread_f.result()}{alarms}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
+        context = f"{goal.group(0) if goal else 'GOAL: the goal board did not print'}\n{shown}\n\n{held}{stray()}{mods_f.result()}{reviews_f.result()}{failures_f.result()}{worktrees_f.result()}{trash_f.result()}{shipped_f.result()}{unread_f.result()}{alarms}{retro()}{speed}{lane_rows}\n\n{status}\n\n{entries}\n{kept}\n{upstream_f.result()}"
     return context
 
 
