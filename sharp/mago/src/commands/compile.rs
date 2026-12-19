@@ -3176,8 +3176,7 @@ fn compiled(
     let mut verdicts = Verdicts::new();
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
-    let hosts = match hosts.filter(|_| sources.keys().any(|name| is_project_sharp_name(name)))
-    {
+    let hosts = match hosts.filter(|_| sources.keys().any(|name| is_project_sharp_name(name))) {
         Some(hosts) => {
             let hosts_file = RecordFile::read(hosts.folder.join(INPUTS));
             let locked = hosts.lock(hosts_file, &mut listing, &mut sources, &orchestrator, &stamps, &mut verdicts)?;
@@ -5225,7 +5224,9 @@ fn package_folders(root: &Path) -> Vec<String> {
 fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     let vendor = vendor_folder(root).map_err(|error| OrchestratorError::General(error.to_string()))?;
     let autoloader = vendor.join("autoload.php");
-    let mut script = b"<?php\n\n// mago compile writes this file, the project's autoloader. It rewrites it on every compile.\n\n".to_vec();
+    let mut script =
+        b"<?php\n\n// mago compile writes this file, the project's autoloader. It rewrites it on every compile.\n\n"
+            .to_vec();
     // The standard library that ships with sharp loads first, so a copy of it in vendor/ is never read.
     if let Some(library) = crate::config::standard_library_folder() {
         script.extend_from_slice(b"$GLOBALS['sharpProjects'][] = dirname(__DIR__);\nrequire_once ");
