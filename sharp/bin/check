@@ -1025,6 +1025,167 @@ network_reads() {
   done
   [[ -z $refused ]]
 }
+# The land train's checks run in a clone of a bare origin whose master is the release commit of 0.1.0 and holds the
+# scripts sharp/bin/land runs, with the gh of sharp/bin/fixtures/land-train, whose files REVIEWED, CHECKS, POSTED and
+# STARTED sit in <folder>.
+land_train_origin() {
+  local folder=$1 script
+  mkdir -p "$folder/clone/sharp/bin"
+  git init -q --bare -b master "$folder/origin.git"
+  git -C "$folder/clone" init -q -b master
+  git -C "$folder/clone" config user.name check
+  git -C "$folder/clone" config user.email check@example.com
+  git -C "$folder/clone" remote add origin "$folder/origin.git"
+  for script in land land-patch next-version release-notes network; do
+    cp "$root/sharp/bin/$script" "$folder/clone/sharp/bin/"
+  done
+  git -C "$folder/clone" add sharp
+  git -C "$folder/clone" commit -q -m 'release: 0.1.0' -m 'Version: 0.1.0'
+  git -C "$folder/clone" push -q origin master
+  touch "$folder/REVIEWED" "$folder/CHECKS" "$folder/POSTED" "$folder/STARTED"
+}
+# A patch of thread <thread> on a branch of its own off origin/master, one file its own, pushed to review/<thread>.
+land_train_patch() {
+  local folder=$1 thread=$2
+  git -C "$folder/clone" switch -q -c "$thread" origin/master
+  echo "$thread" > "$folder/clone/$thread.txt"
+  git -C "$folder/clone" add "$thread.txt"
+  git -C "$folder/clone" commit -q -m "chore: $thread"
+  git -C "$folder/clone" push -q origin "HEAD:refs/heads/review/$thread"
+}
+land_train_run() {
+  local folder=$1
+  shift
+  (cd "$folder/clone" && PATH="$root/sharp/bin/fixtures/land-train/bin:$PATH" REVIEWED="$folder/REVIEWED" \
+    CHECKS="$folder/CHECKS" POSTED="$folder/POSTED" STARTED="$folder/STARTED" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 "$@")
+}
+# sharp/bin/land puts a reviewed patch on the land train (decision 103): three patches, each pushed to review/<thread>
+# and given REVIEW, land as cars that each sit on the one before, at the next three versions, and sharp/bin/land --train
+# lists them in that order. A patch is refused, and no land branch pushed, while origin holds no review/<thread>, while
+# that head holds no REVIEW, and while it holds another patch than the branch.
+land_queues_reviewed_patches_as_cars() {
+  local folder="$TMPDIR/land-queue" thread base version printed status
+  land_train_origin "$folder"
+  base=$(git -C "$folder/origin.git" rev-parse master)
+  version=1
+  for thread in one two three; do
+    land_train_patch "$folder" "$thread"
+    git -C "$folder/clone" rev-parse HEAD >> "$folder/REVIEWED"
+    if ! printed=$(land_train_run "$folder" sharp/bin/land "$thread" "chore: $thread" 2>&1); then
+      echo "sharp/bin/land refused thread $thread, whose review/$thread holds REVIEW, and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+    printed=$(cd "$folder/clone" && git log -1 --format='%(trailers:key=Version,valueonly)' "origin/land/$thread")
+    if [[ $(land_train_run "$folder" sharp/bin/land-patch "origin/land/$thread" | cut -d ' ' -f 1) != "$base" \
+      || $printed != "0.1.$version" ]]; then
+      echo "land/$thread holds version '$printed' and doesn't sit on ${base:0:11}, the car ahead of it, at 0.1.$version." >&2
+      return 1
+    fi
+    base=$(git -C "$folder/origin.git" rev-parse "land/$thread")
+    version=$((version + 1))
+  done
+  printed=$(land_train_run "$folder" sharp/bin/land --train | cut -d ' ' -f 1 | paste -sd ' ' -)
+  if [[ $printed != "land/one land/two land/three" ]]; then
+    echo "sharp/bin/land --train listed '$printed', where the cars joined as land/one land/two land/three." >&2
+    return 1
+  fi
+  land_train_patch "$folder" unreviewed
+  land_train_patch "$folder" changed
+  git -C "$folder/clone" rev-parse HEAD >> "$folder/REVIEWED"
+  echo changed again > "$folder/clone/changed.txt"
+  git -C "$folder/clone" commit -q -am 'chore: changed again'
+  git -C "$folder/clone" switch -q -c missing origin/master
+  echo missing > "$folder/clone/missing.txt"
+  git -C "$folder/clone" add missing.txt
+  git -C "$folder/clone" commit -q -m 'chore: missing'
+  for thread in unreviewed changed missing; do
+    git -C "$folder/clone" switch -q "$thread"
+    status=0
+    printed=$(land_train_run "$folder" sharp/bin/land "$thread" "chore: $thread" 2>&1) || status=$?
+    if [[ $status == 0 || $printed != *"review/$thread"* ]] || git -C "$folder/origin.git" rev-parse -q --verify "land/$thread" > /dev/null; then
+      echo "sharp/bin/land $thread, whose review/$thread lacks a REVIEW of its patch, exited $status and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+  done
+}
+# sharp.yml's TRAIN step moves the land train (decision 103), run here on four cars, land/a to land/d, that
+# sharp/bin/land queued. With a and b passed, c running and d passed, master moves to a, then b, landed.yml starts once
+# for each with its commit, and c and d stay where they are. With a passed, b failed, c passed and d running, master
+# moves to a, b leaves the train, and c and d are rebased onto the car ahead of each, at the versions that follow it,
+# pushed, and their runs started.
+train_moves_master_through_passed_cars() {
+  local folder="$TMPDIR/land-train" step="$TMPDIR/train-step.sh" scenario thread check head printed expected
+  local head_a head_b head_c head_d
+  awk '
+    /^      - name: Move the land train$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && !/^          / && NF { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/sharp.yml" > "$step"
+  if [[ ! -s $step ]]; then
+    echo "sharp.yml has no TRAIN step that moves the land train." >&2
+    return 1
+  fi
+  for scenario in passed failed; do
+    land_train_origin "$folder/$scenario"
+    for thread in a b c d; do
+      land_train_patch "$folder/$scenario" "$thread"
+      git -C "$folder/$scenario/clone" rev-parse HEAD >> "$folder/$scenario/REVIEWED"
+      land_train_run "$folder/$scenario" sharp/bin/land "$thread" "chore: $thread" > /dev/null
+      head=$(git -C "$folder/$scenario/origin.git" rev-parse "land/$thread")
+      printf -v "head_$thread" '%s' "$head"
+      echo "$head" >> "$folder/$scenario/REVIEWED"
+    done
+    for check in CI_PASSED SPEC_GUARD COMPLETES; do
+      if [[ $scenario == passed ]]; then
+        printf '%s %s success\n' "$head_a" "$check" "$head_b" "$check" "$head_d" "$check" >> "$folder/$scenario/CHECKS"
+      else
+        printf '%s %s success\n' "$head_a" "$check" "$head_c" "$check" >> "$folder/$scenario/CHECKS"
+        printf '%s %s %s\n' "$head_b" "$check" "$([[ $check == CI_PASSED ]] && echo failure || echo success)" \
+          >> "$folder/$scenario/CHECKS"
+      fi
+    done
+    printed=$(land_train_run "$folder/$scenario" env GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$head_a" \
+      RUNNER_TEMP="$folder/$scenario" bash -eo pipefail "$step" 2>&1) || true
+    if [[ $scenario == passed ]]; then
+      expected="landed.yml --ref master -f sha=$head_a"$'\n'"landed.yml --ref master -f sha=$head_b"
+      if [[ $(git -C "$folder/passed/origin.git" rev-parse master land/c land/d | paste -sd ' ' -) != "$head_b $head_c $head_d" \
+        || $(< "$folder/passed/STARTED") != "$expected" ]]; then
+        echo "With land/a and land/b passed and land/c running, the TRAIN step left master at" \
+          "$(git -C "$folder/passed/origin.git" rev-parse --short master), where land/b is ${head_b:0:11}, moved land/c" \
+          "or land/d, or started:" >&2
+        cat "$folder/passed/STARTED" >&2
+        echo "and printed:" >&2
+        echo "$printed" >&2
+        return 1
+      fi
+      continue
+    fi
+    git -C "$folder/failed/clone" fetch -q --prune origin '+refs/heads/*:refs/remotes/origin/*'
+    # shellcheck disable=SC2016 # The program is the inner bash's, whose variables the shell must not expand.
+    expected=$(land_train_run "$folder/failed" bash -c 'for car in c d; do
+        echo "$(sharp/bin/land-patch "origin/land/$car" | cut -d " " -f 1)" \
+          "$(git log -1 --format="%(trailers:key=Version,valueonly)" "origin/land/$car")" \
+          "$(git ls-tree --name-only "origin/land/$car" | grep -c "^[a-d][.]txt$")"
+      done')
+    if [[ $(git -C "$folder/failed/origin.git" rev-parse master) != "$head_a" ]] \
+      || git -C "$folder/failed/origin.git" rev-parse -q --verify land/b > /dev/null \
+      || [[ $expected != "$head_a 0.1.2 2"$'\n'"$(git -C "$folder/failed/origin.git" rev-parse land/c) 0.1.3 3" ]] \
+      || [[ $(< "$folder/failed/STARTED") != "landed.yml --ref master -f sha=$head_a"$'\n'"sharp.yml --ref land/c"$'\n'"completes.yml --ref land/c"$'\n'"sharp.yml --ref land/d"$'\n'"completes.yml --ref land/d" ]]; then
+      echo "With land/a passed, land/b failed and land/c and land/d behind it, the TRAIN step left master at" \
+        "$(git -C "$folder/failed/origin.git" rev-parse --short master), where land/a is ${head_a:0:11}, and land/c and" \
+        "land/d at their bases, versions and patch files:" >&2
+      echo "$expected" >&2
+      echo "It started:" >&2
+      cat "$folder/failed/STARTED" >&2
+      echo "and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+  done
+}
 # sharp/bin/release-notes on a history as long as the repository's, as release.yml's checkout of every commit gives it:
 # a read that stopped at the previous Version trailer while git still wrote the older commits failed release run
 # 50260737735 with exit code 141. 5,000 commits before the previous trailer, made with git fast-import, write more than a
@@ -1614,6 +1775,7 @@ gate_workflows() {
   step network_reads
   step release_notes
   step release_notes_reads_a_long_history
+  step land_queues_reviewed_patches_as_cars
   step declared_test_parts
   step build_once
   step artifact_names

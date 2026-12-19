@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The gh that sharp/bin/check's land train checks run sharp/bin/land and sharp.yml's TRAIN step with, each answer
+# printed as the caller's --jq prints it. A commit's REVIEW is success when REVIEWED lists it, and its check runs are the
+# lines of CHECKS that name it, each `<commit> <check> <conclusion>`. A status the caller posts and a workflow it starts
+# are appended to POSTED and STARTED, the start as `<workflow> <ref> <inputs>`.
+
+case "$*" in
+  api\ repos/*/commits/*/statuses\ *)
+    commit=${2%/statuses}
+    commit=${commit##*/}
+    if grep -qx "$commit" "$REVIEWED"; then
+      echo success
+    else
+      echo
+    fi
+    ;;
+  api\ repos/*/commits/*/check-runs*)
+    commit=${2%/check-runs*}
+    commit=${commit##*/}
+    awk -v commit="$commit" '$1 == commit { print $2, $3 }' "$CHECKS"
+    ;;
+  api\ --method\ POST\ repos/*/statuses/*)
+    echo "${4##*/} $*" >> "$POSTED"
+    ;;
+  workflow\ run\ *)
+    shift 2
+    echo "$*" >> "$STARTED"
+    ;;
+  *)
+    echo "gh: unexpected call $*" >&2
+    exit 1
+    ;;
+esac
