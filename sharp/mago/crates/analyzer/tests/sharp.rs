@@ -14139,9 +14139,9 @@ fn a_struct_that_declares_equality_compares_and_keys_by_it() {
             "8:15 template-constraint-violation `Hook` can't be in a `Set`: `check` is a function.",
             "9:15 template-constraint-violation `Hook` can't key a `Map`: `check` is a function.",
             "15:45 invalid-operand `Hook` can't be compared: `check` is a function.",
-            "17:46 invalid-operand `===` tests for the same object, and `Rule` is a struct: write `==`.",
+            "17:46 invalid-operand `===` tests for the same object, and `Demo.Rule` is a struct: write `==`.",
             "27:72 invalid-argument `contains` compares elements with `==`, and `Hook` can't be compared: `check` is a function.",
-            "34:50 invalid-struct `Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
+            "34:50 invalid-struct `Demo.Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
         ]
     );
 }
@@ -14176,7 +14176,7 @@ fn json_parse_gives_its_type_argument_the_struct_parse_check() {
             &[json, declared[0], declared[1], declared[2], PARSE_LIBRARY[0], PARSE_LIBRARY[1], PARSE_LIBRARY[2]]
         ),
         [
-            "9:38 invalid-struct `Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
+            "9:38 invalid-struct `Demo.Rule.parse` can't read `check`: `Function<bool(int)>` is a function.",
             "11:58 invalid-struct `Json.parse` can't read `List<Function<void()>>`: `Function<void()>` is a function.",
             "17:12 non-existent-class-like Cannot find type `Demo.Missing`.",
             "17:55 non-existent-class-like Cannot find type `Demo.Missing`.",
@@ -24268,10 +24268,10 @@ fn reflection_gives_each_member_fact_its_type() {
         [
             "declaring: Class<Object>",
             "shared: bool",
-            "visibility: Visibility",
+            "visibility: Sharp.Visibility",
             "result: Class<Any?>",
             "owner: Class<Object>",
-            "reach: Visibility",
+            "reach: Sharp.Visibility",
             "held: Class<Any?>",
             "given: Class<Any?>",
             "optional: bool",
