@@ -24,6 +24,7 @@ use mago_codex::metadata::attribute::AttributeMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::reference::SymbolReferenceParts;
@@ -591,6 +592,23 @@ enum Access {
     Internal,
 }
 
+/// A class-like by its key, as [`CodebaseMetadata::class_likes`] holds it.
+type ClassLike<'codebase> = (&'codebase Word, &'codebase Shared<ClassLikeMetadata>);
+
+/// The class-likes the project's own files declare, in the order the codebase holds them, which the codebase's rows
+/// find without decoding a class-like of the standard library or a vendor. Only a class-like of the project gets a
+/// too-wide or unused-class error, and none of another package's extends or implements one of the project's, so a use
+/// they hold reaches no class-like of the project.
+fn project_class_likes(codebase: &CodebaseMetadata) -> Vec<ClassLike<'_>> {
+    let rows = codebase.class_like_rows();
+
+    codebase
+        .class_likes
+        .iter()
+        .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_project_file(row.file_id)))
+        .collect()
+}
+
 /// Refuses each `public` member whose uses a narrower access level reaches, and names the narrowest one, and each
 /// `public` type that nothing outside its namespace uses.
 ///
@@ -619,14 +637,20 @@ pub fn too_wide_members(
     test_files: &[FileId],
 ) -> UseFindings {
     let test_files: HashSet<FileId> = test_files.iter().copied().collect();
-    let reaches = unseen_reaches(codebase, &test_files);
-    let uses_on = uses_on(codebase, references, &reaches, &test_files);
-    let namespace_types = namespace_types(codebase, &uses_on);
+    let classes = project_class_likes(codebase);
+    let reaches = unseen_reaches(codebase, &classes, &test_files);
+    let uses_on = uses_on(codebase, &classes, references, &reaches, &test_files);
+    let namespace_types = namespace_types(codebase, &classes, &uses_on);
     // The same uses by the member and each class-like the class the code names it on is an instance of, as
-    // `CodebaseMetadata::is_instance_of` decides.
+    // `CodebaseMetadata::is_instance_of` decides. A use on another package's class-like is an instance of none of the
+    // project's.
+    let project: HashSet<Word> = classes.iter().map(|(name, _)| **name).collect();
     let mut member_uses = HashMap::<(Word, Word), Vec<&[Option<Word>]>>::default();
     for ((member, on), code_in) in &uses_on {
         let on = codebase.class_key(*on);
+        if !project.contains(&on) {
+            continue;
+        }
         let metadata = codebase.get_class_like(on);
         let instance_of = metadata.into_iter().flat_map(|metadata| {
             std::iter::once(metadata.name).chain(metadata.instance_of().into_iter().flatten().copied())
@@ -637,7 +661,7 @@ pub fn too_wide_members(
     }
 
     let mut findings = Vec::new();
-    for (class_name, class) in &codebase.class_likes {
+    for (class_name, class) in classes.iter().copied() {
         if !class.flags.is_user_defined() || !class.flags.is_project() || class.flags.is_internal_reach() {
             continue;
         }
@@ -677,7 +701,7 @@ pub fn too_wide_members(
             }
         }
     }
-    findings.extend(too_narrow_reaches(codebase, &reaches, &member_uses));
+    findings.extend(too_narrow_reaches(codebase, &classes, &reaches, &member_uses));
 
     UseFindings(findings)
 }
@@ -692,6 +716,7 @@ pub fn too_wide_members(
 /// calls an accessor, so it is refused too, and `protected` is enough.
 fn too_narrow_reaches(
     codebase: &CodebaseMetadata,
+    classes: &[ClassLike<'_>],
     reaches: &[Reach],
     member_uses: &HashMap<(Word, Word), Vec<&[Option<Word>]>>,
 ) -> Vec<Finding> {
@@ -730,7 +755,7 @@ fn too_narrow_reaches(
         }
     }
 
-    for (class_name, class) in &codebase.class_likes {
+    for (class_name, class) in classes.iter().copied() {
         let Some(base) = marked_base(codebase, class).filter(|_| project_class(*class_name).is_some()) else {
             continue;
         };
@@ -770,7 +795,9 @@ pub fn types_only_their_namespace_uses(
     test_files: &[FileId],
 ) -> HashSet<Word> {
     let test_files: HashSet<FileId> = test_files.iter().copied().collect();
-    namespace_types(codebase, &uses_on(codebase, references, &unseen_reaches(codebase, &test_files), &test_files))
+    let classes: Vec<ClassLike<'_>> = codebase.class_likes.iter().collect();
+    let reaches = unseen_reaches(codebase, &classes, &test_files);
+    namespace_types(codebase, &classes, &uses_on(codebase, &classes, references, &reaches, &test_files))
 }
 
 /// The code each use of a member is in, the class or function, `None` for code outside both, by the member and the
@@ -778,16 +805,18 @@ pub fn types_only_their_namespace_uses(
 /// that overrides or implements it, so each override uses the member it replaces from the class that declares the
 /// override. Each of `reaches`, which the checker can't see, is a use from outside, as [`unseen_reaches`] gives them. A
 /// use from code in one of `test_files` of a class or member declared in none of them is no use, as [`from_test_of`]
-/// says.
+/// says. Only the uses of `classes` are kept, the class-likes the caller reads, so no other class-like is decoded.
 fn uses_on(
     codebase: &CodebaseMetadata,
+    classes: &[ClassLike<'_>],
     references: SymbolReferenceParts<'_>,
     reaches: &[Reach],
     test_files: &HashSet<FileId>,
 ) -> HashMap<(Word, Word), Vec<Option<Word>>> {
+    let visited: HashSet<Word> = classes.iter().map(|(name, _)| **name).collect();
     let mut uses_on = HashMap::<(Word, Word), Vec<Option<Word>>>::default();
     references.for_each_reference(|origin, (class, member), _| {
-        if from_test_of(codebase, test_files, origin, class) {
+        if !visited.contains(&codebase.class_key(class)) || from_test_of(codebase, test_files, origin, class) {
             return;
         }
         let code_in = match origin {
@@ -796,7 +825,7 @@ fn uses_on(
         };
         uses_on.entry((member, class)).or_default().push(code_in);
     });
-    for (class_name, class) in &codebase.class_likes {
+    for (class_name, class) in classes.iter().copied() {
         for (method, replaced) in &class.overridden_method_ids {
             if class.methods.contains(method) {
                 for replaced in replaced {
@@ -898,10 +927,10 @@ struct Reach {
 /// - a class in one of `test_files`, the files of an `autoload-dev` folder, which its test runner creates, as PHPUnit
 ///   creates a test class, each of its methods marked [`PHPUNIT_TEST`], and each method a [`PHPUNIT_DATA_PROVIDER`] of
 ///   one of them names
-fn unseen_reaches(codebase: &CodebaseMetadata, test_files: &HashSet<FileId>) -> Vec<Reach> {
+fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_files: &HashSet<FileId>) -> Vec<Reach> {
     let (test, provider) = (codebase.class_key(word(PHPUNIT_TEST)), codebase.class_key(word(PHPUNIT_DATA_PROVIDER)));
     let mut reaches = Vec::new();
-    for (class_name, class) in &codebase.class_likes {
+    for (class_name, class) in classes.iter().copied() {
         let on = |member: Word, by: ReachedBy| Reach { member, on: *class_name, by };
         if let Some(attribute) = marked_attribute(codebase, &class.attributes) {
             let by = ReachedBy::Attribute(attribute);
@@ -1015,16 +1044,19 @@ const fn is_public_member(visibility: Visibility, flags: MetadataFlags) -> bool 
 }
 
 /// [`types_only_their_namespace_uses`], of the uses [`uses_on`] gives.
-fn namespace_types(codebase: &CodebaseMetadata, uses_on: &HashMap<(Word, Word), Vec<Option<Word>>>) -> HashSet<Word> {
+fn namespace_types(
+    codebase: &CodebaseMetadata,
+    classes: &[ClassLike<'_>],
+    uses_on: &HashMap<(Word, Word), Vec<Option<Word>>>,
+) -> HashSet<Word> {
     let mut type_uses = HashMap::<Word, Vec<Option<Word>>>::default();
     for ((_, on), code_in) in uses_on {
         type_uses.entry(codebase.class_key(*on)).or_default().extend(code_in.iter().copied());
     }
 
-    codebase
-        .class_likes
+    classes
         .iter()
-        .filter_map(|(class_name, class)| {
+        .filter_map(|&(class_name, class)| {
             if !class.flags.is_user_defined() || class.flags.is_module() || class.flags.is_enum_case_class() {
                 return None;
             }
@@ -1061,9 +1093,12 @@ pub fn unused_classes(
     test_files: &[FileId],
 ) -> UseFindings {
     let test_files: HashSet<FileId> = test_files.iter().copied().collect();
-    let mut used: HashSet<Word> = unseen_reaches(codebase, &test_files).into_iter().map(|reach| reach.on).collect();
+    let classes = project_class_likes(codebase);
+    let project: HashSet<Word> = classes.iter().map(|(name, _)| **name).collect();
+    let mut used: HashSet<Word> =
+        unseen_reaches(codebase, &classes, &test_files).into_iter().map(|reach| reach.on).collect();
     references.for_each_reference(|origin, (class, _), _| {
-        if from_test_of(codebase, &test_files, origin, class) {
+        if !project.contains(&codebase.class_key(class)) || from_test_of(codebase, &test_files, origin, class) {
             return;
         }
         let from_inside = match origin {
@@ -1081,7 +1116,7 @@ pub fn unused_classes(
     });
 
     let mut findings = Vec::new();
-    for (class_name, class) in &codebase.class_likes {
+    for (class_name, class) in classes.iter().copied() {
         if !class.flags.is_user_defined()
             || !class.flags.is_project()
             || class.flags.is_module()

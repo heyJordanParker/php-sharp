@@ -344,6 +344,10 @@ pub struct CodebaseMetadata {
     /// class one declares, spec sections 23 and 32.
     #[cfg_attr(feature = "serde", serde(default))]
     test_files: HashSet<FileId>,
+    /// The project's own files, each of a folder whose nearest `composer.json` says `"type": "project"`, test files
+    /// included: spec section 5's too-wide and unused-class errors read only the class-likes they declare.
+    #[cfg_attr(feature = "serde", serde(default))]
+    project_files: HashSet<FileId>,
     /// The dev-only packages each production PHP# file can't use, since a production install leaves them out, by the
     /// file, spec section 5.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -494,6 +498,9 @@ impl CodebaseParts<'_> {
             if codebase.test_files.contains(file) {
                 part.test_files.insert(*file);
             }
+            if codebase.project_files.contains(file) {
+                part.project_files.insert(*file);
+            }
             if let Some(packages) = codebase.dev_packages.get(file) {
                 part.dev_packages.insert(*file, packages.clone());
             }
@@ -543,6 +550,7 @@ impl CodebaseParts<'_> {
             file_names,
             standard_library_files,
             test_files,
+            project_files,
             dev_packages,
             scanned_class_likes,
         } = self.codebase;
@@ -566,6 +574,7 @@ impl CodebaseParts<'_> {
             extern_attribute_targets: extern_attribute_targets.clone(),
             standard_library_files: standard_library_files.iter().copied().filter(unowned).collect(),
             test_files: test_files.iter().copied().filter(unowned).collect(),
+            project_files: project_files.iter().copied().filter(unowned).collect(),
             ..CodebaseMetadata::default()
         };
         for name in self.class_likes.keys() {
@@ -1643,7 +1652,7 @@ impl CodebaseMetadata {
     }
 
     /// Records the name of the scanned file `file`, when it is a host or a vendored file, whether the standard library
-    /// holds it, whether it is a test file, and the dev-only packages it can't use.
+    /// holds it, whether it is a test file or one of the project's own, and the dev-only packages it can't use.
     pub(crate) fn add_file(&mut self, file: &File) {
         if !file.dev_packages.is_empty() {
             self.dev_packages.insert(file.id, file.dev_packages.to_vec());
@@ -1656,6 +1665,9 @@ impl CodebaseMetadata {
         }
         if file.folder_namespace == Some(FolderNamespace::Test) {
             self.test_files.insert(file.id);
+        }
+        if file.is_project {
+            self.project_files.insert(file.id);
         }
     }
 
@@ -1694,6 +1706,14 @@ impl CodebaseMetadata {
     #[must_use]
     pub fn is_test_file(&self, file_id: FileId) -> bool {
         self.test_files.contains(&file_id)
+    }
+
+    /// Whether the file `file_id` is one of the project's own, of a folder whose nearest `composer.json` says
+    /// `"type": "project"`.
+    #[inline]
+    #[must_use]
+    pub fn is_project_file(&self, file_id: FileId) -> bool {
+        self.project_files.contains(&file_id)
     }
 
     /// The name of the dev-only package that installs the file `declared_in`, when the production PHP# file `user`
@@ -2925,6 +2945,7 @@ impl CodebaseMetadata {
 
         self.file_signatures.extend(other.file_signatures);
         self.test_files.extend(other.test_files);
+        self.project_files.extend(other.project_files);
         self.dev_packages.extend(other.dev_packages);
         self.safe_symbols.extend(other.safe_symbols);
         self.safe_symbol_members.extend(other.safe_symbol_members);
@@ -3038,6 +3059,7 @@ impl CodebaseMetadata {
         }
         self.standard_library_files.extend(other.standard_library_files.iter().copied());
         self.test_files.extend(other.test_files.iter().copied());
+        self.project_files.extend(other.project_files.iter().copied());
         self.dev_packages.extend(other.dev_packages.iter().map(|(file, packages)| (*file, packages.clone())));
         self.safe_symbols.extend(other.safe_symbols.iter().copied());
         self.safe_symbol_members.extend(other.safe_symbol_members.iter().copied());
@@ -3420,6 +3442,7 @@ impl CodebaseMetadata {
             self.file_names.remove(k);
             self.standard_library_files.remove(k);
             self.test_files.remove(k);
+            self.project_files.remove(k);
             self.dev_packages.remove(k);
         }
 
@@ -3660,6 +3683,7 @@ impl CodebaseMetadata {
                 file_names,
                 standard_library_files,
                 test_files,
+                project_files,
                 dev_packages,
                 scanned_class_likes,
             } = part;
@@ -3685,6 +3709,7 @@ impl CodebaseMetadata {
             self.file_names.extend(file_names);
             self.standard_library_files.extend(standard_library_files);
             self.test_files.extend(test_files);
+            self.project_files.extend(project_files);
             self.dev_packages.extend(dev_packages);
         }
         for declarations in self.externs.values_mut() {

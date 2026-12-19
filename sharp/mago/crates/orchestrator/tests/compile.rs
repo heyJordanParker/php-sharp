@@ -2,6 +2,7 @@
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::SymbolReferences;
 use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
@@ -1581,15 +1582,24 @@ fn a_body_edit_that_adds_a_call_reaches_the_new_callee_s_laws() {
 /// A project, as its composer.json marks its files, whose `app/Shop/Cart.sharp` is `cart` and whose `Cart.total`,
 /// which nothing uses, is too wide.
 fn wide_project(cart: &str) -> Database<'static> {
+    wide_project_of(&[("app/Shop/Cart.sharp", cart)])
+}
+
+/// A project of files, each a workspace-relative name and its contents, as its composer.json and the standard
+/// library's mark them: a file under the library's package is the library's, and every other file is the project's.
+fn wide_project_of(files: &[(&str, &str)]) -> Database<'static> {
     let mut database = Database::new(DatabaseConfiguration::new(Path::new("/project"), vec![], vec![], vec![], vec![]));
-    let mut file = File::new(
-        Cow::Borrowed(b"app/Shop/Cart.sharp"),
-        FileType::Host,
-        Some(Path::new("/project").join("app/Shop/Cart.sharp")),
-        Cow::Owned(cart.as_bytes().to_vec()),
-    );
-    file.is_project = true;
-    database.add(file);
+    for (name, contents) in files {
+        let mut file = File::new(
+            Cow::Owned(name.as_bytes().to_vec()),
+            FileType::Host,
+            Some(Path::new("/project").join(name)),
+            Cow::Owned(contents.as_bytes().to_vec()),
+        );
+        file.is_standard_library = name.starts_with("vendor/heyjordanparker/php-sharp-composer/");
+        file.is_project = !file.is_standard_library;
+        database.add(file);
+    }
 
     database
 }
@@ -1655,6 +1665,49 @@ fn a_body_edit_above_a_too_wide_member_reports_it_on_its_own_line() {
 
     assert_eq!(too_wide_lines(&later), too_wide_at(4, 6));
     assert_eq!(too_wide_lines(&later), too_wide_lines(&analyzed(&edited)));
+}
+
+/// A class of the standard library that no project names.
+const SLUG: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Slug.sharp",
+    "namespace Sharp.Text;\n\npublic class Slug\n{\n    public string text() => \"\";\n}\n",
+);
+
+/// A class a later run adds to the shop, which nothing uses.
+const LINE: &str = "namespace App.Shop;\n\npublic class Line\n{\n    public int count() => 1;\n}\n";
+
+/// Spec section 5: the too-wide and unused-class errors are the project's, so a later run whose edit adds a class,
+/// which makes the project-wide pass look again, decodes no stored class-like of another package's, as the prelude's,
+/// and reports what a clean analysis of the edit reports. A body edit before it decodes what its population reads.
+#[test]
+fn a_later_run_s_too_wide_check_decodes_no_class_like_of_another_package() {
+    let base = wide_project_of(&[SLUG, ("app/Shop/Cart.sharp", CART)]);
+    let body_edited = wide_project_of(&[SLUG, ("app/Shop/Cart.sharp", &CART.replace("=> 1", "=> 2"))]);
+    let added = wide_project_of(&[SLUG, ("app/Shop/Cart.sharp", CART), ("app/Shop/Line.sharp", LINE)]);
+    let first = analyzed(&base);
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let mut later = restored(&first, &objects, &body_edited);
+    later.analyze_incremental(None).expect("the body edit's recheck runs");
+    let codebase = later.codebase();
+    let stored: Vec<(String, Shared<_>)> = codebase
+        .class_like_rows()
+        .iter()
+        .filter(|(_, row)| !codebase.is_project_file(row.file_id))
+        .filter_map(|(key, row)| Some((row.original_name, codebase.class_likes.get(key)?)))
+        .filter(|(_, class_like)| !class_like.is_decoded())
+        .map(|(name, class_like)| (String::from_utf8_lossy(name.as_bytes()).into_owned(), Shared::clone(class_like)))
+        .collect();
+
+    later.update_database(added.read_only());
+    later.analyze_incremental(None).expect("the added class's recheck runs");
+
+    assert_eq!(later.work().use_checks, 1, "the pass didn't look for the findings again");
+    assert!(!stored.is_empty(), "no class-like of another package is stored");
+    let decoded: Vec<&str> =
+        stored.iter().filter(|(_, class_like)| class_like.is_decoded()).map(|(name, _)| name.as_str()).collect();
+    assert_eq!(decoded, Vec::<&str>::new(), "{} of {} stored class-likes decoded", decoded.len(), stored.len());
+    assert_eq!(too_wide_lines(&later), too_wide_lines(&analyzed(&added)));
 }
 
 /// One edit to the shop project, and the files the edit truly reaches.
