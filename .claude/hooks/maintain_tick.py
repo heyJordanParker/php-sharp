@@ -823,6 +823,7 @@ def backlog():
     intake = os.path.join(LOOP, "intake.md")
     try:
         entries = re.split(r"(?m)^(?=## )", records.open_entries())[1:]
+        written = set(records.split(records.INTAKE.read_text() if records.INTAKE.is_file() else "")[1])
         threaded = threaded_issues()
         listed = subprocess.run(["gh", "issue", "list", "--repo", "heyJordanParker/php-sharp", "--state", "open",
                                  "--limit", "500", "--json", "number,labels"], capture_output=True, text=True, timeout=30)
@@ -837,7 +838,10 @@ def backlog():
         # run archived the longest local loop's entry because its old issue had closed).
         box = re.search(r"(?m)^\s*- \[[ x]\] issue: ([^\n]*)", entry)
         numbers = {int(n) for n in re.findall(r"#(\d+)", box.group(1))} if box else set()
-        if (numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:"))
+        # Only intake.md's own entries move from here: a thread's record stays in its thread, which board_sync archives
+        # once when the thread closes, so archiving it here wrote it again every tick (12-19: th_gstcgbkggcz2's record,
+        # whose first issue box names its closed duplicate #3138, sat in intake-archive.md once per tick).
+        if (entry in written and numbers and not numbers & issues.keys() and not heading.startswith(("Speed:", "Wait:"))
                 and records.issue_of(entry) not in threaded):
             closed.append(entry)
             continue
@@ -857,7 +861,9 @@ def backlog():
             fh.write(head + "".join(entry for entry in current if entry not in closed))
         lines.append(f"  archived {len(closed)} entries whose issues are all closed")
     lines += [f"  #{n} named by {len(h)} entries: " + " | ".join(h) for n, h in sorted(named.items()) if len(h) > 1]
-    untriaged = [n for n, labels in sorted(issues.items()) if not {"ready-for-agent", "ready-for-human", "needs-info"} & set(labels)]
+    # A thread triaged into the backlog, /board's outcome for work held until a lane has room, has its outcome too.
+    outcomes = {"ready-for-agent", "ready-for-human", "needs-info", "stage:backlog"}
+    untriaged = [n for n, labels in sorted(issues.items()) if not outcomes & set(labels)]
     if untriaged:
         lines.append("  open with no triage outcome: " + " ".join(f"#{n}" for n in untriaged))
     if not lines:
