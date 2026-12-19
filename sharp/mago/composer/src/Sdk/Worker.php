@@ -71,7 +71,6 @@ use function array_key_exists;
 use function array_map;
 use function array_values;
 use function count;
-use function function_exists;
 use function implode;
 use function in_array;
 use function is_array;
@@ -509,7 +508,7 @@ final class Worker
      */
     public function run(): void
     {
-        if (!function_exists('Mago\\Engine\\ask')) {
+        if (!Hosts::hasEngine()) {
             throw new ProtocolException(
                 'A worker runs inside mago: name its file as an extension host\'s `file` in composer.json\'s extra.sharp.extension-hosts, and run mago.',
             );
@@ -538,9 +537,9 @@ final class Worker
         }
 
         return match ($protocol) {
-            AnalyzerProtocol::class => $this->handleAnalyzerRequest($kind, $reader, new HostClient()),
+            AnalyzerProtocol::class => $this->handleAnalyzerRequest($kind, $reader, Hosts::hostClient()),
             LinterProtocol::class => $this->handleLinterRequest($kind, $reader),
-            WorkerProtocol::class => $this->handleWorkerRequest($kind, $reader, new HostClient()),
+            WorkerProtocol::class => $this->handleWorkerRequest($kind, $reader, Hosts::hostClient()),
         };
     }
 
