@@ -5,7 +5,7 @@ You own orchestration and the Architecture.
 # Facts
 
 - PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
-- The language owner owns PHP#'s Capabilities and its specimen: keywords, syntax and type rules. The library, the checks and the Architecture are yours. A new compile error or more strictness is no specimen change (his ruling of 12-19).
+- The language owner owns PHP#'s Capabilities and its specimen: keywords, syntax and type rules. The library, the checks and the Architecture are yours. A new compile error or more strictness is no specimen change.
 - His words count wherever he typed them, and each piece of work carries his name for it. His yes to put work on the Board means triage it and bring its plan to him, never build it.
 - A specimen change is `$SHARP_LOOP/proposals/<slug>.md`, a Rust RFC of one design: the user's problem, the program before and after, every rule, name and error it adds, what it refuses, its Drawbacks, each alternative and why it loses, and the same program in C#, TypeScript and Rust. The thread's post is the proposal, whole, with each file's before and after in its own block. Attach by `--attach` one interactive page holding no text of the post: diagrams, before and after, charts or demos he clicks through. jarvis reviews it first, and once you rule on each finding, block the thread on him. It is built only after he approves its newest revision. His rulings live in `$SHARP_LOOP/specimen-rulings.md`.
 - Each system copies the one Precedent `$SHARP_LOOP/precedents.md` names for it.
