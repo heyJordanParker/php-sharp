@@ -384,6 +384,33 @@ impl CheckedLaw {
     fn new(refusals: IssueCollection, reach: &Reach, law_file: FileId) -> Self {
         Self { refusals, reached: reach.files(law_file).iter().copied().collect() }
     }
+
+    /// Each law file's check in `checked`, as the stored analysis keeps it: by its file, with its refusals and the
+    /// files its laws reached, in file order, so the same checks store the same bytes.
+    pub(super) fn stored(checked: &HashMap<FileId, CheckedLaw>) -> Vec<(FileId, IssueCollection, Vec<FileId>)> {
+        let mut stored: Vec<(FileId, IssueCollection, Vec<FileId>)> = checked
+            .iter()
+            .map(|(law_file, checked)| {
+                let mut reached: Vec<FileId> = checked.reached.iter().copied().collect();
+                reached.sort_unstable();
+
+                (*law_file, checked.refusals.clone(), reached)
+            })
+            .collect();
+        stored.sort_unstable_by_key(|(law_file, ..)| *law_file);
+
+        stored
+    }
+
+    /// The checks [`Self::stored`] gave.
+    pub(super) fn restored(stored: Vec<(FileId, IssueCollection, Vec<FileId>)>) -> HashMap<FileId, CheckedLaw> {
+        stored
+            .into_iter()
+            .map(|(law_file, refusals, reached)| {
+                (law_file, CheckedLaw { refusals, reached: reached.into_iter().collect() })
+            })
+            .collect()
+    }
 }
 
 /// What the next compile into a folder keeps of one file.
@@ -2930,8 +2957,11 @@ impl IncrementalAnalysisService {
         let reach = self.reach(self.declarations_name());
         let (law_files, _) = self.law_reach(&reach);
         self.checked_laws.retain(|law_file, _| law_files.contains(law_file));
+        let held = law_files.len();
         let unchecked: Vec<FileId> =
             law_files.into_iter().filter(|law_file| !self.checked_laws.contains_key(law_file)).collect();
+        self.count(|work| work.checked_law_files.extend(unchecked.iter().copied()));
+        tracing::debug!("Checked the laws of {} of {held} law files.", unchecked.len());
         if !unchecked.is_empty() {
             let reached: HashSet<FileId> =
                 unchecked.iter().flat_map(|law_file| reach.files(*law_file)).copied().collect();

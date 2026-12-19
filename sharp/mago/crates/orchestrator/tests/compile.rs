@@ -2825,7 +2825,12 @@ fn generated_project(count: usize, seed: u64) -> Vec<(String, String)> {
 
 /// A law whose `add` calls `Rounding.sum`, which calls `Digits.keep` in a third file, beside a file no law reaches.
 fn lawful_project() -> Database<'static> {
-    project(&[
+    lawful_project_with(&[("app/Order.sharp", ORDER)])
+}
+
+/// The law of [`lawful_project`] and its two files, beside `others`.
+fn lawful_project_with(others: &[(&str, &str)]) -> Database<'static> {
+    let lawful = [
         (
             "app/Shared/Money.sharp",
             "namespace App.Shared;\n\npublic class Money\n{\n    public Money(public int amount { get; }, public string currency { get; }) { }\n    public Money add(Money other) => new Money(Rounding.sum(this.amount, other.amount), this.currency);\n\n    law addKeepsCurrency(Money a, Money b) => a.add(b).currency == a.currency;\n}\n",
@@ -2838,8 +2843,36 @@ fn lawful_project() -> Database<'static> {
             "app/Shared/Digits.sharp",
             "namespace App.Shared;\n\npublic class Digits\n{\n    public static int keep(int a) => a;\n}\n",
         ),
-        ("app/Order.sharp", ORDER),
-    ])
+    ];
+    let files: Vec<(&str, &str)> = lawful.into_iter().chain(others.iter().copied()).collect();
+
+    project(&files)
+}
+
+/// A run that restores the stored analysis after an edit to a file no law reaches checks no law file, and reports the
+/// refusals of the law checks the stored run made, as a law's check holds until its file or a file it reaches changes.
+#[test]
+fn a_restored_analysis_keeps_the_law_checks_an_edit_leaves_alone() {
+    let shape = (
+        "app/Shared/Shape.sharp",
+        "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n\n    law shapeIsShape(Shape s) => Shape.isShape(s);\n}\n",
+    );
+    let figure = ("app/Shared/Figure.sharp", "namespace App.Shared;\n\npublic interface Figure\n{\n}\n");
+    let base = lawful_project_with(&[("app/Order.sharp", ORDER), shape, figure]);
+    let mut first = analyzed(&base);
+    let refused = messages(&first.law_refusals().expect("the laws are checked").into_values().flatten().collect());
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let edited_order = format!("{ORDER}\n");
+    let edited = lawful_project_with(&[("app/Order.sharp", &edited_order), shape, figure]);
+
+    let mut later = restored(&first, &objects, &edited);
+    later.analyze_incremental(None).expect("the recheck runs");
+    let refusals = later.law_refusals().expect("the laws are checked");
+
+    assert_eq!(messages(&refusals.into_values().flatten().collect()), refused);
+    assert_eq!(later.work().checked_law_files, HashSet::default());
 }
 
 /// Once the laws are translated, a compile keeps what the analysis gave the lowering only of each file a law reaches,

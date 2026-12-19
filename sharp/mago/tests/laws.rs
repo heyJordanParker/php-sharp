@@ -2342,6 +2342,38 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
     );
 }
 
+/// A build that names a file refuses it for a law another file states that reaches it, as a build of every file does.
+#[test]
+fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
+    let directory = library_project(&[
+        (
+            "app/Shared/Shape.sharp",
+            "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n}\n",
+        ),
+        ("app/Shared/Figure.sharp", "namespace App.Shared;\n\npublic interface Figure\n{\n}\n"),
+        (
+            "app/Shared/Stencil.sharp",
+            "namespace App.Shared;\n\npublic class Stencil\n{\n    law tracesShapes(Shape s) => Shape.isShape(s);\n}\n",
+        ),
+    ]);
+
+    let named = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "app/Shared/Shape.sharp"])
+            .env("MAGO_REPORTING_FORMAT", "medium")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(directory.path()),
+    )
+    .unwrap();
+
+    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
+    assert!(
+        printed(&named).contains("error[unmodeled-construct]: Law tracesShapes reaches a type test of the interface Figure in Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` sealed."),
+        "{}",
+        printed(&named)
+    );
+}
+
 /// `sharp build` translates each PHP# file a law reaches, a package's in `includes` too, as `sharp build` does, so a
 /// law that reaches the standard library is refused for nothing, where it once was refused for errors no file had.
 #[test]
