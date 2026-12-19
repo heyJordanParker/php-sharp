@@ -306,15 +306,15 @@ pub struct CodebaseMetadata {
     /// Set of symbols (FQCNs) that are considered safe/validated.
     pub safe_symbols: WordSet,
     /// Set of specific members `(SymbolFQCN, MemberName)` that are considered safe/validated.
-    pub safe_symbol_members: HashSet<(Word, Word)>,
+    pub safe_symbol_members: StableSet<(Word, Word)>,
     /// The class-likes, keyed as `(name, empty)`, and the function-likes whose attributes the `extern` lines of each
     /// file joined, by that file, as [`Self::apply_extern_attributes`] records them, so
     /// [`Self::remove_entries_by_keys`] takes a gone file's attributes from those entries alone.
     #[cfg_attr(feature = "serde", serde(default))]
-    extern_attribute_targets: HashMap<FileId, Vec<(Word, Word)>>,
+    extern_attribute_targets: StableMap<FileId, Vec<(Word, Word)>>,
     /// Each `FileSignature` contains a hierarchical tree of `DefSignatureNode` representing
     /// top-level symbols (classes, functions, constants) and their nested members (methods, properties).
-    pub file_signatures: HashMap<FileId, FileSignature>,
+    pub file_signatures: StableMap<FileId, FileSignature>,
     /// Per-patch class-like metadata, keyed by FQCN.
     ///
     /// Vendor and patch files declare symbols under the same FQCN, so patches cannot share
@@ -327,7 +327,7 @@ pub struct CodebaseMetadata {
     ///
     /// The key matches the existing `function_likes` key shape: the FQCN for methods,
     /// `empty_word()` for free functions.
-    pub patch_function_likes: HashMap<(Word, Word), FunctionLikeMetadata>,
+    pub patch_function_likes: StableMap<(Word, Word), FunctionLikeMetadata>,
     /// Per-patch constant metadata, keyed by FQN.
     pub patch_constants: WordMap<ConstantMetadata>,
     /// The name of each host or vendored file the scan read, its path from the workspace, or its absolute path for a
