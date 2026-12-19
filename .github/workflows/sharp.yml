@@ -315,7 +315,7 @@ jobs:
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
-            "$build/sapi/http/library-code" "$build/mago/debug/sharp" sharp/composer/.sharp
+            "$build/sapi/http/library-code" "$build/mago/debug/sharp" "$build/mago/debug/library" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -335,7 +335,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" "$build/debug/library" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
@@ -1870,6 +1870,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/target/release"
           cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/release/sharp"
           cp -R sharp/build/darwin-arm64/mago/debug/library-code "$RUNNER_TEMP/target/release/library-code"
+          cp -R sharp/build/darwin-arm64/mago/debug/library "$RUNNER_TEMP/target/release/library"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
       # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
       # Composer, as ARCHIVE starts it on a clean Debian.
