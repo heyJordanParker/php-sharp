@@ -103,18 +103,73 @@ pub(crate) fn async_value(codebase: &CodebaseMetadata, awaited: &TUnion) -> Opti
     value
 }
 
+/// The value `await` would give for `given`, an `Async<T>?` as an async call behind `?.` gives: the `T` of its `Async`
+/// parts, when every part but its `null` is one. It holds an `Async` wherever its receiver exists, so nothing may drop
+/// it, and nothing may await it before a null check.
+pub(crate) fn nullable_async_value(codebase: &CodebaseMetadata, given: &TUnion) -> Option<TUnion> {
+    if !given.types.iter().any(TAtomic::is_null) {
+        return None;
+    }
+    let asyncs: Vec<TAtomic> = given.types.iter().filter(|atomic| !atomic.is_null()).cloned().collect();
+    if asyncs.is_empty() {
+        return None;
+    }
+
+    async_value(codebase, &TUnion::from_vec(asyncs))
+}
+
+/// The null check that runs `value`, an async call behind `?.`, as
+/// `` `const item = this.items.find(1); if (item != null) { await item.delete(); }` ``, its local named for the
+/// receiver's class, and `None` when `value` is no method call behind `?.`.
+fn null_check(
+    context: &Context<'_, '_>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    value: &mago_syntax::cst::Expression<'_>,
+) -> Option<String> {
+    use mago_syntax::cst::Call;
+    use mago_syntax::cst::Expression;
+
+    let Expression::Call(Call::NullSafeMethod(call)) = value.unparenthesized() else {
+        return None;
+    };
+    let receiver = text(context, call.object.span());
+    let class = artifacts.get_expression_type(call.object).and_then(|received| {
+        received.types.iter().find_map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => Some(named.get_name()),
+            _ => None,
+        })
+    });
+    let local = class
+        .and_then(|class| class.as_str()?.rsplit('\\').next().map(str::to_owned))
+        .and_then(|short| {
+            let mut letters = short.chars();
+            letters.next().map(|first| first.to_lowercase().chain(letters).collect::<String>())
+        })
+        .unwrap_or_else(|| "value".to_owned());
+    let selected =
+        text(context, Span::new(call.method.span().file_id, call.method.span().start, call.argument_list.span().end));
+
+    Some(format!("`const {local} = {receiver}; if ({local} != null) {{ await {local}.{selected}; }}`"))
+}
+
 /// Analyzes `await operand`, whose operand has the type `operand_type`, and gives the type of the whole expression.
 pub(crate) fn analyze_await<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     unary: &UnaryPrefix<'arena>,
     operand_type: Option<&TUnion>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
 ) -> TUnion {
     let Some(operand_type) = operand_type else {
         return get_mixed();
     };
     let Some(value) = async_value(context.codebase, operand_type) else {
-        report_await_of_a_value(context, unary, operand_type);
+        match null_check(context, artifacts, unary.operand)
+            .filter(|_| nullable_async_value(context.codebase, operand_type).is_some())
+        {
+            Some(check) => report_await_of_a_nullable_async(context, unary, operand_type, &check),
+            None => report_await_of_a_value(context, unary, operand_type),
+        }
 
         return operand_type.clone();
     };
@@ -159,6 +214,24 @@ fn report_await_of_a_value(context: &mut Context<'_, '_>, unary: &UnaryPrefix<'_
     context.collector.propose_with_code(IssueCode::AwaitOfValue, issue, |edits| {
         edits.push(TextEdit::delete(removed));
     });
+}
+
+/// Reports the `await` of `awaited`, an `Async<T>?` an async call behind `?.` gives, with `check`, the null check that runs
+/// the call.
+fn report_await_of_a_nullable_async(
+    context: &mut Context<'_, '_>,
+    unary: &UnaryPrefix<'_>,
+    awaited: &TUnion,
+    check: &str,
+) {
+    let operand = text(context, unary.operand.span());
+    let found = display_type(context, awaited);
+    let issue = Issue::error(format!(
+        "`{operand}` is an {found}, which holds nothing to await when its receiver is null. Run it behind a null check: {check}."
+    ))
+    .with_annotation(Annotation::primary(unary.span()).with_message("This `await` reads a value that may be null."));
+
+    context.collector.report_with_code(IssueCode::AwaitOfValue, issue);
 }
 
 /// Reports the `await`, or the `await emit`, at `span` in `method`, which isn't async, with the fix that declares it
@@ -1041,8 +1114,22 @@ pub(crate) fn report_given_async<'ctx, 'arena>(
     if declared.is_some_and(|declared| async_value(context.codebase, declared).is_some()) {
         return;
     }
-    let Some(given) = artifacts.get_expression_type(value).and_then(|given| async_value(context.codebase, given))
-    else {
+    let Some(given_type) = artifacts.get_expression_type(value) else {
+        return;
+    };
+    let Some(given) = async_value(context.codebase, given_type) else {
+        if nullable_async_value(context.codebase, given_type).is_some()
+            && let Some(check) = null_check(context, artifacts, value)
+        {
+            let call = text(context, value.span());
+            let shown = display_type(context, given_type);
+            let issue = Issue::error(format!(
+                "`{call}` gives an {shown} that nothing awaits, so the call never runs. Run it behind a null check: {check}."
+            ))
+            .with_annotation(Annotation::primary(value.span()).with_message("This `Async` is never awaited."));
+            context.collector.report_with_code(IssueCode::AsyncNeedsAwait, issue);
+        }
+
         return;
     };
     let call = text(context, value.span());

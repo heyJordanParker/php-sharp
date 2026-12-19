@@ -7738,6 +7738,74 @@ fn sharp_in(root: &Path, arguments: &[&str]) -> std::process::Output {
     .unwrap()
 }
 
+/// Spec section 34: an async call behind `?.` gives an `Async<T>?`, which holds an `Async` wherever its receiver exists,
+/// so an async lambda that gives one unawaited is refused as a plain `Async<T>` is, and so is awaiting it, each naming
+/// the null check that runs the call.
+const NULL_SAFE_ITEM: &str = "namespace App;\n\ninternal class Item\n{\n    internal async void delete() {}\n}\n";
+const NULL_SAFE_ITEMS: &str =
+    "namespace App;\n\ninternal class Items\n{\n    internal Item? find(int id) => id == 1 ? new Item() : null;\n}\n";
+
+fn null_safe_steps(body: &str) -> String {
+    format!(
+        "namespace App;\n\ninternal class Steps\n{{\n    public Steps(private Items items) {{}}\n\n    internal async void clean() => await Steps.cleaned({body});\n\n    private static async void cleaned(Function<Async<void>()> work) => await work();\n}}\n"
+    )
+}
+
+const NULL_CHECK: &str = "`const item = this.items.find(1); if (item != null) { await item.delete(); }`";
+
+#[test]
+fn an_async_lambda_that_gives_a_null_safe_async_call_is_refused_with_its_null_check() {
+    let steps = null_safe_steps("async () => this.items.find(1)?.delete()");
+    let directory = library_project(&[
+        ("app/Item.sharp", NULL_SAFE_ITEM),
+        ("app/Items.sharp", NULL_SAFE_ITEMS),
+        ("app/Steps.sharp", &steps),
+    ]);
+
+    let output = sharp_in(directory.path(), &["build"]);
+    let shown = printed(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains("error[async-needs-await]: `this.items.find(1)?.delete()` gives an Async<void>?"),
+        "{shown}"
+    );
+    assert!(shown.contains(NULL_CHECK), "{shown}");
+}
+
+#[test]
+fn an_awaited_null_safe_async_call_names_its_null_check() {
+    let steps = null_safe_steps("async () => await this.items.find(1)?.delete()");
+    let directory = library_project(&[
+        ("app/Item.sharp", NULL_SAFE_ITEM),
+        ("app/Items.sharp", NULL_SAFE_ITEMS),
+        ("app/Steps.sharp", &steps),
+    ]);
+
+    let output = sharp_in(directory.path(), &["build"]);
+    let shown = printed(&output);
+
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(shown.contains(NULL_CHECK), "{shown}");
+    assert!(!shown.contains("Write `() => this.items.find(1)?.delete()`"), "{shown}");
+}
+
+#[test]
+fn a_null_checked_async_call_in_an_async_lambda_builds() {
+    let steps = null_safe_steps(
+        "async () => {\n            const item = this.items.find(1);\n            if (item != null) {\n                await item.delete();\n            }\n        }",
+    );
+    let directory = library_project(&[
+        ("app/Item.sharp", NULL_SAFE_ITEM),
+        ("app/Items.sharp", NULL_SAFE_ITEMS),
+        ("app/Steps.sharp", &steps),
+    ]);
+
+    let output = sharp_in(directory.path(), &["build"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
+}
+
 #[test]
 fn an_async_lambda_that_gives_an_async_call_is_refused() {
     let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
