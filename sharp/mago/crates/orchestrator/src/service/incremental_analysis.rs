@@ -2288,6 +2288,8 @@ impl IncrementalAnalysisService {
             overlaid: HashMap::default(),
         };
         let change = self.last_change.take();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (checked_laws, checked_with) = (std::mem::take(&mut self.checked_laws), self.analyzed_files.clone());
         let pass = match hosted {
             Some(hosted) => {
                 let change = change.unwrap_or_default();
@@ -2307,6 +2309,8 @@ impl IncrementalAnalysisService {
             }
             None => self.analyze_files(),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_checked_laws(checked_laws, &checked_with);
         let result = pass.map(|pass| {
             self.take_project_issues(&plain);
 

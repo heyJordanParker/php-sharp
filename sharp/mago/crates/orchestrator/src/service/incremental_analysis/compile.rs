@@ -3015,6 +3015,17 @@ impl IncrementalAnalysisService {
             .retain(|law_file, checked| !analyzed.contains(law_file) && checked.reached.is_disjoint(analyzed));
     }
 
+    /// Takes back `checked`, each law file's check the analysis without the extension hosts held, once the analysis
+    /// with the hosts ran, as that analysis takes the project-wide passes' issues: each check holds but one whose law
+    /// file, or a file its laws reached, the hosts' analysis analyzed where `checked_with`, the files the last pass
+    /// without the hosts analyzed before those checks, doesn't hold it.
+    pub(super) fn take_checked_laws(&mut self, checked: HashMap<FileId, CheckedLaw>, checked_with: &HashSet<FileId>) {
+        let analyzed: HashSet<FileId> = self.analyzed_files.difference(checked_with).copied().collect();
+        self.checked_laws = checked;
+        self.checked_laws
+            .retain(|law_file, checked| !analyzed.contains(law_file) && checked.reached.is_disjoint(&analyzed));
+    }
+
     /// The workspace's own files that state a law, whose laws [`Self::law_refusals`] refuses, and each file those laws
     /// reach, by `reach`.
     fn law_reach(&self, reach: &Reach) -> (HashSet<FileId>, HashSet<FileId>) {
