@@ -796,7 +796,6 @@ OnUpdateJitDebug
 zend_get_user_opcode_handler
 zend_shared_alloc_startup
 zend_destroy_rsrc_list
-copy_zend_constant
 zend_mm_shutdown
 virtual_cwd_activate
 init_executor
@@ -1179,7 +1178,6 @@ alloc_globals_ctor
 zend_mm_munmap
 compiler_globals_ctor
 zend_hash_copy
-zend_copy_constants
 zend_func_info_add
 php_output_handler_conflict_register
 zend_ini_string
