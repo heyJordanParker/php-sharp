@@ -68,6 +68,41 @@ pub fn compile(root: &Path) -> Output {
     process::output(&mut command(root, "never")).unwrap()
 }
 
+/// A copy of the `sharp` under test with the standard library beside it, in a temporary folder, so a test changes
+/// the library a `sharp` ships with in the copy alone.
+pub struct CopiedInstall {
+    _folder: tempfile::TempDir,
+    pub sharp: PathBuf,
+    pub library: PathBuf,
+}
+
+pub fn copied_install() -> CopiedInstall {
+    let folder = tempfile::tempdir().unwrap();
+    let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
+    let sharp = folder.path().join("sharp");
+    std::fs::copy(built, &sharp).unwrap();
+    let library = folder.path().join("library");
+    let copied = process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
+    assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+
+    CopiedInstall { _folder: folder, sharp, library }
+}
+
+/// `sharp build` of `root` with the copy `install`, which reads the library beside it.
+pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
+    let command = command(root, "never");
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+    let mut copied = Command::new(&install.sharp);
+    copied.args(arguments).current_dir(root);
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            copied.env(key, value);
+        }
+    }
+
+    process::output(&mut copied).unwrap()
+}
+
 /// Compiles the standard library's package at `package`, its `library/` folder, as PHP# compiles the library at its
 /// release, so a project that installs it there reads its compiled files and codex.
 pub fn release_library(package: &Path) {
