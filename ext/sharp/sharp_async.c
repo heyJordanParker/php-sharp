@@ -240,6 +240,8 @@ typedef struct {
 	bool time_limit;
 	bool unwinding;
 	sharp_monitor *monitors;
+	/* The exit a call ran, which ends the program at once, spec section 27, so no call waiting for it gets it. */
+	zend_object *exiting;
 } sharp_scheduler;
 
 static sharp_task *sharp_task_new(sharp_scheduler *scheduler, sharp_task *parent, size_t slot, zval *async, sharp_deadline *frames)
@@ -834,6 +836,13 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 		if (zend_is_graceful_exit(exception)) {
 			OBJ_RELEASE(exception);
 			sharp_task_end(scheduler, task, NULL, NULL);
+		} else if (zend_is_unwind_exit(exception)) {
+			task->state = SHARP_TASK_DONE;
+			if (scheduler->exiting == NULL) {
+				scheduler->exiting = exception;
+			} else {
+				OBJ_RELEASE(exception);
+			}
 		} else {
 			sharp_task_end(scheduler, task, NULL, exception);
 		}
@@ -973,7 +982,7 @@ static void sharp_scheduler_wait(sharp_scheduler *scheduler)
  * its `await` does it, and an `await` in that cleanup runs to its end. */
 ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 {
-	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL };
+	sharp_scheduler scheduler = { NULL, 0, 0, false, false, NULL, NULL };
 	sharp_task *root = sharp_task_new(&scheduler, NULL, 0, async, sharp_deadlines);
 
 	sharp_async_running++;
@@ -990,7 +999,7 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 			}
 		}
 		sharp_scheduler_expire(&scheduler);
-		if (root->state == SHARP_TASK_DONE) {
+		if (root->state == SHARP_TASK_DONE || scheduler.exiting != NULL) {
 			break;
 		}
 		if (ran) {
@@ -1019,6 +1028,9 @@ ZEND_API void sharp_async_drive(zval *async, zval *return_value)
 		}
 		zend_atomic_bool_store(&sharp_async_unwinding, false);
 		zend_timeout();
+		ZVAL_NULL(return_value);
+	} else if (scheduler.exiting != NULL) {
+		zend_throw_exception_internal(scheduler.exiting);
 		ZVAL_NULL(return_value);
 	} else if (EG(exception)) {
 		ZVAL_NULL(return_value);
