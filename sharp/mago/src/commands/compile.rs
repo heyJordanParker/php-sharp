@@ -5290,8 +5290,11 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
 /// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder,
 /// or, in the standard library beside sharp, from the library of the engine that runs it, `Sharp\Internal\libraryFolder()`.
 fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
-    let shipped = crate::config::standard_library_folder();
-    let shipped = shipped.as_deref().map(|folder| folder.as_os_str().as_encoded_bytes());
+    let shipped: Vec<PathBuf> = crate::config::standard_library_folder()
+        .into_iter()
+        .flat_map(|folder| [std::fs::canonicalize(&folder).ok(), Some(folder)])
+        .flatten()
+        .collect();
     let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
     let classes: BTreeMap<Vec<u8>, &[u8]> =
         library.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
@@ -5302,8 +5305,10 @@ fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
         script.extend_from_slice(b"    ");
         quoted(&mut script, &class);
         script.extend_from_slice(b" => ");
-        if let Some(inside) =
-            shipped.and_then(|folder| file.strip_prefix(folder)).filter(|inside| inside.starts_with(b"/"))
+        if let Some(inside) = shipped
+            .iter()
+            .find_map(|folder| file.strip_prefix(folder.as_os_str().as_encoded_bytes()))
+            .filter(|inside| inside.starts_with(b"/"))
         {
             script.extend_from_slice(b"\\Sharp\\Internal\\libraryFolder() . ");
             quoted(&mut script, inside);
