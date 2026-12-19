@@ -15,7 +15,6 @@ $files = [
     'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
     'vendor/heyjordanparker/php-sharp-composer/autoload.php' => file_get_contents("$package/autoload.php"),
     'vendor/heyjordanparker/php-sharp-composer/native.php' => file_get_contents("$package/native.php"),
-    // A dev version names no release, so mago compiles against it, and the engine's refusal names it.
     'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
     'vendor/composer/autoload_sharp.php' => '<?php return [];',
     'vendor/composer/autoload_sharp_exports.php' => "<?php\n\ndeclare(strict_types=1);\n",
@@ -141,6 +140,8 @@ PHP,
     'preload.php' => composer_script('preload', 'autoload.php', null),
     'no_plugins.php' => composer_script('callback', 'composer/autoload_real.php', ['a require of app/Clock.sharp', 'a require_once of app/Clock.sharp']),
 ];
+// A copy of sharp and its library, whose native bodies each case sets, since the compile reads the library beside sharp.
+$library = copy_library(sys_get_temp_dir() . '/sharp-test-library-autoload-composer-container-library-' . getmypid());
 $root = compile_project('library-autoload-composer-container', $files + standard_library('vendor/heyjordanparker/php-sharp-composer'));
 
 $preloading = ' -d opcache.enable=1 -d opcache.enable_cli=1 -d ' . escapeshellarg("opcache.preload=$root/preload.php");
@@ -149,6 +150,7 @@ foreach ([
     'other native bodies' => '<?php return ' . var_export(['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => ['Sharp.Text.StringMembers.slugOf']], true) . ';',
 ] as $case => $native) {
     file_put_contents("$root/vendor/heyjordanparker/php-sharp-composer/native.php", $native);
+    file_put_contents("$library/native.php", $native);
     run_mago($root);
     foreach ([
         'without opcache' => ['', 'composer_script.php'],
@@ -161,6 +163,7 @@ foreach ([
 }
 
 remove_project($root);
+remove_project(dirname($library));
 
 function composer_script(string $who, string $autoload, ?array $rows): string
 {
@@ -200,19 +203,19 @@ callback through a require_once of app/Clock.sharp: noon
 callback through a require of app/Clock.sharp: noon
 callback through a require_once of app/Clock.sharp: noon
 == other native bodies, without opcache
-callback through App\Tick\Now, through the plugin's loader: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through Sharp\Container: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through a require of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through a require_once of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
+callback through App\Tick\Now, through the plugin's loader: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through Sharp\Container: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through a require of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through a require_once of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
 == other native bodies, under opcache preloading
-preload through App\Tick\Now, through the plugin's loader: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-preload through Sharp\Container: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-preload through a require of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-preload through a require_once of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through App\Tick\Now, through the plugin's loader: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through Sharp\Container: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through a require of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through a require_once of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
+preload through App\Tick\Now, through the plugin's loader: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+preload through Sharp\Container: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+preload through a require of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+preload through a require_once of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through App\Tick\Now, through the plugin's loader: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through Sharp\Container: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through a require of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through a require_once of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
 == other native bodies, with --no-plugins
-callback through a require of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
-callback through a require_once of app/Clock.sharp: CompileError: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>.
+callback through a require of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+callback through a require_once of app/Clock.sharp: CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
