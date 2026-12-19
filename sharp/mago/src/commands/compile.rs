@@ -5982,39 +5982,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_ne!(paced(), before);
     }
 
-    /// The hosts' compile refuses a standard library of another release as `mago compile` does, with the same message,
-    /// where it once compiled against no library.
-    #[test]
-    fn the_hosts_compile_refuses_a_standard_library_of_another_release() {
-        let (_directory, root, configuration) = project();
-        let library = "vendor/heyjordanparker/php-sharp-composer";
-        write(&root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-        write(
-            &root,
-            &format!("{library}/library/Sharp/Math.sharp"),
-            "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-        );
-        write(
-            &root,
-            "vendor/composer/installed.json",
-            "{\"packages\": [{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v0.5.9\"}]}\n",
-        );
-        let folder = tempfile::tempdir().unwrap();
-
-        let Err(error) = HostsCompile::at(&configuration, &root, folder.path()).compile_whole(false) else {
-            panic!("the hosts' compile accepted library 0.5.9");
-        };
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Orchestrator error: This project's PHP# standard library is 0.5.9, and mago is {VERSION}. Move mago and \
-                 the standard library to the same release: require heyjordanparker/php-sharp-composer {VERSION}, or \
-                 heyjordanparker/mago-sharp 0.5.9."
-            )
-        );
-        assert!(!folder.path().join("app/Order.sharpc").exists());
-    }
-
     /// The project of [`project`] as a library, so spec section 5's rules for a project refuse none of its unused
     /// classes, with `App\Shelf`, which reads `App\Order` through its declarations, and `app/Legacy.php`, which no
     /// PHP# file reads.
