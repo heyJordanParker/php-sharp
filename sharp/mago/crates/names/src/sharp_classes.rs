@@ -167,7 +167,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 17] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 169] = [
     "abs",
     "acos",
     "addcslashes",
@@ -279,8 +279,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "parse_str",
     "parse_url",
     "pathinfo",
-    "pcntl_async_signals",
-    "pcntl_signal",
     "posix_isatty",
     "posix_kill",
     "preg_grep",
@@ -343,7 +341,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
 
 /// The constants of PHP's root namespace the standard library's files read as `global.NAME`, which no `extern
 /// namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 27] = [
+pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 30] = [
     "FILTER_FLAG_HOSTNAME",
     "FILTER_NULL_ON_FAILURE",
     "FILTER_VALIDATE_BOOLEAN",
@@ -367,6 +365,9 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 27] = [
     "PHP_INT_MAX",
     "PHP_INT_MIN",
     "PREG_SET_ORDER",
+    "SIGHUP",
+    "SIGINT",
+    "SIGQUIT",
     "SIGTERM",
     "SORT_REGULAR",
     "STR_PAD_LEFT",

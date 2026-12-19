@@ -6110,7 +6110,7 @@ public class Layout
 - `Sharp.Text` holds the members of `string`, `Regex` and `Html`.
 - `Sharp.Time` holds `Clock`, `Instant`, `Duration`, `Date`, `DateTime`, `TimeZone`, `Weekday` and `Month`.
 - `Sharp.IO` holds `Files`, `Path`, `Console` and `ZipArchive`.
-- `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess` and `Environment`.
+- `Sharp.System` holds `Process`, `ProcessResult`, `ChildProcess`, `PosixSignal` and `Environment`.
 - `Sharp.Net` holds `Http`, `HttpRequest`, `HttpHeaders`, `RequestCookies`, `HttpResponse`, `HttpMethod`, `Url`, `Ip`, `IpAddress`, `IpFamily`, `Dns`, `Mail`, `MailMessage`, `MailAddress` and `SignedLinks`. `HttpRequest.headers` is an `HttpHeaders`, read by name in any case through `headers["accept-language"]`, so it finds the header on either protocol, and a loop over it gives each name lowercase with its value. `HttpRequest.cookies` is a `RequestCookies`, read by its exact name through `cookies["visitor"]` and looped the same way.
 - `Sharp.Collections` holds `SortedMap`, `SortedSet` and `PriorityQueue`.
 - `Sharp.Data` holds `Database`, `PostgresDatabase`, `Notification`, `Page`, `Cache`, `Locks` and `LockTakenError`, the providers of `Locks`, `SystemLocks` and `RedisLocks`, the providers of `Cache`, `SystemCache` and `RedisCache`, the `RedisConnection` the Redis providers take, and the providers of `Database`, `SystemPostgresDatabase`, `SystemMySqlDatabase` and `SystemSqliteDatabase`.
@@ -8947,8 +8947,8 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 - `Database`, in `Sharp.Data`, replaces PDO.
 - `Http`, in `Sharp.Net`, replaces curl.
 - `Files`, in `Sharp.IO`, replaces every file function outside standard output and standard error.
-- `Console`, in `Sharp.IO`, replaces printing to standard output and standard error.
-- `Process`, in `Sharp.System`, replaces `exit` and `shell_exec()`. Its `exit` takes an `ExitCode`, the status `main` returns (section 27).
+- `Console`, in `Sharp.IO`, replaces printing to standard output and standard error. Its `isInputRedirected()`, `isOutputRedirected()` and `isErrorRedirected()` tell whether each stream is a file or a pipe rather than a terminal, as .NET's `Console.IsOutputRedirected` does, so a program writes color only to a terminal.
+- `Process`, in `Sharp.System`, replaces `exit` and `shell_exec()`. Its `exit` takes an `ExitCode`, the status `main` returns (section 27). Its `waitForSignal(signal)` completes on the next delivery of a `PosixSignal`, `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT`, as Rust's `tokio::signal` does: once a program has waited for a signal, that signal no longer ends the process, so the task that waited cleans up and calls `exit`.
 - `Clock`, in `Sharp.Time`, replaces `time()`, and its `now()` gives an `Instant`.
 - `Random`, in `Sharp`, replaces `random_int`.
 - `Cache`, in `Sharp.Data`, replaces the APCu functions.
