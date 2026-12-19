@@ -13,7 +13,7 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its next thread. Each builder's report is verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
-5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no open pull request or running build uses, Docker images and cache included, and empty the Trash. Each lane's worktree and builder are fixed, never removed.
+5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no running build uses, Docker images and cache included. The tick report and census.py empty both Trashes, never asked about. Each lane's worktree and builder are fixed, never removed.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, `land/` branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change lands from its own `worktrees/chore-<name>`, removed once landed.
 8. `state.md` updated.
