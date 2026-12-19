@@ -32,23 +32,21 @@ function standard_library(string $library): array
     ] + library_sources($library) + package_files($library, '.sharp/objects');
 }
 
-// The PHP# package installed in the Composer vendor folder $vendor as a project installs it: the standard library from
-// standard_library, the package's autoload.php and native.php, and Composer's records of it and of the root package, at a dev version, which
-// names no release, so mago compiles against it and reads the library's codex in place of compiling its sources.
-// Composer's loader serves App\ from app/ and Sharp\ from the package's library. Returns the files, by path.
+// The standard library that ships beside the sharp under test, which a project's .sharp/autoload.php loads.
+function library_folder(): string
+{
+    return dirname(getenv('TEST_SHARP_EXECUTABLE')) . '/library';
+}
+
+// Composer's records in the vendor folder $vendor of a project with no package, as a project installs them with
+// PHPUnit alone: its loader serves App\ from app/, and vendor/autoload.php loads the standard library beside sharp
+// first, as the project's .sharp/autoload.php does. Returns the files, by path.
 function install_library(string $vendor): array
 {
-    $package = dirname(__DIR__, 3) . '/sharp/composer';
-    $library = "$vendor/heyjordanparker/php-sharp-composer";
-
-    return standard_library($library) + [
-        "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
-        "$library/autoload.php" => file_get_contents("$package/autoload.php"),
-        "$library/native.php" => file_get_contents("$package/native.php"),
+    return [
         "$vendor/composer/autoload_sharp.php" => '<?php return [];',
         "$vendor/composer/autoload_sharp_exports.php" => "<?php\n\ndeclare(strict_types=1);\n",
-        "$vendor/composer/installed.json" => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
-        // The root package's folder, as Composer records it, by which the PHP# package's autoload.php finds the class
+        // The root package's folder, as Composer records it, by which the library's autoload.php finds the class
         // map mago compile writes, which holds every class the project's files declare, its modules' included.
         "$vendor/composer/installed.php" => "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];",
         "$vendor/composer/autoload_psr4.php" => <<<'PHP'
@@ -56,7 +54,6 @@ function install_library(string $vendor): array
 
 return [
     'App\\' => [dirname(__DIR__, 2) . '/app'],
-    'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],
 ];
 PHP,
         // Composer's loader as the PHP# package's autoload.php reads it, and the version Composer reports the package at.
@@ -118,12 +115,8 @@ namespace {
     Composer\Autoload\ClassLoader::register(dirname(__DIR__));
 }
 PHP,
-        "$vendor/autoload.php" => <<<'PHP'
-<?php
-
-require_once __DIR__ . '/composer/autoload_real.php';
-require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';
-PHP,
+        "$vendor/autoload.php" => "<?php\n\nrequire_once __DIR__ . '/composer/autoload_real.php';\nrequire_once "
+            . var_export(library_folder() . '/autoload.php', true) . ";\n",
     ];
 }
 
@@ -162,7 +155,7 @@ function newest_generation(string $root): string
 
 function run_mago(string $root): void
 {
-    exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' build 2>&1', $output, $status);
+    exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' test --no-run 2>&1', $output, $status);
     if ($status !== 0) {
         throw new RuntimeException(implode("\n", $output));
     }
