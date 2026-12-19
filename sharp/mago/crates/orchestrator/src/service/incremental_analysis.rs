@@ -354,9 +354,9 @@ struct Persisted<'state> {
     use_findings: Option<[u8; 32]>,
     /// The name of the analysis whose reached files the [`REACHED_FILES`] tree holds, when the tree holds them.
     reached_files: Option<[u8; 32]>,
-    /// Each law file's last law check, by its file, with its refusals and the files its laws reached, in file order,
-    /// which holds in the decoded state until the file or one of those is analyzed again.
-    checked_laws: Vec<(FileId, IssueCollection, Vec<FileId>)>,
+    /// The name of the reach one compile's laws phase made each law check of the [`CHECKED_LAWS`] blob over, when one
+    /// did.
+    checked_laws: Option<[u8; 32]>,
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
@@ -399,6 +399,10 @@ const USE_FINDINGS: &[u8] = b"use-findings";
 /// The name of the tree of an analysis's tree that holds the files the cascade walk reaches from each file, over the
 /// analysis named by the state's `reached_files`.
 const REACHED_FILES: &[u8] = b"reached-files";
+
+/// The name of the blob of an analysis's tree that holds each law file's last law check, which a build reads only when
+/// it checks the laws outside a compile.
+const CHECKED_LAWS: &[u8] = b"checked-laws";
 
 /// The name of the blob of an analysis's tree that holds the class-likes and function-likes no file owns: the prelude's,
 /// the standard library's and those of each vendor file the autoloader served.
@@ -1204,10 +1208,10 @@ pub struct IncrementalAnalysisService {
     /// [`Self::persist`] stores.
     #[cfg(not(target_arch = "wasm32"))]
     reached_files: Option<Held<compile::ReachedFiles>>,
-    /// Each law file of the last law check, by its file, with its refusals and the files its laws reached, which hold
-    /// until the file or one of those is analyzed again.
+    /// Each law file's last law check, with its refusals and the files its laws reached, which hold until the file or
+    /// one of those is analyzed again.
     #[cfg(not(target_arch = "wasm32"))]
-    checked_laws: HashMap<FileId, compile::CheckedLaw>,
+    checked_laws: compile::LawChecks,
     /// The findings of the too-wide members and of the unused classes the last project-wide pass made or read, which
     /// [`Self::persist`] stores.
     use_findings: Option<Held<(UseFindings, UseFindings)>>,
@@ -1422,7 +1426,7 @@ impl IncrementalAnalysisService {
             #[cfg(not(target_arch = "wasm32"))]
             reached_files: None,
             #[cfg(not(target_arch = "wasm32"))]
-            checked_laws: HashMap::default(),
+            checked_laws: compile::LawChecks::default(),
             use_findings: None,
             library_summaries: OnceLock::new(),
             work: None,
@@ -1747,8 +1751,12 @@ impl IncrementalAnalysisService {
             stored_answer(|store| store.reached_files),
             &batch,
         )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let checked_laws = self.checked_laws.store(&batch, objects)?;
         #[cfg(target_arch = "wasm32")]
         let (reach, reached_files): (Option<(ObjectId, ObjectId)>, Option<(ObjectId, ObjectId)>) = (None, None);
+        #[cfg(target_arch = "wasm32")]
+        let checked_laws: Option<(Option<ObjectId>, ObjectId)> = None;
         let use_findings = self.stored_answer(
             declarations,
             self.use_findings.as_ref(),
@@ -1786,10 +1794,7 @@ impl IncrementalAnalysisService {
             reach: reach.map(|(name, _)| *name.as_bytes()),
             use_findings: use_findings.map(|(name, _)| *name.as_bytes()),
             reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
-            #[cfg(not(target_arch = "wasm32"))]
-            checked_laws: compile::CheckedLaw::stored(&self.checked_laws),
-            #[cfg(target_arch = "wasm32")]
-            checked_laws: Vec::new(),
+            checked_laws: checked_laws.and_then(|(reach, _)| reach).map(|name| *name.as_bytes()),
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
@@ -1857,6 +1862,9 @@ impl IncrementalAnalysisService {
         }
         if let Some((_, reached)) = reached_files {
             tree.insert(REACHED_FILES, Kind::Tree, reached);
+        }
+        if let Some((_, blob)) = checked_laws {
+            tree.insert(CHECKED_LAWS, Kind::Blob, blob);
         }
         for (name, part, _) in &stored {
             tree.insert(name.clone(), Kind::Blob, part.id);
@@ -2003,6 +2011,7 @@ impl IncrementalAnalysisService {
                     REACH,
                     USE_FINDINGS,
                     REACHED_FILES,
+                    CHECKED_LAWS,
                 ]
                 .contains(name)
             })
@@ -2111,7 +2120,9 @@ impl IncrementalAnalysisService {
         {
             self.reach = None;
             self.reached_files = None;
-            self.checked_laws = compile::CheckedLaw::restored(state.checked_laws);
+            self.checked_laws = tree.get(CHECKED_LAWS).map_or_else(compile::LawChecks::default, |(_, blob)| {
+                compile::LawChecks::stored(objects, blob, state.checked_laws.map(ObjectId::from_bytes))
+            });
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
@@ -2310,7 +2321,10 @@ impl IncrementalAnalysisService {
             None => self.analyze_files(),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        self.take_checked_laws(checked_laws, &again);
+        {
+            self.checked_laws = checked_laws;
+            self.checked_laws.forget(&self.analyzed_files, &again);
+        }
         let result = pass.map(|pass| {
             self.take_project_issues(&plain);
 
