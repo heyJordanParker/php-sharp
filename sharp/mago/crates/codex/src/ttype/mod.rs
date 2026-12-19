@@ -2174,7 +2174,9 @@ fn get_php_signature_form(atomic: &TAtomic, codebase: &CodebaseMetadata, crossin
 /// are a list's, `array{0: int, 1: string}`, is that list's shape, and any other shape keyed by `int` alone is a `List`
 /// of its fields. An array keyed by `string` stays a `Map`. One keyed by `int|string`, as `array`, `array<V>` and
 /// `array<array-key, V>`, is a `List<V>` or a `Map<int|string, V>`, as [`get_sharp_received_list`] says. Each
-/// `array-key`, a key's or a value's, is the `int|string` PHP# writes for it.
+/// `array-key`, a key's or a value's, is the `int|string` PHP# writes for it. A shape intersected with a class, as
+/// Eloquent's `TRelatedModel&object{…}`, leaves the class alone, which names the object, since PHP# writes no
+/// intersection with a shape. A lone shape stays, and PHP# reads its properties.
 #[must_use]
 pub fn get_sharp_received_type(r#type: &TUnion) -> TUnion {
     let mut types = Vec::with_capacity(r#type.types.len());
@@ -2187,6 +2189,25 @@ pub fn get_sharp_received_type(r#type: &TUnion) -> TUnion {
                     types.push(TAtomic::Array(TArray::List(list)));
                 }
                 types.push(TAtomic::Array(array));
+            }
+            TAtomic::Object(TObject::Named(object))
+                if object
+                    .intersection_types
+                    .iter()
+                    .flatten()
+                    .any(|part| matches!(part, TAtomic::Object(TObject::WithProperties(_)))) =>
+            {
+                let mut object = object.clone();
+                object.intersection_types = object
+                    .intersection_types
+                    .map(|parts| {
+                        parts
+                            .into_iter()
+                            .filter(|part| !matches!(part, TAtomic::Object(TObject::WithProperties(_))))
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|parts| !parts.is_empty());
+                types.push(TAtomic::Object(TObject::Named(object)));
             }
             atomic => types.push(atomic.clone()),
         }
