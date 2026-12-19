@@ -51,7 +51,6 @@ use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
 use Mago\Sdk\Analyzer\Type\NamedObjectType;
 use Mago\Sdk\Analyzer\TypeComparison;
 use Mago\Sdk\Extension;
-use Mago\Sdk\Internal\HostClient;
 use Mago\Sdk\Internal\Hosts;
 use Mago\Sdk\Reporting\Level;
 use Mago\Sdk\Syntax\CallExpression;
@@ -1246,7 +1245,7 @@ function corrupt_invocation_response(array $response): array
     }
 
     if (getenv('MAGO_INVOCATION_WIRE_EMPTY_COMPARISON') === '1' && $kind === 0x8002) {
-        (new HostClient())->request([$response[0], 16, 0]);
+        Hosts::hostClient()->request([$response[0], 16, 0]);
     }
 
     return $response;
