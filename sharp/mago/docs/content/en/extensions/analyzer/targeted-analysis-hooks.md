@@ -33,7 +33,7 @@ interface TargetedAnalysisHook
 ```php
 public array $targets {
     get {
-        return [NodeKind::Attribute, NodeKind::Class_];
+        return [NodeKind::Attribute, NodeKind::ClassDeclaration];
     }
 }
 ```
