@@ -190,7 +190,7 @@ public effect class SystemProcess : Process
     // The I/O thread waits on tokio::signal, spec section 34, so no request thread wakes until the signal arrives.
     public override async void waitForSignal(PosixSignal signal)
     {
-        Internal.suspend(`signal\n${SystemProcess.number(signal)}`);
+        Internal.suspend(`signal\n${SystemProcess.number(signal)}\nwait`);
     }
 
     private static int number(PosixSignal signal) => match (signal) {
