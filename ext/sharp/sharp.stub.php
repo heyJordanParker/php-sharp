@@ -242,6 +242,8 @@ function defaultValue(string $class, string $method, int $position): mixed {}
 
 function readModule(string $path): void {}
 
+function libraryFolder(): string {}
+
 function testModule(string $class, array $bindings): void {}
 
 function startTest(string $class): void {}
