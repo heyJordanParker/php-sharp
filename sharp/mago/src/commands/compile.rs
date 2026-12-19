@@ -749,7 +749,7 @@ impl HostsCompile {
         let file = RecordFile::read(self.folder.join(INPUTS));
         let mut listing = orchestrator.list_database(&self.configuration.source.workspace, &file.listed_folders())?;
         let mut sources = source_files(&self.root, &listing, orchestrator.autoloader().as_deref());
-        if !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
+        if !sources.keys().any(|name| is_project_sharp_name(name)) {
             return Ok(HostsChange::Unchanged);
         }
 
@@ -3207,7 +3207,7 @@ fn compiled(
     let mut verdicts = Verdicts::new();
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
-    let hosts = match hosts.filter(|_| sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())))
+    let hosts = match hosts.filter(|_| sources.keys().any(|name| is_project_sharp_name(name)))
     {
         Some(hosts) => {
             let hosts_file = RecordFile::read(hosts.folder.join(INPUTS));
@@ -3221,7 +3221,7 @@ fn compiled(
     // lock waits on no other lock.
     let writing = sources
         .keys()
-        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+        .any(|name| is_project_sharp_name(name))
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
     file.read_again();
@@ -3338,7 +3338,7 @@ fn compiled(
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
     let mut record = sources
         .keys()
-        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+        .any(|name| is_project_sharp_name(name))
         .then(|| {
             Record::start(
                 configuration,
@@ -4231,7 +4231,7 @@ fn every_compiled_file_is_current(
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
 ) -> bool {
-    !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+    !sources.keys().any(|name| is_project_sharp_name(name))
         || record.is_some_and(|record| every_input_is_current(record, configuration, root, sources, verdicts, stamps))
 }
 
@@ -4859,19 +4859,19 @@ fn output_path(root: &Path, generation: &Path, name: &str) -> PathBuf {
 }
 
 /// The name the database gives the file at `path` in the project at `root`, as [`File::logical_name`] gives it.
+/// Whether the source `name` is a PHP# file of the project, as the library beside sharp, named by its absolute path,
+/// is not.
+fn is_project_sharp_name(name: &str) -> bool {
+    mago_database::markup::is_sharp_name(name.as_bytes()) && !Path::new(name).is_absolute()
+}
+
 fn source_name(root: &Path, path: &Path) -> String {
     String::from_utf8_lossy(&File::logical_name(root, path)).into_owned()
 }
 
-/// The standard library the project's files compile against: the native fingerprint its package's `native.php` gives,
-/// which the engine compares with its own, and the version the `installed.json` of the `vendor/` folder that holds the
-/// package lists, which the engine's refusal names, or none outside `vendor/`. A project without the standard library,
-/// or whose library declares no native bodies in a `native.php`, compiles against none, an all-zero fingerprint.
-///
-/// Fails when the package's `native.php` gives no fingerprint, so no compiled file names a library it was not checked
-/// against, and when the package is a release other than mago's own, since mago reads the library it ships with, as
-/// the `Dispatcher` it marks. A Composer dev version, as `dev-master` or `0.6.x-dev`, and a library outside `vendor/`
-/// name no release, so they compile.
+/// The standard library the project's files compile against: the native fingerprint its `native.php` gives, which the
+/// engine compares with its own, and sharp's release. A library that declares no native bodies compiles against none,
+/// an all-zero fingerprint.
 pub(crate) fn standard_library(root: &Path, database: &impl DatabaseReader) -> Result<unit::Library, String> {
     let Some(file) = database.files().find(|file| file.is_standard_library) else {
         return Ok(unit::Library::default());
