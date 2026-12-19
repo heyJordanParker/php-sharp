@@ -359,7 +359,7 @@ fn populate_codebase_inner(
     populate_service_ids(codebase);
 
     codebase.safe_symbols = safe_symbols;
-    codebase.safe_symbol_members = safe_symbol_members;
+    codebase.safe_symbol_members = safe_symbol_members.into();
 }
 
 /// Makes the method or function a PHP# caller sees for each one whose first `extern` line states its signature, spec
