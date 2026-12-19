@@ -5796,15 +5796,28 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     fn a_hosts_compile_after_two_edits_restores_the_stored_analysis_each_time() {
         require_php_sdk();
         let (_directory, root, configuration) = boxed_project();
-        write(&root, "app/Counted.sharp", "namespace App;\n\npublic class Counted\n{\n    public int count() => 1;\n}\n");
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 1;\n}\n",
+        );
         compile(&configuration, ColorChoice::Never).unwrap();
-        let stored = Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
+        let stored =
+            Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
 
-        write(&root, "app/Counted.sharp", "namespace App;\n\npublic class Counted\n{\n    public int count() => 2;\n}\n");
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 2;\n}\n",
+        );
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
-        write(&root, "app/Counted.sharp", "namespace App;\n\npublic class Counted\n{\n    public int count() => 3;\n}\n");
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 3;\n}\n",
+        );
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
         let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
