@@ -13,7 +13,7 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 2. Each `ACT FIRST` line, then CRITICAL PATH: a blocking fix moves to its next stage.
 3. Each idle lane gets its next thread. Each builder's report is verified once he is answered.
 4. The speed lane's `now` names the scenario of the worst `ROSE` target.
-5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no running build uses, Docker images and cache included. The tick report and census.py empty both Trashes, never asked about. Each lane's worktree and builder are fixed, never removed.
+5. `du -xsh` and `docker system df` both machines, then delete all the loop made that no running build uses, Docker images and cache included. census.py empties both Trashes. Each lane's worktree and builder are fixed, never removed.
 6. A `Monitor` of `$SHARP_LOOP/monitor.sh`, 30 minutes.
 7. Only `master`, `land/` branches and `worktrees/` exist. The main checkout only fast-forwards to `origin/master`, and a process change lands from its own `worktrees/chore-<name>`, removed once landed.
 8. `state.md` updated.
@@ -42,7 +42,7 @@ The design `proposals/<slug>.md` is a Rust RFC of one design: Summary; Motivatio
 
 ## 5. Brief a builder
 
-Each piece of work's record is its `php-sharp` Board thread, as a Linear issue, and never a GitHub issue: board_sync only keeps an issue someone else filed in step with its thread. The brief is the thread's post `## Agent Brief`: summary, verified repro, current and desired behavior, decided design, every file it changes, overlap with open pull requests, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A change users see carries a `## Changelog`.
+Each piece of work's record is its `php-sharp` Board thread, as a Linear issue, never a GitHub issue. The brief is the thread's post `## Agent Brief`: summary, verified repro, current and desired behavior, decided design, every file it changes, overlap with open lands, and acceptance criteria. Each criterion is a command and what it prints, naming the one test that proves the change. A speed criterion compares `benchmark/speed.php`'s counts. A change users see carries a `## Changelog`.
 
 A speed change or a defect goes out as an Agent Brief whose first criterion is the measurement, the profile or the root cause, as rustc-perf's triage hands the whole investigation to whoever fixes it. A speed brief and its updates name SPEED's scenario and bar, never a cause or a cut. A design missing a fact gets one `## Research brief` of measured facts, sent to the lane that builds it, each run under 3 minutes. A correction is a `Brief update:` post. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines, and a user's machine load is never the cause.
 
