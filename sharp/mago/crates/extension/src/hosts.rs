@@ -147,8 +147,7 @@ impl Hosts {
         settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
         let preload = write_sdk(cache, id).map_err(WorkerError::Sdk)?;
         let scripts = std::iter::once(preload).chain(library).collect();
-        let engine =
-            Engine::new(scripts, variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
+        let engine = Engine::new(scripts, variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
         Ok(Arc::new(Self {
