@@ -2550,22 +2550,8 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
         assert_eq!(std::fs::read_to_string(root.join("src/Contracts/Clean0.php")).unwrap(), clean(0).1);
     }
 
-    /// Copies each file under `from` to the same place under `to`.
-    fn copy_tree(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            let target = to.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_tree(&entry.path(), &target);
-            } else {
-                std::fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-
-    /// A project holds the standard library in `vendor/`, where the analysis loads its PHP# files as built-in files,
-    /// beside the compiled files and codex of its package's `.sharp` folder. The proof builds the project's database as
+    /// The analysis loads the standard library beside sharp as built-in files, with the compiled files and codex of its
+    /// `.sharp` folder. The proof builds the project's database as
     /// `mago compile` does, so its compile lowers a converted call of `mb_strtoupper`, `text.uppercase()`, with the
     /// library's inline form, as `mago compile` lowers it.
     #[test]
@@ -2577,13 +2563,6 @@ final class CountsWorkers implements Plugin, BeforeAnalysisHook, AfterAnalysisHo
             r#"{"type": "library", "require": {"php": "^8.5"}, "autoload": {"psr-4": {"Generated\\": "src/"}}}"#,
         )
         .unwrap();
-        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
-        let package = root.join("vendor/heyjordanparker/php-sharp-composer");
-        copy_tree(&library.join("library"), &package.join("library"));
-        copy_tree(&library.join(".sharp"), &package.join(".sharp"));
-        for file in ["composer.json", "native.php"] {
-            std::fs::copy(library.join(file), package.join(file)).unwrap();
-        }
         std::fs::create_dir(root.join("src")).unwrap();
         std::fs::write(
             root.join("src/Upper.php"),
