@@ -13656,8 +13656,10 @@ static bool sharp_type_fits(sharp_type_node *type, sharp_type_node *bound, sharp
 	}
 	uint32_t i = 0;
 	sharp_type_node *wanted = bound->first;
+	/* Spec section 34: `Async<T>` is within `Async<U>` when `T` is within `U`. */
+	bool is_async = zend_string_equals_literal_ci(ce->name, "Sharp\\Async");
 	for (sharp_type_node *argument = given->first; argument; argument = argument->next, wanted = wanted->next) {
-		if (!sharp_type_argument_fits(argument, wanted, sharp_class_variance(ce, i++), reader)) {
+		if (!sharp_type_argument_fits(argument, wanted, is_async ? '+' : sharp_class_variance(ce, i++), reader)) {
 			return false;
 		}
 	}
@@ -13998,7 +14000,7 @@ static bool sharp_delegate_fits(const zend_function *func, const zend_string *fi
 			(int) (wanted->text + wanted->length - rest), rest);
 		fits = false;
 	}
-	if (fits && !gives_async && !sharp_type_node_is(wanted->first, "void") && !sharp_type_node_is(wanted->first, "Any?")
+	if (fits && !gives_async && !sharp_type_node_is(wanted->first, "void")
 			&& !sharp_type_fits(own->first, wanted->first, &reader)) {
 		sharp_delegate_refuse(func, "returns `%.*s`, and `%.*s` returns `%.*s`.", (int) own->first->length,
 			own->first->text, length, wanted->text, (int) wanted->first->length, wanted->first->text);
