@@ -109,7 +109,8 @@ fn hosts(
 
     let cache = mago_sharp_lean::cache_root(environment).map_err(WorkerError::Sdk)?.join("sdk");
     let files = enabled.iter().map(|(name, host)| host.host_file(name)).collect();
-    let hosts = Hosts::new(files, first.directory().to_path_buf(), &cache)?;
+    let library = crate::config::standard_library_folder().map(|library| library.join("autoload.php"));
+    let hosts = Hosts::new(files, first.directory().to_path_buf(), &cache, library)?;
     running.push((extension_hosts.clone(), Arc::downgrade(&hosts)));
 
     Ok(Some(boxed(&hosts)))
