@@ -413,6 +413,57 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
     assert!(second.status.success(), "{}", printed(&second));
 }
 
+/// An untyped local whose type a package's generic method gives as an intersection with an object shape keyed by a
+/// type parameter, as Eloquent's `BelongsToMany.first()` gives `(TRelatedModel&object{TAccessor: TPivotModel})|null`,
+/// builds with no panic in the lowering, and a call on the local reaches the related model's method. PHP# writes no
+/// object shape, so the shape reads as the class it is intersected with, and a lone `object{a: int}` as an `Object`.
+#[test]
+fn an_untyped_local_of_a_packages_generic_shape_builds() {
+    let directory = library_project(&[
+        (
+            "app/Record.sharp",
+            "namespace App;\n\nimport Acme.Orm.Model;\n\ninternal abstract class Record : Model\n{\n    internal virtual async Self? archive() => this;\n}\n",
+        ),
+        ("app/Item.sharp", "namespace App;\n\ninternal class Item : Record\n{\n}\n"),
+        (
+            "app/Owner.sharp",
+            "namespace App;\n\nimport Acme.Orm.BelongsToMany;\n\ninternal abstract class Owner : Record\n{\n    internal abstract BelongsToMany<Item, Owner> items();\n}\n",
+        ),
+        (
+            "app/Archive.sharp",
+            "namespace App;\n\nimport Acme.Orm.Shapes;\n\ninternal static class Archive\n{\n    internal static async void one(Owner owner, int id)\n    {\n        const item = owner.items().where(\"items.id\", id).first() ?? throw new InvalidOperationException(\"no item\");\n        await item.archive();\n    }\n\n    internal static Object lone(Shapes shapes)\n    {\n        const shape = shapes.one();\n\n        return shape;\n    }\n}\n",
+        ),
+        (
+            "app/Stubs/Orm.sharp",
+            "namespace App.Stubs;\n\nimport Acme.Orm.BelongsToMany;\nimport Acme.Orm.Model;\nimport Acme.Orm.Shapes;\n\nextern BelongsToMany uses Database;\nextern Model uses Database;\nextern Shapes uses none;\n",
+        ),
+    ]);
+    let root = directory.path();
+    write(
+        root,
+        "vendor/composer/autoload_psr4.php",
+        "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    'Acme\\\\Orm\\\\' => array($vendorDir . '/acme/orm/src'),\n);\n",
+    );
+    write(root, "vendor/acme/orm/src/Model.php", "<?php\n\nnamespace Acme\\Orm;\n\nabstract class Model\n{\n}\n");
+    write(
+        root,
+        "vendor/acme/orm/src/Shapes.php",
+        "<?php\n\nnamespace Acme\\Orm;\n\nclass Shapes\n{\n    /**\n     * @return object{a: int}\n     */\n    public function one(): object\n    {\n        return (object) ['a' => 1];\n    }\n}\n",
+    );
+    write(root, "vendor/acme/orm/src/Pivot.php", "<?php\n\nnamespace Acme\\Orm;\n\nclass Pivot extends Model\n{\n}\n");
+    write(
+        root,
+        "vendor/acme/orm/src/BelongsToMany.php",
+        "<?php\n\nnamespace Acme\\Orm;\n\n/**\n * @template TRelatedModel of Model\n * @template TDeclaringModel of Model\n * @template TPivotModel of Pivot = Pivot\n * @template TAccessor of string = 'pivot'\n */\nclass BelongsToMany\n{\n    /**\n     * @return $this\n     */\n    public function where(string $column, mixed $value = null): static\n    {\n        return $this;\n    }\n\n    /**\n     * @return (TRelatedModel&object{TAccessor: TPivotModel})|null\n     */\n    public function first(array $columns = ['*'])\n    {\n        return null;\n    }\n}\n",
+    );
+
+    let built = compile(root);
+
+    let shown = printed(&built);
+    assert!(!shown.contains("panicked") && !shown.contains("internal-compiler-error"), "{shown}");
+    assert!(built.status.success(), "{shown}");
+}
+
 /// The engine links a plain PHP class against the PHP# types it extends whatever declares each method the class takes:
 /// the class, a trait of the project, or a class or trait of a package in `vendor/`, as Eloquent's `Model` gives
 /// `unsetRelation()` from its `HasRelationships` trait. Each PHP# call of a PHP# interface's member checks its result,
