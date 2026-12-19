@@ -1,9 +1,6 @@
 {
     "name": "app/{{name}}",
     "type": "project",
-    "require": {
-        "heyjordanparker/php-sharp-composer": "{{version}}"
-    },
     "require-dev": {
         "phpunit/phpunit": "^10.5"
     },
@@ -15,11 +12,6 @@
     "autoload-dev": {
         "psr-4": {
             "Tests\\": "tests/"
-        }
-    },
-    "config": {
-        "allow-plugins": {
-            "heyjordanparker/php-sharp-composer": true
         }
     }
 }
