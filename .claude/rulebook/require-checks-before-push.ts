@@ -10,7 +10,9 @@ import { program } from '../rulebook-lib/taskpolicy.ts'
 // for a `sharp/bin/spec` run, each since the branch's newest commit, read from the session's record tool_record.py keeps.
 // The Clippy run needs the test host: the MacBook's linker refuses the proc-macro dylibs cargo builds there ("mis-aligned
 // LINKEDIT string pool", #2517 on 12-14). While monitor.sh's host.down says the test host refuses ssh, the pull request's
-// MAGO_CHECKS is the only machine that can run it, so the Rust check waits for none.
+// MAGO_CHECKS is the only machine that can run it, so the Rust check waits for none. A pushed commit whose PHP# run
+// passed was checked by CI itself, as a land run checks the exact commit master takes, so it needs no local rerun: the
+// laws lane's cut 1 passed its land run and was refused here (12-19, 6649fe37-c4w).
 const CHECKS: { changed: RegExp; ran: RegExp; name: string; host?: true }[] = [
   { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bsharp\/bin\/build-mago\b(?![^\n]*--(?:bin|engine|test-run|profiling)\b)/, name: 'the lint CI runs (`sharp/bin/build-mago`, or `--crate <package>`)', host: true },
   { changed: /^docs\/spec\.md$/m, ran: /\bsharp\/bin\/spec\b/, name: '`php sharp/bin/spec --base origin/master`' },
@@ -19,6 +21,14 @@ const CHECKS: { changed: RegExp; ran: RegExp; name: string; host?: true }[] = [
 function git(folder: string, ...args: string[]): string {
   const run = Bun.spawnSync(['git', '-C', folder, ...args], { env: process.env, timeout: 20_000 })
   return run.exitCode === 0 ? run.stdout.toString() : ''
+}
+
+function passedInCi(sha: string): boolean {
+  const run = Bun.spawnSync(
+    ['gh', 'run', 'list', '--repo', 'heyJordanParker/php-sharp', '--workflow', 'PHP#', '--commit', sha, '--status', 'success', '--json', 'databaseId', '--jq', 'length'],
+    { env: process.env, timeout: 10_000 },
+  )
+  return run.exitCode === 0 && Number(run.stdout.toString().trim()) > 0
 }
 
 export default defineRule({
@@ -35,8 +45,11 @@ export default defineRule({
         if (name !== 'git' || args[0] !== 'push') return
         const folder = command.folder ?? context.call?.cwd ?? ''
         if (!folder || !git(folder, 'remote', 'get-url', 'origin').includes('php-sharp')) return
-        const changed = git(folder, 'diff', '--name-only', 'origin/master...HEAD')
-        const since = Date.parse(git(folder, 'log', '-1', '--format=%cI', 'HEAD').trim())
+        const source = args.slice(1).find((arg) => arg.includes(':'))?.split(':')[0] || 'HEAD'
+        const sha = git(folder, 'rev-parse', '--verify', `${source}^{commit}`).trim()
+        if (!sha || passedInCi(sha)) return
+        const changed = git(folder, 'diff', '--name-only', `origin/master...${sha}`)
+        const since = Date.parse(git(folder, 'log', '-1', '--format=%cI', sha).trim())
         if (Number.isNaN(since)) return
         const ran = readFileSync(records, 'utf8')
           .split('\n')
