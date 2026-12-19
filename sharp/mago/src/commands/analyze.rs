@@ -86,6 +86,7 @@ use crate::commands::compile::HostsCompile;
 use crate::commands::compile::Loaded;
 use crate::commands::compile::Recompiled;
 use crate::commands::compile::compile_for_hosts;
+use crate::commands::compile::compile_for_hosts_handing;
 use crate::commands::compile::compile_with_hosts;
 use crate::commands::compile::hosts_key;
 use crate::commands::compile::is_package_file;
@@ -313,8 +314,18 @@ impl AnalyzeCommand {
         // beside the compile, and the run reports that analysis as the hosts take it over. A run on named files, staged
         // files or standard input compiles only the hosts' folder.
         let mut compile_summary = None;
+        // A check of named files, staged files or standard input that reads the files as the compile reads them takes
+        // the analysis the hosts' compile restored, so the run decodes the stored analysis once.
+        let mut handed = None;
         let (external_analyzer, compiled, loaded) = if scope.is_some() || self.stdin_input {
-            let extension_hosts = compile_for_hosts(&configuration)?.0;
+            let extension_hosts = if self.no_stubs {
+                compile_for_hosts(&configuration)?.0
+            } else {
+                let (extension_hosts, analysis) = compile_for_hosts_handing(&configuration)?;
+                handed = analysis;
+
+                extension_hosts
+            };
             let external_analyzer = start_external_analyzer(
                 &extension_hosts,
                 configuration.php_version,
@@ -365,7 +376,7 @@ impl AnalyzeCommand {
                 let load = Phase::start("load");
                 let mut server = match loaded {
                     Loaded::Unchanged(unchanged) => restored_unchanged(&configuration, &orchestrator, *unchanged)?,
-                    _ => restored_server(&configuration, &orchestrator, None)?,
+                    _ => restored_server(&configuration, &orchestrator, None, None)?,
                 };
                 load_inputs_duration = load_inputs_start.map(|s| s.elapsed());
                 load.end();
@@ -384,7 +395,7 @@ impl AnalyzeCommand {
                     .values()
                     .any(|host| host.enabled)
                     .then(|| hosts_key(&configuration).to_vec());
-                let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
+                let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref(), handed.take())?;
                 if let Some((name, content)) = stdin_override {
                     let database = server.database_mut();
                     match database.get_id(name.as_bytes()) {

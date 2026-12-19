@@ -243,6 +243,17 @@ impl Server {
         Ok(self.service.start_from(&restored.service)?)
     }
 
+    /// Take the analysis `from` holds, with the extension hosts' layer it restored, as the server's last, moving it out
+    /// of `from`, as [`IncrementalAnalysisService::take_from`] does, so [`Server::analyze_with_hosts`] rechecks what the
+    /// change `from` analyzed left stale. Returns whether it took it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when the extensions' codebase scan plan can't be made.
+    pub fn take_from(&mut self, from: &mut Server) -> Result<bool, ServerError> {
+        Ok(self.service.take_from(&mut from.service)?)
+    }
+
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
     /// the last pass left, as [`IncrementalAnalysisService::analyze_with_hosts`] does, which keeps the last pass's
     /// analysis for [`Server::persist`] to store beside the hosts'. Each vendor file is classified with `folders`, the
