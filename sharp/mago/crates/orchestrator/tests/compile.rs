@@ -2872,8 +2872,7 @@ fn a_named_build_checks_only_the_laws_that_can_refuse_its_named_files() {
         ));
     }
     let mut service = analyzed(&database);
-    let named =
-        HashSet::from_iter([FileId::new(b"app/Shared/Digits.sharp"), FileId::new(b"app/Shared/Receipt.sharp")]);
+    let named = HashSet::from_iter([FileId::new(b"app/Shared/Digits.sharp"), FileId::new(b"app/Shared/Receipt.sharp")]);
 
     service.law_refusals(Some(&named)).expect("the laws are checked");
 
