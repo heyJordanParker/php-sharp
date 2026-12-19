@@ -33,12 +33,12 @@ use crate::common::compiling::analyze;
 use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
 use crate::common::compiling::compile;
-use crate::common::compiling::compile_with;
-use crate::common::compiling::copied_install;
 use crate::common::compiling::compile_lines;
 use crate::common::compiling::compile_succeeds;
+use crate::common::compiling::compile_with;
 use crate::common::compiling::compile_without_lean;
 use crate::common::compiling::compiled;
+use crate::common::compiling::copied_install;
 #[cfg(unix)]
 use crate::common::compiling::counting_cache;
 use crate::common::compiling::files_under;
@@ -75,8 +75,10 @@ fn compile_names_the_standard_library_beside_sharp_in_its_generation() {
 
     compile_succeeds(root);
 
-    let library =
-        generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap()).unwrap().0.library;
+    let library = generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap())
+        .unwrap()
+        .0
+        .library;
     assert_eq!(library, Library { native_fingerprint, version: env!("MAGO_RELEASE").as_bytes().to_vec() });
 }
 
@@ -5230,11 +5232,7 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
 fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(
-        root,
-        "composer.json",
-        "{\"type\": \"library\", \"autoload\": {\"classmap\": [\"app/\", \"support/\"]}}\n",
-    );
+    write(root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"classmap\": [\"app/\", \"support/\"]}}\n");
     write(root, "composer.lock", "{}\n");
     let runtime = |class: &str| format!("namespace App.Shared;\n\npublic class {class} : Runtime\n{{\n}}\n");
     let module = |class: &str| {
