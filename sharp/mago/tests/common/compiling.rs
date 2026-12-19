@@ -89,6 +89,24 @@ pub fn copied_install() -> CopiedInstall {
     CopiedInstall { _folder: folder, sharp, library }
 }
 
+/// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in
+/// `libexec/sharp/library`, and `bin/library` linking to it.
+pub fn linked_install() -> CopiedInstall {
+    let folder = tempfile::tempdir().unwrap();
+    let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
+    std::fs::create_dir_all(folder.path().join("bin")).unwrap();
+    std::fs::create_dir_all(folder.path().join("libexec/sharp")).unwrap();
+    let sharp = folder.path().join("bin/sharp");
+    std::fs::copy(built, &sharp).unwrap();
+    let library = folder.path().join("libexec/sharp/library");
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
+    assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+    std::os::unix::fs::symlink("../libexec/sharp/library", folder.path().join("bin/library")).unwrap();
+
+    CopiedInstall { _folder: folder, sharp, library }
+}
+
 /// `sharp build` of `root` with the copy `install`, which reads the library beside it.
 pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
     let command = command(root, "never");
