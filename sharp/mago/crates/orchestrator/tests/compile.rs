@@ -2851,9 +2851,39 @@ fn a_compile_keeps_the_lowering_inputs_of_the_files_a_law_reaches_alone() {
 
     compile(&mut service, empty_stamp);
     assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
-    service.law_refusals().expect("the laws are translated");
+    service.law_refusals(None).expect("the laws are translated");
 
     assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
+}
+
+/// A build that names files checks only the laws that can refuse one of them: the law of a file whose law reaches the
+/// named file, and the named file's own law, but not a law that reaches neither.
+#[test]
+fn a_named_build_checks_only_the_laws_that_can_refuse_its_named_files() {
+    let tally = "namespace App.Shared;\n\npublic class Tally\n{\n    public static int keep(int a) => a;\n\n    law keeps(int a) => Tally.keep(a) == a;\n}\n";
+    let receipt = "namespace App.Shared;\n\npublic class Receipt\n{\n    public static int count(int a) => a;\n\n    law counts(int a) => Receipt.count(a) == a;\n}\n";
+    let mut database = lawful_project();
+    for (name, contents) in [("app/Shared/Tally.sharp", tally), ("app/Shared/Receipt.sharp", receipt)] {
+        database.add(File::new(
+            Cow::Owned(name.as_bytes().to_vec()),
+            FileType::Host,
+            Some(Path::new("/project").join(name)),
+            Cow::Owned(contents.as_bytes().to_vec()),
+        ));
+    }
+    let mut service = analyzed(&database);
+    let named =
+        HashSet::from_iter([FileId::new(b"app/Shared/Digits.sharp"), FileId::new(b"app/Shared/Receipt.sharp")]);
+
+    service.law_refusals(Some(&named)).expect("the laws are checked");
+
+    let checked: BTreeSet<String> = service
+        .work()
+        .checked_law_files
+        .iter()
+        .map(|file_id| String::from_utf8_lossy(&database.get(file_id).expect("the file exists").name).into())
+        .collect();
+    assert_eq!(checked, BTreeSet::from_iter(["app/Shared/Money.sharp".into(), "app/Shared/Receipt.sharp".into()]));
 }
 
 /// Spec section 28: a law is proven from its `.sharp` file alone, so its file's inputs are the sources its laws

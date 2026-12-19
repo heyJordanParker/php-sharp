@@ -2914,15 +2914,20 @@ impl IncrementalAnalysisService {
     /// The issues that refuse the laws of the last analysis before any proof, as [`Self::compile`]'s `check` reports them.
     ///
     /// They are the [`refusals`] of the laws of the workspace's own files, each in the file that states its law, and no
-    /// Lean process starts. A law file's last check holds until it or a file its laws reach is analyzed again, so only
-    /// the law files with no check that holds are checked: each PHP# file their laws reach is translated, a package's
-    /// too, as `compile` translates it, but a file with an error the analysis reported, as `compile` leaves a file its
-    /// errors refuse, so a law that reaches one is refused for it.
+    /// Lean process starts. `named`, when given, holds the files a build named: only the laws that can refuse one of
+    /// them are checked and reported, those a named file states and those whose reach holds a named file. A law file's
+    /// last check holds until it or a file its laws reach is analyzed again, so only the law files with no check that
+    /// holds are checked: each PHP# file their laws reach is translated, a package's too, as `compile` translates it,
+    /// but a file with an error the analysis reported, as `compile` leaves a file its errors refuse, so a law that
+    /// reaches one is refused for it.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, or when re-analyzing a file fails.
-    pub fn law_refusals(&mut self) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
+    pub fn law_refusals(
+        &mut self,
+        named: Option<&HashSet<FileId>>,
+    ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before law_refusals()".to_string()));
         }
@@ -2930,8 +2935,17 @@ impl IncrementalAnalysisService {
         let reach = self.reach(self.declarations_name());
         let (law_files, _) = self.law_reach(&reach);
         self.checked_laws.retain(|law_file, _| law_files.contains(law_file));
+        let refusing: HashSet<FileId> = law_files
+            .into_iter()
+            .filter(|law_file| {
+                named.is_none_or(|named| {
+                    named.contains(law_file) || reach.files(*law_file).iter().any(|file_id| named.contains(file_id))
+                })
+            })
+            .collect();
         let unchecked: Vec<FileId> =
-            law_files.into_iter().filter(|law_file| !self.checked_laws.contains_key(law_file)).collect();
+            refusing.iter().filter(|law_file| !self.checked_laws.contains_key(law_file)).copied().collect();
+        self.count(|work| work.checked_law_files.extend(unchecked.iter().copied()));
         if !unchecked.is_empty() {
             let reached: HashSet<FileId> =
                 unchecked.iter().flat_map(|law_file| reach.files(*law_file)).copied().collect();
@@ -2972,7 +2986,7 @@ impl IncrementalAnalysisService {
         Ok(self
             .checked_laws
             .iter()
-            .filter(|(_, checked)| !checked.refusals.is_empty())
+            .filter(|(law_file, checked)| refusing.contains(law_file) && !checked.refusals.is_empty())
             .map(|(law_file, checked)| (*law_file, checked.refusals.clone()))
             .collect())
     }

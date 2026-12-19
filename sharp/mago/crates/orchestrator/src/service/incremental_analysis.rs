@@ -1077,6 +1077,8 @@ pub struct Work {
     pub kept_files: usize,
     /// The files the last pass analyzed again.
     pub analyzed_files: HashSet<FileId>,
+    /// The law files the law checks checked, each law file once.
+    pub checked_law_files: HashSet<FileId>,
 }
 
 /// A self-contained incremental analysis service.
