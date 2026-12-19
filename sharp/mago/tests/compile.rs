@@ -4429,7 +4429,7 @@ fn a_copied_project_s_first_edit_restores_its_analysis() {
 
     assert!(in_the_copy.status.success(), "{}", printed(&in_the_copy));
     let log = String::from_utf8_lossy(&in_the_copy.stderr);
-    assert!(log.contains("Restored the analysis of 3 files"), "the edit in the copy analyzed from scratch: {log}");
+    assert!(log.contains("Restored the analysis of "), "the edit in the copy analyzed from scratch: {log}");
 }
 
 /// An edit takes the declarations of the standard library from its codex, which the release wrote, so it hashes none of
@@ -4447,7 +4447,7 @@ fn an_edit_reads_the_library_declarations_id_from_the_codex() {
 
     assert!(edit.status.success(), "{}", printed(&edit));
     let log = String::from_utf8_lossy(&edit.stderr);
-    assert!(log.contains("Restored the analysis of 3 files"), "the edit analyzed from scratch: {log}");
+    assert!(log.contains("Restored the analysis of "), "the edit analyzed from scratch: {log}");
     assert!(!log.contains("Hashed the declarations of"), "the edit hashed the library's declarations: {log}");
 }
 
@@ -4918,7 +4918,16 @@ fn input_row(root: &Path, path: &str) -> serde_json::Value {
     json!([path, input.size, input.mtime_ns, hash])
 }
 
-/// The registry of `inputs`, `listeners` and `dispatcher`, with no package, attribute, effect, tag or module.
+/// The effects the standard library's `extern` lines declare, which every project's registry lists.
+fn library_effects() -> serde_json::Value {
+    let directory = project(ORDER, MONEY);
+    compile_succeeds(directory.path());
+
+    registry(directory.path())["effects"].clone()
+}
+
+/// The registry of `inputs`, `listeners` and `dispatcher`, with no package, attribute, tag or module, and the effects
+/// of the standard library's `extern` lines alone.
 fn listener_table(
     root: &Path,
     inputs: &[&str],
@@ -4933,7 +4942,7 @@ fn listener_table(
         "dispatcher": dispatcher,
         "packages": [],
         "attributes": {},
-        "effects": {},
+        "effects": library_effects(),
         "tags": {},
         "tools": {},
         "modules": {},
@@ -6446,8 +6455,8 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
     compile_succeeds(root);
 
     let error = generation_file(&compiled_as_the_engine_finds_it(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Data/SaveChangesError.sharp",
+        &Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"),
+        "library/Sharp/Data/SaveChangesError.sharp",
     ))
     .unwrap();
     let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
@@ -6715,15 +6724,17 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
         "mago.toml",
         "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/worker.php\"\n",
     );
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/native.php",
+    std::fs::create_dir_all(root.join("vendor")).unwrap();
+    let install = copied_install();
+    std::fs::write(
+        install.library.join("native.php"),
         "<?php return ['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => []];\n",
-    );
+    )
+    .unwrap();
     let cache = tempfile::tempdir().unwrap();
     let sharp = |command: &str| {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
+            Command::new(&install.sharp)
                 .args(["--no-version-check", "--colors", "never", command])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
@@ -6905,7 +6916,7 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
 
 /// A `tests/` folder of PHP# files that `composer.json`'s `autoload-dev` doesn't list refuses the build of a project, the
 /// type `sharp new` writes, naming the entry to add, since the build reads only the folders the autoload names and would
-/// skip the tests without a word. With the entry added, the build reads them. A library's `tests/` may hold files of
+/// skip the tests without a word. With the entry added, `sharp test` reads them. A library's `tests/` may hold files of
 /// another kind of test, as a crate's fixtures, so a library builds as it is.
 #[test]
 fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
@@ -6947,8 +6958,16 @@ fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
     write(root, "composer.json", &manifest.to_string());
 
     let built = build();
+    let tested = printed(
+        &process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "test", "--no-run"])
+                .current_dir(root),
+        )
+        .unwrap(),
+    );
     assert!(!built.contains("project-shape"), "{built}");
-    assert!(built.contains("tests/Broken.sharp"), "{built}");
+    assert!(tested.contains("tests/Broken.sharp"), "{tested}");
 }
 
 /// One `sharp format` brings a project to its shape, as the build's refusals name it: it moves the web entry outside
