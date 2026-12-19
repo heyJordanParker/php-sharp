@@ -85,6 +85,23 @@ class LaneTargets(unittest.TestCase):
         self.assertIn("speed has no next batch briefed for a target", out)
 
 
+class MacTrash(unittest.TestCase):
+    def test_the_trash_is_emptied_each_tick(self):
+        # 12-19: the Trash held 35 GB while the loop asked the language owner each tick whether to empty it.
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".Trash", "old-build").mkdir(parents=True)
+            Path(home, ".Trash", "old-build", "f.export").write_text("x")
+            Path(home, ".Trash", "notes.txt").write_text("x")
+            previous = os.environ.get("HOME")
+            os.environ["HOME"] = home
+            try:
+                told = loaded_tick(home).empty_trash()
+            finally:
+                os.environ["HOME"] = previous
+            self.assertEqual(told, "")
+            self.assertEqual(os.listdir(Path(home, ".Trash")), [])
+
+
 class UnmeasuredServer(unittest.TestCase):
     def test_an_unmeasured_server_request_is_an_act_first_line(self):
         # 12-15: seven reports from 19:38Z to 22:41Z printed "Runtime  NOT MEASURED" and nothing acted on it until the
