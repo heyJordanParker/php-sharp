@@ -16158,6 +16158,24 @@ ZEND_FUNCTION(Sharp_Internal_readModule)
 	SHARP_G(container_library) = zend_string_copy(path);
 }
 
+/* The standard library's folder this engine runs with: `library` beside the folder of the library's code, which it finds
+ * from its own executable as the `dotnet` host finds its shared framework, or from `sharp.library_code`. A built app's
+ * .sharp/autoload.php loads the library from it, so the app holds no path of the machine that built it and runs on
+ * whichever install of PHP# runs it. */
+ZEND_FUNCTION(Sharp_Internal_libraryFolder)
+{
+	const char *code = sharp_library_code_folder();
+	const char *slash;
+
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	if (!code || !(slash = strrchr(code, '/'))) {
+		sharp_throw_invalid_operation("This PHP# engine can't find its standard library. Reinstall PHP#.");
+		RETURN_THROWS();
+	}
+	RETURN_STR(zend_string_concat2(code, (size_t) (slash - code), "/library", sizeof("/library") - 1));
+}
+
 /* Spec section 32: a test file's module, the rows bindings holds, applies while a test of the class named class runs.
  * A file declares one type, section 27, so the module is that one class's. The compiler calls this from the test
  * file. */
