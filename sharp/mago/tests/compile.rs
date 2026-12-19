@@ -378,6 +378,44 @@ fn a_class_whose_inherited_package_member_breaks_its_interface_errs_on_the_class
     );
 }
 
+/// A package's docblock return type that no value can have leaves the interface's native return type in force, so a
+/// PHP# class implements psr/event-dispatcher's `ListenerProviderInterface`, whose `@return iterable[callable]` sits
+/// over a native `iterable`, and a return the native type refuses still errs.
+#[test]
+fn a_php_sharp_class_implements_a_plain_php_interface_whose_return_docblock_no_value_fits() {
+    let provider = |returned: &str, value: &str| {
+        let directory = library_project(&[(
+            "app/Provider.sharp",
+            &format!(
+                "namespace App;\n\nimport Psr.EventDispatcher.ListenerProviderInterface;\n\npublic class Provider : ListenerProviderInterface\n{{\n    public {returned} getListenersForEvent(Object @event) => {value};\n}}\n"
+            ),
+        )]);
+        let root = directory.path();
+        write(
+            root,
+            "vendor/composer/autoload_psr4.php",
+            "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    'Psr\\\\EventDispatcher\\\\' => array($vendorDir . '/psr/event-dispatcher/src'),\n);\n",
+        );
+        write(
+            root,
+            "vendor/psr/event-dispatcher/src/ListenerProviderInterface.php",
+            "<?php\n\nnamespace Psr\\EventDispatcher;\n\ninterface ListenerProviderInterface\n{\n    /**\n     * @param object $event\n     *\n     * @return iterable[callable]\n     */\n    public function getListenersForEvent(object $event) : iterable;\n}\n",
+        );
+        let output = compile_lines(root);
+        (directory, output)
+    };
+
+    let (_listed, listed) = provider("List<Function<void(Any?)>>", "[]");
+    let (_counted, counted) = provider("int", "0");
+
+    assert_eq!(listed.status.code(), Some(0), "{}", printed(&listed));
+    assert_eq!(counted.status.code(), Some(1), "{}", printed(&counted));
+    let errors = issue_lines(&counted);
+    assert_eq!(errors.len(), 1, "{}", printed(&counted));
+    assert!(errors[0].starts_with("app/Provider.sharp:"), "{}", printed(&counted));
+    assert!(errors[0].contains("`Iterable<Any?>`"), "{}", printed(&counted));
+}
+
 /// A compile over the analysis the last compile stored gives the fresh compile's result, as a developer's edit loop
 /// compiles over it: a PHP# class that implements an interface member with the method of a package class Composer's
 /// autoload maps serve builds again.

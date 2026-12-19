@@ -507,6 +507,16 @@ pub fn validate_method_signature_compatibility(
         if expanded_child_return_type.is_expandable() {
             expand_union(codebase, &mut expanded_child_return_type, &expansion_options);
         }
+        if parent_return.from_docblock
+            && !parent_method.flags.is_sharp()
+            && expanded_parent_return_type.types.iter().any(TAtomic::is_derived)
+            && let Some(parent_declaration) = &parent_method.return_type_declaration_metadata
+        {
+            expanded_parent_return_type = parent_declaration.type_union.clone();
+            if expanded_parent_return_type.is_expandable() {
+                expand_union(codebase, &mut expanded_parent_return_type, &expansion_options);
+            }
+        }
         expanded_parent_return_type =
             as_sharp_declares(codebase, child_method, parent_method, expanded_parent_return_type);
 
