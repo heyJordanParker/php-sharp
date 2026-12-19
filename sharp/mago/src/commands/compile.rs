@@ -4324,6 +4324,7 @@ impl Record {
         let mut inputs = Vec::new();
         let mut folders = HashSet::new();
         let mut library_codex_stamped = false;
+        let library_folder = crate::config::standard_library_folder();
         for name in sources.keys().filter(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
             for folder in root.join(name).ancestors().skip(1) {
                 if !folders.insert(folder.to_path_buf()) {
@@ -4335,12 +4336,13 @@ impl Record {
                     break;
                 }
             }
+            let library = library_folder.as_deref().filter(|library| Path::new(name).starts_with(library));
             match package_of(name.as_bytes()) {
-                Some(package) if package == STANDARD_LIBRARY_PACKAGE => {
-                    let codex = format!("vendor/{package}/{}/{LIBRARY_CODEX}", unit::COMPILED_FOLDER);
+                _ if let Some(library) = library => {
                     if !library_codex_stamped {
-                        inputs.push(stamp(codex.as_bytes())?);
-                        inputs.push(stamp(format!("vendor/{package}/native.php").as_bytes())?);
+                        let codex = library.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
+                        inputs.push(stamp(codex.to_string_lossy().as_bytes())?);
+                        inputs.push(stamp(library.join("native.php").to_string_lossy().as_bytes())?);
                         library_codex_stamped = true;
                     }
                 }
@@ -4834,30 +4836,9 @@ pub(crate) fn standard_library(root: &Path, database: &impl DatabaseReader) -> R
     let Some(file) = database.files().find(|file| file.is_standard_library) else {
         return Ok(unit::Library::default());
     };
-    let package = library_package(root, &file)?;
-    let package = package.as_path();
-
-    let installed = package.parent().and_then(Path::parent).map(|vendor| vendor.join("composer/installed.json"));
-    let version = installed
-        .and_then(|installed| std::fs::read(installed).ok())
-        .and_then(|installed| serde_json::from_slice::<serde_json::Value>(&installed).ok())
-        .and_then(|installed| {
-            let packages = installed.get("packages").unwrap_or(&installed).as_array()?.clone();
-            packages
-                .into_iter()
-                .find(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(STANDARD_LIBRARY_PACKAGE))
-        })
-        .and_then(|entry| entry.get("version").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_default();
-    // A tag names its release with a `v`, as the engine reads it.
-    let release =
-        version.strip_prefix('v').filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&version);
-    if !release.is_empty() && !release.starts_with("dev-") && !release.ends_with("-dev") && release != VERSION {
-        return Err(format!(
-            "This project's PHP# standard library is {release}, and mago is {VERSION}. Move mago and the standard library \
-             to the same release: require {STANDARD_LIBRARY_PACKAGE} {VERSION}, or heyjordanparker/mago-sharp {release}."
-        ));
-    }
+    let Some(package) = library_package(root, &file) else {
+        return Ok(unit::Library::default());
+    };
 
     let native = package.join("native.php");
     if !native.exists() {
@@ -4873,23 +4854,18 @@ pub(crate) fn standard_library(root: &Path, database: &impl DatabaseReader) -> R
         Some(fingerprint)
     });
     let Some(native_fingerprint) = fingerprint else {
-        return Err(format!("{} gives no native fingerprint. Reinstall {STANDARD_LIBRARY_PACKAGE}.", native.display()));
+        return Ok(unit::Library::default());
     };
 
-    Ok(unit::Library { native_fingerprint, version: version.into_bytes() })
+    Ok(unit::Library { native_fingerprint, version: VERSION.as_bytes().to_vec() })
 }
 
-/// The folder of the Composer package that holds `file`, a file of the standard library of the project at `root`.
-///
-/// Fails when no `composer.json` is above the file.
-fn library_package(root: &Path, file: &File) -> Result<PathBuf, String> {
+/// The folder of the standard library that holds `file`, a file of the standard library of the project at `root`: the
+/// folder above it that holds the library's `composer.json`.
+fn library_package(root: &Path, file: &File) -> Option<PathBuf> {
     let source = source_path(root, file);
-    match source.ancestors().skip(1).find(|folder| folder.join("composer.json").is_file()) {
-        Some(package) => Ok(package.to_path_buf()),
-        None => {
-            Err(format!("{} belongs to no Composer package. Reinstall {STANDARD_LIBRARY_PACKAGE}.", source.display()))
-        }
-    }
+
+    source.ancestors().skip(1).find(|folder| folder.join("composer.json").is_file()).map(Path::to_path_buf)
 }
 
 /// The checker the standard library's generation names: the release `VERSION`, which every `mago` of that release
@@ -4921,9 +4897,11 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     let Some(first) = library.first() else {
         return Ok(None);
     };
-    let package = library_package(root, first)?;
+    let Some(package) = library_package(root, first) else {
+        return Ok(None);
+    };
     let folder = package.join(unit::COMPILED_FOLDER);
-    let reinstall = format!("Reinstall {STANDARD_LIBRARY_PACKAGE} {VERSION}.");
+    let reinstall = "Reinstall PHP#.";
     let path = folder.join(LIBRARY_CODEX);
     let Ok(bytes) = std::fs::read(&path) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
@@ -5236,9 +5214,10 @@ fn package_folders(root: &Path) -> Vec<String> {
     })
 }
 
-/// The PHP source of `autoload.php`, spec section 27, which requires the Composer autoloader of the vendor folder of
-/// `root`, the one `composer.json`'s `config.vendor-dir` names, else `vendor`. A vendor folder inside the project is
-/// named from the `.sharp` folder, so the project runs wherever it is moved.
+/// The PHP source of `autoload.php`, spec section 27, which requires the autoloader of the standard library that ships
+/// with sharp, then the Composer autoloader of the vendor folder of `root`, the one `composer.json`'s
+/// `config.vendor-dir` names, else `vendor`, when the project has one. A vendor folder inside the project is named from
+/// the `.sharp` folder, so the project runs wherever it is moved.
 ///
 /// # Errors
 ///
@@ -5246,7 +5225,14 @@ fn package_folders(root: &Path) -> Vec<String> {
 fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     let vendor = vendor_folder(root).map_err(|error| OrchestratorError::General(error.to_string()))?;
     let autoloader = vendor.join("autoload.php");
-    let mut script = b"<?php\n\n// mago compile writes this file, the project's Composer autoloader. It rewrites it on every compile.\n\nrequire_once ".to_vec();
+    let mut script = b"<?php\n\n// mago compile writes this file, the project's autoloader. It rewrites it on every compile.\n\n".to_vec();
+    // The standard library that ships with sharp loads first, so a copy of it in vendor/ is never read.
+    if let Some(library) = crate::config::standard_library_folder() {
+        script.extend_from_slice(b"$GLOBALS['sharpProjects'][] = dirname(__DIR__);\nrequire_once ");
+        quoted(&mut script, library.join("autoload.php").as_os_str().as_encoded_bytes());
+        script.extend_from_slice(b";\n");
+    }
+    script.extend_from_slice(b"if (is_file($autoloader = ");
     match autoloader.strip_prefix(root) {
         Ok(inside) => {
             script.extend_from_slice(b"__DIR__ . ");
@@ -5254,7 +5240,7 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
         }
         Err(_) => quoted(&mut script, autoloader.as_os_str().as_encoded_bytes()),
     }
-    script.extend_from_slice(b";\n");
+    script.extend_from_slice(b")) {\n    require_once $autoloader;\n}\n");
 
     Ok(script)
 }
