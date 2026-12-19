@@ -310,15 +310,15 @@ pub struct CodebaseMetadata {
     /// Set of symbols (FQCNs) that are considered safe/validated.
     pub safe_symbols: WordSet,
     /// Set of specific members `(SymbolFQCN, MemberName)` that are considered safe/validated.
-    pub safe_symbol_members: HashSet<(Word, Word)>,
+    pub safe_symbol_members: StableSet<(Word, Word)>,
     /// The class-likes, keyed as `(name, empty)`, and the function-likes whose attributes the `extern` lines of each
     /// file joined, by that file, as [`Self::apply_extern_attributes`] records them, so
     /// [`Self::remove_entries_by_keys`] takes a gone file's attributes from those entries alone.
     #[cfg_attr(feature = "serde", serde(default))]
-    extern_attribute_targets: HashMap<FileId, Vec<(Word, Word)>>,
+    extern_attribute_targets: StableMap<FileId, Vec<(Word, Word)>>,
     /// Each `FileSignature` contains a hierarchical tree of `DefSignatureNode` representing
     /// top-level symbols (classes, functions, constants) and their nested members (methods, properties).
-    pub file_signatures: HashMap<FileId, FileSignature>,
+    pub file_signatures: StableMap<FileId, FileSignature>,
     /// Per-patch class-like metadata, keyed by FQCN.
     ///
     /// Vendor and patch files declare symbols under the same FQCN, so patches cannot share
@@ -331,31 +331,31 @@ pub struct CodebaseMetadata {
     ///
     /// The key matches the existing `function_likes` key shape: the FQCN for methods,
     /// `empty_word()` for free functions.
-    pub patch_function_likes: HashMap<(Word, Word), FunctionLikeMetadata>,
+    pub patch_function_likes: StableMap<(Word, Word), FunctionLikeMetadata>,
     /// Per-patch constant metadata, keyed by FQN.
     pub patch_constants: WordMap<ConstantMetadata>,
     /// The name of each host or vendored file the scan read, its path from the workspace, or its absolute path for a
     /// file outside the workspace, keyed by the file. Of two declarations of one name, the one whose file's name sorts
     /// first keeps it, and the duplicate's error names that file.
     #[cfg_attr(feature = "serde", serde(default))]
-    file_names: HashMap<FileId, Word>,
+    file_names: StableMap<FileId, Word>,
     /// The files of the standard library, the PHP# Composer package, the only code that reaches PHP's root namespace
     /// through `global`, spec section 23.
     #[cfg_attr(feature = "serde", serde(default))]
-    standard_library_files: HashSet<FileId>,
+    standard_library_files: StableSet<FileId>,
     /// The test files, those of a folder `composer.json` lists under `autoload-dev`, spec section 5: their imports are
     /// no edges of the namespace graph, a module's `imports` line doesn't limit them, and production code can't use a
     /// class one declares, spec sections 23 and 32.
     #[cfg_attr(feature = "serde", serde(default))]
-    test_files: HashSet<FileId>,
+    test_files: StableSet<FileId>,
     /// The project's own files, each of a folder whose nearest `composer.json` says `"type": "project"`, test files
     /// included: spec section 5's too-wide and unused-class errors read only the class-likes they declare.
     #[cfg_attr(feature = "serde", serde(default))]
-    project_files: HashSet<FileId>,
+    project_files: StableSet<FileId>,
     /// The dev-only packages each production PHP# file can't use, since a production install leaves them out, by the
     /// file, spec section 5.
     #[cfg_attr(feature = "serde", serde(default))]
-    dev_packages: HashMap<FileId, Vec<DevPackage>>,
+    dev_packages: StableMap<FileId, Vec<DevPackage>>,
     /// Each user-defined class-like population filled, as its scan gave it, by its key. Population fills such a
     /// class-like again from it, as a full analysis does, so nothing an earlier fill derived stays. A codebase decoded
     /// to analyze again, as a compile restores the last one, keeps it for that. The prelude holds no user-defined
