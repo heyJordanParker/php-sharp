@@ -3788,7 +3788,7 @@ fn a_sharp_analysis_rule_whose_analyze_is_async_is_refused() {
     write(
         root,
         "tools/AsyncRule.sharp",
-        "namespace Tools;\n\nimport Sharp.Analysis.Analyzer.FileAnalysisRequirement;\nimport Sharp.Analysis.Analyzer.NodeAnalysisContext;\nimport Sharp.Analysis.Analyzer.NodeAnalysisHook;\nimport Sharp.Analysis.Syntax.NodeKind;\n\npublic class AsyncRule : NodeAnalysisHook\n{\n    public List<NodeKind> targets => [NodeKind.Class];\n\n    public List<FileAnalysisRequirement> requirements => [];\n\n    public async void analyze(NodeAnalysisContext context)\n    {\n    }\n}\n",
+        "namespace Tools;\n\nimport Sharp.Analysis.Analyzer.FileAnalysisRequirement;\nimport Sharp.Analysis.Analyzer.NodeAnalysisContext;\nimport Sharp.Analysis.Analyzer.NodeAnalysisHook;\nimport Sharp.Analysis.Syntax.NodeKind;\n\npublic class AsyncRule : NodeAnalysisHook\n{\n    public List<NodeKind> targets => [NodeKind.ClassDeclaration];\n\n    public List<FileAnalysisRequirement> requirements => [];\n\n    public async void analyze(NodeAnalysisContext context)\n    {\n    }\n}\n",
     );
     write(root, "tools/host.php", "<?php\n\nrequire_once __DIR__ . '/AsyncRule.sharp';\n");
     sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
