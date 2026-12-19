@@ -13,7 +13,6 @@ use effect_classes::EFFECT_CLASSES;
 
 use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_file_with_code;
-use crate::common::compiling::install_standard_library;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::release_library;
 
@@ -527,7 +526,6 @@ fn effects_workspace(report: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", LIBRARY);
-    install_standard_library(root);
     write(
         root,
         "app/Stubs/Libraries.sharp",
@@ -613,9 +611,9 @@ fn write_library(root: &Path) {
     }
 }
 
-/// A library whose `vendor/` holds the standard library's package, beside its `src/App/Page.sharp`.
+/// A library of `src/App/Page.sharp`.
 fn library_workspace(page: &str) -> tempfile::TempDir {
-    workspace_with_library(page, install_standard_library)
+    workspace_with_library(page, |_| {})
 }
 
 /// [`library_workspace`], with the package [`install_library`] compiles in place, for a test of the package's own
@@ -1382,7 +1380,6 @@ fn extern_workspace(stripe: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", "{\n    \"name\": \"acme/app\"\n}\n");
-    install_standard_library(root);
     write(root, "app/Stubs/Stripe.sharp", stripe);
     write(
         root,
@@ -1424,7 +1421,6 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", "{\n    \"name\": \"acme/hooks\",\n    \"type\": \"library\"\n}\n");
-    install_standard_library(root);
     write(
         root,
         "app/Lib/Hooks/functions.php",
@@ -1627,7 +1623,6 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", LIBRARY);
-    install_standard_library(root);
     write(
         root,
         "app/Store/Product.sharp",
