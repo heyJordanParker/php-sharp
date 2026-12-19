@@ -6747,12 +6747,12 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
 
     assert!(!formatted.status.success(), "{}", printed(&formatted));
     assert!(!printed(&formatted).contains("Fixing without the extension host"), "{}", printed(&formatted));
-    assert!(printed(&formatted).contains("This project's PHP# library "), "{}", printed(&formatted));
+    assert!(printed(&formatted).contains("This project was compiled "), "{}", printed(&formatted));
     assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
     assert!(
         printed(&built).lines().any(|line| line.contains("failed-extension-host")
             && line.contains("The extension host `rules` failed:")
-            && line.contains("This project's PHP# library ")),
+            && line.contains("This project was compiled ")),
         "{}",
         printed(&built)
     );
