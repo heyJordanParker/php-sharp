@@ -994,6 +994,16 @@ fn compile_into(
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps))
         .and_then(|record| Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, record.marker)));
     let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
+    // As the project's own compile does, the load takes the last compile's hash of each source file whose status it
+    // recorded, and reads the file only when something needs its bytes.
+    let mut listing = listing.clone();
+    if let Some(record) = &last_record {
+        listing.reuse_source_hashes(|listed| {
+            let name = source_name(root, &listed.path);
+
+            record.source_hash(&name, sources.get(&name)?)
+        });
+    }
     // The last compile's outputs, which this one deletes when it no longer writes them.
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
@@ -1012,8 +1022,16 @@ fn compile_into(
         Some((_, marker)) => record.with_marker(marker),
         None => record,
     });
-    let mut last =
-        LastCompile::analyzed(configuration, root, folder, orchestrator, listing, sources, outputs, analysis.as_ref())?;
+    let mut last = LastCompile::analyzed(
+        configuration,
+        root,
+        folder,
+        orchestrator,
+        &listing,
+        sources,
+        outputs,
+        analysis.as_ref(),
+    )?;
     stamps.load(last.server.database().files());
     let step = Phase::start("hosts write");
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
@@ -5823,6 +5841,40 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
 
         assert_eq!(second.marker, stored.marker, "the second hosts' compile names no stored analysis");
+    }
+
+    /// A hosts' compile after an edit to one file reads only that file: a file whose status the last compile recorded
+    /// keeps its compiled file, even when its bytes changed under that status, and only the edited file's compiled file
+    /// changes.
+    #[test]
+    fn a_hosts_compile_after_an_edit_reads_and_compiles_only_the_edited_file() {
+        require_php_sdk();
+        let class = |name: &str, value: u8| {
+            format!("namespace App;\n\npublic class {name}\n{{\n    public int count() => {value};\n}}\n")
+        };
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "app/Edited.sharp", &class("Edited", 1));
+        write(&root, "app/Kept.sharp", &class("Kept", 1));
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        let kept = root.join("app/Kept.sharp");
+        let modified = std::fs::metadata(&kept).unwrap().modified().unwrap();
+        std::fs::write(&kept, class("Kept", 2)).unwrap();
+        std::fs::File::options().write(true).open(&kept).unwrap().set_modified(modified).unwrap();
+        write(&root, "app/Edited.sharp", &class("Edited", 2));
+
+        let before = held_files(&hosts);
+        compile_for_hosts(&configuration).unwrap();
+        release_hosts_folders();
+        let after = held_files(&hosts);
+
+        let changed: Vec<&PathBuf> = after
+            .keys()
+            .filter(|path| path.extension().is_some_and(|extension| extension == "sharpc"))
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert!(changed[0].to_string_lossy().contains("Edited"), "{changed:?}");
     }
 
     /// Two configurations of one project keep a hosts' compile each: a compile with the first, after the second's
