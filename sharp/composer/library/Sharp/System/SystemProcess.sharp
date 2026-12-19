@@ -7,6 +7,9 @@ import Sharp.Time.Duration;
 // temporary files, so a program that writes a lot never waits on a full pipe.
 public effect class SystemProcess : Process
 {
+    // How many times each signal arrived since the process first waited for it, by the signal's number.
+    private Map<int, int> arrived = [:];
+
     public override never exit(ExitCode code)
     {
         global.exit(code.code);
@@ -186,6 +189,34 @@ public effect class SystemProcess : Process
 
         return global.stream_get_contents(file) is string text ? text : "";
     }
+
+    // PHP's pcntl_signal takes the signal from its first wait on, the signal path Sharp.Jobs takes SIGTERM through, and
+    // the wait reads its count each 10 milliseconds on the I/O thread's clock, spec section 34.
+    public override async void waitForSignal(PosixSignal signal)
+    {
+        const number = SystemProcess.number(signal);
+        if (!this.arrived.has(number)) {
+            this.arrived[number] = 0;
+            global.pcntl_async_signals(true);
+            global.pcntl_signal(number, this.arrive);
+        }
+        const seen = this.arrived[number] ?? 0;
+        while ((this.arrived[number] ?? 0) == seen) {
+            Internal.suspend("sleep\n10");
+        }
+    }
+
+    private void arrive(int number)
+    {
+        this.arrived[number] = (this.arrived[number] ?? 0) + 1;
+    }
+
+    private static int number(PosixSignal signal) => match (signal) {
+            PosixSignal.SIGINT => global.SIGINT,
+            PosixSignal.SIGTERM => global.SIGTERM,
+            PosixSignal.SIGHUP => global.SIGHUP,
+            PosixSignal.SIGQUIT => global.SIGQUIT,
+        };
 
     private static int timestamp() => global.hrtime(true) is int nanoseconds ? nanoseconds : 0;
 }
