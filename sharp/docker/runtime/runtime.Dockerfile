@@ -231,6 +231,7 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 	ln -s ../libexec/sharp/php /usr/local/bin/php; \
 	mv /usr/local/bin/library-code /usr/local/libexec/sharp/library-code; \
 	ln -s ../libexec/sharp/library-code /usr/local/bin/library-code; \
+	mv /usr/local/bin/library /usr/local/libexec/sharp/library; \
 # update pecl channel definitions https://github.com/docker-library/php/issues/443
 	pecl update-channels; \
 	rm -rf /tmp/pear ~/.pearrc; \
