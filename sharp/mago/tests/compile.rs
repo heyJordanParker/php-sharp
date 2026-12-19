@@ -372,7 +372,7 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
 /// keeps its property `a`.
 #[test]
 fn an_untyped_local_of_a_packages_generic_shape_builds() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Record.sharp",
             "namespace App;\n\nimport Acme.Orm.Model;\n\ninternal abstract class Record : Model\n{\n    internal virtual async Self? archive() => this;\n}\n",
