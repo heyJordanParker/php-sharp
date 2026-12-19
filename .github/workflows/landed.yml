@@ -1,23 +1,30 @@
 name: Landed
 
-# master moves only by a builder's fast-forward push of a land/<thread id> commit whose sharp.yml run passed, as GitLab
-# Flow moves its development branch: sharp/bin/land rebases the builder's commits onto master, adds the release commit
-# that names the landing's version, and pushes the land branch, whose run checks that exact commit. This workflow runs on
-# that push to master. It finds the land run that passed at master's new commit, starts release.yml with it, so the
-# release ships the engines, sharp, php-http and images that run built and tested, and then counts what the landing
-# cost: the rises the land run's SPEED and request bench counted, and the CPU of the newest landed runs, each a red-master
-# issue, as rustc-perf counts each merged commit and turns a rise into an issue.
+# master moves only by a fast-forward to a car of the land train whose sharp.yml run passed, as GitLab's merge train moves
+# its target branch (decision 103): sharp/bin/land rebases the builder's commits onto the last car, adds the release
+# commit that names the landing's version, and pushes the land branch, whose run checks that exact commit, and sharp.yml's
+# TRAIN job moves master to it. That job's token starts no workflow with its push, so it starts this workflow with the
+# commit master took as its sha, and a push to master by hand starts it too. It finds the land run that passed at that
+# commit, starts release.yml with it, so the release ships the engines, sharp, php-http and images that run built and
+# tested, and then counts what the landing cost: the rises the land run's SPEED and request bench counted, and the CPU of
+# the newest landed runs, each a red-master issue, as rustc-perf counts each merged commit and turns a rise into an issue.
 on:
   push:
     branches:
       - master
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit sharp.yml's TRAIN job moved master to
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 # Each landing releases, and release.yml's `release` group keeps one release in progress and the newest one waiting.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.sha }}
+  group: ${{ github.workflow }}-${{ inputs.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -32,8 +39,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      SHA: ${{ inputs.sha || github.sha }}
     outputs:
       run: ${{ steps.run.outputs.id }}
+      before: ${{ steps.run.outputs.before }}
     steps:
       - name: git checkout
         id: checkout
@@ -49,20 +58,25 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *release-checkout
-      # The run of sharp.yml on a push to land/** whose commit is master's new one and which passed. master's ruleset
-      # refuses a push of a commit with none, so a push this finds none for is one that bypassed it.
+      # The run of sharp.yml on a land branch whose commit is master's new one and which passed, started by the car's push
+      # or, for a car the train rebased, by the TRAIN job. master's ruleset refuses a push of a commit with none, so a
+      # push this finds none for is one that bypassed it. The landing's commits start after the car ahead of it, the
+      # commit master held before, which a push names and sharp/bin/land-patch reads for a dispatch.
       - name: Find the land run that passed at master's commit
         id: run
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           id=$(sharp/bin/network gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?event=push&head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?head_sha=$SHA&status=success&per_page=100" \
             --jq '[.workflow_runs[] | select(.head_branch | startswith("land/"))][0].id // empty')
           if [[ -z $id ]]; then
-            echo "::error::No sharp.yml run on a land branch passed at $GITHUB_SHA, so master holds a commit no land run checked."
+            echo "::error::No sharp.yml run on a land branch passed at $SHA, so master holds a commit no land run checked."
             exit 1
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $GITHUB_SHA."
+          echo "before=${BEFORE:-$(sharp/bin/land-patch "$SHA" | cut -d ' ' -f 1)}" >> "$GITHUB_OUTPUT"
+          echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $SHA."
       - name: Start the release of master's commit, with the land run's builds
         env:
           RUN: ${{ steps.run.outputs.id }}
@@ -131,16 +145,16 @@ jobs:
         if: steps.rises.outputs.speed != '0'
         uses: ./.github/actions/red-master-issue
         with:
-          title: SPEED counted ${{ steps.rises.outputs.speed }} rises on master's ${{ github.sha }}
+          title: SPEED counted ${{ steps.rises.outputs.speed }} rises on master's ${{ inputs.sha || github.sha }}
           details: ${{ steps.rises.outputs.speed_lines }}
-          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
+          range: ${{ format('{0}..{1}', needs.RELEASE.outputs.before, inputs.sha || github.sha) }}
       - name: Open an issue for the request's rise
         if: steps.rises.outputs.request != '0'
         uses: ./.github/actions/red-master-issue
         with:
-          title: SPEED counted a request's instructions rise on master's ${{ github.sha }}
+          title: SPEED counted a request's instructions rise on master's ${{ inputs.sha || github.sha }}
           details: ${{ steps.rises.outputs.request_lines }}
-          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
+          range: ${{ format('{0}..{1}', needs.RELEASE.outputs.before, inputs.sha || github.sha) }}
 
   # The CPU cost of the runs master has landed: sharp/bin/check ci-cost --landed compares the median CPU of the newest 5
   # with the median of the 20 before them, and a rise past its bar opens one issue naming the commits those 5 runs

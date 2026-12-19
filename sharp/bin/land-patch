@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# sharp/bin/land-patch <commit>: prints the master commit a land head's change sits on, then the change's
-# `git patch-id --stable`, so two heads of one land branch that print the same check the same tree, and two that print
-# the same patch on another base are one change landed again after master moved (#2427). The base is the nearest
-# commit below <commit> that is a `release: <version>` commit with its Version trailer, which master's tip always is,
-# since each landing's tip is sharp/bin/land's release commit, and <commit>'s own release commit is empty, so the patch
-# is the change's alone. A CI checkout holds one commit, so a shallow repository fetches the commits below <commit>.
+# sharp/bin/land-patch <commit>: prints the commit a land head's or review head's change sits on, then the change's
+# `git patch-id --stable`, so a car of the land train and the review/<thread id> head that print the same patch are one
+# reviewed change, wherever in the train the car sits (#2427). The base is the nearest commit below <commit> that is a
+# `release: <version>` commit with its Version trailer, as master's tip and each car's head are, since each is
+# sharp/bin/land's release commit, and <commit>'s own release commit is empty, so the patch is the change's alone. The
+# diff holds no context lines, so a car ahead that changed the lines beside the change leaves its patch the same. A CI checkout holds one commit, so a shallow repository fetches the commits below <commit>.
 if (($# != 1)); then
   echo "usage: sharp/bin/land-patch <commit>" >&2
   exit 2
@@ -22,5 +22,5 @@ if [[ -z $base ]]; then
   echo "No release commit sits below $commit, so it isn't a land head on master's history." >&2
   exit 1
 fi
-patch=$(git diff "$base" "$commit" | git patch-id --stable | cut -d ' ' -f 1)
+patch=$(git diff --unified=0 "$base" "$commit" | git patch-id --stable | cut -d ' ' -f 1)
 echo "$base $patch"
