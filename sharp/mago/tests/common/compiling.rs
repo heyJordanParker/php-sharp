@@ -137,6 +137,15 @@ pub fn release_library(package: &Path) {
         .unwrap_or_else(|_| serde_json::json!({"name": "heyjordanparker/php-sharp-composer"}));
     manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
     write(package, "composer.json", &manifest.to_string());
+    // The package requires psr/container and psr/event-dispatcher, whose interfaces its PSR adapters implement, so its
+    // compile reads them from its vendor folder.
+    let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/Psr");
+    for (folder, psr) in [("Container", "container"), ("EventDispatcher", "event-dispatcher")] {
+        for file in files_under(&harness.join(folder)) {
+            let source = std::fs::read_to_string(harness.join(folder).join(&file)).unwrap();
+            write(package, &format!("vendor/psr/{psr}/src/{}", file.display()), &source);
+        }
+    }
     compile_succeeds(package);
 }
 
