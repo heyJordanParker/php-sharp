@@ -1702,10 +1702,13 @@ case $mode in
       | tar -C "$library.$$" -xf -
     rm -rf "$library"
     mv "$library.$$" "$library"
+    # The engine finds the library beside its library-code, so each library-code above has a library beside it.
+    ln -sfn "$library" "${MAGO_ENGINE:-$install}/bin/library"
     engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
     for sapi in cli phpdbg http; do
       mkdir -p "$engine_folder/sapi/$sapi"
       ln -sfn ../../install/bin/library-code "$engine_folder/sapi/$sapi/library-code"
+      ln -sfn ../../install/bin/library "$engine_folder/sapi/$sapi/library"
     done
     ;;
 esac
