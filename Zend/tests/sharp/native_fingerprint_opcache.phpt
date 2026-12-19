@@ -10,15 +10,11 @@ server
 require __DIR__ . '/project.inc';
 include __DIR__ . '/../../../sapi/cli/tests/php_cli_server.inc';
 
-$package = dirname(__DIR__, 3) . '/sharp/composer';
-$files = [
-    'vendor/heyjordanparker/php-sharp-composer/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
-    'vendor/heyjordanparker/php-sharp-composer/native.php' => file_get_contents("$package/native.php"),
-    // A dev version names no release, so mago compiles against it, and the engine's refusal names it.
-    'vendor/composer/installed.json' => '{"packages": [{"name": "heyjordanparker/php-sharp-composer", "version": "9.9.x-dev"}]}',
+// A copy of sharp and its library, whose native bodies the test changes.
+$library = copy_library(sys_get_temp_dir() . '/sharp-test-native-fingerprint-opcache-library-' . getmypid());
+$root = compile_project('native-fingerprint-opcache', [
     'app/Clock.sharp' => "namespace App;\n\npublic class Clock\n{\n    public string now() => \"noon\";\n}\n",
-];
-$root = compile_project('native-fingerprint-opcache', $files + standard_library('vendor/heyjordanparker/php-sharp-composer'));
+]);
 $clock = var_export("$root/app/Clock.sharp", true);
 $other = '<?php return ' . var_export(['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => []], true) . ';';
 $run = <<<PHP
@@ -55,18 +51,19 @@ $sharedMemory = static fn (string $step) => print("$step: " . file_get_contents(
 $sharedMemory('shared memory, first');
 $sharedMemory('shared memory, again');
 
-file_put_contents("$root/vendor/heyjordanparker/php-sharp-composer/native.php", $other);
+file_put_contents("$library/native.php", $other);
 run_mago($root);
 $fileCache('the file cache, compiled against other native bodies');
 $sharedMemory('shared memory, compiled against other native bodies');
 
 unlink("$root-file_cache.php");
 remove_project($root);
+remove_project(dirname($library));
 ?>
 --EXPECT--
 the file cache, first: noon, file cache only, 0 compiled files in the file cache
 the file cache, again: noon, file cache only, 0 compiled files in the file cache
 shared memory, first: noon, cached
 shared memory, again: noon, cached
-the file cache, compiled against other native bodies: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>., file cache only, 0 compiled files in the file cache
-shared memory, compiled against other native bodies: This project's PHP# library is 9.9.x-dev, and the PHP# engine is <engine version>. Install PHP# 9.9.x-dev, or require heyjordanparker/php-sharp-composer <engine version>., not cached
+the file cache, compiled against other native bodies: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#., file cache only, 0 compiled files in the file cache
+shared memory, compiled against other native bodies: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#., not cached
