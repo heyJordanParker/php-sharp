@@ -281,40 +281,6 @@ pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     directory
 }
 
-/// A project that installs the whole standard library, as every project does, holding `files`.
-pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let directory = lawful_project(files);
-    install_standard_library(directory.path());
-
-    directory
-}
-
-/// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
-/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does.
-pub fn install_standard_library(root: &Path) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/composer.json",
-        "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n",
-    );
-    for file in files_under(&package.join("library")) {
-        let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
-        write(root, &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()), &source);
-    }
-    // A release ships the `.sharp` folder's store, its newest generation as the first, and the library's codex.
-    let compiled = package.join(".sharp");
-    let installed = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp");
-    for file in files_under(&compiled.join(sharp::OBJECTS)) {
-        let target = installed.join(sharp::OBJECTS).join(&file);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(compiled.join(sharp::OBJECTS).join(&file), target).unwrap();
-    }
-    std::fs::create_dir_all(installed.join("generations")).unwrap();
-    std::fs::copy(newest_generation(&package), installed.join("generations/1")).unwrap();
-    std::fs::copy(compiled.join("library.codex"), installed.join("library.codex")).unwrap();
-}
-
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.
 pub fn money_and_wallet() -> tempfile::TempDir {
     lawful_project(&[
