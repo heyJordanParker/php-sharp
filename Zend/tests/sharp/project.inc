@@ -32,10 +32,32 @@ function standard_library(string $library): array
     ] + library_sources($library) + package_files($library, '.sharp/objects');
 }
 
-// The standard library that ships beside the sharp under test, which a project's .sharp/autoload.php loads.
+// The standard library that ships beside the sharp under test, which a project's .sharp/autoload.php loads, or the
+// copy of it at $GLOBALS['sharpLibrary'], which a test changes.
 function library_folder(): string
 {
-    return dirname(getenv('TEST_SHARP_EXECUTABLE')) . '/library';
+    return $GLOBALS['sharpLibrary'] ?? dirname(sharp_executable()) . '/library';
+}
+
+// The sharp under test, or the copy of it copy_library made.
+function sharp_executable(): string
+{
+    return $GLOBALS['sharpExecutable'] ?? getenv('TEST_SHARP_EXECUTABLE');
+}
+
+// A copy of the sharp under test and the standard library beside it, in $folder, which sharp_executable and
+// library_folder name from then on, so a test changes the library in the copy alone. Returns the copy's library.
+function copy_library(string $folder): string
+{
+    remove_project($folder);
+    mkdir($folder);
+    $folder = realpath($folder);
+    exec('cp ' . escapeshellarg(sharp_executable()) . ' ' . escapeshellarg("$folder/sharp") . ' && cp -R '
+        . escapeshellarg(library_folder()) . ' ' . escapeshellarg("$folder/library"), result_code: $status);
+    $status === 0 || throw new RuntimeException("The copy of sharp and its library to $folder failed");
+    $GLOBALS['sharpExecutable'] = "$folder/sharp";
+
+    return $GLOBALS['sharpLibrary'] = "$folder/library";
 }
 
 // Composer's records in the vendor folder $vendor of a project with no package, as a project installs them with
@@ -155,7 +177,7 @@ function newest_generation(string $root): string
 
 function run_mago(string $root): void
 {
-    exec(escapeshellarg(getenv('TEST_SHARP_EXECUTABLE')) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' test --no-run 2>&1', $output, $status);
+    exec(escapeshellarg(sharp_executable()) . ' --no-version-check --workspace ' . escapeshellarg($root) . ' test --no-run 2>&1', $output, $status);
     if ($status !== 0) {
         throw new RuntimeException(implode("\n", $output));
     }
