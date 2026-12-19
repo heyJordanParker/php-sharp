@@ -5253,8 +5253,8 @@ fn package_folders(root: &Path) -> Vec<String> {
     })
 }
 
-/// The PHP source of `autoload.php`, spec section 27, which requires the autoloader of the standard library that ships
-/// with sharp, then the Composer autoloader of the vendor folder of `root`, the one `composer.json`'s
+/// The PHP source of `autoload.php`, spec section 27, which requires the autoloader of the standard library of the PHP#
+/// engine that runs it, `Sharp\Internal\libraryFolder()`, then the Composer autoloader of the vendor folder of `root`, the one `composer.json`'s
 /// `config.vendor-dir` names, else `vendor`, when the project has one. A vendor folder inside the project is named from
 /// the `.sharp` folder, so the project runs wherever it is moved.
 ///
@@ -5267,12 +5267,11 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     let mut script =
         b"<?php\n\n// mago compile writes this file, the project's autoloader. It rewrites it on every compile.\n\n"
             .to_vec();
-    // The standard library that ships with sharp loads first, so a copy of it in vendor/ is never read.
-    if let Some(library) = crate::config::standard_library_folder() {
-        script.extend_from_slice(b"$GLOBALS['sharpProjects'][] = dirname(__DIR__);\nrequire_once ");
-        quoted(&mut script, library.join("autoload.php").as_os_str().as_encoded_bytes());
-        script.extend_from_slice(b";\n");
-    }
+    // The standard library of the PHP# engine that runs the project loads first, so a copy of it in vendor/ is never
+    // read, and the project holds no path of the machine that built it.
+    script.extend_from_slice(
+        b"$GLOBALS['sharpProjects'][] = dirname(__DIR__);\nrequire_once \\Sharp\\Internal\\libraryFolder() . '/autoload.php';\n",
+    );
     script.extend_from_slice(b"if (is_file($autoloader = ");
     match autoloader.strip_prefix(root) {
         Ok(inside) => {
@@ -5288,8 +5287,11 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
 
 /// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, each class-like a
 /// file it refused declares, so loading one gives the file's refusal, and each class of `library`, the standard
-/// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder.
+/// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder,
+/// or, in the standard library beside sharp, from the library of the engine that runs it, `Sharp\Internal\libraryFolder()`.
 fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
+    let shipped = crate::config::standard_library_folder();
+    let shipped = shipped.as_deref().map(|folder| folder.as_os_str().as_encoded_bytes());
     let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
     let classes: BTreeMap<Vec<u8>, &[u8]> =
         library.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
@@ -5300,7 +5302,12 @@ fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
         script.extend_from_slice(b"    ");
         quoted(&mut script, &class);
         script.extend_from_slice(b" => ");
-        if file.starts_with(b"/") {
+        if let Some(inside) =
+            shipped.and_then(|folder| file.strip_prefix(folder)).filter(|inside| inside.starts_with(b"/"))
+        {
+            script.extend_from_slice(b"\\Sharp\\Internal\\libraryFolder() . ");
+            quoted(&mut script, inside);
+        } else if file.starts_with(b"/") {
             quoted(&mut script, file);
         } else {
             script.extend_from_slice(b"__DIR__ . ");
