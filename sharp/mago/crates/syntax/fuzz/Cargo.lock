@@ -1591,6 +1591,7 @@ dependencies = [
  "crc32fast",
  "digest",
  "either",
+ "errno",
  "flate2",
  "foldhash",
  "getrandom 0.2.17",
