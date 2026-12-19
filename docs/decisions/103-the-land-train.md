@@ -21,7 +21,10 @@ requests:
   car once it passed, then to each car behind it that passed, since its commit already holds the cars ahead of it, and
   starts `landed.yml` with each commit, since its push starts no workflow. No builder pushes master.
 - **A failed car leaves.** `TRAIN` drops it, rebases each car behind it onto the car ahead, and starts their runs again.
-  A car whose rebase conflicts leaves too.
+  A car whose rebase conflicts leaves too, and so does a car that changes `.github/workflows` behind a car that
+  changed one, since the train's token can't push workflow files no branch holds. A car that leaves gets the commit
+  status `TRAIN`, failure, on its head, naming why, the same line in the run's summary, and its land branch deleted.
+  Its builder reads the status and runs `sharp/bin/land` again.
 
 Kept: every check runs on the exact commit master becomes, and master moves only by fast-forward. Refused: pushing a
 passed change rebased onto a newer master untested, since master would take a commit no run checked, and more runners,

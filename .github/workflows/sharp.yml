@@ -2049,7 +2049,9 @@ jobs:
   # starts no workflow with its push, so the job starts landed.yml itself. A car that failed leaves the train, and each
   # car behind it is rebased onto the car ahead of it, at the version that car's release commit counts from, keeping the
   # bump its own release commit made, then pushed, and its runs started. A car whose rebase conflicts leaves the train
-  # too. Each move pushes with a lease on the head it read, so of two runs that end at once only one moves each ref, and
+  # too, and so does a car that changes .github/workflows behind a car that changed one: this job's token can't push
+  # workflow files no branch holds, so its builder runs sharp/bin/land again. A car that leaves gets the commit status
+  # TRAIN, failure, on its head, naming the reason, the same line in the run's summary, and its land branch deleted. Each move pushes with a lease on the head it read, so of two runs that end at once only one moves each ref, and
   # the other reads the train again. The run's own car waits up to 20 minutes for completes.yml's checks first, so a car
   # whose Spec guard ends after its run still moves the train.
   TRAIN:
@@ -2061,7 +2063,7 @@ jobs:
       actions: write
       checks: read
       contents: write
-      statuses: read
+      statuses: write
     steps:
       - name: git checkout
         id: checkout
@@ -2123,6 +2125,18 @@ jobs:
             sharp/bin/network git push --porcelain --force-with-lease="$2:$3" origin "$1:$2" 2> /dev/null \
               | grep -E $'^[ +*-]\t' > /dev/null
           }
+          # Takes a car out of the train: its TRAIN status on the head, failure, names the reason, the run's summary
+          # holds the same line, and its land branch goes. Fails when another run moved the branch first.
+          drop() {
+            move "" "refs/heads/$1" "$2" || return 1
+            sharp/bin/network gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$2" -f state=failure -f context=TRAIN \
+              -f description="$3" > /dev/null
+            echo "::error title=${1//:/%3A} left the train::$3"
+            echo "$1 left the train at ${2:0:11}: $3" >> "$GITHUB_STEP_SUMMARY"
+          }
+          workflows_changed() {
+            [[ -n $(git diff --name-only "$1" "$2" -- .github/workflows) ]]
+          }
           for _ in $(seq 40); do
             if (($(checks "$GITHUB_SHA" | awk 'NF && $2 != "pending"' | wc -l) >= 3)); then
               break
@@ -2136,10 +2150,16 @@ jobs:
             front=true
             while read -r branch head; do
               if [[ $(sharp/bin/land-patch "$head" | cut -d ' ' -f 1) != "$ahead" ]]; then
+                if workflows_changed "$(sharp/bin/land-patch "$head" | cut -d ' ' -f 1)" "$head" \
+                  && workflows_changed origin/master "$ahead"; then
+                  drop "$branch" "$head" "Its rebase brings workflow files no branch holds: run sharp/bin/land again." \
+                    || { again=true; break; }
+                  continue
+                fi
                 rebased=$(rebase "$head" "$ahead")
                 if [[ -z $rebased ]]; then
-                  echo "::error title=${branch//:/%3A} left the train::Its patch conflicts with ${ahead:0:11}, the car ahead of it."
-                  move "" "refs/heads/$branch" "$head" || { again=true; break; }
+                  drop "$branch" "$head" "Its rebase onto ${ahead:0:11}, the car ahead of it, conflicts." \
+                    || { again=true; break; }
                   continue
                 fi
                 move "$rebased" "refs/heads/$branch" "$head" || { again=true; break; }
@@ -2152,8 +2172,7 @@ jobs:
               fi
               case $(verdict "$head") in
                 failed)
-                  echo "::error title=${branch//:/%3A} left the train::Its run at ${head:0:11} failed."
-                  move "" "refs/heads/$branch" "$head" || { again=true; break; }
+                  drop "$branch" "$head" "Its run at ${head:0:11} failed." || { again=true; break; }
                   continue
                   ;;
                 passed)

@@ -27,7 +27,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # With ci-cost --landed, it compares what the push runs that landed cost in CPU, as rustc-perf counts each merged
 # commit and turns a rise into an issue: the median CPU of the newest 5 landed runs over the median of the 20 before
-# them. A landed run is a green push run of sharp.yml, on a land branch or the staging branch before it, whose commit
+# them. A landed run is a green push or land-branch dispatch run of sharp.yml, on a land branch or the staging branch before it, whose commit
 # master holds. A run's CPU is its jobs'
 # cpu_seconds, as the usage notice of .github/actions/usage records them, less the cpu_seconds of its `image build` and
 # `package build` notices: a package is built once per key and the image once per version of its inputs, and no later run
@@ -55,8 +55,8 @@ ci_cost() {
   done
   for page in 1 2; do
     (cd "$root" && sharp/bin/network gh api \
-      "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&status=success&per_page=100&page=$page" \
-      --jq .workflow_runs > "$fetched/runs-$page") &
+      "repos/{owner}/{repo}/actions/workflows/$workflow/runs?status=success&per_page=100&page=$page" \
+      --jq '[.workflow_runs[] | select(.event == "push" or (.event == "workflow_dispatch" and (.head_branch | startswith("land/"))))]' > "$fetched/runs-$page") &
     pids+=($!)
   done
   for pid in "${pids[@]}"; do
@@ -1044,12 +1044,14 @@ land_train_origin() {
   git -C "$folder/clone" push -q origin master
   touch "$folder/REVIEWED" "$folder/CHECKS" "$folder/POSTED" "$folder/STARTED"
 }
-# A patch of thread <thread> on a branch of its own off origin/master, one file its own, pushed to review/<thread>.
+# A patch of thread <thread> on a branch of its own off origin/master, one file its own, or <file>, pushed to
+# review/<thread>.
 land_train_patch() {
-  local folder=$1 thread=$2
+  local folder=$1 thread=$2 file=${3:-$2.txt}
   git -C "$folder/clone" switch -q -c "$thread" origin/master
-  echo "$thread" > "$folder/clone/$thread.txt"
-  git -C "$folder/clone" add "$thread.txt"
+  mkdir -p "$(dirname "$folder/clone/$file")"
+  echo "$thread" > "$folder/clone/$file"
+  git -C "$folder/clone" add "$file"
   git -C "$folder/clone" commit -q -m "chore: $thread"
   git -C "$folder/clone" push -q origin "HEAD:refs/heads/review/$thread"
 }
@@ -1110,6 +1112,19 @@ land_queues_reviewed_patches_as_cars() {
     fi
   done
 }
+# Writes the run script of sharp.yml's TRAIN step to <file>.
+land_train_step() {
+  awk '
+    /^      - name: Move the land train$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && !/^          / && NF { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/sharp.yml" > "$1"
+  if [[ ! -s $1 ]]; then
+    echo "sharp.yml has no TRAIN step that moves the land train." >&2
+    return 1
+  fi
+}
 # sharp.yml's TRAIN step moves the land train (decision 103), run here on four cars, land/a to land/d, that
 # sharp/bin/land queued. With a and b passed, c running and d passed, master moves to a, then b, landed.yml starts once
 # for each with its commit, and c and d stay where they are. With a passed, b failed, c passed and d running, master
@@ -1118,16 +1133,7 @@ land_queues_reviewed_patches_as_cars() {
 train_moves_master_through_passed_cars() {
   local folder="$TMPDIR/land-train" step="$TMPDIR/train-step.sh" scenario thread check head printed expected
   local head_a head_b head_c head_d
-  awk '
-    /^      - name: Move the land train$/ { found = 1; next }
-    found && /^        run: [|]$/ { running = 1; next }
-    running && !/^          / && NF { exit }
-    running { sub(/^          /, ""); print }
-  ' "$root/.github/workflows/sharp.yml" > "$step"
-  if [[ ! -s $step ]]; then
-    echo "sharp.yml has no TRAIN step that moves the land train." >&2
-    return 1
-  fi
+  land_train_step "$step" || return 1
   for scenario in passed failed; do
     land_train_origin "$folder/$scenario"
     for thread in a b c d; do
@@ -1148,7 +1154,7 @@ train_moves_master_through_passed_cars() {
       fi
     done
     printed=$(land_train_run "$folder/$scenario" env GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$head_a" \
-      RUNNER_TEMP="$folder/$scenario" bash -eo pipefail "$step" 2>&1) || true
+      RUNNER_TEMP="$folder/$scenario" GITHUB_STEP_SUMMARY="$folder/$scenario/SUMMARY" bash -eo pipefail "$step" 2>&1) || true
     if [[ $scenario == passed ]]; then
       expected="landed.yml --ref master -f sha=$head_a"$'\n'"landed.yml --ref master -f sha=$head_b"
       if [[ $(git -C "$folder/passed/origin.git" rev-parse master land/c land/d | paste -sd ' ' -) != "$head_b $head_c $head_d" \
@@ -1172,6 +1178,7 @@ train_moves_master_through_passed_cars() {
       done')
     if [[ $(git -C "$folder/failed/origin.git" rev-parse master) != "$head_a" ]] \
       || git -C "$folder/failed/origin.git" rev-parse -q --verify land/b > /dev/null \
+      || [[ $(grep -c "^$head_b .*context=TRAIN" "$folder/failed/POSTED") != 1 ]] \
       || [[ $expected != "$head_a 0.1.2 2"$'\n'"$(git -C "$folder/failed/origin.git" rev-parse land/c) 0.1.3 3" ]] \
       || [[ $(< "$folder/failed/STARTED") != "landed.yml --ref master -f sha=$head_a"$'\n'"sharp.yml --ref land/c"$'\n'"completes.yml --ref land/c"$'\n'"sharp.yml --ref land/d"$'\n'"completes.yml --ref land/d" ]]; then
       echo "With land/a passed, land/b failed and land/c and land/d behind it, the TRAIN step left master at" \
@@ -1181,6 +1188,66 @@ train_moves_master_through_passed_cars() {
       echo "It started:" >&2
       cat "$folder/failed/STARTED" >&2
       echo "and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+  done
+}
+# sharp.yml's TRAIN step drops a car it cannot rebase, with its TRAIN status on the dropped head and its land branch
+# deleted, and pushes nothing of it. Land/a fails in both scenarios. Where land/b and land/c each add a workflow file,
+# land/b is rebased onto master and land/c, which would bring workflow files no branch holds, is dropped. Where land/b's
+# change to a file land/a made cannot apply on master, land/b is dropped.
+train_drops_cars_it_cannot_rebase() {
+  local folder="$TMPDIR/land-drop" step="$TMPDIR/train-drop-step.sh" scenario thread check head printed
+  local head_a head_b head_c file
+  land_train_step "$step" || return 1
+  for scenario in workflows conflict; do
+    land_train_origin "$folder/$scenario"
+    for thread in a b c; do
+      file=
+      if [[ $scenario == workflows && $thread != a ]]; then
+        file=.github/workflows/$thread.yml
+      fi
+      land_train_patch "$folder/$scenario" "$thread" $file
+      git -C "$folder/$scenario/clone" rev-parse HEAD >> "$folder/$scenario/REVIEWED"
+      land_train_run "$folder/$scenario" sharp/bin/land "$thread" "chore: $thread" > /dev/null
+      printf -v "head_$thread" '%s' "$(git -C "$folder/$scenario/origin.git" rev-parse "land/$thread")"
+    done
+    if [[ $scenario == conflict ]]; then
+      git -C "$folder/conflict/clone" switch -q -c craft origin/land/a
+      echo "b changes what a made" >> "$folder/conflict/clone/a.txt"
+      git -C "$folder/conflict/clone" commit -q -am 'chore: b changes what a made'
+      git -C "$folder/conflict/clone" commit -q --allow-empty -m 'release: 0.1.2' -m 'Version: 0.1.2'
+      git -C "$folder/conflict/clone" push -q --force origin HEAD:refs/heads/land/b
+      head_b=$(git -C "$folder/conflict/origin.git" rev-parse land/b)
+    fi
+    for check in CI_PASSED SPEC_GUARD COMPLETES; do
+      printf '%s %s %s\n' "$head_a" "$check" "$([[ $check == CI_PASSED ]] && echo failure || echo success)" \
+        >> "$folder/$scenario/CHECKS"
+    done
+    printed=$(land_train_run "$folder/$scenario" env GITHUB_REPOSITORY=owner/repo GITHUB_SHA="$head_a" \
+      RUNNER_TEMP="$folder/$scenario" GITHUB_STEP_SUMMARY="$folder/$scenario/SUMMARY" bash -eo pipefail "$step" 2>&1) || true
+    head=$(git -C "$folder/$scenario/origin.git" rev-parse master)
+    if [[ $head != "$(git -C "$folder/$scenario/clone" rev-parse origin/master)" ]] \
+      || git -C "$folder/$scenario/origin.git" rev-parse -q --verify land/a > /dev/null \
+      || [[ $(grep -c "^$head_a .*context=TRAIN" "$folder/$scenario/POSTED") != 1 ]]; then
+      echo "In the $scenario scenario the TRAIN step did not drop land/a, which failed, with one TRAIN status, and printed:" >&2
+      echo "$printed" >&2
+      return 1
+    fi
+    if [[ $scenario == workflows ]]; then
+      if [[ $(git -C "$folder/workflows/origin.git" rev-parse land/b) == "$head_b" ]] \
+        || git -C "$folder/workflows/origin.git" rev-parse -q --verify land/c > /dev/null \
+        || [[ $(grep -c "^$head_c .*context=TRAIN" "$folder/workflows/POSTED") != 1 ]]; then
+        echo "With land/b and land/c each adding a workflow file, the TRAIN step did not rebase land/b and drop land/c" \
+          "with its TRAIN status, and printed:" >&2
+        echo "$printed" >&2
+        return 1
+      fi
+    elif git -C "$folder/conflict/origin.git" rev-parse -q --verify land/b > /dev/null \
+      || [[ $(grep -c "^$head_b .*context=TRAIN" "$folder/conflict/POSTED") != 1 ]]; then
+      echo "With land/b's change to a file land/a made, the TRAIN step did not drop land/b with its TRAIN status," \
+        "and printed:" >&2
       echo "$printed" >&2
       return 1
     fi
@@ -1776,6 +1843,8 @@ gate_workflows() {
   step release_notes
   step release_notes_reads_a_long_history
   step land_queues_reviewed_patches_as_cars
+  step train_moves_master_through_passed_cars
+  step train_drops_cars_it_cannot_rebase
   step declared_test_parts
   step build_once
   step artifact_names
