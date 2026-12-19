@@ -994,6 +994,16 @@ fn compile_into(
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps))
         .and_then(|record| Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, record.marker)));
     let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
+    // As the project's own compile does, the load takes the last compile's hash of each source file whose status it
+    // recorded, and reads the file only when something needs its bytes.
+    let mut listing = listing.clone();
+    if let Some(record) = &last_record {
+        listing.reuse_source_hashes(|listed| {
+            let name = source_name(root, &listed.path);
+
+            record.source_hash(&name, sources.get(&name)?)
+        });
+    }
     // The last compile's outputs, which this one deletes when it no longer writes them.
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
@@ -1013,7 +1023,7 @@ fn compile_into(
         None => record,
     });
     let mut last =
-        LastCompile::analyzed(configuration, root, folder, orchestrator, listing, sources, outputs, analysis.as_ref())?;
+        LastCompile::analyzed(configuration, root, folder, orchestrator, &listing, sources, outputs, analysis.as_ref())?;
     stamps.load(last.server.database().files());
     let step = Phase::start("hosts write");
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
