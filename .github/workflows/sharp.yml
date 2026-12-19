@@ -336,7 +336,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" "$build/debug/library" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" "$build/debug/analysis-code" "$build/debug/library" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
