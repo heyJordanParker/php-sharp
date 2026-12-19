@@ -3434,7 +3434,7 @@ fn compiled(
     let releases_library = database.files().any(|file| {
         file.is_standard_library
             && file.file_type == FileType::Host
-            && library_package(&root, &file).is_ok_and(|package| package == root)
+            && library_package(&root, &file).is_some_and(|package| package == root)
     });
     let released_sources = releases_library.then(|| {
         let library: Vec<Arc<File>> =
@@ -5332,7 +5332,7 @@ fn exports_script(compiled: &CompiledFiles) -> Vec<u8> {
 fn library_classes(root: &Path, database: &impl DatabaseReader, codex: Option<&LibraryCodex>) -> Vec<(Word, Vec<u8>)> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
-    let (Some(codex), Some(Ok(package))) = (codex, library.first().map(|first| library_package(root, first))) else {
+    let (Some(codex), Some(Some(package))) = (codex, library.first().map(|first| library_package(root, first))) else {
         return Vec::new();
     };
     let names: HashMap<FileId, &[u8]> =
