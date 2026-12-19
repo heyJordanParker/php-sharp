@@ -708,6 +708,14 @@ impl Configuration {
             .collect();
         for file in files {
             self.source.excludes.retain(|excluded| excluded.trim_start_matches("./") != file);
+            // A host's folder may keep its rules' fixtures under an exclude, which are no code of the host.
+            let excluded = self.source.excludes.iter().any(|excluded| {
+                let excluded = excluded.trim_start_matches("./").trim_end_matches('/');
+                file.starts_with(&format!("{excluded}/"))
+            });
+            if excluded {
+                continue;
+            }
             let covered = self.source.paths.iter().any(|path| {
                 let path = path.trim_start_matches("./").trim_end_matches('/');
                 path.is_empty() || path == "." || file == path || file.starts_with(&format!("{path}/"))
