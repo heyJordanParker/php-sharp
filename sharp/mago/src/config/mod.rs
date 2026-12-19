@@ -732,10 +732,12 @@ impl Configuration {
 
 /// The standard library that ships with the running `sharp`, as a release lays it out: `library/`, its sources, codex
 /// and compiled files, beside `library-code/` in `libexec/sharp/`, or beside the `sharp` of a build, where
-/// `sharp/bin/build-mago` writes it. None when neither holds one.
+/// `sharp/bin/build-mago` writes it, which a test binary in the profile's `deps` reads too, as the engine reads its
+/// `library-code`. None when neither holds one.
 pub fn standard_library_folder() -> Option<PathBuf> {
     let executable = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
     let folder = executable.parent()?;
+    let folder = if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
     [folder.join("library"), folder.parent()?.join("libexec/sharp/library")]
         .into_iter()
         .find(|library| library.join("composer.json").is_file())
@@ -929,8 +931,8 @@ mod tests {
         assert!(error.to_string().contains("key-path"), "{error}");
     }
 
-    /// The sources are `autoload`'s and `autoload-dev`'s folders and files, less `exclude-from-classmap`, and the PHP
-    /// version is the lowest `require.php` allows.
+    /// The sources are `autoload`'s folders and files, less `exclude-from-classmap`, the tests are `autoload-dev`'s, and
+    /// the PHP version is the lowest `require.php` allows.
     #[test]
     fn the_sources_and_the_php_version_are_composer_json_s() {
         let (_directory, directory) = folder();
@@ -949,9 +951,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(configuration.php_version, "8.3".parse().unwrap());
-        assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php", "tests"]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
-        assert_eq!(configuration.source.excludes, ["legacy/old/"]);
+        assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php"]);
+        assert_eq!(configuration.test_paths, ["tests"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
+        assert_eq!(configuration.source.excludes, ["legacy/old/", "vendor/heyjordanparker/php-sharp-composer"]);
     }
 
     /// A class map of the project's own folder holds the vendor folder, which stays code the sources call, as Composer's
@@ -964,12 +967,12 @@ mod tests {
         let configuration = load_manifest(&directory, r#"{"autoload": {"classmap": ["./"]}}"#, false).unwrap();
 
         assert_eq!(configuration.source.paths, ["."]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
     }
 
     /// A project whose `composer.json` names no source builds the project shape: `app` and `tests`, with `vendor`.
     #[test]
-    fn a_project_with_no_autoload_builds_app_and_tests() {
+    fn a_project_with_no_autoload_builds_app_and_tests_tests() {
         let (_directory, directory) = folder();
         for path in ["vendor", "app", "tests"] {
             fs::create_dir(directory.join(path)).unwrap();
@@ -977,8 +980,9 @@ mod tests {
 
         let configuration = load_manifest(&directory, "{}", false).unwrap();
 
-        assert_eq!(configuration.source.paths, ["app", "tests"]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
+        assert_eq!(configuration.source.paths, ["app"]);
+        assert_eq!(configuration.test_paths, ["tests"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
     }
 }
 
