@@ -649,12 +649,15 @@ jobs:
           path: |
             sharp/build/linux-x86_64/mago/release/sharp
             sharp/build/linux-x86_64/mago/release/library-code
+            sharp/build/linux-x86_64/mago/release/library
           if-no-files-found: error
       - name: Pack the standard library's code and sharp
         run: |
           install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/release/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
           strip --strip-all sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
-          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
+          rm -rf sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
+          cp -R sharp/build/linux-${{ matrix.architecture }}/mago/release/library sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/library bin/sharp
       - name: Upload the standard library's code and sharp
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
