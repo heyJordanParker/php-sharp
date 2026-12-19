@@ -11,6 +11,8 @@ const LIBRARY = 'vendor/heyjordanparker/php-sharp-composer';
 $files = [
     'composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "' . LIBRARY . '/library/"]}}',
     LIBRARY . '/composer.json' => '{"name": "heyjordanparker/php-sharp-composer"}',
+    // A PHP# file of the project's own, so it has a .sharp folder before Refusals.sharp appears.
+    'Demo/Seed.sharp' => "namespace Demo;\n\npublic class Seed\n{\n}\n",
 ] + library_sources(LIBRARY);
 $root = compile_project('member-refusals', $files);
 file_put_contents("$root/Refusals.sharp", <<<'SHARP'
