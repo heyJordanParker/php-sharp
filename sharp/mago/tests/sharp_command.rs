@@ -341,7 +341,10 @@ fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
             "composer.json",
             r#"{"autoload": {"psr-4": {"App\\": "app/"}}, "autoload-dev": {"psr-4": {"Support\\": "support/"}}}"#,
         ),
-        ("support/Fixed.php", "<?php\n\nnamespace Support;\n\nfinal class Fixed\n{\n    public static function two(): int\n    {\n        return 2;\n    }\n}\n"),
+        (
+            "support/Fixed.php",
+            "<?php\n\nnamespace Support;\n\nfinal class Fixed\n{\n    public static function two(): int\n    {\n        return 2;\n    }\n}\n",
+        ),
         (
             "app/Commands.sharp",
             "namespace App;\n\nimport Sharp.System.ExitCode;\nimport Support.Fixed;\n\nextern Fixed uses none;\n\npublic class Commands\n{\n    public ExitCode main() => new ExitCode(Fixed.two());\n}\n",
