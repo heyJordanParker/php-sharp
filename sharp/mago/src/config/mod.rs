@@ -399,9 +399,9 @@ impl Configuration {
         }
         let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
         self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
-        // Each install of the engine the `heyjordanparker/mago-sharp` package downloads holds the library in its
-        // `libexec`, which the install's `bin/library` links, and which a run of that `sharp` already reads.
-        self.source.excludes.push(format!("{vendor}/heyjordanparker/mago-sharp/composer/bin/*/libexec/**"));
+        // Each install of the engine the `heyjordanparker/mago-sharp` package downloads links the library from its
+        // `bin/library`, a second name for the files a run of that `sharp` already reads.
+        self.source.excludes.push(format!("{vendor}/heyjordanparker/mago-sharp/composer/bin/*/bin/library/**"));
         if let Some(library) = standard_library_folder() {
             self.source.includes.push(library.to_string_lossy().into_owned());
         }
@@ -744,6 +744,7 @@ pub fn standard_library_folder() -> Option<PathBuf> {
     [folder.join("library"), folder.parent()?.join("libexec/sharp/library")]
         .into_iter()
         .find(|library| library.join("composer.json").is_file())
+        .and_then(|library| std::fs::canonicalize(library).ok())
 }
 
 #[cfg(all(test, not(target_os = "windows")))]
@@ -962,7 +963,7 @@ mod tests {
             [
                 "legacy/old/",
                 "vendor/heyjordanparker/php-sharp-composer",
-                "vendor/heyjordanparker/mago-sharp/composer/bin/*/libexec/**"
+                "vendor/heyjordanparker/mago-sharp/composer/bin/*/bin/library/**"
             ]
         );
     }
