@@ -398,7 +398,12 @@ impl Configuration {
             return;
         }
         let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
-        self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
+        let package = format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE);
+        // A package Composer links from a path repository is reached through its link and at its real folder.
+        if let Ok(real) = self.source.workspace.join(&package).canonicalize() {
+            self.source.excludes.push(real.to_string_lossy().into_owned());
+        }
+        self.source.excludes.push(package);
         if let Some(library) = standard_library_folder() {
             self.source.includes.push(library.to_string_lossy().into_owned());
         }
