@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mago\Sdk\Internal;
 
+use Closure;
 use Mago\Sdk\Internal\Protocol\ValueWriter;
 use ReflectionClass;
 
@@ -19,7 +20,6 @@ use function count;
 use function get_declared_classes;
 use function get_declared_interfaces;
 use function get_declared_traits;
-use function Mago\Engine\class_count;
 use function max;
 use function random_int;
 use function spl_autoload_register;
@@ -56,8 +56,12 @@ final class ClassLoads
     /** How many class-likes the interpreter had declared when the log last caught up. */
     private int $classCount = -1;
 
-    public function __construct()
-    {
+    /**
+     * @param Closure(): int $countClasses mago's engine's `Mago\Engine\class_count()`, which Hosts gives
+     */
+    public function __construct(
+        private readonly Closure $countClasses,
+    ) {
         $this->worker = random_int(1, PHP_INT_MAX);
         spl_autoload_register(
             function (string $class): void {
@@ -76,7 +80,7 @@ final class ClassLoads
      */
     public function end(): int
     {
-        $classCount = class_count();
+        $classCount = ($this->countClasses)();
         if ($classCount === $this->classCount && $this->asked === []) {
             return count($this->log);
         }
