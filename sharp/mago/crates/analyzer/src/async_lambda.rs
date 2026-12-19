@@ -14,6 +14,7 @@ use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
 use mago_span::Span;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Keyword;
@@ -162,6 +163,10 @@ pub(crate) fn refuses_lambda_argument(
         let Some(call) = lambda.only_awaited() else {
             return false;
         };
+        // An awaited call behind `?.` is refused at its `await`, which names the null check that runs it.
+        if matches!(call.unparenthesized(), Expression::Call(Call::NullSafeMethod(_))) {
+            return false;
+        }
         refuse_lambda_that_only_awaits(context, &lambda, call);
         return true;
     }

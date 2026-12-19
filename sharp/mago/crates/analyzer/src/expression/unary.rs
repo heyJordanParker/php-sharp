@@ -194,7 +194,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for UnaryPrefix<'arena> {
                 }
             }
             UnaryPrefixOperator::Await(_) => {
-                let awaited = analyze_await(context, block_context, self, operand_type.as_deref());
+                let awaited = analyze_await(context, block_context, self, operand_type.as_deref(), artifacts);
                 artifacts.set_expression_type(self, awaited);
             }
             UnaryPrefixOperator::Plus(_) => {
