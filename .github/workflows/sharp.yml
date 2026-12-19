@@ -18,16 +18,21 @@ permissions:
 # Each pull request's run is in a group of its own, as GitHub's documented per-pull-request concurrency is, where a
 # push to the pull request cancels its run in progress, so no push to one pull request cancels another's run: one group
 # for every lane cancelled the pending runs of PRs #792 and #864, which then had no CI_PASSED (#872). A pull request's
-# run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. Each land push's run
-# is in a group of its own too. A failed job cancels its land run, which can no longer land, so the Mac takes the next
-# land run, as .github/actions/cancel-failed-run explains. A pull request's run runs every job to its end, so one
-# run reports every failure: each of PR #972's runs reported one failed test, as its cancel stopped the jobs that
-# would have printed the rest, and a newer push still cancels it through this group (#983). Each dispatch runs in a
-# group of its own.
+# run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. Each land branch's
+# runs share a group, so a new head pushed to land/<thread id> cancels the branch's earlier run, running or queued: that
+# head was landed again because master moved, so it can never reach master, and 12 such runs held the one Mac for 106 of
+# the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels its land run, which can no
+# longer land, so the Mac takes the next land run, as .github/actions/cancel-failed-run explains. A pull request's run
+# runs every job to its end, so one run reports every failure: each of PR #972's runs reported one failed test, as its
+# cancel stopped the jobs that would have printed the rest, and a newer push still cancels it through this group
+# (#983). Each other push and each dispatch runs in a group of its own.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url
+    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') && github.ref || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request'
+    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') }}
 jobs:
   # CI_PASSED is this workflow's one required check. Every pull request's push runs every Linux suite, whatever it
   # changed, each job on 4 cores. A land run runs every check, the Mac's and the runtime images' among them, on the
