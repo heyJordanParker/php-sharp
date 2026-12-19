@@ -46,6 +46,7 @@ use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_files;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
+use crate::common::compiling::linked_install;
 use crate::common::compiling::money_and_wallet;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::printed;
@@ -4063,6 +4064,44 @@ fn a_generation_lists_each_input_a_standard_library_file_names() {
     let stamped = inputs_of(root, "app/Report.sharp");
     let named = input_paths(&generation_file(&compiled(root, "app/Report.sharp")).unwrap()).unwrap();
     assert_eq!(stamped.len(), named.len());
+}
+
+/// A project built by a `sharp` whose library is linked from `bin/library`, as a release's archive lays it out, names
+/// the library only through the engine that runs it, so the app runs wherever that install is.
+#[test]
+fn a_project_built_with_a_linked_library_names_no_path_of_the_install() {
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    let install = linked_install();
+
+    let built = compile_with(&install, root);
+
+    assert!(built.status.success(), "{}", printed(&built));
+    let classes = std::fs::read_to_string(root.join(".sharp/classes.php")).unwrap();
+    assert!(classes.contains("\\Sharp\\Internal\\libraryFolder() . "), "{classes}");
+    let installed = std::fs::canonicalize(install.library.parent().unwrap().parent().unwrap()).unwrap();
+    assert!(!classes.contains(installed.to_str().unwrap()), "{classes}");
+}
+
+/// A project whose vendor folder holds the restored `sharp` package, with an install of its own, builds with the
+/// `sharp` it runs, which reads the library of its own install only.
+#[test]
+fn a_project_whose_vendor_holds_another_install_builds_with_the_one_that_runs() {
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    let install = linked_install();
+    let held = root.join("vendor/heyjordanparker/mago-sharp/composer/bin/target");
+    std::fs::create_dir_all(held.join("bin")).unwrap();
+    std::fs::create_dir_all(held.join("libexec/sharp")).unwrap();
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(&install.library).arg(held.join("libexec/sharp/library")))
+            .unwrap();
+    assert!(copied.success());
+    std::os::unix::fs::symlink("../libexec/sharp/library", held.join("bin/library")).unwrap();
+
+    let built = compile_with(&install, root);
+
+    assert!(built.status.success(), "{}", printed(&built));
 }
 
 /// A generation lists the inputs every file reads first, `composer.lock` among them, then every input its compiled files
