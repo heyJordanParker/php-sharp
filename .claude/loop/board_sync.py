@@ -1,11 +1,12 @@
-"""Copies each thread of the Board's `php-sharp` channel to one GitHub issue, one way, as Linear's GitHub Issues sync
-copies its issues: the Board is PHP#'s tracker, and GitHub issues show its work to anyone outside it.
+"""Keeps each GitHub issue someone outside the loop filed in step with the Board thread that tracks it, one way, as
+Linear's GitHub Issues sync does: the Board is PHP#'s tracker, and our own work never gets a GitHub issue (the dotfiles'
+collaboration rule; on 12-19 this script had filed #3149 to #3170 for the loop's own threads).
 
-A thread's first message is the issue's title and body, each reply becomes a comment, its `stage` label becomes a
-`stage:<stage>` label, a blocked task carries `blocked`, and a completed or cancelled task closes its issue as completed
-or not planned. An open issue no thread copies, one CI or a person filed, gets a thread at triage whose `Source:` line
-links it, as /board files work that came from a GitHub issue, and that thread copies into the same issue, so every issue
-keeps its number. `$SHARP_LOOP/board-sync.json` records each thread's issue and the replies already copied, and is saved
+An open issue no thread tracks, one CI or a person filed, gets a thread at triage whose `Source:` line links it, as
+/board files work that came from a GitHub issue. That thread's replies become the issue's comments, its `stage` label a
+`stage:<stage>` label, a blocked task carries `blocked`, and a completed or cancelled task closes the issue as completed
+or not planned. A thread the loop filed itself stays on the Board alone, and an issue this script filed before 12-19
+keeps being updated until its thread closes it. `$SHARP_LOOP/board-sync.json` records each thread's issue and the replies already copied, and is saved
 after each thread, as a database commits each transaction, so a run its caller's `timeout` stops halfway copies nothing
 twice when it runs again: on 12-17 a run stopped by the timeout before its one save at the end, and the next five runs
 each filed GitHub issue #3025 as a new thread. One run holds the record at a time, as cron's `flock -n` guards a
@@ -75,19 +76,13 @@ def copy(message: dict, record: dict) -> None:
     message = {**message, "text": records.without_record(message["text"])}
     if withheld(message):
         return
+    linked = LINKED.search(message["text"])
+    if message["id"] not in record and not linked:
+        return
     entry = record.setdefault(message["id"], {"issue": None, "revision": None, "replies": []})
     if entry["issue"] is None:
-        linked = LINKED.search(message["text"])
-        if linked:
-            entry["issue"] = int(linked.group(1))
-            entry["revision"] = message["revision"]
-        else:
-            title, _, body = message["text"].partition("\n")
-            entry["issue"] = github("POST", "issues", {"title": title[:200], "body": body.strip() + stamp(message)})["number"]
-            entry["revision"] = message["revision"]
-            # Saved before the next call: on 12-18 a run stopped by its timeout between this POST and the save after
-            # the thread filed #3098, #3099 and #3100 for one thread, and file_issues turned two into copied threads.
-            save(record)
+        entry["issue"] = int(linked.group(1))
+        entry["revision"] = message["revision"]
     elif entry["revision"] != message["revision"] and not LINKED.search(message["text"]):
         title, _, body = message["text"].partition("\n")
         github("PATCH", f"issues/{entry['issue']}", {"title": title[:200], "body": body.strip() + stamp(message)})
