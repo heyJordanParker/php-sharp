@@ -2,6 +2,7 @@
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::SymbolReferences;
 use mago_database::DatabaseReader;
@@ -1689,25 +1690,75 @@ fn a_later_run_s_too_wide_check_decodes_no_class_like_of_another_package() {
     let objects = mago_objects::Objects::at(store.path());
     let mut later = restored(&first, &objects, &body_edited);
     later.analyze_incremental(None).expect("the body edit's recheck runs");
-    let codebase = later.codebase();
-    let stored: Vec<(String, Shared<_>)> = codebase
-        .class_like_rows()
-        .iter()
-        .filter(|(_, row)| !codebase.is_project_file(row.file_id))
-        .filter_map(|(key, row)| Some((row.original_name, codebase.class_likes.get(key)?)))
-        .filter(|(_, class_like)| !class_like.is_decoded())
-        .map(|(name, class_like)| (String::from_utf8_lossy(name.as_bytes()).into_owned(), Shared::clone(class_like)))
-        .collect();
+    let stored = stored_of_other_packages(later.codebase());
 
     later.update_database(added.read_only());
     later.analyze_incremental(None).expect("the added class's recheck runs");
 
     assert_eq!(later.work().use_checks, 1, "the pass didn't look for the findings again");
     assert!(!stored.is_empty(), "no class-like of another package is stored");
-    let decoded: Vec<&str> =
-        stored.iter().filter(|(_, class_like)| class_like.is_decoded()).map(|(name, _)| name.as_str()).collect();
+    let decoded = decoded(&stored);
     assert_eq!(decoded, Vec::<&str>::new(), "{} of {} stored class-likes decoded", decoded.len(), stored.len());
     assert_eq!(too_wide_lines(&later), too_wide_lines(&analyzed(&added)));
+}
+
+/// Each class-like of another package than the project, the prelude's and the standard library's, whose metadata
+/// `codebase` still holds as stored bytes, by the name it is declared by, sharing its entry with `codebase`.
+fn stored_of_other_packages(codebase: &CodebaseMetadata) -> Vec<(String, Shared<ClassLikeMetadata>)> {
+    codebase
+        .class_like_rows()
+        .iter()
+        .filter(|(_, row)| !codebase.is_project_file(row.file_id))
+        .filter_map(|(key, row)| Some((row.original_name, codebase.class_likes.get(key)?)))
+        .filter(|(_, class_like)| !class_like.is_decoded())
+        .map(|(name, class_like)| (String::from_utf8_lossy(name.as_bytes()).into_owned(), Shared::clone(class_like)))
+        .collect()
+}
+
+/// The names of the class-likes of `stored` decoded since.
+fn decoded(stored: &[(String, Shared<ClassLikeMetadata>)]) -> Vec<&str> {
+    stored.iter().filter(|(_, class_like)| class_like.is_decoded()).map(|(name, _)| name.as_str()).collect()
+}
+
+/// A class of the standard library with a law, which a compile's law walk starts from.
+const RATIO: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math/Ratio.sharp",
+    "namespace Sharp.Math;\n\npublic class Ratio\n{\n    public static int kept(int a) => a;\n\n    law keeps(int a) => Ratio.kept(a) == a;\n}\n",
+);
+
+/// Spec section 9: a compile's law walk, which a class a later run adds makes walk again, starts from the class-likes
+/// with laws and keys each reference it follows, so it decodes no stored class-like of another package that has no
+/// law, as the standard library's `Slug` and the prelude's classes, while it still reaches what the library's law
+/// reaches.
+#[test]
+fn a_compile_s_law_walk_decodes_no_class_like_of_another_package_without_a_law() {
+    let base = wide_project_of(&[SLUG, RATIO, ("app/Shop/Cart.sharp", CART)]);
+    let edited = wide_project_of(&[SLUG, RATIO, ("app/Shop/Cart.sharp", CART), ("app/Shop/Line.sharp", LINE)]);
+    let mut first = analyzed(&base);
+    compile(&mut first, empty_stamp);
+    let store = tempfile::tempdir().unwrap();
+    let objects = mago_objects::Objects::at(store.path());
+    let mut later = restored(&first, &objects, &edited);
+    later.analyze_incremental(None).expect("the added class's recheck runs");
+    let stored = stored_of_other_packages(later.codebase());
+    let mut reached = Vec::new();
+
+    fresh(
+        &mut later,
+        empty_stamp,
+        |_, reach, _| {
+            reached = reach.files(FileId::new(RATIO.0.as_bytes())).to_vec();
+            Ok(HashMap::default())
+        },
+        &Library::default(),
+        |issues| issues,
+    )
+    .expect("the compile runs");
+
+    assert!(!stored.is_empty(), "no class-like of another package is stored");
+    let decoded = decoded(&stored);
+    assert_eq!(decoded, Vec::<&str>::new(), "{} of {} stored class-likes decoded", decoded.len(), stored.len());
+    assert_eq!(reached, [FileId::new(RATIO.0.as_bytes())], "the library's law reaches its own file");
 }
 
 /// One edit to the shop project, and the files the edit truly reaches.
