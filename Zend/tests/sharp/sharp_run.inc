@@ -54,6 +54,9 @@ function sharp_install(string $root): string
     // php-http is built beside the engine's CLI: the build's install/bin holds it.
     symlink(dirname($php, 3) . '/install/bin/php-http', "$install/libexec/sharp/php-http");
     touch("$install/libexec/sharp/composer.phar");
+    // The standard library sharp reads is the build's, linked as an archive's bin/library links its own.
+    symlink(dirname(realpath($sharp)) . '/library', "$install/libexec/sharp/library");
+    symlink('../libexec/sharp/library', "$install/bin/library");
 
     return $install;
 }
