@@ -213,7 +213,6 @@
 4	sharp/mago/tests/laws.rs::compile_proves_a_machine_s_invariant_after_each_move_that_gives_its_case
 4	sharp/mago/tests/laws.rs::compile_refuses_module_sharp_when_its_law_does_not_hold
 4	sharp/mago/tests/laws.rs::each_refusal_of_code_a_law_cannot_read_says_what_to_write_instead
-4	sharp/mago/tests/main.rs::compile::compile_refuses_a_standard_library_of_another_release
 4	sharp/mago/tests/main.rs::compile::the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log
 4	sharp/mago/tests/main.rs::scoped_check::every_way_of_naming_a_file_checks_it_against_the_whole_project
 4	sharp/mago/tests/main.rs::sharp::a_member_read_through_data_is_no_string_fixed_at_compile_time
