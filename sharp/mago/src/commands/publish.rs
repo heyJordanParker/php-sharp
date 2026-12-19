@@ -136,7 +136,10 @@ fn write_code(objects: &Objects, tree: ObjectId, path: &Path, compiled_folder: &
 
 /// Whether the compiled file at `path` is part of the analysis SDK.
 fn is_analysis(path: &Path) -> bool {
-    path.components().collect::<Vec<_>>().windows(2).any(|pair| pair[0].as_os_str() == "Sharp" && pair[1].as_os_str() == "Analysis")
+    path.components()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair[0].as_os_str() == "Sharp" && pair[1].as_os_str() == "Analysis")
 }
 
 /// The lowercase hexadecimal digits of `bytes`.
