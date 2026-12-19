@@ -4255,7 +4255,7 @@ impl IncrementalAnalysisService {
 
         let mut safe_symbols = std::mem::take(&mut merged_codebase.safe_symbols);
         safe_symbols.retain(|name| !scanned_classes.contains(name));
-        let mut safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members);
+        let mut safe_symbol_members = std::mem::take(&mut merged_codebase.safe_symbol_members).into_inner();
         safe_symbol_members.retain(|(class, _)| !scanned_classes.contains(class));
 
         let mut dirty_symbols: HashSet<(mago_word::Word, mago_word::Word)> = diff.get_changed().clone();
