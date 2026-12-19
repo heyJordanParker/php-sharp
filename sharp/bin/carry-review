@@ -1,41 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# sharp/bin/carry-review <land branch> <head>: gives <head> the REVIEW status when an earlier head of the same land
-# branch holds REVIEW and carries the same patch, as sharp/bin/land-patch prints it. A land that ran again only because
-# master moved then lands the moment its run passes, with no second wait for the maintainer's REVIEW: that wait's
-# median was 35.2 minutes on 12-18, while other landings moved master again (#2427). A head whose patch changed waits
-# for its own REVIEW. sharp.yml's land run runs it on its own head.
+# sharp/bin/carry-review <land branch> <head>: gives <head>, a car of the land train, the REVIEW status when
+# review/<thread id>'s head holds REVIEW and carries the same patch, as sharp/bin/land-patch prints it. sharp/bin/land
+# lets a patch join the train only once that head holds REVIEW, so each car, and each car the train rebases, lands the
+# moment its run passes, with no wait for the maintainer's REVIEW: that wait's median was 35.2 minutes on 12-18, while
+# other landings moved master again (#2427). sharp.yml's land run runs it on its own head.
 if (($# != 2)); then
   echo "usage: sharp/bin/carry-review <land branch> <head>" >&2
   exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-branch=$1
+review=review/${1#land/}
 head=$2
-own=$("$root/sharp/bin/land-patch" "$head")
-patch=${own#* }
-if [[ -z $patch ]]; then
-  echo "$head changes nothing below its release commit, so it waits for its own REVIEW."
+patch=$("$root/sharp/bin/land-patch" "$head" | cut -d ' ' -f 2)
+reviewed=$("$root/sharp/bin/network" git ls-remote origin "refs/heads/$review" | cut -f 1)
+if [[ -z $reviewed ]]; then
+  echo "origin holds no $review, so $head waits for its own REVIEW."
   exit 0
 fi
-mapfile -t heads < <("$root/sharp/bin/network" gh api \
-  "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?branch=$branch&event=push&per_page=100" \
-  --jq '.workflow_runs[].head_sha' | sort -u)
-for earlier in "${heads[@]}"; do
-  if [[ $earlier == "$head" ]]; then
-    continue
-  fi
-  state=$("$root/sharp/bin/network" gh api "repos/$GITHUB_REPOSITORY/commits/$earlier/statuses" \
-    --jq 'map(select(.context == "REVIEW"))[0].state // ""')
-  if [[ $state != success ]]; then
-    continue
-  fi
-  theirs=$("$root/sharp/bin/land-patch" "$earlier") || continue
-  if [[ ${theirs#* } == "$patch" ]]; then
-    "$root/sharp/bin/network" gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$head" --silent \
-      -f state=success -f context=REVIEW -f description="$branch: the patch of ${earlier:0:11}, which holds REVIEW"
-    echo "$head carries ${earlier:0:11}'s REVIEW: both hold patch $patch."
-    exit 0
-  fi
-done
-echo "No earlier head of $branch holds REVIEW with patch $patch, so $head waits for its own REVIEW."
+state=$("$root/sharp/bin/network" gh api "repos/$GITHUB_REPOSITORY/commits/$reviewed/statuses" \
+  --jq 'map(select(.context == "REVIEW"))[0].state // ""')
+if [[ $state == success && $("$root/sharp/bin/land-patch" "$reviewed" | cut -d ' ' -f 2) == "$patch" ]]; then
+  "$root/sharp/bin/network" gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$head" --silent \
+    -f state=success -f context=REVIEW -f description="$review: the patch of ${reviewed:0:11}, which holds REVIEW"
+  echo "$head carries ${reviewed:0:11}'s REVIEW: both hold patch $patch."
+else
+  echo "$review's head ${reviewed:0:11} holds no REVIEW of patch $patch, so $head waits for its own REVIEW."
+fi
