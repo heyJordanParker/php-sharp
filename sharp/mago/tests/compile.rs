@@ -846,6 +846,48 @@ fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_
     assert!(seen.iter().all(|line| line.contains("app/") || line.contains("tools/host.php")), "{seen:?}");
 }
 
+/// A build that names a file, after a whole build of a project with an extension host, checks no law file again: the
+/// whole build's compile checked each, and its analysis with the hosts keeps those checks for the store, as it keeps
+/// the project-wide passes' issues. It still refuses the file for the law the whole build refused it for.
+#[test]
+fn a_named_build_after_a_whole_build_with_a_host_checks_no_law_again_and_keeps_its_refusal() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_counting_word_methods(
+        "namespace App;\n\npublic class Word\n{\n    public static string text() => \"word\";\n}\n",
+    );
+    let root = directory.path();
+    write(
+        root,
+        "app/Shared/Shape.sharp",
+        "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n}\n",
+    );
+    write(root, "app/Shared/Figure.sharp", "namespace App.Shared;\n\npublic interface Figure\n{\n}\n");
+    write(
+        root,
+        "app/Shared/Stencil.sharp",
+        "namespace App.Shared;\n\npublic class Stencil\n{\n    law tracesShapes(Shape s) => Shape.isShape(s);\n}\n",
+    );
+    let refusal = "error[unmodeled-construct]: Law tracesShapes reaches a type test of the interface Figure in \
+                   Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` \
+                   sealed.";
+    let whole = compile(root);
+    assert!(printed(&whole).contains(refusal), "{}", printed(&whole));
+
+    let named = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", "app/Shared/Shape.sharp"])
+            .env("MAGO_LOG", "debug")
+            .env("MAGO_REPORTING_FORMAT", "medium")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert!(printed(&named).contains(refusal), "{}", printed(&named));
+    assert!(printed(&named).contains("Checked the laws of 0 of 1 law files."), "{}", printed(&named));
+}
+
 /// A compile without the extension hosts keeps the hosts' analysis of each file it didn't change: after a body edit of
 /// `app/Word.sharp` and `mago --no-extensions compile`, the next `sharp build` runs the hosts on that file alone, and
 /// reports what an analyze of the same tree from an empty store reports.
