@@ -399,9 +399,9 @@ impl Configuration {
         }
         let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
         self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
-        // The installs of the engine the `heyjordanparker/mago-sharp` package downloads each hold the library beside
-        // their `sharp`, which is the library this run already reads.
-        self.source.excludes.push(format!("{vendor}/heyjordanparker/mago-sharp/composer/bin"));
+        // Each install of the engine the `heyjordanparker/mago-sharp` package downloads holds the library in its
+        // `libexec`, which the install's `bin/library` links, and which a run of that `sharp` already reads.
+        self.source.excludes.push(format!("{vendor}/heyjordanparker/mago-sharp/composer/bin/*/libexec/**"));
         if let Some(library) = standard_library_folder() {
             self.source.includes.push(library.to_string_lossy().into_owned());
         }
@@ -962,7 +962,7 @@ mod tests {
             [
                 "legacy/old/",
                 "vendor/heyjordanparker/php-sharp-composer",
-                "vendor/heyjordanparker/mago-sharp/composer/bin"
+                "vendor/heyjordanparker/mago-sharp/composer/bin/*/libexec/**"
             ]
         );
     }
