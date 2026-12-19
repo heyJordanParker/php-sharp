@@ -16624,34 +16624,61 @@ static bool sharp_scope_holds(const char *type, size_t length, const zend_class_
 	return true;
 }
 
+/* Whether `file` is code of the project, not of a Composer package under its vendor folder. */
+static bool sharp_project_file(const zval *file)
+{
+	return Z_TYPE_P(file) == IS_STRING && Z_STRLEN_P(file) != 0 && !strstr(Z_STRVAL_P(file), "/vendor/")
+		&& strncmp(Z_STRVAL_P(file), "vendor/", sizeof("vendor/") - 1) != 0;
+}
+
 /* Spec section 27: the report of a throw that escapes a PHP# entry point, on stderr, as Rust reports a panic: "error: "
- * with the exception's type and message, then "  at " with the file and line it came from, the file relative to the
- * working folder when it is inside it. Its stack trace follows only when SHARP_BACKTRACE is 1, as RUST_BACKTRACE gives
- * Rust's. It clears the throw. */
+ * with the exception's type and message, then "  at " with the file and line of the project's own code it came from:
+ * the throw, or else the innermost call of its trace, whose file is outside vendor/, as Rust's #[track_caller] reports a
+ * panic at the caller's code. The file is relative to the working folder when it is inside it, and with no such frame,
+ * as for a stale build, the line is left out. Its stack trace follows only when SHARP_BACKTRACE is 1, as RUST_BACKTRACE
+ * gives Rust's. It clears the throw. */
 static void sharp_report_uncaught(void)
 {
 	zend_object *exception = EG(exception);
 	GC_ADDREF(exception);
 	zend_clear_exception();
 	zend_class_entry *base = zend_get_exception_base(exception);
-	zval read;
+	zval read, read_file, read_line, read_trace;
 	zend_string *message =
 		zval_get_string(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_MESSAGE), true, &read));
-	zend_string *file = zval_get_string(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_FILE), true, &read));
-	zend_long line = zval_get_long(zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_LINE), true, &read));
-	const char *type = ZSTR_VAL(exception->ce->name);
-	const char *separator = strrchr(type, '\\');
-	const char *shown = ZSTR_VAL(file);
-	char folder[MAXPATHLEN];
-	char real[MAXPATHLEN];
-	if (VCWD_GETCWD(folder, sizeof(folder)) && VCWD_REALPATH(folder, real)) {
-		size_t length = strlen(real);
-		if (strncmp(shown, real, length) == 0 && shown[length] == '/') {
-			shown += length + 1;
+	zval *file = zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_FILE), true, &read_file);
+	zval *line = zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_LINE), true, &read_line);
+	if (!sharp_project_file(file)) {
+		zval *trace = zend_read_property_ex(base, exception, ZSTR_KNOWN(ZEND_STR_TRACE), true, &read_trace);
+		file = NULL;
+		if (Z_TYPE_P(trace) == IS_ARRAY) {
+			zval *frame;
+			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(trace), frame) {
+				zval *called =
+					Z_TYPE_P(frame) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(frame), ZSTR_KNOWN(ZEND_STR_FILE)) : NULL;
+				if (called && sharp_project_file(called)) {
+					file = called;
+					line = zend_hash_find(Z_ARRVAL_P(frame), ZSTR_KNOWN(ZEND_STR_LINE));
+					break;
+				}
+			} ZEND_HASH_FOREACH_END();
 		}
 	}
-	fprintf(stderr, "error: %s: %s\n  at %s:" ZEND_LONG_FMT "\n", separator ? separator + 1 : type, ZSTR_VAL(message),
-		shown, line);
+	const char *type = ZSTR_VAL(exception->ce->name);
+	const char *separator = strrchr(type, '\\');
+	fprintf(stderr, "error: %s: %s\n", separator ? separator + 1 : type, ZSTR_VAL(message));
+	if (file) {
+		const char *shown = Z_STRVAL_P(file);
+		char folder[MAXPATHLEN];
+		char real[MAXPATHLEN];
+		if (VCWD_GETCWD(folder, sizeof(folder)) && VCWD_REALPATH(folder, real)) {
+			size_t length = strlen(real);
+			if (strncmp(shown, real, length) == 0 && shown[length] == '/') {
+				shown += length + 1;
+			}
+		}
+		fprintf(stderr, "  at %s:" ZEND_LONG_FMT "\n", shown, line ? zval_get_long(line) : 0);
+	}
 	char *backtrace = sapi_getenv("SHARP_BACKTRACE", sizeof("SHARP_BACKTRACE") - 1);
 	const char *setting = backtrace ? backtrace : getenv("SHARP_BACKTRACE");
 	if (setting && strcmp(setting, "1") == 0) {
@@ -16667,7 +16694,6 @@ static void sharp_report_uncaught(void)
 		efree(backtrace);
 	}
 	fflush(stderr);
-	zend_string_release(file);
 	zend_string_release(message);
 	OBJ_RELEASE(exception);
 }
