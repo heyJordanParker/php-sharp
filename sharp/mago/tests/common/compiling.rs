@@ -82,7 +82,8 @@ pub fn copied_install() -> CopiedInstall {
     let sharp = folder.path().join("sharp");
     std::fs::copy(built, &sharp).unwrap();
     let library = folder.path().join("library");
-    let copied = process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
     assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
 
     CopiedInstall { _folder: folder, sharp, library }
