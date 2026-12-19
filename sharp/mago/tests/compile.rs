@@ -3798,29 +3798,20 @@ fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build()
 /// [`ASYNC_RULE_BASE`]'s `refuse`.
 const ASYNC_NODE_RULE: &str = "namespace Tools;
 
-import Mago.Sdk.Analyzer.FileAnalysis;
-import Mago.Sdk.Analyzer.FileAnalysisRequirement;
-import Mago.Sdk.Analyzer.LifecycleContext;
-import Mago.Sdk.Analyzer.NodeAnalysisContext;
-import Mago.Sdk.Analyzer.NodeAnalysisHook;
-import Mago.Sdk.Analyzer.Plugin;
-import Mago.Sdk.Analyzer.PluginDefinition;
-import Mago.Sdk.Analyzer.PluginRegistry;
-import Mago.Sdk.Reporting.Issue;
-import Mago.Sdk.Reporting.Level;
-import Mago.Sdk.SourceLocation;
-import Mago.Sdk.Syntax.Node;
-import Mago.Sdk.Syntax.NodeKind;
+import Sharp.Analysis.Analyzer.FileAnalysis;
+import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
+import Sharp.Analysis.Analyzer.LifecycleContext;
+import Sharp.Analysis.Analyzer.NodeAnalysisContext;
+import Sharp.Analysis.Analyzer.NodeAnalysisHook;
+import Sharp.Analysis.Analyzer.Plugin;
+import Sharp.Analysis.Analyzer.PluginDefinition;
+import Sharp.Analysis.Analyzer.PluginRegistry;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.SourceLocation;
+import Sharp.Analysis.Syntax.Node;
+import Sharp.Analysis.Syntax.NodeKind;
 import Sharp.IO.Files;
-
-extern FileAnalysis uses none;
-extern Issue uses none;
-extern LifecycleContext uses none;
-extern Node uses none;
-extern NodeAnalysisContext uses none;
-extern PluginDefinition uses none;
-extern PluginRegistry uses none;
-extern SourceLocation uses none;
 
 public class MarkerRule : GuardedRule, Plugin, NodeAnalysisHook
 {
@@ -3850,10 +3841,10 @@ public class MarkerRule : GuardedRule, Plugin, NodeAnalysisHook
 /// disk, through `Files`, whether a plain PHP file is beside the class.
 const ASYNC_RULE_BASE: &str = "namespace Tools;
 
-import Mago.Sdk.Analyzer.NodeAnalysisContext;
-import Mago.Sdk.Reporting.Issue;
-import Mago.Sdk.Reporting.Level;
-import Mago.Sdk.SourceLocation;
+import Sharp.Analysis.Analyzer.NodeAnalysisContext;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.SourceLocation;
 import Sharp.IO.Files;
 
 public abstract class GuardedRule
