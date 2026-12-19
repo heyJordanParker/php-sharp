@@ -42,10 +42,22 @@ IDLE = 10
 RUN_LIMIT = 15
 
 
-def comments_of(issue: str) -> list:
+# A piece of work is named by its GitHub issue, `#3093`, or by its Board thread, `th_6djjyv7ynofg` or `6649fe37-71y`,
+# since the Board is the tracker and board_sync copies a new thread to GitHub only after it reaches it: on 12-18 every
+# lane's next named threads board_sync hadn't copied, and the tick and the Stop hook called all three lanes unbriefed.
+REF = r"(?:#\d+|th_[0-9a-z]+|[0-9a-f]{8}-[0-9a-z]+)"
+
+
+def comments_of(ref: str) -> list:
+    """The comments of `ref`, an issue number or a Board thread, oldest first, each as `createdAt` and `body`."""
+    ref = ref.lstrip("#")
+    if not ref.isdigit():
+        thread = subprocess.run(["cmod", "board", "read", ref, "--json"], capture_output=True, text=True, timeout=60)
+        return [{"createdAt": reply["createdAt"], "body": reply["text"] or ""}
+                for reply in json.loads(thread.stdout or "{}").get("replies", []) if not reply.get("deleted")]
     # REST, whose limit no Monitor spends: on 12-09 at 14:19Z the builders' watches spent the GraphQL limit.
     pages = subprocess.run(["gh", "api", "--paginate", "--slurp",
-                            f"repos/heyJordanParker/php-sharp/issues/{issue}/comments?per_page=100"],
+                            f"repos/heyJordanParker/php-sharp/issues/{ref}/comments?per_page=100"],
                            capture_output=True, text=True, timeout=60)
     return [{"createdAt": comment["created_at"], "body": comment["body"] or ""}
             for page in json.loads(pages.stdout or "[]") for comment in page]
@@ -54,7 +66,7 @@ def comments_of(issue: str) -> list:
 def needs_host(line: str) -> bool:
     """Whether a lane's next brief, its issue's newest comment, holds work only the test host runs, which the gate's
     `require_work` refuses to dispatch while host.down stands."""
-    issue = re.search(r"next: #(\d+)@", line)
+    issue = re.search(rf"next: ({REF})@", line)
     newest = comments_of(issue.group(1))[-1:] if issue else []
     return bool(newest and re.search(HOST_ONLY, newest[0]["body"]))
 
@@ -366,7 +378,7 @@ def unowned():
     # proposal and #1926's unrerun repro (retro 10:3xZ), and on 12-14 the eight missing capabilities parked in `open:`
     # (process review 12-14, R1).
     with open(os.path.join(LOOP, "state.md"), encoding="utf-8") as fh:
-        fields = [" ".join(re.findall(r"#\d+@\d\d:\d\d", field)) if re.match(r"\s*next:", field) else field
+        fields = [" ".join(re.findall(rf"{REF}@\d\d:\d\d", field)) if re.match(r"\s*next:", field) else field
                   for line in fh.read().splitlines() if re.match(r"- (engine|laws|CI|speed):", line)
                   for field in line.split("|") if re.match(r"\s*(now|next):", field)]
     held = set(re.findall(r"#(\d+)", "\n".join(fields)))
@@ -483,11 +495,11 @@ def unpulled(event):
     if event.get("stop_hook_active") or not session or not os.path.isfile(transcript):
         return ""
     with open(STATE, encoding="utf-8") as fh:
-        lane = re.search(rf"^- (\w+): agent {re.escape(session[:8])} php-sharp-builder\b[^\n]*?\| next: #(\d+@\d\d:\d\d)",
+        lane = re.search(rf"^- (\w+): agent {re.escape(session[:8])} php-sharp-builder\b[^\n]*?\| next: ({REF}@\d\d:\d\d)",
                          fh.read(), re.MULTILINE)
     if not lane:
         return ""
-    brief = f"#{lane.group(2)}"
+    brief = lane.group(2)
     with open(transcript, encoding="utf-8", errors="replace") as fh:
         if any('"type":"assistant"' in row and brief in row for row in fh):
             return ""
@@ -588,7 +600,7 @@ def lanes():
         # lane waited 25 minutes for one at 18:50Z on 12-03 (retro 22:2xZ, finding 1), so each issue carries the stamp of
         # its posted brief, as a dispatch does.
         # A lane on research writes `next: from #<issue>'s results`, which the Stop hook checks against the issue.
-        if not done and not re.search(r"next: (#\d+@\d\d:\d\d|from #\d+'s results)", line):
+        if not done and not re.search(rf"next: ({REF}@\d\d:\d\d|from #\d+'s results)", line):
             stalled.append(f"{lane} has no next batch briefed: brief it and write `next: #<issue>@<HH:MM>, …` on its state.md line")
         # The speed lane owns every speed target (loop.md section 6), so only its line names one. Requiring a target of
         # every lane gave laws "the consumer's compile and analyze speed", and from 18:59Z to 22:05Z on 12-15 the edit's
@@ -1215,21 +1227,21 @@ def main():
         today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT")
         for lane, current, upcoming in nexts:
             researching = False
-            for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", current)[:1]:
+            for issue, stamp in re.findall(rf"({REF})@(\d\d:\d\d)", current)[:1]:
                 briefs = [comment["body"] for comment in comments_of(issue)
                           if comment["createdAt"][:16] <= today + stamp
                           and any(mark in comment["body"] for mark in ("## Agent Brief", "## Research brief"))]
                 researching = bool(briefs) and "## Research brief" in briefs[-1]
             if researching:
                 continue
-            if not re.search(r"#\d+@\d\d:\d\d", upcoming):
+            if not re.search(rf"{REF}@\d\d:\d\d", upcoming):
                 unposted.append(f"{lane}: builds an Agent Brief, so its next must be a posted brief, not `{upcoming.strip()[:60]}`")
-            for issue, stamp in re.findall(r"#(\d+)@(\d\d:\d\d)", upcoming)[:1]:
+            for issue, stamp in re.findall(rf"({REF})@(\d\d:\d\d)", upcoming)[:1]:
                 comments = comments_of(issue)
                 newest = comments[-1] if comments else {"createdAt": "", "body": ""}
                 if not (newest["createdAt"][11:16] == stamp
                         and any(mark in newest["body"] for mark in ("## Agent Brief", "## Research brief", "Brief update:"))):
-                    unposted.append(f"{lane}: #{issue}@{stamp} is not the issue's newest comment and a brief")
+                    unposted.append(f"{lane}: {issue}@{stamp} is not the issue's newest comment and a brief")
         if unposted:
             held = ("NEXT NOT BRIEFED: post each brief, then write its issue and stamp as the lane's next: "
                     + "; ".join(unposted) + "\n" + held)

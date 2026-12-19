@@ -74,6 +74,12 @@ class LaneTargets(unittest.TestCase):
         out = self.lanes("- laws: agent 7c1e9e6d php-sharp-builder | files: x | now: #2703@22:05 | next: #2887@21:44\n")
         self.assertNotIn("for a target", out)
 
+    def test_a_next_brief_on_a_board_thread_is_briefed(self):
+        # 12-18 23:5xZ: every lane's next named a Board thread board_sync hadn't copied to GitHub yet, and the tick
+        # called all three lanes unbriefed.
+        out = self.lanes("- laws: agent 7c1e9e6d php-sharp-builder | files: x | now: #2703@22:05 | next: th_6djjyv7ynofg@00:22\n")
+        self.assertNotIn("laws has no next batch briefed", out)
+
     def test_the_speed_lane_needs_its_target(self):
         out = self.lanes("- speed: agent b4e56d57 php-sharp-builder | files: x | now: #2843@20:29 | next: #2869@21:43\n")
         self.assertIn("speed has no next batch briefed for a target", out)
