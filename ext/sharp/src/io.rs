@@ -333,6 +333,7 @@ async fn run(
             .await
         }
         b"sleep" => sleep(rest).await,
+        b"signal" => signal(rest).await,
         b"files" => super::files::run(rest).await,
         b"mail" => super::mail::run(rest).await,
         b"mysql" => super::mysql::run(rest).await,
@@ -345,6 +346,50 @@ async fn run(
             String::from_utf8_lossy(driver)
         )),
     }
+}
+
+/// `signal`: the number of a signal, a line, then `wait` or `count`, as decimal numbers. The first request for a signal
+/// starts counting its deliveries on this thread with `tokio::signal`, which takes the signal from its default action
+/// for the rest of the process's life, so the program that asked ends itself once it has cleaned up. `wait` answers on
+/// the next delivery, as Rust's `tokio::signal` waits, and `count` answers at once with the deliveries so far, so a loop
+/// that can't wait beside its work reads whether one arrived. Each answers with the count.
+async fn signal(payload: &[u8]) -> Result<Vec<u8>, String> {
+    static COUNTS: std::sync::OnceLock<Mutex<std::collections::HashMap<i32, tokio::sync::watch::Sender<u64>>>> =
+        std::sync::OnceLock::new();
+    let text = String::from_utf8_lossy(payload);
+    let (number, ask) = text.trim().split_once('\n').ok_or_else(|| "the signal request names no answer".to_owned())?;
+    let number: i32 = number.parse().map_err(|_| "the signal is no number".to_owned())?;
+    let mut count = {
+        let mut counts = COUNTS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match counts.get(&number) {
+            Some(sender) => sender.subscribe(),
+            None => {
+                let mut delivered = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(number))
+                    .map_err(|error| format!("signal {number} can't be waited for: {error}"))?;
+                let (sender, receiver) = tokio::sync::watch::channel(0_u64);
+                let counter = sender.clone();
+                tokio::spawn(async move {
+                    while delivered.recv().await.is_some() {
+                        counter.send_modify(|count| *count += 1);
+                    }
+                });
+                counts.insert(number, sender);
+                receiver
+            }
+        }
+    };
+    count.borrow_and_update();
+    match ask {
+        "wait" => count.changed().await.map_err(|_| format!("signal {number} is no longer counted"))?,
+        "count" => {}
+        _ => return Err(format!("the signal request asks for {ask}, not wait or count")),
+    }
+    let delivered = *count.borrow();
+
+    Ok(delivered.to_string().into_bytes())
 }
 
 /// `sleep`: the milliseconds to wait, as a decimal number.
