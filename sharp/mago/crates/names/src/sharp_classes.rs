@@ -145,13 +145,15 @@ pub const STANDARD_ROOT_CLASSES: [&str; 69] = [
 
 /// The root classes of PHP the standard library's files reach outside `Builtins.sharp`, by an import or by a bare
 /// name, which no `extern namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CLASSES: [&str; 17] = [
+pub(crate) const STANDARD_REACHED_CLASSES: [&str; 19] = [
     "ArithmeticError",
     "Attribute",
+    "Countable",
     "DateTimeImmutable",
     "DateTimeInterface",
     "DateTimeZone",
     "DivisionByZeroError",
+    "Exception",
     "JsonSerializable",
     "LogicException",
     "PDOException",
@@ -167,7 +169,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 17] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 187] = [
     "abs",
     "acos",
     "addcslashes",
@@ -190,12 +192,15 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "ceil",
     "chdir",
     "chr",
+    "class_exists",
     "class_uses",
+    "constant",
     "cos",
     "count",
     "crc32",
     "dechex",
     "dirname",
+    "enum_exists",
     "error_clear_last",
     "error_get_last",
     "exit",
@@ -211,7 +216,13 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "flush",
     "fopen",
     "fread",
+    "function_exists",
     "fwrite",
+    "get_class",
+    "get_debug_type",
+    "get_declared_classes",
+    "get_declared_interfaces",
+    "get_declared_traits",
     "getcwd",
     "getenv",
     "gethostname",
@@ -222,7 +233,10 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "gzuncompress",
     "hash",
     "hash_equals",
+    "hash_final",
     "hash_hmac",
+    "hash_init",
+    "hash_update",
     "header",
     "hex2bin",
     "hexdec",
@@ -238,6 +252,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "inet_pton",
     "ini_get_all",
     "intdiv",
+    "interface_exists",
     "intval",
     "is_dir",
     "is_file",
@@ -296,6 +311,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "proc_terminate",
     "putenv",
     "random_bytes",
+    "random_int",
     "rawurldecode",
     "rawurlencode",
     "rewind",
@@ -303,6 +319,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "rtrim",
     "serialize",
     "sin",
+    "spl_autoload_register",
     "spl_object_id",
     "sprintf",
     "sqrt",
@@ -332,6 +349,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 171] = [
     "time",
     "timezone_identifiers_list",
     "tmpfile",
+    "trait_exists",
     "trim",
     "unpack",
     "unserialize",
