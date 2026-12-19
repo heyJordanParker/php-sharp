@@ -134,6 +134,10 @@ pub struct ClassLikeRow {
     pub counts_short_name: bool,
     /// Whether the class-like keys its methods by their exact names, as [`ClassLikeMetadata::exact_names`] says.
     pub exact_names: bool,
+    /// Whether the class-like states a law, as [`ClassLikeMetadata::laws`] holds them.
+    pub has_laws: bool,
+    /// Whether the class-like is a PHP# machine, as [`ClassLikeMetadata::machine`] holds it.
+    pub is_machine: bool,
     /// What only a PHP# family, machine, variant or class with initial values has, which most class-likes have none of.
     sharp: Option<Box<SharpRow>>,
 }
@@ -865,6 +869,20 @@ impl CodebaseMetadata {
         &self.class_like_rows
     }
 
+    /// Each class-like whose row `keep` holds, by its key, in the order the codebase holds them, and each written since
+    /// the rows were made, whose row is stale or missing, so a walk that `keep` narrows decodes no other class-like.
+    pub fn class_likes_where(
+        &self,
+        keep: impl Fn(&ClassLikeRow) -> bool,
+    ) -> impl Iterator<Item = (&Word, &ClassLikeMetadata)> {
+        self.class_likes
+            .iter()
+            .filter(move |(key, _)| {
+                self.written_class_likes.contains(*key) || self.class_like_rows.get(*key).is_none_or(&keep)
+            })
+            .map(|(key, class_like)| (key, &**class_like))
+    }
+
     /// The row of the class-like `name` names, by [`Self::class_key`].
     #[must_use]
     pub fn class_like_row(&self, name: Word) -> Option<&ClassLikeRow> {
@@ -941,6 +959,8 @@ impl CodebaseMetadata {
             counts_short_name: !class_like.flags.is_built_in()
                 || (name.len() > 6 && name[..6].eq_ignore_ascii_case(b"Sharp\\")),
             exact_names: class_like.exact_names,
+            has_laws: !class_like.laws.is_empty(),
+            is_machine: class_like.machine.is_some(),
             sharp: (sharp_row != SharpRow::default()).then(|| Box::new(sharp_row)),
         }
     }
@@ -1241,11 +1261,18 @@ impl CodebaseMetadata {
 
     /// The key the class-like `class`, by any name [`Self::class_key`] keys, holds the method `method` under, as
     /// [`ClassLikeMetadata::method_key`] says: the exact name for one with `exact_names`, and the lowercase name
-    /// otherwise, an unknown class-like's included.
+    /// otherwise, an unknown class-like's included. It reads `exact_names` from the class-like's row, so it decodes
+    /// none, and from its metadata only when a write since the rows were made left the row stale or missing.
     #[inline]
     #[must_use]
     pub fn method_key(&self, class: Word, method: Word) -> Word {
-        self.get_class_like(class).map_or_else(|| method.to_ascii_lowercase(), |meta| meta.method_key(method))
+        let key = self.class_key(class);
+        let exact_names = match self.class_like_rows.get(&key) {
+            Some(row) if !self.written_class_likes.contains(&key) => Some(row.exact_names),
+            _ => self.get_class_like_by_word(key).map(|metadata| metadata.exact_names),
+        };
+
+        if exact_names == Some(true) { method } else { method.to_ascii_lowercase() }
     }
 
     /// Checks if a class exists in the codebase, by [`Self::class_key`].
