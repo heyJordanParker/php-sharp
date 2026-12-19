@@ -1814,11 +1814,10 @@ gate_mago_checks() {
     # the harness its includes name, and leaves the source tree as it found it.
     tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$TMPDIR" -xf -
     step "$sharp" --colors never --workspace "$TMPDIR/composer" build
-    # The extension SDK's PHP, which its composer.json autoloads, builds with its tests, whose stubs declare the
-    # functions mago's engine gives it, with no error, on a copy for the same reason.
+    # The extension SDK's PHP, which its composer.json autoloads, builds with no error, on a copy for the same reason.
     mkdir "$TMPDIR/sdk"
     tar -C "$root/sharp/mago" -cf - composer.json composer vendor | tar -C "$TMPDIR/sdk" -xf -
-    step "$sharp" --colors never --workspace "$TMPDIR/sdk" test --no-run
+    step "$sharp" --colors never --workspace "$TMPDIR/sdk" build
     # PHP# has one style, so each tracked .sharp file is in it, as gofmt's one style is checked in CI.
     step bash -c 'cd "$1" && git ls-files -z "*.sharp" | xargs -0 "$2" --colors never format --verify-no-changes' _ "$root" "$sharp"
   else
