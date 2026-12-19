@@ -361,6 +361,10 @@ pub struct TestCommand {
     /// Run only the tests whose name matches.
     #[arg(long, value_name = "NAME")]
     pub filter: Option<String>,
+
+    /// Compile, but don't run tests.
+    #[arg(long)]
+    pub no_run: bool,
 }
 
 impl TestCommand {
@@ -369,6 +373,9 @@ impl TestCommand {
         // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
         let tests = std::mem::take(&mut configuration.test_paths);
         configuration.source.paths.extend(tests);
+        if self.no_run {
+            return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
+        }
         let install = match Install::find() {
             Ok(install) => install,
             Err(message) => {
