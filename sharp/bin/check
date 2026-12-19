@@ -436,7 +436,7 @@ sparse_checkouts_suit_their_mode() {
     {
       indent = match($0, /[^ ]/) - 1
       if (in_map && $0 ~ /[^ ]/ && indent <= with_indent) flush()
-      if ($0 ~ /^ *with: *$/) { flush(); in_map = 1; with_indent = indent; next }
+      if ($0 ~ /^ *with:( *&[^ ]+)? *$/) { flush(); in_map = 1; with_indent = indent; next }
       if (!in_map) next
       if ($0 ~ /^ *sparse-checkout-cone-mode: *false/) { cone_off = 1; in_block = 0; next }
       if ($0 ~ /^ *sparse-checkout: *[|]/) { in_block = 1; start = FNR; block_indent = indent; next }
@@ -559,6 +559,97 @@ release_failure_deletes_only_its_own_draft() {
       return 1
     fi
   done
+}
+# A checkout fetches its sparse list's files in `git checkout`, a request actions/checkout makes once: 14 of the 17
+# checkouts that failed on 12-18 failed there, each after a 300 s hang. So each checkout runs twice: a first attempt with
+# an id, `continue-on-error: true` and a `timeout-minutes`, and right after it a twin with the same `uses:`, run only when
+# the first attempt failed, whose `with:` is the first's through a YAML anchor. Fixture checkouts, one bare and one whose
+# twin has a `with:` of its own, must be found, a fixture of the shape mustn't be, and no checkout of the repository's
+# workflows may be.
+checkouts_retry_once() {
+  local folder="$TMPDIR/checkouts-retry-once" found
+  local uses='        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1'
+  mkdir -p "$folder"
+  printf '%s\n' 'jobs:' '  JOB:' '    steps:' '      - name: git checkout' "$uses" '        with:' '          filter: blob:none' \
+    > "$folder/bare.yml"
+  printf '%s\n' 'jobs:' '  JOB:' '    steps:' '      - &job-checkout' '        name: git checkout' '        id: checkout' \
+    '        timeout-minutes: 1' '        continue-on-error: true' "$uses" '        with: &job-checkout-with' \
+    '          filter: blob:none' '      - &job-checkout-again' '        name: git checkout, again after a failed first attempt' \
+    "        if: steps.checkout.outcome == 'failure'" "$uses" '        with: *job-checkout-with' '  OTHER:' '    steps:' \
+    '      - *job-checkout' '      - *job-checkout-again' '      - name: Build' '        run: make' > "$folder/shaped.yml"
+  sed 's/with: \*job-checkout-with/with:\n          filter: blob:none/' "$folder/shaped.yml" > "$folder/own-with.yml"
+  for fixture in bare own-with; do
+    if [[ -z "$(checkouts_without_a_retry "$folder/$fixture.yml")" ]]; then
+      echo "checkouts_retry_once: the checkout of fixture $fixture.yml wasn't found." >&2
+      return 1
+    fi
+  done
+  found="$(checkouts_without_a_retry "$folder/shaped.yml")"
+  if [[ -n $found ]]; then
+    echo "checkouts_retry_once: a checkout and its twin were found as a checkout with no retry: $found" >&2
+    return 1
+  fi
+  found="$(cd "$root" && checkouts_without_a_retry .github/workflows/*.yml)"
+  if [[ -n $found ]]; then
+    echo "These checkouts run once, so a failed request in their git checkout fails the run. Give each an id, continue-on-error: true and a timeout-minutes, and follow it with the same uses:, run if: steps.<id>.outcome == 'failure', whose with: is the first's through a YAML anchor:" >&2
+    echo "$found" >&2
+    return 1
+  fi
+}
+checkouts_without_a_retry() {
+  awk '
+    function flush(  key) {
+      if (!started) return
+      if (alias != "") {
+        for (key in kind) if (index(key, alias SUBSEP) == 1) step[substr(key, length(alias) + 2)] = kind[key]
+      }
+      if (anchor != "") for (key in step) kind[anchor SUBSEP key] = step[key]
+      judge()
+      delete step; anchor = ""; alias = ""; started = 0
+    }
+    function judge() {
+      if (step["uses"] !~ /^actions\/checkout@/) { expect = ""; return }
+      if (expect != "") {
+        if (step["uses"] == expect_uses && step["if"] ~ ("steps[.]" expect "[.]outcome == .failure.$") && step["with"] == expect_with) {
+          expect = ""
+          return
+        }
+        print file ":" first_line ": its twin, the step after it, is not the same checkout run only when it failed"
+        expect = ""
+      }
+      if (step["if"] ~ /steps[.][A-Za-z0-9_-]+[.]outcome == .failure./) {
+        print file ":" line ": a twin with no first attempt before it"
+        return
+      }
+      if (step["id"] == "" || step["continue-on-error"] != "true" || step["timeout-minutes"] == "" \
+        || (step["with"] != "" && step["with"] !~ /^&/)) {
+        print file ":" line ": a checkout with no id, continue-on-error: true, timeout-minutes or anchored with:"
+        return
+      }
+      expect = step["id"]; expect_uses = step["uses"]; first_line = line
+      expect_with = step["with"] == "" ? "" : "*" substr(step["with"], 2)
+    }
+    FNR == 1 { flush(); if (expect != "") print file ":" first_line ": a checkout with no twin"; expect = ""; file = FILENAME }
+    /^  [A-Za-z_][A-Za-z0-9_-]*:[ ]*$/ {
+      flush()
+      if (expect != "") print file ":" first_line ": a checkout with no twin"
+      expect = ""
+      next
+    }
+    /^      - / {
+      flush(); started = 1; line = FNR
+      text = $0; sub(/^      - */, "", text)
+      if (text ~ /^[*]/) { alias = substr(text, 2); next }
+      if (text ~ /^&/) { anchor = text; sub(/^&/, "", anchor); sub(/ .*/, "", anchor); next }
+      sub(/^/, "        ", text); $0 = text
+    }
+    started && /^        [a-z-]+:/ {
+      key = $0; sub(/^ +/, "", key); value = key; sub(/:.*/, "", key); sub(/^[^:]+: */, "", value); sub(/ +#.*/, "", value)
+      if (key == "with") { sub(/ .*/, "", value); if (value == "") value = "a block" }
+      step[key] = value
+    }
+    END { flush(); if (expect != "") print file ":" first_line ": a checkout with no twin" }
+  ' "$@"
 }
 # A workflow whose `defaults.run.working-directory` is a subfolder runs each step of a job there unless the job or the step names
 # its own, so a step that runs `sharp/bin/network` from the repository's root fails with "No such file or directory": release
@@ -1513,6 +1604,7 @@ gate_workflows() {
   step release_failure_deletes_only_its_own_draft
   step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root
+  step checkouts_retry_once
   step release_ships_one_sharp
   step red_master_issue_files_only_for_master_runs
   step image_leaves_sharp_as_given

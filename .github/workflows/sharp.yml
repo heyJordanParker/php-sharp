@@ -57,8 +57,11 @@ jobs:
       # 46983555929 (#1513). Every list holds .github/actions and sharp/bin, since the usage action runs
       # sharp/bin/record in every job. A list that misses a file the job reads fails the job.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 5 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &changes-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           # sharp/bin/check reads sharp/mago/Cargo.toml's rust-version, and its seconds gate greps the .rs files of the
@@ -82,6 +85,10 @@ jobs:
             /sharp/mago/crates/sharp-lean/src/**/*.rs
             /sharp/mago/crates/converter/tests/project.sh
             /Zend/tests/sharp/**/*.phpt
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *changes-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # The root package's rust-version, which release.yml builds the binaries with, so MAGO_CHECKS and PLAIN_PHP test
@@ -180,8 +187,11 @@ jobs:
       # tests stay, as php-http's test binary builds from them.
       - &linux-checkout
         name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 19 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &linux-checkout-with
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -225,6 +235,11 @@ jobs:
             /ext/
             !/ext/*/tests/
             /sapi/
+      - &linux-checkout-again
+        name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *linux-checkout-with
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it. sharp/bin/network
@@ -366,6 +381,7 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
     steps:
       - *linux-checkout
+      - *linux-checkout-again
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -403,14 +419,21 @@ jobs:
     steps:
       # As CHANGES' checkout explains: .github/actions holds the package list.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &packages-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
             /rust-toolchain.toml
             /sharp/bin/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *packages-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -450,8 +473,11 @@ jobs:
       # As BUILD_LINUX's checkout explains, for the engine alone. The engine's sharp crate, in ext/sharp, builds Mago's
       # objects crate, which reads and writes the generations of a .sharp folder.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 20 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &build-mago-engine-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -483,6 +509,10 @@ jobs:
             /ext/
             !/ext/*/tests/
             /sapi/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *build-mago-engine-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install what the PHP# engine builds with
@@ -544,8 +574,11 @@ jobs:
     steps:
       # As CHANGES' checkout explains, without the checks' own inputs.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 12 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &build-release-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -560,6 +593,10 @@ jobs:
             /sharp/mago/
             /sharp/composer/
             /sharp/harness/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *build-release-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -649,8 +686,11 @@ jobs:
       # depends on ext/sharp's crate, which sharp/bin/build-mago builds with the repository's rust-toolchain.toml. sharp/bin/check checks
       # sapi/http's lockfile and spelling, which read none of its vendored sources.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 11 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &mago-checks-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -667,6 +707,10 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /benchmark/laws/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *mago-checks-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -729,8 +773,11 @@ jobs:
       # As CHANGES' checkout explains. git archive packs sharp/mago from the checkout's blobs, and sharp/phpunit's
       # Composer project requires sharp/composer by its path.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 7 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &plain-php-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -740,6 +787,10 @@ jobs:
             /sharp/mago/
             /sharp/composer/
             /sharp/phpunit/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *plain-php-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -797,8 +848,11 @@ jobs:
       # corpus's from benchmark/laws, installs sharp/composer in them, and runs in the sharp/docker image, which
       # sharp/docker/run names by its two Dockerfiles.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 3 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &speed-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -816,6 +870,10 @@ jobs:
             /benchmark/speed.php
             /benchmark/c2k.php
             /benchmark/laws/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *speed-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io.
@@ -947,6 +1005,12 @@ jobs:
           --health-retries 20
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 17 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1017,8 +1081,11 @@ jobs:
       # library, and sharp's outline test outlines one file of the PHP# suite. sharp/bin/test slices them by
       # sharp/baseline/seconds, and they run in the sharp/docker image.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 10 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &mago-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1034,6 +1101,10 @@ jobs:
             /sharp/mago/
             /sharp/composer/
             /Zend/tests/sharp/Generics/Catalog.sharp
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *mago-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -1078,6 +1149,12 @@ jobs:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 14 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1129,6 +1206,12 @@ jobs:
       SHARP_IMAGE: test
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 19 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1179,8 +1262,11 @@ jobs:
     steps:
       # As SPEED's checkout, with the plaintext test's project and the script that counts it.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &speed-request-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1197,6 +1283,10 @@ jobs:
             /sharp/composer/
             /benchmark/runtime.sh
             /benchmark/runtime/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *speed-request-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - *log-in-to-ghcr
@@ -1286,8 +1376,11 @@ jobs:
     steps:
       # As CHANGES' checkout explains: php-http's and ext/sharp's sources, and the scripts that check it.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 11 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &php-http-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1297,6 +1390,10 @@ jobs:
             /sharp/mago/
             /sapi/http/
             /ext/sharp/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *php-http-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install the Rust toolchain
@@ -1365,8 +1462,11 @@ jobs:
     steps:
       # As CHANGES' checkout explains: the action and the library the install builds.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 9 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &archive-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1375,6 +1475,10 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /sharp/mago/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *archive-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Download and unpack the engine mago links
@@ -1465,6 +1569,12 @@ jobs:
       ASAN_CFLAGS: -fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 20 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1539,8 +1649,11 @@ jobs:
     steps:
       # As CHANGES' checkout explains: the action, sharp/bin/package-library and the library the action builds.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 5 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &boot-image-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1549,6 +1662,10 @@ jobs:
             /sharp/bin/
             /sharp/composer/
             /sharp/harness/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *boot-image-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       - name: Install PHP
@@ -1602,8 +1719,11 @@ jobs:
       # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's
       # refusal of --project without --edit, and sharp/bin/check reads sharp/mago/Cargo.toml.
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &workflows-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -1615,6 +1735,10 @@ jobs:
             /sharp/docker/
             /sharp/mago/Cargo.toml
             /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *workflows-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # sharp/docker/run pulls the sharp/docker image from ghcr.io, where base-images.yml pushes it.
@@ -1649,6 +1773,12 @@ jobs:
       # actions/checkout's clean removes every file an earlier job of the Mac runner's one work folder left, sharp/build
       # among them, so the job builds everything from its tree.
       - name: checkout source code
+        id: checkout
+        timeout-minutes: 2 # its longest: 28 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: checkout source code, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -1796,15 +1926,22 @@ jobs:
       # Only for the actions below, and sharp/bin/record, which the usage action writes the job's line in the build
       # record with.
       - name: git checkout
+        id: checkout
         if: always()
+        timeout-minutes: 1 # its longest: 4 s
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &ci-passed-checkout
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/
             /rust-toolchain.toml
             /sharp/bin/
+      - name: git checkout, again after a failed first attempt
+        if: always() && steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *ci-passed-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
       # In a land run a job whose step failed cancels its run, as .github/actions/cancel-failed-run explains,
