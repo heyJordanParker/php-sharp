@@ -354,6 +354,9 @@ struct Persisted<'state> {
     use_findings: Option<[u8; 32]>,
     /// The name of the analysis whose reached files the [`REACHED_FILES`] tree holds, when the tree holds them.
     reached_files: Option<[u8; 32]>,
+    /// Each law file's last law check, by its file, with its refusals and the files its laws reached, in file order,
+    /// which holds in the decoded state until the file or one of those is analyzed again.
+    checked_laws: Vec<(FileId, IssueCollection, Vec<FileId>)>,
 }
 
 /// The reference graphs of the state the last analysis left, which [`IncrementalAnalysisService::persist`] encodes into
@@ -1077,6 +1080,8 @@ pub struct Work {
     pub kept_files: usize,
     /// The files the last pass analyzed again.
     pub analyzed_files: HashSet<FileId>,
+    /// The law files [`IncrementalAnalysisService::law_refusals`] checked, since no check of theirs held.
+    pub checked_law_files: HashSet<FileId>,
 }
 
 /// A self-contained incremental analysis service.
@@ -1781,6 +1786,10 @@ impl IncrementalAnalysisService {
             reach: reach.map(|(name, _)| *name.as_bytes()),
             use_findings: use_findings.map(|(name, _)| *name.as_bytes()),
             reached_files: reached_files.map(|(name, _)| *name.as_bytes()),
+            #[cfg(not(target_arch = "wasm32"))]
+            checked_laws: compile::CheckedLaw::stored(&self.checked_laws),
+            #[cfg(target_arch = "wasm32")]
+            checked_laws: Vec::new(),
         };
         let mut bytes = key.to_vec();
         bytes.extend(encode_part(&state)?);
@@ -2102,7 +2111,7 @@ impl IncrementalAnalysisService {
         {
             self.reach = None;
             self.reached_files = None;
-            self.checked_laws.clear();
+            self.checked_laws = compile::CheckedLaw::restored(state.checked_laws);
         }
         *self.stored.get_mut().unwrap_or_else(PoisonError::into_inner) = stored;
         self.native_symbol_references = Shared::new(references.native.into_owned());
