@@ -2064,10 +2064,8 @@ fn a_law_that_leaves_out_an_argument_whose_default_a_law_cannot_read_is_refused_
             "namespace App.Shared;\n\npublic class Shape\n{{\n    public static int capped(int limit = 2 ** 3) => limit;\n\n    {law}\n}}\n"
         )
     };
-    let directory = lawful_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape("law cappedAtTen(int unused) => Shape.capped(10) == 10;"),
-    )]);
+    let directory =
+        lawful_project(&[("app/Shared/Shape.sharp", &shape("law cappedAtTen(int unused) => Shape.capped(10) == 10;"))]);
 
     let output = compile(directory.path());
 
