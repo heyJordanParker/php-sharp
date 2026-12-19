@@ -138,8 +138,9 @@ impl Reach {
         }
 
         let mut reach = Reach::default();
-        for interface in
-            codebase.class_likes.values().filter(|class| class.kind.is_interface() && !class.laws.is_empty())
+        for (_, interface) in codebase
+            .class_likes_where(|row| row.kind.is_interface() && row.has_laws)
+            .filter(|(_, class)| class.kind.is_interface() && !class.laws.is_empty())
         {
             let mut laws: Vec<(u32, Word, usize)> = interface
                 .laws
@@ -152,10 +153,18 @@ impl Reach {
                 laws.into_iter().map(|(_, name, parameters)| (name, parameters)).collect(),
             );
         }
-        for class in codebase
-            .class_likes
-            .values()
-            .filter(|class| class.kind.is_class() && class.flags.is_sharp() && !class.flags.is_abstract())
+        // Only a class below a lawful interface can implement one, so the walk reads the descendants the codebase
+        // records for each, and decodes no other class-like.
+        let lawful_descendants: HashSet<Word> = reach
+            .interface_laws
+            .keys()
+            .filter_map(|interface| codebase.all_class_like_descendants.get(interface))
+            .flatten()
+            .map(|descendant| codebase.class_key(*descendant))
+            .collect();
+        for (_, class) in codebase
+            .class_likes_where(|row| lawful_descendants.contains(&codebase.class_key(row.name)))
+            .filter(|(_, class)| class.kind.is_class() && class.flags.is_sharp() && !class.flags.is_abstract())
         {
             for interface in &class.all_parent_interfaces {
                 let key = codebase.class_key(*interface);
@@ -167,7 +176,7 @@ impl Reach {
         for implementers in reach.law_implementers.values_mut() {
             implementers.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
         }
-        for machine in codebase.class_likes.values().filter(|class| class.machine.is_some()) {
+        for (_, machine) in codebase.class_likes_where(|row| row.is_machine).filter(|(_, class)| class.machine.is_some()) {
             let mut invariants: Vec<(u32, Word, Word)> = machine
                 .laws
                 .values()
@@ -188,7 +197,10 @@ impl Reach {
             }
         }
 
-        for class in codebase.class_likes.values().filter(|class| !class.laws.is_empty() || whole(class.span.file_id)) {
+        for (_, class) in codebase
+            .class_likes_where(|row| row.has_laws || whole(row.file_id))
+            .filter(|(_, class)| !class.laws.is_empty() || whole(class.span.file_id))
+        {
             let law_file = class.span.file_id;
             let mut reached: HashSet<SymbolIdentifier> = HashSet::default();
             let mut pending: Vec<SymbolIdentifier> =
