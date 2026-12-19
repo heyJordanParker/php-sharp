@@ -400,7 +400,7 @@ impl<'config> DatabaseLoader<'config> {
         // Whether the file at `path` is listed, by its path alone, so a file the listing leaves out costs no metadata
         // read: one a root names exactly, whatever an exclude covers, as `tsc` compiles a file its command line names
         // whatever `exclude` says, or one of `extensions` that no exclude leaves out.
-        let is_listed = |path: &Path, exact: bool| {
+        let is_listed = |path: &Path, real: &Path, exact: bool| {
             if exact {
                 return true;
             }
@@ -415,13 +415,18 @@ impl<'config> DatabaseLoader<'config> {
                 return false;
             }
 
-            !has_path_excludes
-                || !path.to_str().is_some_and(|s| {
+            // A file is left out by its path or by its real path, as a package Composer links from a path repository is
+            // reached through the link and lives in its real folder.
+            let excluded = |path: &Path| {
+                path.to_str().is_some_and(|s| {
                     canonical_excludes.iter().any(|excl| {
                         s.starts_with(excl.as_str())
                             && matches!(s.as_bytes().get(excl.len()), None | Some(&b'/' | &b'\\'))
                     })
                 })
+            };
+
+            !has_path_excludes || !(excluded(path) || excluded(real))
         };
         let list_path = |(path, real, specificities, exact): (PathBuf, PathBuf, TierSpecs, bool),
                          metadata: Option<std::fs::Metadata>| {
@@ -436,7 +441,7 @@ impl<'config> DatabaseLoader<'config> {
             || {
                 paths_to_process
                     .into_par_iter()
-                    .filter(|(path, _, _, exact)| is_listed(path, *exact))
+                    .filter(|(path, real, _, exact)| is_listed(path, real, *exact))
                     .filter_map(|path| list_path(path, None))
                     .collect::<Vec<Listed>>()
             },
@@ -447,7 +452,7 @@ impl<'config> DatabaseLoader<'config> {
                         let mut reader = FolderReader::new(last);
                         let mut files = Vec::new();
                         reader.walk(&root, real_root, excluded_folders, &mut |path, real, is_link| {
-                            if !is_listed(path, false) {
+                            if !is_listed(path, &real, false) {
                                 return;
                             }
                             // A link's metadata is its target's, and any other file's is its own, as a walk that
