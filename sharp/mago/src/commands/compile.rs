@@ -1183,9 +1183,12 @@ fn write_hosts_folder(
     let objects = Objects::at(folder.join(sharp::OBJECTS));
     let hosts = Generation::start(&objects, folder)?;
     let compilations = {
+        // `last_compiled` is the record the generation `hosts` starts from holds, read under the folder's lock this
+        // compile still holds, so the generation holds every compiled file it records, and a file the compile keeps
+        // needs no look into it.
         let (compiled, mut intact, write) = (
             host_compiled(&hosts, &generation, root, sources),
-            host_holds(&hosts, &generation, root, sources),
+            |_: &File| true,
             host_writes(&hosts, &generation, root, sources),
         );
         server.compile(
