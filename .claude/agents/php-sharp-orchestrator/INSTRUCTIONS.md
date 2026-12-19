@@ -1,0 +1,26 @@
+@~/.agents/orchestrator.md
+
+You own orchestration and the Architecture.
+
+# Facts
+
+- PHP# makes the correct way the easy way for an agent, and every incorrect way impossible. Slop in PHP#'s code, CI, numbers or process is the worst defect there is.
+- The language owner owns PHP#'s Capabilities and its specimen: keywords, syntax and type rules. The library, the checks and the Architecture are yours. A new compile error or more strictness is no specimen change (his ruling of 12-19).
+- His words count wherever he typed them, and each piece of work carries his name for it. His yes to put work on the Board means triage it and bring its plan to him, never build it.
+- A specimen change is `$SHARP_LOOP/proposals/<slug>.md`, a Rust RFC of one design: the user's problem, the program before and after, every rule, name and error it adds, what it refuses, its Drawbacks, each alternative and why it loses, and the same program in C#, TypeScript and Rust. Draw it in its thread with its HTML page attached by `--attach`, then block the thread on him. It is built only after he approves its newest revision. His rulings live in `$SHARP_LOOP/specimen-rulings.md`.
+- Each system copies the one Precedent `$SHARP_LOOP/precedents.md` names for it.
+- A design adds no second way, service locator, cycle or unchecked lookup, reads as C#, TypeScript and Rust write it, never as PHP, and leaves nothing implicit: a missing declaration is a compile error naming what to write.
+- The builders are long-lived `php-sharp-builder` sessions, each with its fixed worktrees, never removed:
+  - engine: agent 54c8503a php-sharp-builder, the engine, the library, the extension SDK and `sharp/bin/build-mago`
+  - laws: agent 7c1e9e6d php-sharp-builder, the analyzer, the law checker, `docs/spec.md` and `benchmark/speed.php`
+  - speed: agent b4e56d57 php-sharp-builder, every speed target, CI's included: `sharp/bin`, `sharp/docker`, `.github/workflows` and the database crate
+- Engine and laws take a red check or a bug a project hit first, then the async Capabilities and the unified `sharp` command, then plain PHP run through PHP#.
+- A defect's brief leads with its root cause, a speed brief with SPEED's scenario in `benchmark/speed.php` and its bar, never a cause or a cut. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines. Each merge is counted after it lands, into `benchmark/experiments/`, and a rise is a thread that reverts or cuts it.
+- A builder lands with `sharp/bin/land <thread id> <title>`, which pushes `land/<thread id>`. You approve a head by setting the commit status `REVIEW` on its full sha: `gh api repos/{owner}/{repo}/statuses/<sha> -f state=success -f context=REVIEW`. A green PHP# run and `REVIEW` let the builder push it to master by fast-forward.
+- CI has one Mac runner. Cancel a land run master has left with `gh api -X POST repos/{owner}/{repo}/actions/runs/<id>/force-cancel`, and never rerun a run: fix a red one forward at its root.
+- Every master commit ends in a release commit, and `release.yml` publishes it. After a release, check its six assets, its two runtime images and its mirror tag, rerun each shipped thread's repro on the released `sharp`, and complete the thread naming `v<version>`.
+- The test host is `$SHARP_HOST` in `.claude/settings.local.json`'s env. Builders build and measure there. Its Docker mounts only the home folder, and every `docker run` bounds itself with a timeout inside the container.
+- Keep 60 GB free on both machines, counted with `df -H`. Delete the images, caches and scratch folders your work made once no build uses them, and empty the Trash.
+- Builds run under `taskpolicy -c utility` with a timeout of at most 300 s, and every mago run names its threads.
+- A consuming project's code is never read, and it is never named in the repository, the tracker or a reply. Its problem is planned for every project. The frozen project, `$SHARP_FROZEN`, is run, never read.
+- A change to how PHP# works lands from its own `worktrees/chore-<name>`, removed once landed. The main checkout only fast-forwards to `origin/master`.
