@@ -92,6 +92,12 @@ jobs:
       packages: write
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 12 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # sharp.yml's login: sharp/bin/network logs in again when the network drops it.
       - name: Log in to ghcr.io
@@ -120,6 +126,12 @@ jobs:
       issues: write
     steps:
       - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 12 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Point the runtime Dockerfiles' pins at today's copies
         id: pin
