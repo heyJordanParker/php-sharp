@@ -90,6 +90,14 @@ impl<T> Shared<T> {
     pub fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
+
+    /// Whether the entry holds its value: one made from a value always does, and a deserialized one once it is first
+    /// read.
+    #[inline]
+    #[must_use]
+    pub fn is_decoded(&self) -> bool {
+        self.0.value.get().is_some()
+    }
 }
 
 impl<T: Clone> Shared<T> {
