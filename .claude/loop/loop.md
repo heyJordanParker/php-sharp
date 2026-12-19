@@ -21,7 +21,7 @@ The language owner owns only PHP#'s capabilities and the specimen: its keywords,
 ## 2. Triage
 
 Every problem gets an entry in `$SHARP_LOOP/intake.md` before any issue, brief or proposal, and the intake gate checks each box. A builder's report, another agent's request and the language owner's words are problems like any other. Only a defect a project, user or CI hit, a missing capability, or a speed target off its goal enters.
-For each entry: file its Board thread at triage with a generic repro on the reporter's own runtime settings (ini, workers, CPUs, image); check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
+Each entry is one problem with one Solution, so a request holding several splits into one entry and thread each. For each: file its thread at triage with a generic repro on the reporter's runtime settings; check that it is new; verify it with the newest released `mago`, a speed rise by a count load can't move, cachegrind in the `php-sharp-linux` image; find why the failing state can exist at all; decide the Solution that keeps the correct way the only way; post the brief, or the proposal for a specimen change.
 
 A consumer's code is never read or named in the repository or tracker, and no ruling, priority or design rests on one consumer: its problem is planned for every project. The frozen project, `$SHARP_FROZEN`, is run, never read.
 
