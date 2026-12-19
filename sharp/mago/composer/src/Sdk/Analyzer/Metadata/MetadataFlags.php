@@ -24,6 +24,7 @@ final class MetadataFlags
     public const INTERNAL = 1 << 7;
     /** A member no source declares, which the compiler adds, as a PHP# type's `parse` and `tryParse`. */
     public const GENERATED = 1 << 8;
+    public const CALLED_BEFORE_FINALLY = 1 << 9;
     public const CONSISTENT_CONSTRUCTOR = 1 << 11;
     public const CONSISTENT_TEMPLATES = 1 << 12;
     public const UNCHECKED = 1 << 13;
