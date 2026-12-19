@@ -1,7 +1,7 @@
 name: Spec guard
 # Each job checks the pull request's merge commit, or a land branch's commit, out as data and runs only the base commit's
-# sharp/bin/spec on it, with a read-only token and no secrets. It runs on pull_request and on a push to land/**, as
-# sharp.yml runs, so the commit a builder pushes to master passed it. On pull_request it runs the pull request's own
+# sharp/bin/spec on it, with a read-only token and no secrets. It runs on pull_request, on a push to land/** and on a dispatch of a land branch, which sharp.yml's TRAIN job starts
+# for a car it rebased, since its push starts no workflow, as sharp.yml runs, so the commit a builder pushes to master passed it. On pull_request it runs the pull request's own
 # workflow file, as every other required check does: it needs no secret, and GitHub's policy for public repositories blocks the trigger that runs the
 # base branch's copy, which failed every run of this file from 12-02 23:50 at startup (#1521). A pull request that changed these jobs lands only
 # with REVIEW, the reading of its whole diff.
@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - land/**
+  workflow_dispatch:
   pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
@@ -106,5 +107,5 @@ jobs:
       # are made of, as sharp/bin/release-notes explains. A land push runs only a builder's own commits, so this runs the
       # checked-out commit's script. A pull request's body holds its changelog instead.
       - name: Every feat, fix or perf commit has a ## Changelog entry
-        if: github.event_name == 'push'
+        if: startsWith(github.ref, 'refs/heads/land/')
         run: sharp/bin/release-notes --require "$BASE"
