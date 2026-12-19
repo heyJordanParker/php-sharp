@@ -3794,67 +3794,63 @@ fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build()
     assert!(printed(&output).contains("app/Marked.sharp"), "{}", printed(&output));
 }
 
-/// A PHP# node rule whose `analyze` is `async`, which reports on each class once before an `await` and once after it, from
-/// [`ASYNC_RULE_BASE`]'s `refuse`.
-const ASYNC_NODE_RULE: &str = "namespace Tools;
+/// A plain PHP interface of the test's own, outside the analysis SDK, which the host's rule calls for each file.
+const ASYNC_REPORTER: &str = r#"<?php
 
-import Sharp.Analysis.Analyzer.FileAnalysis;
-import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
-import Sharp.Analysis.Analyzer.LifecycleContext;
-import Sharp.Analysis.Analyzer.NodeAnalysisContext;
-import Sharp.Analysis.Analyzer.NodeAnalysisHook;
-import Sharp.Analysis.Analyzer.Plugin;
-import Sharp.Analysis.Analyzer.PluginDefinition;
-import Sharp.Analysis.Analyzer.PluginRegistry;
+declare(strict_types=1);
+
+namespace Tools;
+
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+
+interface Reporter
+{
+    public function report(AfterFileAnalysisContext $context): void;
+}
+"#;
+
+/// A PHP# class whose `report` is `async`, which reports on each file once before an `await` and once after it, from
+/// [`ASYNC_REPORTER_BASE`]'s `refuse`.
+const ASYNC_MARKER: &str = "namespace Tools;
+
+import Sharp.Analysis.Analyzer.AfterFileAnalysisContext;
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 import Sharp.Analysis.SourceLocation;
-import Sharp.Analysis.Syntax.Node;
-import Sharp.Analysis.Syntax.NodeKind;
+import Sharp.Analysis.Span;
 import Sharp.IO.Files;
 
-public class MarkerRule : GuardedRule, Plugin, NodeAnalysisHook
+public class Marker : GuardedReporter, Reporter
 {
-    public MarkerRule(Files files) : super(files) { }
+    public Marker(Files files) : super(files) { }
 
-    public PluginDefinition getDefinition() => new PluginDefinition(\"acme\", \"Acme rules\", \"Reports each class.\");
-
-    public void register(PluginRegistry registry)
+    public async void report(AfterFileAnalysisContext context)
     {
-        registry.registerNodeAnalysisHook(this);
-    }
-
-    public List<NodeKind> getTargets() => [NodeKind.Class_];
-
-    public List<FileAnalysisRequirement> getRequirements() => [];
-
-    public async void analyze(NodeAnalysisContext context)
-    {
-        const here = new SourceLocation(context.analysis.file, context.node.span);
-        context.report(Level.Error, \"before-await\", Issue.at(\"A class is here.\", here));
+        const here = new SourceLocation(context.analysis.file, new Span(0, 1));
+        context.report(Level.Error, \"before-await\", Issue.at(\"A file is here.\", here));
         await this.refuse(context, here);
     }
 }
 ";
 
-/// The base class of [`ASYNC_NODE_RULE`]: its `refuse` reports after it awaits a check two async calls deep that asks the
+/// The base class of [`ASYNC_MARKER`]: its `refuse` reports after it awaits a check two async calls deep that asks the
 /// disk, through `Files`, whether a plain PHP file is beside the class.
-const ASYNC_RULE_BASE: &str = "namespace Tools;
+const ASYNC_REPORTER_BASE: &str = "namespace Tools;
 
-import Sharp.Analysis.Analyzer.NodeAnalysisContext;
+import Sharp.Analysis.Analyzer.AfterFileAnalysisContext;
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 import Sharp.Analysis.SourceLocation;
 import Sharp.IO.Files;
 
-public abstract class GuardedRule
+public abstract class GuardedReporter
 {
-    public GuardedRule(private Files files) { }
+    public GuardedReporter(private Files files) { }
 
-    protected async void refuse(NodeAnalysisContext context, SourceLocation here)
+    protected async void refuse(AfterFileAnalysisContext context, SourceLocation here)
     {
         if (!await this.isOwnFile()) {
-            context.report(Level.Error, \"after-await\", Issue.at(\"A class is here.\", here));
+            context.report(Level.Error, \"after-await\", Issue.at(\"A file is here.\", here));
         }
     }
 
@@ -3862,13 +3858,11 @@ public abstract class GuardedRule
 }
 ";
 
-/// An extension host's PHP# rule whose hook is `async` runs to its end, Decision 102: plain PHP's call of an `async`
-/// method runs it to its end, so the issue the rule reports before an `await` and the one it reports after both reach
-/// `sharp build`'s output.
+/// A plain PHP caller runs an `async` PHP# method to its end, Decision 102: the host's plain PHP rule calls a PHP#
+/// `async` method through a plain PHP interface of the test's own, so the issue it reports before an `await` two calls
+/// deep through a base class and the one it reports after both reach `sharp build`'s output.
 #[test]
-fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
+fn an_async_php_sharp_method_a_plain_php_rule_calls_reports_before_and_after_an_await() {
     let directory = lawful_project(&[]);
     let root = directory.path();
     write(
@@ -3881,11 +3875,12 @@ fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build
         root,
         "tools/host.php",
         &format!(
-            "{head}require_once __DIR__ . '/GuardedRule.sharp';\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule(new Sharp\\IO\\SystemFiles())])))->run();\n"
+            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once dirname(__DIR__) . '/app/Reporter.php';\nrequire_once __DIR__ . '/GuardedReporter.sharp';\nrequire_once __DIR__ . '/Marker.sharp';\n\nfinal class MarkerRule implements Plugin, AfterFileAnalysisHook\n{{\n    public function __construct(private Tools\\Reporter $reporter) {{}}\n\n    public PluginDefinition $definition {{ get\n    {{\n        return new PluginDefinition('acme', 'Acme rules', 'Reports each file.');\n    }} }}\n\n    public function register(PluginRegistry $registry): void\n    {{\n        $registry->registerAfterFileAnalysisHook($this);\n    }}\n\n    public array $requirements {{ get\n    {{\n        return [];\n    }} }}\n\n    public function afterFileAnalysis(AfterFileAnalysisContext $context): void\n    {{\n        $this->reporter->report($context);\n    }}\n}}\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule(new Tools\\Marker(new Sharp\\IO\\SystemFiles()))])))->run();\n"
         ),
     );
-    write(root, "tools/MarkerRule.sharp", ASYNC_NODE_RULE);
-    write(root, "tools/GuardedRule.sharp", ASYNC_RULE_BASE);
+    write(root, "app/Reporter.php", ASYNC_REPORTER);
+    write(root, "tools/Marker.sharp", ASYNC_MARKER);
+    write(root, "tools/GuardedReporter.sharp", ASYNC_REPORTER_BASE);
     sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
 
     let output = process::output(
@@ -3899,6 +3894,27 @@ fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build
 
     assert!(printed(&output).contains("acme/before-await"), "{}", printed(&output));
     assert!(printed(&output).contains("acme/after-await"), "{}", printed(&output));
+}
+
+/// Spec section 34: a Sharp.Analysis hook runs sync and pure, so a PHP# rule whose `analyze` is `async` is refused,
+/// naming the fix.
+#[test]
+fn a_sharp_analysis_rule_whose_analyze_is_async_is_refused() {
+    let directory = lawful_project(&[]);
+    let root = directory.path();
+    write(
+        root,
+        "tools/AsyncRule.sharp",
+        "namespace Tools;\n\nimport Sharp.Analysis.Analyzer.FileAnalysisRequirement;\nimport Sharp.Analysis.Analyzer.NodeAnalysisContext;\nimport Sharp.Analysis.Analyzer.NodeAnalysisHook;\nimport Sharp.Analysis.Syntax.NodeKind;\n\npublic class AsyncRule : NodeAnalysisHook\n{\n    public List<NodeKind> targets => [NodeKind.Class];\n\n    public List<FileAnalysisRequirement> requirements => [];\n\n    public async void analyze(NodeAnalysisContext context)\n    {\n    }\n}\n",
+    );
+    write(root, "tools/host.php", "<?php\n\nrequire_once __DIR__ . '/AsyncRule.sharp';\n");
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}}"#);
+
+    let output = compile(root);
+
+    let text = printed(&output);
+    assert!(text.contains("error[incompatible-async-modifier]"), "{text}");
+    assert!(text.contains("Make both async, or neither."), "{text}");
 }
 
 /// An extension host whose before-analysis hook writes to `host.log` whether the hosts' folder holds a compiled file
