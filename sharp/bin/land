@@ -22,6 +22,13 @@ if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
   echo "The worktree has changes no commit holds, so the land branch wouldn't hold the tree it checks." >&2
   exit 1
 fi
+# MAGO_CHECKS' format check cancels a land run whose Rust isn't formatted after its Mac and Linux jobs started, as it
+# cancelled land runs 50292521416 and 50299919820 on 12-18, so the land runs the same check before it pushes, as x.py
+# runs tidy before a push (#3103).
+if ! (cd sharp/mago && cargo fmt --all -- --check --files-with-diff) >&2; then
+  echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would cancel the land run. Run (cd sharp/mago && cargo fmt --all), commit, and land again." >&2
+  exit 1
+fi
 sharp/bin/network git fetch --quiet --no-tags origin master
 git rebase --quiet --force-rebase --no-keep-empty origin/master
 # Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
