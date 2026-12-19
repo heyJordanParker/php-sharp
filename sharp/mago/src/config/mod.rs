@@ -399,6 +399,19 @@ impl Configuration {
         }
         let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
         self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
+        // Each install of the engine the `heyjordanparker/mago-sharp` package downloads holds the library twice, as
+        // `libexec/sharp/library` and as the link `bin/library`. A run of an install reads the folder it finds, so the
+        // link is a second name for it and the copy of every other install is a second copy of the package.
+        let library = standard_library_folder();
+        let installs = format!("{vendor}/heyjordanparker/mago-sharp/composer/bin");
+        self.source.excludes.push(format!("{installs}/*/bin/library/**"));
+        let found = std::fs::read_dir(self.source.workspace.join(&installs)).into_iter().flatten().flatten();
+        for install in found {
+            let copy = format!("{installs}/{}/libexec/sharp/library", install.file_name().to_string_lossy());
+            if std::fs::canonicalize(self.source.workspace.join(&copy)).ok() != library {
+                self.source.excludes.push(copy);
+            }
+        }
         if let Some(library) = standard_library_folder() {
             self.source.includes.push(library.to_string_lossy().into_owned());
         }
@@ -741,6 +754,7 @@ pub fn standard_library_folder() -> Option<PathBuf> {
     [folder.join("library"), folder.parent()?.join("libexec/sharp/library")]
         .into_iter()
         .find(|library| library.join("composer.json").is_file())
+        .and_then(|library| std::fs::canonicalize(library).ok())
 }
 
 #[cfg(all(test, not(target_os = "windows")))]
@@ -954,7 +968,14 @@ mod tests {
         assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php"]);
         assert_eq!(configuration.test_paths, ["tests"]);
         assert_eq!(configuration.source.includes[0], "vendor");
-        assert_eq!(configuration.source.excludes, ["legacy/old/", "vendor/heyjordanparker/php-sharp-composer"]);
+        assert_eq!(
+            configuration.source.excludes,
+            [
+                "legacy/old/",
+                "vendor/heyjordanparker/php-sharp-composer",
+                "vendor/heyjordanparker/mago-sharp/composer/bin/*/bin/library/**"
+            ]
+        );
     }
 
     /// A class map of the project's own folder holds the vendor folder, which stays code the sources call, as Composer's
