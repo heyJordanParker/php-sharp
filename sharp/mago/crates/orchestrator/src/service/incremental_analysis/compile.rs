@@ -384,11 +384,113 @@ impl CheckedLaw {
     fn new(refusals: IssueCollection, reach: &Reach, law_file: FileId) -> Self {
         Self { refusals, reached: reach.files(law_file).iter().copied().collect() }
     }
+}
 
-    /// Each law file's check in `checked`, as the stored analysis keeps it: by its file, with its refusals and the
-    /// files its laws reached, in file order, so the same checks store the same bytes.
-    pub(super) fn stored(checked: &HashMap<FileId, CheckedLaw>) -> Vec<(FileId, IssueCollection, Vec<FileId>)> {
-        let mut stored: Vec<(FileId, IssueCollection, Vec<FileId>)> = checked
+/// Each law file's last law check the service holds, which [`IncrementalAnalysisService::law_refusals`] answers from.
+///
+/// It holds the checks it read or made, the name of the reach one compile's laws phase made each of them over, when one
+/// did, and the checks of the store it restored, which it reads only once `law_refusals` runs, so a compile reads none.
+#[derive(Default)]
+pub struct LawChecks {
+    held: HashMap<FileId, CheckedLaw>,
+    reach: Option<ObjectId>,
+    stored: Option<StoredLaws>,
+}
+
+/// The law checks a store holds that the service hasn't read: their blob, the name of the reach one compile's laws
+/// phase made each of them over, when one did, and each file analyzed again since the store, whose checks don't hold.
+struct StoredLaws {
+    objects: Objects,
+    blob: ObjectId,
+    reach: Option<ObjectId>,
+    analyzed: HashSet<FileId>,
+}
+
+/// One law file's check as a store keeps it: the law file, its refusals, and the files its laws reached, in file order.
+type StoredCheck = (FileId, IssueCollection, Vec<FileId>);
+
+impl LawChecks {
+    /// The checks the blob `blob` of `objects` holds, unread, which one compile made over the reach `reach` names, when
+    /// one did.
+    pub(super) fn stored(objects: &Objects, blob: ObjectId, reach: Option<ObjectId>) -> Self {
+        let stored = StoredLaws { objects: Objects::at(objects.folder()), blob, reach, analyzed: HashSet::default() };
+
+        Self { held: HashMap::default(), reach: None, stored: Some(stored) }
+    }
+
+    /// How many checks the service read or made.
+    pub(super) fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Forgets each check whose law file, or a file its laws reached, is in `analyzed`, a pass's, but not in
+    /// `checked_with`, the files analyzed before the checks were made.
+    pub(super) fn forget(&mut self, analyzed: &HashSet<FileId>, checked_with: &HashSet<FileId>) {
+        let stale = |file_id: &FileId| analyzed.contains(file_id) && !checked_with.contains(file_id);
+        let before = self.held.len();
+        self.held.retain(|law_file, checked| !stale(law_file) && !checked.reached.iter().any(stale));
+        if self.held.len() != before {
+            self.reach = None;
+        }
+        if let Some(stored) = &mut self.stored {
+            stored.analyzed.extend(analyzed.iter().filter(|file_id| !checked_with.contains(*file_id)).copied());
+        }
+    }
+
+    /// The checks the store holds, when it reads: each but those a file analyzed again since the store made stale.
+    fn read_stored(stored: &StoredLaws) -> Option<Vec<StoredCheck>> {
+        let bytes = stored.objects.read_blob(stored.blob).ok()?;
+        let mut checks: Vec<StoredCheck> = mago_codex::metadata::decode_part(&bytes).ok()?;
+        checks.retain(|(law_file, _, reached)| {
+            !stored.analyzed.contains(law_file) && !reached.iter().any(|file_id| stored.analyzed.contains(file_id))
+        });
+
+        Some(checks)
+    }
+
+    /// Reads the store's checks the service holds unread into the checks it holds, but where it holds one already. A
+    /// store that doesn't read gives none, so their law files are checked again.
+    fn read(&mut self) {
+        let Some(stored) = self.stored.take() else {
+            return;
+        };
+        let whole = self.held.is_empty() && stored.analyzed.is_empty();
+        let Some(checks) = Self::read_stored(&stored) else {
+            return;
+        };
+        for (law_file, refusals, reached) in checks {
+            self.held
+                .entry(law_file)
+                .or_insert_with(|| CheckedLaw { refusals, reached: reached.into_iter().collect() });
+        }
+        self.reach = if whole { stored.reach } else { None };
+    }
+
+    /// Forgets every check.
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The checks' blob in `objects`, and the name of the reach one compile made each of them over, when one did: the
+    /// store's own blob when the service changed none of its checks, else one `batch` writes, unless there's no check.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the blob can't be written.
+    pub(super) fn store(
+        &self,
+        batch: &Batch,
+        objects: &Objects,
+    ) -> Result<Option<(Option<ObjectId>, ObjectId)>, OrchestratorError> {
+        if let Some(stored) = &self.stored
+            && self.held.is_empty()
+            && stored.analyzed.is_empty()
+            && stored.objects.folder() == objects.folder()
+        {
+            return Ok(Some((stored.reach, stored.blob)));
+        }
+        let mut checks: Vec<StoredCheck> = self
+            .held
             .iter()
             .map(|(law_file, checked)| {
                 let mut reached: Vec<FileId> = checked.reached.iter().copied().collect();
@@ -397,19 +499,19 @@ impl CheckedLaw {
                 (*law_file, checked.refusals.clone(), reached)
             })
             .collect();
-        stored.sort_unstable_by_key(|(law_file, ..)| *law_file);
+        let mut reach = self.reach;
+        if let Some(stored) = &self.stored {
+            let unread = Self::read_stored(stored).unwrap_or_default();
+            reach = if self.held.is_empty() && stored.analyzed.is_empty() { stored.reach } else { None };
+            checks.extend(unread.into_iter().filter(|(law_file, ..)| !self.held.contains_key(law_file)));
+        }
+        if checks.is_empty() {
+            return Ok(None);
+        }
+        checks.sort_unstable_by_key(|(law_file, ..)| *law_file);
+        let blob = batch.write_blob(&super::encode_part(&checks)?).map_err(super::not_stored)?;
 
-        stored
-    }
-
-    /// The checks [`Self::stored`] gave.
-    pub(super) fn restored(stored: Vec<(FileId, IssueCollection, Vec<FileId>)>) -> HashMap<FileId, CheckedLaw> {
-        stored
-            .into_iter()
-            .map(|(law_file, refusals, reached)| {
-                (law_file, CheckedLaw { refusals, reached: reached.into_iter().collect() })
-            })
-            .collect()
+        Ok(Some((reach, blob)))
     }
 }
 
@@ -1506,20 +1608,33 @@ impl IncrementalAnalysisService {
         let refused = check(translations, &reach, &errored)
             .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
         // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
-        // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again.
+        // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again. When no law is
+        // checked again over the reach the stored checks were made over, those are this compile's checks.
         let (law_files, _) = self.law_reach(&reach);
-        self.checked_laws = law_files
-            .into_iter()
-            .map(|law_file| {
-                let checked_again = reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
-                let refusals = match first.kept_refusals.get(&law_file) {
-                    _ if checked_again => refused.get(&law_file).cloned().unwrap_or_default(),
-                    Some(RefusedFile::Laws(_, issues)) => issues.clone(),
-                    _ => IssueCollection::default(),
-                };
-                (law_file, CheckedLaw::new(refusals, &reach, law_file))
-            })
-            .collect();
+        let checked_again =
+            |law_file: FileId| reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
+        match &mut self.checked_laws.stored {
+            Some(stored)
+                if stored.reach == Some(declarations) && !law_files.iter().any(|law_file| checked_again(*law_file)) =>
+            {
+                stored.analyzed.clear();
+                self.checked_laws.held.clear();
+            }
+            _ => {
+                let held = law_files
+                    .into_iter()
+                    .map(|law_file| {
+                        let refusals = match first.kept_refusals.get(&law_file) {
+                            _ if checked_again(law_file) => refused.get(&law_file).cloned().unwrap_or_default(),
+                            Some(RefusedFile::Laws(_, issues)) => issues.clone(),
+                            _ => IssueCollection::default(),
+                        };
+                        (law_file, CheckedLaw::new(refusals, &reach, law_file))
+                    })
+                    .collect();
+                self.checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
+            }
+        }
         laws.end();
 
         let inputs = Phase::start("inputs");
@@ -2956,10 +3071,15 @@ impl IncrementalAnalysisService {
         let laws = Phase::start("laws");
         let reach = self.reach(self.declarations_name());
         let (law_files, _) = self.law_reach(&reach);
-        self.checked_laws.retain(|law_file, _| law_files.contains(law_file));
+        self.checked_laws.read();
+        let before = self.checked_laws.held.len();
+        self.checked_laws.held.retain(|law_file, _| law_files.contains(law_file));
         let held = law_files.len();
         let unchecked: Vec<FileId> =
-            law_files.into_iter().filter(|law_file| !self.checked_laws.contains_key(law_file)).collect();
+            law_files.into_iter().filter(|law_file| !self.checked_laws.held.contains_key(law_file)).collect();
+        if !unchecked.is_empty() || self.checked_laws.held.len() != before {
+            self.checked_laws.reach = None;
+        }
         self.count(|work| work.checked_law_files.extend(unchecked.iter().copied()));
         tracing::debug!("Checked the laws of {} of {held} law files.", unchecked.len());
         if !unchecked.is_empty() {
@@ -2994,13 +3114,14 @@ impl IncrementalAnalysisService {
             let mut refused = refusals(&translations, &errored);
             for law_file in unchecked {
                 let refusals = refused.remove(&law_file).unwrap_or_default();
-                self.checked_laws.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));
+                self.checked_laws.held.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));
             }
         }
         laws.end();
 
         Ok(self
             .checked_laws
+            .held
             .iter()
             .filter(|(_, checked)| !checked.refusals.is_empty())
             .map(|(law_file, checked)| (*law_file, checked.refusals.clone()))
@@ -3010,19 +3131,7 @@ impl IncrementalAnalysisService {
     /// Forgets each law file's check that the last pass made stale: one whose law file, or a file its laws reached, it
     /// analyzed again.
     pub(super) fn forget_checked_laws(&mut self) {
-        let analyzed = &self.analyzed_files;
-        self.checked_laws
-            .retain(|law_file, checked| !analyzed.contains(law_file) && checked.reached.is_disjoint(analyzed));
-    }
-
-    /// Takes back `checked`, each law file's check the analysis without the extension hosts held, once the analysis
-    /// with the hosts ran, as that analysis takes the project-wide passes' issues: each check holds but one whose law
-    /// file, or a file its laws reached, the hosts' analysis analyzed and `checked_with` doesn't hold, the files the
-    /// analysis without the hosts analyzed before those checks.
-    pub(super) fn take_checked_laws(&mut self, checked: HashMap<FileId, CheckedLaw>, checked_with: &HashSet<FileId>) {
-        self.checked_laws = checked;
-        let holds = |file_id: &FileId| !self.analyzed_files.contains(file_id) || checked_with.contains(file_id);
-        self.checked_laws.retain(|law_file, checked| holds(law_file) && checked.reached.iter().all(holds));
+        self.checked_laws.forget(&self.analyzed_files, &HashSet::default());
     }
 
     /// The workspace's own files that state a law, whose laws [`Self::law_refusals`] refuses, and each file those laws

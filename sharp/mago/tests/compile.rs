@@ -846,9 +846,10 @@ fn the_extension_hosts_see_the_sources_and_the_hosts_file_and_skip_a_sharp_file_
     assert!(seen.iter().all(|line| line.contains("app/") || line.contains("tools/host.php")), "{seen:?}");
 }
 
-/// A build that names a file, after a whole build of a project with an extension host, checks no law file again: the
-/// whole build's compile checked each, and its analysis with the hosts keeps those checks for the store, as it keeps
-/// the project-wide passes' issues. It still refuses the file for the law the whole build refused it for.
+/// A build that names a file, after whole builds of a project with an extension host, checks no law file again: the
+/// first whole build's compile checked each, its analysis with the hosts keeps those checks for the store, as it keeps
+/// the project-wide passes' issues, and the second keeps the stored ones, since it checks no law again. It still
+/// refuses the file for the law the whole builds refused it for.
 #[test]
 fn a_named_build_after_a_whole_build_with_a_host_checks_no_law_again_and_keeps_its_refusal() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -871,8 +872,10 @@ fn a_named_build_after_a_whole_build_with_a_host_checks_no_law_again_and_keeps_i
     let refusal = "error[unmodeled-construct]: Law tracesShapes reaches a type test of the interface Figure in \
                    Shape.isShape. A law tells apart only the implementers of a sealed interface. Declare `Figure` \
                    sealed.";
-    let whole = compile(root);
-    assert!(printed(&whole).contains(refusal), "{}", printed(&whole));
+    for _ in 0..2 {
+        let whole = compile(root);
+        assert!(printed(&whole).contains(refusal), "{}", printed(&whole));
+    }
 
     let named = process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
