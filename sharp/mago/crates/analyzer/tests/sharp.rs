@@ -12108,7 +12108,7 @@ fn a_list_index_write_without_the_standard_library_is_refused() {
     assert_eq!(
         issues[0].help.as_deref(),
         Some(
-            "Install the standard library, heyjordanparker/php-sharp-composer, which declares the members of a `List`."
+            "The standard library beside sharp, which declares the members of a `List`, is missing. Reinstall PHP#."
         )
     );
 }

@@ -93,12 +93,12 @@ impl CollectionKind {
         }
     }
 
-    /// The help for a member of the kind that a project without the standard library lacks, as it lacks them all:
-    /// the library to install, as "… which declares the members of an `Iterable`."
+    /// The help for a member of the kind that a project without the standard library lacks, as it lacks them all: the
+    /// library beside sharp, which declares them, is missing, so PHP# is reinstalled.
     #[must_use]
     pub fn missing_library_help(self) -> String {
         format!(
-            "Install the standard library, heyjordanparker/php-sharp-composer, which declares the members of {} `{}`.",
+            "The standard library beside sharp, which declares the members of {} `{}`, is missing. Reinstall PHP#.",
             self.article().to_lowercase(),
             self.name()
         )
