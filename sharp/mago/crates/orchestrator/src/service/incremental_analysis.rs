@@ -2199,6 +2199,55 @@ impl IncrementalAnalysisService {
         Ok(true)
     }
 
+    /// Takes the analysis `from` holds, with the extension hosts' layer it restored, as the state this service's last
+    /// analysis left, moving it out of `from`, which keeps none. It decodes and copies nothing, so a process whose first
+    /// service restored the stored analysis and analyzed a change without the hosts hands both to its next one, whose
+    /// [`Self::analyze_with_hosts`] then rechecks what that change and the restore left stale. Returns whether it took
+    /// it: it takes none, and both services stay as they were, when `from` holds no analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when the extensions' codebase scan plan can't be made.
+    pub fn take_from(&mut self, from: &mut Self) -> Result<bool, OrchestratorError> {
+        if !from.initialized {
+            return Ok(false);
+        }
+        self.codebase_scan_plan = self
+            .plugin_registry
+            .external_codebase_scan_plan()
+            .map_err(mago_analyzer::error::AnalysisError::from)?
+            .map(Arc::new);
+        self.autoloaded = std::mem::take(&mut from.autoloaded);
+        self.file_states = std::mem::take(&mut from.file_states);
+        self.codebase = std::mem::replace(&mut from.codebase, CodebaseMetadata::new());
+        self.native_symbol_references = std::mem::take(&mut from.native_symbol_references);
+        self.external_symbol_references = std::mem::take(&mut from.external_symbol_references);
+        self.late_symbol_references = std::mem::take(&mut from.late_symbol_references);
+        self.pass_reads = std::mem::take(&mut from.pass_reads);
+        self.codebase_issues = std::mem::take(&mut from.codebase_issues);
+        self.lifecycle_issues = std::mem::take(&mut from.lifecycle_issues);
+        self.analysis_snapshots = std::mem::take(&mut from.analysis_snapshots);
+        self.namespace_classes = std::mem::take(&mut from.namespace_classes);
+        self.changing_members = std::mem::take(&mut from.changing_members);
+        self.extern_namespaces = std::mem::take(&mut from.extern_namespaces);
+        self.declared_returns = std::mem::take(&mut from.declared_returns);
+        self.class_logs = std::mem::take(&mut from.class_logs);
+        self.codebase_scan_files = std::mem::take(&mut from.codebase_scan_files);
+        self.refinements = std::mem::take(&mut from.refinements);
+        *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            from.queries.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        self.hosted = from.hosted.take();
+        self.stale_hosted = std::mem::take(&mut from.stale_hosted);
+        self.last_change = from.last_change.take();
+        *self.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner) =
+            from.kept_hosted.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        self.codebase_scan_unsent = true;
+        self.initialized = true;
+        from.initialized = false;
+
+        Ok(true)
+    }
+
     /// Analyzes with the extension hosts of `plugin_registry` as their own analysis, over the analysis without them the
     /// service holds, and keeps that one as it was for [`Self::persist`] to store beside the hosts' one, whose state it
     /// keys by `hosts`, the key of those hosts. The hosts' analysis [`Self::restore`] read under that key is laid over

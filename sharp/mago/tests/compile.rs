@@ -942,6 +942,30 @@ fn an_analyze_after_a_compile_reports_a_file_edited_to_bytes_of_the_same_length(
     assert_eq!(reported, from_scratch);
 }
 
+/// A `sharp build` of a named file after an edit decodes the analysis the last compile stored once: the hosts' compile
+/// it runs first restores it, and the check with the hosts takes it from that compile, where it decoded it again.
+#[test]
+fn a_named_build_after_an_edit_restores_the_stored_analysis_once() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let word = |text: &str| {
+        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{text}\";\n}}\n")
+    };
+    let directory = project_with_a_host_counting_word_methods(&word("first"));
+    let root = directory.path();
+    compile_counting_analyzed(root);
+    write(root, "app/Word.sharp", &word("second"));
+
+    let output = process::output(
+        command(root, "never").arg("app/Caller.sharp").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs"),
+    )
+    .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(log.matches("Phase restore took").count(), 1, "{log}");
+}
+
 /// A compile that refuses a file which doesn't parse keeps the analysis of every other file: a compile with nothing
 /// changed prints its errors again, and the compile after the file is fixed analyzes the fixed file alone, the host's
 /// hooks with it, and gives the errors and the `.sharp` files a compile from scratch gives.

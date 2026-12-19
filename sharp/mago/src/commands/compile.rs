@@ -555,6 +555,36 @@ pub(crate) fn compile_for_hosts(
     Ok((hosts.extension_hosts, compiled))
 }
 
+/// The analysis a hosts' compile restored and analyzed, with the key it restored it under, which the run that follows it
+/// takes in place of restoring it again.
+pub(crate) struct HandedAnalysis {
+    server: Server,
+    key: Vec<u8>,
+}
+
+/// The [`compile_for_hosts`] of a run that analyzes the project with its hosts once they start, as a check of named files
+/// does: the compile restores the stored analysis with the hosts' layer it keeps under their key, and gives it, as its
+/// analysis of the change left it, with the key it restored it under, so the run takes it with [`Server::take_from`] in
+/// place of restoring it a second time. It gives none when the compile restored nothing.
+///
+/// # Errors
+///
+/// Returns the error that stops the compile.
+pub(crate) fn compile_for_hosts_handing(
+    configuration: &Configuration,
+) -> Result<(BTreeMap<String, ExtensionHostConfiguration>, Option<HandedAnalysis>), Error> {
+    let mut hosts = HostsCompile::new(configuration)?;
+    if !hosts.enabled {
+        return Ok((hosts.extension_hosts, None));
+    }
+    hosts.hand_over = Some(hosts_key(configuration).to_vec());
+    let phase = Phase::start("hosts");
+    silenced(|| hosts.compile_whole(false))?;
+    phase.end();
+
+    Ok((hosts.extension_hosts, hosts.handed.take()))
+}
+
 /// The project's extension hosts, each enabled one given the folder [`compile_for_hosts`] compiles into, for a run whose
 /// own compile of that folder is current, as the compile of a `build` that reaches its lint is.
 ///
@@ -635,6 +665,12 @@ pub(crate) struct HostsCompile {
     folder: PathBuf,
     /// What the last compile this process ran into the folder left, or none before the first.
     last: Option<LastCompile>,
+    /// The key of the project's extension hosts, when the compile hands the analysis it restored, with the hosts' layer
+    /// the stored analysis keeps under that key, to the run that follows it, as [`compile_for_hosts_handing`] says.
+    hand_over: Option<Vec<u8>>,
+    /// The analysis the last compile restored and analyzed, with the key it restored it under, which a compile that
+    /// hands it over keeps for the run that follows it.
+    handed: Option<HandedAnalysis>,
 }
 
 /// The hash of the bytes of the [`INPUTS`] a run wrote last in a hosts' folder, or none when the run wrote none, so the
@@ -685,6 +721,8 @@ impl HostsCompile {
                 root: workspace,
                 folder: PathBuf::new(),
                 last: None,
+                hand_over: None,
+                handed: None,
             });
         }
 
@@ -709,6 +747,8 @@ impl HostsCompile {
             root: root.to_path_buf(),
             folder: folder.to_path_buf(),
             last: None,
+            hand_over: None,
+            handed: None,
         }
     }
 
@@ -769,9 +809,18 @@ impl HostsCompile {
                 record,
                 &stamps,
                 &verdicts,
+                self.hand_over.as_deref(),
             )?;
+            let (last, restored) = last;
             let written = last.hashes.record;
-            (Some(compiled), keeping.then_some(last), written)
+            let last = match restored {
+                Some(key) if self.hand_over.is_some() && !keeping => {
+                    self.handed = Some(HandedAnalysis { server: last.server, key });
+                    None
+                }
+                _ => keeping.then_some(last),
+            };
+            (Some(compiled), last, written)
         } else if keeping {
             let compiled_folder = root.join(unit::COMPILED_FOLDER);
             let analysis = record.as_ref().and_then(|record| {
@@ -787,6 +836,7 @@ impl HostsCompile {
                 &sources,
                 outputs.unwrap_or_default(),
                 analysis.as_ref(),
+                None,
             )?;
             (None, Some(last), recorded)
         } else {
@@ -967,6 +1017,10 @@ impl HostsCompile {
     }
 }
 
+/// What a compile into a hosts' folder leaves for the next one to start from, and the key of the analysis it restored,
+/// when it restored one.
+type Restoring = (LastCompile, Option<Vec<u8>>);
+
 /// Compiles the project at `root`, whose source files are `sources`, as [`source_files`] found them in `listing`, which
 /// `orchestrator` listed, into `folder` for its extension hosts, as [`compile_for_hosts`] says, from
 /// an analysis of its own, as [`write_hosts_folder`] writes it, each input stamped from the run's `stamps` and each
@@ -984,7 +1038,8 @@ fn compile_into(
     last_record: Option<Record>,
     stamps: &unit::Stamps,
     verdicts: &Verdicts,
-) -> Result<(Option<Recompiled>, LastCompile), Error> {
+    hosts: Option<&[u8]>,
+) -> Result<(Option<Recompiled>, Restoring), Error> {
     let record_path = folder.join(INPUTS);
     // A record that holds in all but the source files, written with the `.sharp` folder's marker, names the analysis the
     // compile of both folders left, which this compile restores and rechecks the changed files from, as the project's
@@ -1031,13 +1086,14 @@ fn compile_into(
         sources,
         outputs,
         analysis.as_ref(),
+        hosts,
     )?;
     stamps.load(last.server.database().files());
     let step = Phase::start("hosts write");
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
     end_hosts_step(step);
 
-    Ok((compiled, last))
+    Ok((compiled, (last, analysis.map(|(_, key)| key))))
 }
 
 impl LastCompile {
@@ -1111,6 +1167,7 @@ impl LastCompile {
         sources: &BTreeMap<String, Found>,
         outputs: Outputs,
         analysis: Option<&(ObjectId, Vec<u8>)>,
+        hosts: Option<&[u8]>,
     ) -> Result<Self, Error> {
         let step = Phase::start("hosts load");
         let (database, _) =
@@ -1123,7 +1180,9 @@ impl LastCompile {
             .keeping_lowering_inputs();
         if let Some((tree, key)) = analysis {
             let store = objects(&root.join(unit::COMPILED_FOLDER));
-            server.restore(&store, *tree, key, None, &CanonicalFolders::default())?;
+            let step = Phase::start("restore");
+            server.restore(&store, *tree, key, hosts, &CanonicalFolders::default())?;
+            end_hosts_step(step);
         }
         let step = Phase::start("hosts analysis");
         server.analyze_changed()?;
@@ -2848,7 +2907,9 @@ fn server_over(
 /// compile but the source files is current, so its first pass rechecks only what changed since: with the part of the
 /// extension hosts whose key is `hosts`, as [`hosted`] restores it, or without it. The compile keeps that analysis under
 /// the key of `configuration` without its extension hosts, and never writes it here. Each file whose status the
-/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed.
+/// compile's record holds loads with the hash it recorded, and is read only when its bytes are needed. With `handed`,
+/// the analysis a hosts' compile of this run restored and the key it restored it under, it takes that analysis when
+/// the key is the one it would restore, as [`compile_for_hosts_handing`] says, in place of restoring it again.
 ///
 /// # Errors
 ///
@@ -2857,6 +2918,7 @@ pub(crate) fn restored_server(
     configuration: &Configuration,
     orchestrator: &Orchestrator<'_>,
     hosts: Option<&[u8]>,
+    handed: Option<HandedAnalysis>,
 ) -> Result<Server, Error> {
     let workspace = configuration.source.workspace.as_path();
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
@@ -2881,7 +2943,12 @@ pub(crate) fn restored_server(
     if let Some(record) = recorded.record
         && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
     {
-        restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?;
+        match handed {
+            Some(HandedAnalysis { server: mut from, key }) if key == analysis_key(configuration, record.marker) => {
+                server.take_from(&mut from)?;
+            }
+            _ => restore_kept(&mut server, configuration, &compiled_folder, &record, hosts)?,
+        }
     }
 
     Ok(server)
@@ -2919,6 +2986,7 @@ fn restore_kept(
 ) -> Result<(), Error> {
     if let Some(tree) = stored_analysis(compiled_folder) {
         let store = objects(compiled_folder);
+        let phase = Phase::start("restore");
         server.restore(
             &store,
             tree,
@@ -2926,6 +2994,7 @@ fn restore_kept(
             hosts,
             &CanonicalFolders::default(),
         )?;
+        phase.end();
     }
 
     Ok(())
@@ -3282,10 +3351,11 @@ fn compiled(
                         hosts_record,
                         &stamps,
                         &verdicts,
+                        None,
                     )
                 })?;
                 phase.end();
-                (Some(compiled), last.hashes.record)
+                (Some(compiled), last.0.hashes.record)
             } else {
                 (None, recorded)
             };
