@@ -27,7 +27,7 @@ php app/Index.sharp
 exit 0
 compile exit 1
 php app/Index.sharp
-%AFatal error: app/B.sharp has 1 error:
+%Aerror: CompileError: app/B.sharp has 1 error:
   line 5: Method `A.value` does not exist.
 %A
 exit 101
