@@ -10570,6 +10570,7 @@ public synchronized class Recorder
 
 A project is a Composer package whose `composer.json` says `"type": "project"`. Its PHP# files sit in one shape, which `sharp new` writes, so any project reads like any other.
 
+- **The standard library ships with `sharp`,** which reads it from beside itself, so a project installs no package to build or run: `sharp build` and `sharp run` compile `app/`, the folders `autoload` lists, and `sharp test` compiles `tests/`, the folders `autoload-dev` lists, too, and installs the project's packages first when `vendor/` holds no PHPUnit. A copy of the library in `vendor/` is never read.
 - **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
 - **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``
 - **Migrations are the classes of `app/Migrations/`.** Each is named `M<yyyyMMddHHmmss>_<Name>`, the UTC time `sharp migrations add <Name>` writes, so the names sort in the order the migrations apply. A migration outside the folder is a compile error, ``database/M1_Users.sharp` is a migration outside app/Migrations/.``, and so is one with no timestamp, ``app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.``
