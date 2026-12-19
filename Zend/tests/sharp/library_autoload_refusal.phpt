@@ -11,10 +11,10 @@ foreach (['psr4', 'classmap'] as $layout) {
 == psr4
 booted, with no library class declared
 class map handed to Composer: []
-CompileError: This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.
+CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
 0 .sharp files included
 == classmap
 booted, with no library class declared
 class map handed to Composer: []
-CompileError: This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.
+CompileError: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
 0 .sharp files included
