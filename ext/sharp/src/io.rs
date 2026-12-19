@@ -333,6 +333,7 @@ async fn run(
             .await
         }
         b"sleep" => sleep(rest).await,
+        b"signal" => signal(rest).await,
         b"files" => super::files::run(rest).await,
         b"mail" => super::mail::run(rest).await,
         b"mysql" => super::mysql::run(rest).await,
@@ -345,6 +346,21 @@ async fn run(
             String::from_utf8_lossy(driver)
         )),
     }
+}
+
+/// `signal`: the number of a signal to wait for, as a decimal number, answered on its next delivery, as Rust's
+/// `tokio::signal` waits. tokio takes the signal from its default action at its first wait, for the rest of the
+/// process's life, so the program that waited ends itself once it has cleaned up.
+async fn signal(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let number: i32 = String::from_utf8_lossy(payload)
+        .trim()
+        .parse()
+        .map_err(|_| "the signal is no number".to_owned())?;
+    let mut delivered = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(number))
+        .map_err(|error| format!("signal {number} can't be waited for: {error}"))?;
+    delivered.recv().await;
+
+    Ok(Vec::new())
 }
 
 /// `sleep`: the milliseconds to wait, as a decimal number.

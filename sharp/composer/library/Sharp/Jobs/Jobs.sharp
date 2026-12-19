@@ -238,8 +238,21 @@ public synchronized final class Jobs
         if (this.started is null) {
             this.started = this.clock.now();
         }
-        global.pcntl_async_signals(true);
-        global.pcntl_signal(global.SIGTERM, this.stop);
+        await Async.parallel(this.stopOnTerm(), this.serve());
+
+        return ExitCode.success;
+    }
+
+    // Waits for SIGTERM on the I/O thread, as Process.waitForSignal does, and stops the worker once the job in hand has
+    // finished.
+    private async void stopOnTerm()
+    {
+        Internal.suspend(`signal\n${global.SIGTERM}`);
+        this.stopping = true;
+    }
+
+    private async void serve()
+    {
         while (!this.stopping) {
             await this.enqueueDue();
             if (await this.take() is Map<string, Any?> row) {
@@ -248,13 +261,6 @@ public synchronized final class Jobs
                 await this.clock.sleep(Duration.ofSeconds(1));
             }
         }
-
-        return ExitCode.success;
-    }
-
-    private void stop(int signal)
-    {
-        this.stopping = true;
     }
 
     // Enqueues each schedule's job for its latest due time since the schedule's last one, or since the worker started.
