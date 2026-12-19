@@ -33,6 +33,8 @@ use crate::common::compiling::analyze;
 use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
 use crate::common::compiling::compile;
+use crate::common::compiling::compile_with;
+use crate::common::compiling::copied_install;
 use crate::common::compiling::compile_lines;
 use crate::common::compiling::compile_succeeds;
 use crate::common::compiling::compile_without_lean;
@@ -59,113 +61,25 @@ use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
 use crate::common::compiling::write;
 
-/// Each generation names the standard library the project installs: the native fingerprint its package's
-/// `native.php` gives and the version Composer's `installed.json` lists, which the engine compares and names. A
-/// library with no `native.php` declares no native bodies, and one whose `native.php` gives no fingerprint fails the
-/// compile.
+/// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
+/// and the release, which the engine compares and names.
 #[test]
-fn compile_names_the_installed_standard_library_in_its_generation() {
-    let directory = tempfile::tempdir().unwrap();
+fn compile_names_the_standard_library_beside_sharp_in_its_generation() {
+    let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    write(root, "composer.json", "{\"type\": \"library\"}\n");
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(
-        root,
-        &format!("{library}/library/Sharp/Math.sharp"),
-        "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-    );
-    release_library(&root.join(library));
-    let version = format!("v{}", env!("MAGO_RELEASE"));
-    write(
-        root,
-        "vendor/composer/installed.json",
-        &format!(
-            "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
-        ),
-    );
-    let named = |root: &Path| {
-        generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap())
-            .unwrap()
-            .0
-            .library
-    };
-
-    write(
-        root,
-        &format!("{library}/native.php"),
-        "<?php\n\nreturn [\n    'fingerprint' => '00112233445566778899aabbccddeeff',\n    'bodies' => [],\n];\n",
-    );
-    compile_succeeds(root);
-    assert_eq!(
-        named(root),
-        Library {
-            native_fingerprint: [
-                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
-            ],
-            version: version.into_bytes(),
-        }
-    );
-
-    std::fs::remove_file(root.join(library).join("native.php")).unwrap();
-    compile_succeeds(root);
-    assert_eq!(named(root), Library::default());
-
-    write(root, &format!("{library}/native.php"), "<?php\n\nreturn [];\n");
-    let output = compile(root);
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(&format!(
-            "{library}/native.php gives no native fingerprint. Reinstall heyjordanparker/php-sharp-composer."
-        )),
-        "{}",
-        printed(&output)
-    );
-}
-
-/// mago reads the standard library of its own release, as the `Dispatcher` it marks, so the compile refuses a project
-/// whose installed library is another release, naming both. A Composer dev version names no release, so it compiles.
-#[test]
-fn compile_refuses_a_standard_library_of_another_release() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "composer.json", "{\"type\": \"library\"}\n");
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(
-        root,
-        &format!("{library}/library/Sharp/Math.sharp"),
-        "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-    );
-    release_library(&root.join(library));
-    let install = |version: &str| {
-        write(
-            root,
-            "vendor/composer/installed.json",
-            &format!(
-                "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
-            ),
-        );
-    };
-    let mago = env!("MAGO_RELEASE");
-
-    install("v0.5.9");
-    let output = compile(root);
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(&format!(
-            "This project's PHP# standard library is 0.5.9, and mago is {mago}. Move mago and the standard library to the \
-             same release: require heyjordanparker/php-sharp-composer {mago}, or heyjordanparker/mago-sharp 0.5.9."
-        )),
-        "{}",
-        printed(&output)
-    );
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
-
-    for version in [format!("v{mago}"), mago.to_owned(), "dev-master".to_owned(), "0.6.x-dev".to_owned()] {
-        install(&version);
-        compile_succeeds(root);
+    let native = Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library").join("native.php");
+    let code = std::fs::read_to_string(&native).unwrap();
+    let hex = &code.split_once("'fingerprint' => '").unwrap().1[..32];
+    let mut native_fingerprint = [0; 16];
+    for (byte, pair) in native_fingerprint.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
+
+    compile_succeeds(root);
+
+    let library =
+        generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap()).unwrap().0.library;
+    assert_eq!(library, Library { native_fingerprint, version: env!("MAGO_RELEASE").as_bytes().to_vec() });
 }
 
 /// A dangling link named like a source, as Emacs leaves beside a buffer with unsaved changes, is no source: the loader
@@ -2003,33 +1917,6 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
     assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
     assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
-}
-
-/// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
-/// no extension host, so every compile and analyze with an empty cache, and every one after, names the two releases,
-/// and none says a host's file isn't compiled yet.
-#[test]
-fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_match_the_releases() {
-    let directory = project_with_a_host_asking_a_rule();
-    let root = directory.path();
-    write(
-        root,
-        "vendor/composer/installed.json",
-        "{\"packages\": [{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v0.5.9\"}]}\n",
-    );
-    let cache = tempfile::tempdir().unwrap();
-    let mago = env!("MAGO_RELEASE");
-    let refusal = format!("This project's PHP# standard library is 0.5.9, and mago is {mago}.");
-
-    let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    let analyzed = analyze_with_cache(root, cache.path());
-
-    for output in [&first, &second, &analyzed] {
-        assert_eq!(output.status.code(), Some(1), "{}", printed(output));
-        assert!(printed(output).contains(&refusal), "{}", printed(output));
-        assert!(!printed(output).contains("isn't compiled for the extension hosts yet"), "{}", printed(output));
-    }
 }
 
 /// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
@@ -6631,21 +6518,19 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
 fn a_standard_library_compiled_file_of_another_release_is_refused() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let listed = std::fs::canonicalize(root)
-        .unwrap()
-        .join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1")
-        .join(GENERATION_INPUTS);
+    let install = copied_install();
+    let listed = newest_generation(&install.library).join(GENERATION_INPUTS);
     let mut bytes = generation_file(&listed).unwrap();
     bytes[24..40].copy_from_slice(&release_checker("0.0.1"));
     replace_generation_file(&listed, &bytes);
 
-    let output = compile(root);
+    let output = compile_with(&install, root);
 
     assert!(!output.status.success(), "{}", printed(&output));
     let version = env!("MAGO_RELEASE");
     assert!(
         printed(&output).contains(&format!(
-            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
+            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall PHP#.",
             listed.display()
         )),
         "{}",
@@ -6660,20 +6545,20 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
 fn a_standard_library_compiled_under_another_stored_entry_layout_is_refused_and_rebuilt() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let package = std::fs::canonicalize(root).unwrap().join("vendor/heyjordanparker/php-sharp-composer");
-    let listed = package.join(".sharp/generations/1").join(GENERATION_INPUTS);
+    let install = copied_install();
+    let listed = newest_generation(&install.library).join(GENERATION_INPUTS);
     let mut bytes = generation_file(&listed).unwrap();
     let version = env!("MAGO_RELEASE");
     bytes[24..40].copy_from_slice(&release_checker(version));
     replace_generation_file(&listed, &bytes);
 
-    let refused = compile(root);
-    release_library(&package);
-    let rebuilt = compile(root);
+    let refused = compile_with(&install, root);
+    release_library(&install.library);
+    let rebuilt = compile_with(&install, root);
 
     assert!(
         printed(&refused).contains(&format!(
-            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
+            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall PHP#.",
             listed.display()
         )),
         "{}",
@@ -6684,10 +6569,9 @@ fn a_standard_library_compiled_under_another_stored_entry_layout_is_refused_and_
 
 /// The refusal of a standard library whose codex was compiled from other sources than the library beside it.
 fn other_sources_refusal() -> String {
-    format!(
-        "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other sources. Reinstall heyjordanparker/php-sharp-composer {}.",
-        env!("MAGO_RELEASE")
-    )
+    "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other \
+     sources. Reinstall PHP#."
+        .to_owned()
 }
 
 /// A codex names the hash of the library sources it was compiled from, so a library file changed after it was written
@@ -6697,14 +6581,16 @@ fn other_sources_refusal() -> String {
 fn a_codex_compiled_from_other_library_sources_is_refused() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    compile_succeeds(root);
-    let int = root.join("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp");
+    let install = copied_install();
+    let built = compile_with(&install, root);
+    assert!(built.status.success(), "{}", printed(&built));
+    let int = install.library.join("library/Sharp/Int.sharp");
     let source = std::fs::read_to_string(&int).unwrap();
     std::fs::write(&int, format!("{source}\n")).unwrap();
 
-    let incremental = compile(root);
+    let incremental = compile_with(&install, root);
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
-    let cold = compile(root);
+    let cold = compile_with(&install, root);
 
     for output in [incremental, cold] {
         assert!(!output.status.success(), "{}", printed(&output));
@@ -6718,20 +6604,23 @@ fn a_codex_compiled_from_other_library_sources_is_refused() {
 fn a_corrected_codex_clears_the_refusal_incrementally() {
     let directory = library_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    compile_succeeds(root);
-    let codex = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/library.codex");
+    let install = copied_install();
+    let built = compile_with(&install, root);
+    assert!(built.status.success(), "{}", printed(&built));
+    let codex = install.library.join(".sharp/library.codex");
     let matching = std::fs::read(&codex).unwrap();
     let mut other = matching.clone();
     let sources = matching.iter().position(|byte| *byte == b'\n').unwrap() + 1;
     other[sources] ^= 0xff;
     std::fs::write(&codex, other).unwrap();
 
-    let refused = compile(root);
+    let refused = compile_with(&install, root);
     std::fs::write(&codex, matching).unwrap();
+    let corrected = compile_with(&install, root);
 
     assert!(!refused.status.success(), "{}", printed(&refused));
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
-    compile_succeeds(root);
+    assert!(corrected.status.success(), "{}", printed(&corrected));
 }
 
 /// No `emit` or `await` outside an `async` method reaches the engine: the lowering refuses it, so `sharp build` of a
