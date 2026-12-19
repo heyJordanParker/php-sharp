@@ -2342,7 +2342,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
 /// A build that names a file refuses it for a law another file states that reaches it, as a build of every file does.
 #[test]
 fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Shared/Shape.sharp",
             "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n}\n",
