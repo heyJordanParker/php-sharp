@@ -1502,8 +1502,9 @@ static bool sharp_native_current(const uint8_t fingerprint[16])
 	return memcmp(hex, SHARP_NATIVE, sizeof(hex)) == 0;
 }
 
-/* The refusal of a standard library built for other native bodies than this engine's, which names the version Composer
- * installed it at, without a leading v, and the two fixes. version is empty when Composer reports none. */
+/* The refusal of a project compiled against a standard library built for other native bodies than this engine's, which
+ * names the PHP# release that compiled it, without a leading v, and the fix: compile it again with this engine's PHP#.
+ * version is empty when the compile names no release. */
 static zend_string *sharp_native_refusal(const char *version, size_t length)
 {
 	if (length > 1 && version[0] == 'v' && version[1] >= '0' && version[1] <= '9') {
@@ -1511,19 +1512,16 @@ static zend_string *sharp_native_refusal(const char *version, size_t length)
 		length--;
 	}
 	if (length == 0) {
-		return zend_string_init(ZEND_STRL("This project's PHP# library was built for another PHP# engine than "
-			PHP_SHARP_VERSION ". Require heyjordanparker/php-sharp-composer " PHP_SHARP_VERSION
-			", or install the PHP# engine the library was built for."), 0);
+		return zend_string_init(ZEND_STRL("This project was compiled for another PHP# engine than " PHP_SHARP_VERSION
+			". Run `sharp build` with this engine's PHP#, or reinstall PHP#."), 0);
 	}
 	if (zend_binary_strcmp(version, length, ZEND_STRL(PHP_SHARP_VERSION)) == 0) {
-		return zend_string_init(ZEND_STRL("This project's PHP# library and the PHP# engine are both " PHP_SHARP_VERSION
-			", but were built from different sources. Rebuild the PHP# engine, or reinstall"
-			" heyjordanparker/php-sharp-composer."), 0);
+		return zend_string_init(ZEND_STRL("This project was compiled by PHP# " PHP_SHARP_VERSION
+			" from other sources than this engine. Run `sharp build` again, or reinstall PHP#."), 0);
 	}
 
-	return zend_strpprintf(0, "This project's PHP# library is %.*s, and the PHP# engine is " PHP_SHARP_VERSION
-		". Install PHP# %.*s, or require heyjordanparker/php-sharp-composer " PHP_SHARP_VERSION ".",
-		(int) length, version, (int) length, version);
+	return zend_strpprintf(0, "This project was compiled by PHP# %.*s, and this PHP# engine is " PHP_SHARP_VERSION
+		". Run `sharp build` with PHP# " PHP_SHARP_VERSION ", or reinstall PHP#.", (int) length, version);
 }
 
 static void sharp_hash_bytes(const char *bytes, size_t length, uint8_t hash[16])

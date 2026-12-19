@@ -84,8 +84,8 @@ foreach (['native.php', 'dump.php', 'src/Plugin.php', 'src', ''] as $file) {
 the engine's native.php, 0.1.0:
   returned
 other native bodies, v9.9.9:
-  <error>This project's PHP# library is 9.9.9, and the PHP# engine is <engine version>. Install PHP# 9.9.9, or require heyjordanparker/php-sharp-composer <engine version>.</error>
+  <error>This project was compiled by PHP# 9.9.9, and this PHP# engine is <engine version>. Run `sharp build` with PHP# <engine version>, or reinstall PHP#.</error>
   returned
 other native bodies, a package Composer does not report:
-  <error>This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.</error>
+  <error>This project was compiled for another PHP# engine than <engine version>. Run `sharp build` with this engine's PHP#, or reinstall PHP#.</error>
   returned
