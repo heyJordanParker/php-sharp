@@ -1525,6 +1525,37 @@ if $phpunit; then
   ready_unit "$unit"
 fi
 
+# The project sharp new console writes runs with nothing installed: in an empty folder, sharp new console hello, then
+# sharp run from a release's layout, bin/sharp beside libexec/sharp/ with the engine and the standard library, reads the
+# library that ships with sharp and prints the template's greeting, with no vendor/ folder and Composer unreachable.
+check_new_console() {
+  local scratch="$TMPDIR/new-console" hello install output
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  hello="$scratch/hello"
+  install="$scratch/install"
+  mkdir -p "$install/bin" "$install/libexec/sharp"
+  ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
+  ln -s "$php" "$install/libexec/sharp/php"
+  ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
+  ln -s "$(dirname "$sharp_executable")/library" "$install/libexec/sharp/library"
+  touch "$install/libexec/sharp/composer.phar"
+  if ! (cd "$scratch" && "$install/bin/sharp" --no-version-check --colors never new console hello); then
+    failed+=("sharp new console hello")
+    return
+  fi
+  output="$(cd "$hello" && "$install/bin/sharp" --no-version-check --colors never run 2>&1)"
+  if [[ -e $hello/vendor || $output != *"Hello from hello."* ]]; then
+    printf '%s\n' "$output" >&2
+    failed+=("sharp run in the project sharp new console wrote, with no vendor/ folder")
+  fi
+}
+
+if $phpunit; then
+  add_unit 1 "sharp new console, then sharp run, with nothing installed" '' "$root" check_new_console
+  ready_unit "$unit"
+fi
+
 if $run_proof; then
   mkdir "$TMPDIR/convert" "$TMPDIR/convert/project"
   add_unit "${seconds[$proof]:-1}" "sharp convert on sharp/mago/crates/converter/tests/project" \
