@@ -1692,6 +1692,16 @@ case $mode in
       mkdir -p "$folder"
       cp -R "$published/composer/.sharp/library-code/." "$folder"
     done
+    # The library itself goes beside sharp as library, as a release ships it in libexec/sharp: its sources, the
+    # codex and compiled files of sharp/composer/.sharp that the checker reads, and the files a program loads.
+    library="$(dirname "$built")/library"
+    rm -rf "$library.$$"
+    temporaries+=("$library.$$")
+    mkdir -p "$library.$$"
+    (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library .sharp) \
+      | tar -C "$library.$$" -xf -
+    rm -rf "$library"
+    mv "$library.$$" "$library"
     engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
     for sapi in cli phpdbg http; do
       mkdir -p "$engine_folder/sapi/$sapi"
