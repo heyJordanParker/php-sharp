@@ -399,6 +399,9 @@ impl Configuration {
         }
         let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
         self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
+        // The installs of the engine the `heyjordanparker/mago-sharp` package downloads each hold the library beside
+        // their `sharp`, which is the library this run already reads.
+        self.source.excludes.push(format!("{vendor}/heyjordanparker/mago-sharp/composer/bin"));
         if let Some(library) = standard_library_folder() {
             self.source.includes.push(library.to_string_lossy().into_owned());
         }
@@ -954,7 +957,14 @@ mod tests {
         assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php"]);
         assert_eq!(configuration.test_paths, ["tests"]);
         assert_eq!(configuration.source.includes[0], "vendor");
-        assert_eq!(configuration.source.excludes, ["legacy/old/", "vendor/heyjordanparker/php-sharp-composer"]);
+        assert_eq!(
+            configuration.source.excludes,
+            [
+                "legacy/old/",
+                "vendor/heyjordanparker/php-sharp-composer",
+                "vendor/heyjordanparker/mago-sharp/composer/bin"
+            ]
+        );
     }
 
     /// A class map of the project's own folder holds the vendor folder, which stays code the sources call, as Composer's
