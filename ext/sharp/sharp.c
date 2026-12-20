@@ -1664,6 +1664,11 @@ static void sharp_find_executable_library_code(void)
 	sharp_executable_library_code_found = true;
 }
 
+/* The real path of the standard library beside the library-code folder the engine reads, which MINIT resolves once, so
+ * `Sharp\Internal\libraryFolder` and the check of each frame name one folder. */
+static char sharp_library_folder_path[PATH_MAX];
+static size_t sharp_library_folder_length;
+
 /* The folder `sharp.library_code` names, or the one beside the running executable when it names none, or NULL. */
 static const char *sharp_library_code_folder(void)
 {
@@ -1672,6 +1677,23 @@ static const char *sharp_library_code_folder(void)
 	}
 
 	return sharp_executable_library_code_found ? sharp_executable_library_code : NULL;
+}
+
+/* Resolves the standard library beside the library-code folder, to its real path, once at startup. */
+static void sharp_resolve_library_folder(void)
+{
+	const char *code = sharp_library_code_folder();
+	const char *slash = code ? strrchr(code, '/') : NULL;
+	char beside[PATH_MAX];
+
+	if (!slash || (size_t) (slash - code) + sizeof("/library") > sizeof(beside)) {
+		return;
+	}
+	memcpy(beside, code, (size_t) (slash - code));
+	memcpy(beside + (slash - code), "/library", sizeof("/library"));
+	if (realpath(beside, sharp_library_folder_path)) {
+		sharp_library_folder_length = strlen(sharp_library_folder_path);
+	}
 }
 
 /* Whether the folder of the standard library's code is missing, which is the one refusal that names the path it read. */
@@ -16166,16 +16188,13 @@ ZEND_FUNCTION(Sharp_Internal_readModule)
  * whichever install of PHP# runs it. */
 ZEND_FUNCTION(Sharp_Internal_libraryFolder)
 {
-	const char *code = sharp_library_code_folder();
-	const char *slash;
-
 	ZEND_PARSE_PARAMETERS_NONE();
 
-	if (!code || !(slash = strrchr(code, '/'))) {
+	if (sharp_library_folder_length == 0) {
 		sharp_throw_invalid_operation("This PHP# engine can't find its standard library. Reinstall PHP#.");
 		RETURN_THROWS();
 	}
-	RETURN_STR(zend_string_concat2(code, (size_t) (slash - code), "/library", sizeof("/library") - 1));
+	RETURN_STRINGL(sharp_library_folder_path, sharp_library_folder_length);
 }
 
 /* Spec section 32: a test file's module, the rows bindings holds, applies while a test of the class named class runs.
@@ -16642,11 +16661,18 @@ static bool sharp_scope_holds(const char *type, size_t length, const zend_class_
 	return true;
 }
 
-/* Whether `file` is code of the project, not of a Composer package under its vendor folder. */
+/* Whether `file` is code of the project, not of a Composer package under its vendor folder, and not of the standard
+ * library, whose files the engine loads by the real path it resolved at startup. */
 static bool sharp_project_file(const zval *file)
 {
-	return Z_TYPE_P(file) == IS_STRING && Z_STRLEN_P(file) != 0 && !strstr(Z_STRVAL_P(file), "/vendor/")
-		&& strncmp(Z_STRVAL_P(file), "vendor/", sizeof("vendor/") - 1) != 0;
+	if (Z_TYPE_P(file) != IS_STRING || Z_STRLEN_P(file) == 0 || strstr(Z_STRVAL_P(file), "/vendor/")
+		|| strncmp(Z_STRVAL_P(file), "vendor/", sizeof("vendor/") - 1) == 0) {
+		return false;
+	}
+
+	return sharp_library_folder_length == 0 || Z_STRLEN_P(file) <= sharp_library_folder_length
+		|| Z_STRVAL_P(file)[sharp_library_folder_length] != '/'
+		|| strncmp(Z_STRVAL_P(file), sharp_library_folder_path, sharp_library_folder_length) != 0;
 }
 
 /* Spec section 27: the report of a throw that escapes a PHP# entry point, on stderr, as Rust reports a panic: "error: "
@@ -22898,6 +22924,7 @@ static PHP_MINIT_FUNCTION(sharp)
 {
 	REGISTER_INI_ENTRIES();
 	sharp_find_executable_library_code();
+	sharp_resolve_library_folder();
 	sharp_container_dispose.function_name = zend_string_init_interned(ZEND_STRL("Sharp\\Container::dispose"), true);
 	const sharp_built_in collections[] = {SHARP_BUILT_IN_LIST, SHARP_BUILT_IN_MAP, SHARP_BUILT_IN_SET};
 	for (size_t i = 0; i < 3; i++) {
