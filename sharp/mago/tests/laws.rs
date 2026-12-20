@@ -781,20 +781,19 @@ fn a_law_that_only_carries_a_value_it_cannot_read_proves() {
     assert!(generation_file(&compiled(root, "app/Shared/Holder.sharp")).is_some());
 }
 
-/// A law that reads into a value whose type a law cannot read is refused for what it reads, as `JsonValue`'s `Any?`.
+/// A law that reads into a value of the type `Any`, as `JsonValue`'s `Any?`, knows nothing about it, so it cannot show what
+/// the value is.
 #[test]
-fn a_law_that_reads_into_a_value_it_cannot_read_is_refused() {
+fn a_law_that_reads_into_a_value_of_the_type_any_is_not_proven() {
     let law = "law readsThePayload(int id, JsonValue payload) => new Holder(id, payload).payload?.value == null;";
     let directory = lawful_project(&[("app/Shared/Holder.sharp", &holder(law))]);
     let root = directory.path();
 
-    let output = compile_without_lean(root);
+    let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
-        printed(&output).contains(
-            "error - unmodeled-construct: Law readsThePayload reaches Any in JsonValue. It reads types while the code runs."
-        ),
+        printed(&output).contains("error[law-unproven]: law readsThePayload is not proven"),
         "{}",
         printed(&output)
     );
@@ -1619,9 +1618,9 @@ fn a_law_reads_the_classes_of_a_data_enum_and_of_a_sealed_interface() {
 }
 
 /// A class outside any machine, enum or sealed interface has classes the running code alone tells apart, so a law that
-/// reads `Class.of` of its value keeps its refusal.
+/// reads `Class.of` of its value knows the class only as a value of its own, and cannot show it is the one `typeof` gives.
 #[test]
-fn a_law_over_the_class_of_a_class_outside_any_family_is_refused() {
+fn a_law_over_the_class_of_a_class_outside_any_family_is_not_proven() {
     let directory = lawful_project(&[(
         "app/Classes/Lamp.sharp",
         "namespace App.Classes;\n\npublic final class Lamp\n{\n    public Lamp(public int watts { get; }) { }\n\n    law aLampIsALamp(int watts) => Class.of(new Lamp(watts)) == typeof(Lamp);\n}\n",
@@ -1631,19 +1630,7 @@ fn a_law_over_the_class_of_a_class_outside_any_family_is_refused() {
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(
-            "error[unmodeled-construct]: Law aLampIsALamp reaches the plain PHP class Class in Lamp.aLampIsALamp."
-        ),
-        "{}",
-        printed(&output)
-    );
-    assert!(
-        printed(&output)
-            .contains("error[unmodeled-construct]: Law aLampIsALamp reaches a type test in Lamp.aLampIsALamp."),
-        "{}",
-        printed(&output)
-    );
+    assert!(printed(&output).contains("error[law-unproven]: law aLampIsALamp is not proven"), "{}", printed(&output));
 }
 
 /// `App.Props.Light`, the machine of a reported problem: a computed `isOn` that matches on `this`, reached through each
@@ -2272,28 +2259,22 @@ fn an_inherited_equality_between_two_classes_runs_as_the_runtime_runs_it() {
     assert!(!printed.contains("coinAndCashOfOneAmountAreEqual is not proven"), "{printed}");
 }
 
-/// The base class's `==` on a value of each of two classes runs each value's own methods, spec section 19, as the
-/// runtime calls it with both objects: a `Coin` weighs one by its override, a `Cash` by its cents, so a `Coin` equals a
-/// `Cash` of one cent whatever its own cents.
+/// Spec section 19: a class whose `==` calls a method a subclass can override owes laws no subclass can be made to
+/// keep, so the build refuses it through its owed laws and says how to keep the equality: make the method non-virtual,
+/// or the class sealed.
 #[test]
-fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
+fn an_equality_that_calls_an_overridable_method_is_refused() {
     let money = "namespace App.Scale;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n\n    public virtual int weight() readonly => this.cents;\n\n    public static bool operator ==(Money a, Money b) => a.weight() == b.weight();\n\n    public int hash() => this.weight();\n}\n";
-    let coin = "namespace App.Scale;\n\npublic final class Coin : Money, Tender\n{\n    public Coin(int cents) : super(cents) { }\n\n    public override int weight() readonly => 1;\n}\n";
-    let probe = "namespace App.Scale;\n\npublic class Probe\n{\n    public static bool same(Tender a, Tender b) => a == b;\n\n    law aCoinEqualsCashOfOne(int n) => Probe.same(new Coin(n), new Cash(1));\n}\n";
-    let directory = lawful_project(&[
-        ("app/Scale/Tender.sharp", "namespace App.Scale;\n\npublic sealed interface Tender : Equatable\n{\n}\n"),
-        ("app/Scale/Money.sharp", money),
-        ("app/Scale/Coin.sharp", coin),
-        (
-            "app/Scale/Cash.sharp",
-            "namespace App.Scale;\n\npublic final class Cash : Money, Tender\n{\n    public Cash(int cents) : super(cents) { }\n}\n",
-        ),
-        ("app/Scale/Probe.sharp", probe),
-    ]);
+    let directory = lawful_project(&[("app/Scale/Money.sharp", money)]);
 
     let output = compile(directory.path());
 
-    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(
+        printed(&output).contains("error[unmodeled-construct]: Law equalityIsReflexive reaches a call to the overridable method Money.weight in Money.operator ==. A law cannot know which implementation runs. Make weight() non-virtual, or the class sealed."),
+        "{}",
+        printed(&output)
+    );
 }
 
 /// `sharp build` refuses a law that reaches a construct the law translation does not model with the issue `mago
@@ -2369,6 +2350,63 @@ fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
         "{}",
         printed(&named)
     );
+}
+
+/// A type that declares `operator ==` and `hash()` owes the laws they keep together, spec section 19, which the law
+/// checker proves on every build: a `hash()` that reads a field its `==` ignores lets two equal values hash apart, so
+/// the build is refused, naming the law and the values that break it.
+#[test]
+fn a_hash_that_reads_a_field_its_equality_ignores_is_refused() {
+    let directory = library_project(&[(
+        "app/Point.sharp",
+        "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x;\n\n    public int hash() => this.x + this.z;\n}\n",
+    )]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains("app/Point.sharp:3:15: error[law-unproven]: law hashFollowsEquality is not proven\n"),
+        "{}",
+        printed(&built)
+    );
+    assert!(printed(&built).contains("fails for: a = new Point(0, 0), b = new Point(0, 1)"), "{}", printed(&built));
+}
+
+/// A type whose `operator ==` and `hash()` read the same fields keeps the laws they owe, so it builds.
+#[test]
+fn a_hash_that_reads_only_what_its_equality_compares_builds() {
+    let directory = library_project(&[(
+        "app/Point.sharp",
+        "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x && a.z == b.z;\n\n    public int hash() => this.x + this.z;\n}\n",
+    )]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(0), "{}", printed(&built));
+}
+
+/// A plain PHP function whose `extern` line says `uses none` gives the same value for the same arguments, so a `hash()`
+/// that reads a field through one keeps the laws its `==` owes.
+#[test]
+fn a_hash_through_a_pure_plain_php_function_keeps_the_laws_equality_owes() {
+    let helpers = (
+        "vendor/lib/clock/helpers.php",
+        "<?php\n\nfunction measure(string $text): int\n{\n    return strlen($text);\n}\n",
+    );
+    let stub = (
+        "app/Stubs/Measure.sharp",
+        "namespace App.Stubs;\n\nimport Lib;\n\nextern namespace Lib for measure;\nextern Lib.measure uses none;\n",
+    );
+    let tag = (
+        "app/Tag.sharp",
+        "namespace App;\n\nimport Lib;\n\npublic struct Tag\n{\n    public Tag(public string name { get; }, public int rank { get; }) { }\n\n    public static bool operator ==(Tag a, Tag b) => a.name == b.name;\n\n    public int hash() => Lib.measure(this.name);\n}\n",
+    );
+    let directory = library_project(&[tag, helpers, stub]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(0), "{}", printed(&built));
 }
 
 /// `sharp build` translates each PHP# file a law reaches, a package's in `includes` too, as `sharp build` does, so a
@@ -2626,7 +2664,7 @@ fn a_law_reaches_a_method_only_when_no_subclass_can_override_it() {
 
     assert_unmodeled(
         "namespace App.Shared;\n\npublic class Shape\n{\n    public virtual int sides() => 3;\n\n    law hasSides(Shape s) => s.sides() > 0;\n}\n",
-        "Law hasSides reaches a call to the overridable method Shape.sides in Shape.hasSides. A law cannot know which implementation runs.",
+        "Law hasSides reaches a call to the overridable method Shape.sides in Shape.hasSides. A law cannot know which implementation runs. Make sides() non-virtual, or the class sealed.",
     );
     assert_unmodeled(
         "namespace App.Shared;\n\npublic enum Shape\n{\n    case Low;\n    case High;\n\n    private int rank() => match (this) {\n        Shape.Low => 1,\n        Shape.High => 2,\n    };\n    public int twice() => Self.rank() * 2;\n\n    law twiceIsPositive(Shape s) => s.twice() > 0;\n}\n",
@@ -3979,7 +4017,7 @@ fn each_refusal_of_code_a_law_cannot_read_says_what_to_write_instead() {
     );
     let shape = (
         "app/Shared/Shape.sharp",
-        "namespace App.Shared;\n\nimport Lib;\nimport Lib.Clock;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int scaled { get => field; set => field = value; } = 0;\n\n    public static int hour(int a) => Clock.hour();\n    public static int length(string s) => Lib.measure(s);\n    public static int kept<T>(T item) => 1;\n\n    law l1(int a) => Shape.hour(a) == Shape.hour(a);\n    law l2(string s) => Shape.length(s) == Shape.length(s);\n    law l3(int a) => Shape.kept(a) == 1;\n    law l4(Shape s) => s.scaled == s.scaled;\n}\n",
+        "namespace App.Shared;\n\nimport Lib;\nimport Lib.Clock;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int scaled { get => field; set => field = value; } = 0;\n\n    public static int hour(int a) => Clock.hour();\n    public static int kept<T>(T item) => 1;\n\n    law l1(int a) => Shape.hour(a) == Shape.hour(a);\n    law l3(int a) => Shape.kept(a) == 1;\n    law l4(Shape s) => s.scaled == s.scaled;\n}\n",
     );
     let directory = lawful_project(&[shape, clock, helpers, stub]);
     let root = directory.path();
@@ -3990,7 +4028,6 @@ fn each_refusal_of_code_a_law_cannot_read_says_what_to_write_instead() {
     assert_eq!(output.status.code(), Some(1), "{printed}");
     for message in [
         "Law l1 reaches the plain PHP class Clock in Shape.hour. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
-        "Law l2 reaches the plain PHP function `Lib.measure` in Shape.length. Write the code the law reaches in PHP#, or pass the value plain PHP computes to the law as a parameter.",
         "Law l3 reaches the type parameter T in Shape.kept. Give it a type a law reasons about: int, bool, string, a List, a Map, or a PHP# class, enum or interface, with or without `?`.",
         "Law l4 reaches the accessor of Shape.scaled in Shape.l4. Compute the value in a method, and give the property no accessor body.",
     ] {
