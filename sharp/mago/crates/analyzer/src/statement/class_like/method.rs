@@ -645,9 +645,9 @@ pub(super) fn check_super_call(
     members: &[ClassLikeMember<'_>],
     name_span: Span,
 ) {
-    // Spec section 32: PHPUnit creates a test class with each test's name and passes it to `TestCase` itself, so a test
-    // class's constructor takes only its services and calls no super.
-    if context.codebase.class_extends(class.name, word(TEST_CASE)) {
+    // Spec section 32: `sharp test` creates a test class with no argument, so a test class's constructor takes only its
+    // services and calls no super.
+    if context.codebase.is_test_class(class.name) {
         let called = members.iter().find_map(|member| match member {
             ClassLikeMember::Method(method) if php_method_name(method) == b"__construct" => method.initializer.as_ref(),
             _ => None,
@@ -749,13 +749,13 @@ pub(super) fn check_super_call(
 /// Spec section 32: a test class takes its services in its constructor, so a test method takes only the values its data
 /// provider gives, and a method that runs before or after each test takes none. Reports each parameter of a `[Test]`
 /// method that no `[DataProvider]`, `[DataProviderExternal]` or `[TestWith]` gives values, and each parameter of a
-/// `[Before]` or `[After]` method, in a class that extends PHPUnit's `TestCase`.
+/// `[Before]` or `[After]` method, in a test class.
 pub(super) fn check_test_method_parameters(
     context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     members: &[ClassLikeMember<'_>],
 ) {
-    if !context.codebase.class_extends(class.name, word(TEST_CASE)) {
+    if !context.codebase.is_test_class(class.name) {
         return;
     }
     for member in members {
@@ -825,9 +825,6 @@ pub(super) fn check_own_parse(
         );
     }
 }
-
-/// The class every PHPUnit test extends.
-const TEST_CASE: &str = "PHPUnit\\Framework\\TestCase";
 
 /// The PHPUnit attributes that mark a test, a method run before or after each test, and the values of a test.
 const TEST: &[u8] = b"PHPUnit\\Framework\\Attributes\\Test";

@@ -89,7 +89,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
             Issue::error(format!("`{}` holds no test, so its test module would never run.", metadata.file))
                 .with_annotation(Annotation::primary(metadata.span).with_message("Declared here."))
                 .with_note(
-                    "Only a test of the file's class turns a test module on: a class that isn't abstract and extends `PHPUnit.Framework.TestCase`, in a folder `composer.json` lists under `autoload-dev`.",
+                    "Only a test of the file's class turns a test module on: a class that isn't abstract and has a method marked `[Test]`, in a folder `composer.json` lists under `autoload-dev`.",
                 )
                 .with_help("Move the module into the test file of the tests it serves."),
         );
@@ -302,8 +302,8 @@ pub(crate) fn check_program_services(context: &mut Context<'_, '_>, class: &Clas
     check_class_services(context, &services, class, Builds::Program(class.original_name));
 }
 
-/// Spec section 32: PHPUnit creates a test class, one that extends its `TestCase`, for each test, and an extension, one
-/// that implements its `Extension`, once, with `new`, so the container fills each parameter of their main constructor
+/// Spec section 32: `sharp test` creates a test class, one with a method marked `[Test]`, for each test, and PHPUnit
+/// creates an extension, one that implements its `Extension`, once, with `new`, so the container fills each parameter of their main constructor
 /// as a bound class's: a test class's from its file's test module over the base modules, rebuilt for every test, and an
 /// extension's from the base modules. A problem is reported at the parameter.
 pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
@@ -311,13 +311,12 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
     if !is_buildable(class) {
         return;
     }
-    // A test class with no main constructor of its own below `TestCase` takes PHPUnit's, which PHPUnit fills.
     let constructor = MethodIdentifier::new(class.name, word("__construct"));
     let declaring = codebase.get_declaring_method_identifier(&constructor).get_class_name();
-    if !codebase.class_extends(declaring, word(TEST_CASE)) && !codebase.class_implements(declaring, word(EXTENSION)) {
+    if !codebase.is_test_class(declaring) && !codebase.class_implements(declaring, word(EXTENSION)) {
         return;
     }
-    let overrides = if codebase.class_extends(class.name, word(TEST_CASE)) {
+    let overrides = if codebase.is_test_class(class.name) {
         codebase
             .modules
             .iter()
@@ -1345,7 +1344,7 @@ pub(crate) fn check_real_effect_in_test(
 /// modules, bind to a real implementation, since a test runs on fakes.
 pub(crate) fn check_real_effects_of_test_class(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let codebase = context.codebase;
-    if !is_buildable(class) || !has_test_method(context, class) {
+    if !is_buildable(class) || !codebase.is_test_class(class.name) {
         return;
     }
     let Some(constructor) = codebase.get_declaring_method(class.name, word("__construct")) else {
@@ -1492,34 +1491,19 @@ fn is_buildable(class: &ClassLikeMetadata) -> bool {
     class.kind.is_class() && !class.flags.is_abstract()
 }
 
-/// The class every PHPUnit test extends.
-const TEST_CASE: &str = "PHPUnit\\Framework\\TestCase";
-
 /// The interface every PHPUnit extension implements.
 const EXTENSION: &str = "PHPUnit\\Runner\\Extension\\Extension";
 
 /// Whether the file that declares `module`, a test module, holds a test, which alone turns a test module on, spec
 /// section 32: it is a test file, in a folder `composer.json` lists under `autoload-dev`, and its class isn't abstract
-/// and extends PHPUnit's `TestCase`, directly or through a parent, so PHPUnit runs its tests.
+/// and has a method marked `[Test]`, so `sharp test` runs its tests.
 fn holds_test(context: &Context<'_, '_>, module: &ModuleMetadata) -> bool {
     context.source_file.folder_namespace == Some(FolderNamespace::Test)
         && context.codebase.class_likes.values().any(|class| {
             class.span.file_id == module.span.file_id
                 && is_buildable(class)
-                && (context.codebase.class_extends(class.name, word(TEST_CASE)) || has_test_method(context, class))
+                && context.codebase.is_test_class(class.name)
         })
-}
-
-/// Whether `class` declares a method marked `[Test]`, the standard library's `Sharp.Testing.Test`.
-fn has_test_method(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> bool {
-    class.methods.iter().any(|method| {
-        context.codebase.get_method(class.name, *method).is_some_and(|method| {
-            method
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Testing\\Test"))
-        })
-    })
 }
 
 /// The namespace of `class`, in lowercase, as modules name theirs.

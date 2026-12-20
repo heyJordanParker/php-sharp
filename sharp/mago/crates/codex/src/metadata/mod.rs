@@ -1735,6 +1735,32 @@ impl CodebaseMetadata {
         self.test_files.contains(&file_id)
     }
 
+    /// Whether `class` is a test class, spec section 32: it declares or inherits a method marked `[Test]`, the standard
+    /// library's `Sharp.Testing.Test`, or extends PHPUnit's `TestCase`, which a test runner runs on a new object whose
+    /// services the container fills.
+    #[must_use]
+    pub fn is_test_class(&self, class: Word) -> bool {
+        let Some(metadata) = self.get_class_like(class) else {
+            return false;
+        };
+        if self.class_extends(class, mago_word::word("PHPUnit\\Framework\\TestCase")) {
+            return true;
+        }
+
+        std::iter::once(metadata.name).chain(metadata.all_parent_classes.iter().copied()).any(|name| {
+            self.get_class_like(name).is_some_and(|declaring| {
+                declaring.methods.iter().any(|method| {
+                    self.get_method(declaring.name, *method).is_some_and(|method| {
+                        method
+                            .attributes
+                            .iter()
+                            .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Testing\\Test"))
+                    })
+                })
+            })
+        })
+    }
+
     /// Whether the file `file_id` is one of the project's own, of a folder whose nearest `composer.json` says
     /// `"type": "project"`.
     #[inline]

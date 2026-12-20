@@ -1699,11 +1699,12 @@ impl<'analysis> Types<'analysis> {
     }
 
     /// How PHPUnit creates an object of the fully qualified class name `class` whose services the container fills, spec
-    /// section 32: a test class extends PHPUnit's `TestCase`, which PHPUnit creates with the test's name for each test,
-    /// and a PHPUnit extension implements its `Extension`, which PHPUnit creates with no argument. None for any other.
+    /// section 32: a test class declares a method marked `[Test]`, which `sharp test` creates with no argument for
+    /// each test, and a PHPUnit extension implements its `Extension`, which PHPUnit creates with no argument. None for
+    /// any other.
     #[must_use]
     pub fn filled_class(&self, class: Word) -> Option<FilledClass> {
-        if self.codebase.class_extends(class, word("PHPUnit\\Framework\\TestCase")) {
+        if self.codebase.is_test_class(class) {
             Some(FilledClass::Test)
         } else if self.codebase.class_implements(class, word("PHPUnit\\Runner\\Extension\\Extension")) {
             Some(FilledClass::Extension)

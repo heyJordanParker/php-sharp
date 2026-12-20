@@ -75,7 +75,18 @@ if ($mode === 'run') {
         }
         $failure = null;
         try {
-            $method->invokeArgs(new $class(), $values);
+            $object = new $class();
+            $filled = method_exists($object, '__sharpStartTest');
+            if ($filled) {
+                $object->__sharpStartTest();
+            }
+            try {
+                $method->invokeArgs($object, $values);
+            } finally {
+                if ($filled) {
+                    $object->__sharpEndTest();
+                }
+            }
         } catch (Throwable $thrown) {
             $expected = $thrown instanceof Sharp\Testing\ExpectationFailed;
             $frame = $expected ? (array_values(array_filter($thrown->getTrace(), fn ($step) => isset($step['file'])))[0] ?? []) : [];
