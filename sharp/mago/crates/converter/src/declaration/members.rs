@@ -680,6 +680,17 @@ impl Converter<'_, '_> {
             return;
         };
         let (class_name, metadata, class_is_final) = (class.name.clone(), class.metadata, class.is_final);
+        if self.is_taken_provider(method) {
+            let span = self
+                .docblock_before(method.span())
+                .map_or(method.span(), |(docblock, _)| Span::new(docblock.file_id, docblock.start, method.span().end));
+            self.delete_lines(span);
+            return;
+        }
+        if self.lifecycle(method) {
+            return;
+        }
+        let test = self.test_method(method);
         let name = method.name.value;
         let shown = String::from_utf8_lossy(name).into_owned();
         let Some(declared) = self.input.codebase.get_method(metadata.name, word(name)) else {
@@ -695,7 +706,8 @@ impl Converter<'_, '_> {
         }
         // A static method keeps `static`, and a subclass replaces it as it does an instance method, so it takes
         // `virtual` and `override` after it (spec section 11).
-        let is_constructor = name.eq_ignore_ascii_case(b"__construct");
+        let is_set_up = self.is_set_up(method);
+        let is_constructor = name.eq_ignore_ascii_case(b"__construct") || is_set_up;
         // PHP's `__toString()` is PHP#'s `string toString()`, which every conversion to text calls (spec section 18).
         let is_text = name.eq_ignore_ascii_case(b"__tostring");
         if is_text {
@@ -708,7 +720,11 @@ impl Converter<'_, '_> {
             return;
         }
         // A method that replaces another keeps the name of what it replaces.
-        if !is_constructor && !is_text && !self.input.codebase.method_is_overriding(metadata.name, word(name)) {
+        if test.is_none()
+            && !is_constructor
+            && !is_text
+            && !self.input.codebase.method_is_overriding(metadata.name, word(name))
+        {
             self.misnamed(name, method.name.span, "method", NameCase::Camel);
         }
         // PHP# reads a name as a property or a method by where it is written, so a class has one member of each name
@@ -731,14 +747,28 @@ impl Converter<'_, '_> {
             );
             return;
         }
-        self.attributes(&method.attribute_lists);
+        if let Some(test) = &test {
+            self.mark_test(method, test);
+        } else {
+            self.attributes(&method.attribute_lists);
+        }
         let is_abstract = has(&method.modifiers, |modifier| matches!(modifier, Modifier::Abstract(_))).is_some();
         let is_narrower =
             has(&method.modifiers, |modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
                 .is_some();
         // The access level the converter writes for a method PHP makes public, with no access modifier or `public`.
         let mut access = None;
-        if is_interface {
+        if is_set_up {
+            for modifier in &method.modifiers {
+                let span = modifier.span();
+                self.edits.delete(span.start.offset, self.skip_whitespace(span.end.offset));
+            }
+            self.edits.insert(function.span.start.offset, "public ");
+            if let Some(hint) = &method.return_type_hint {
+                self.edits.delete(method.parameter_list.right_parenthesis.end.offset, hint.span().end.offset);
+            }
+            access = Some("public ");
+        } else if is_interface {
             for modifier in method.modifiers.iter().filter(|modifier| modifier.is_read_visibility()) {
                 let span = modifier.span();
                 self.edits.delete(span.start.offset, self.skip_whitespace(span.end.offset));
@@ -751,6 +781,7 @@ impl Converter<'_, '_> {
             let written = self.public_access(ascii_lowercase_word(name), &declared.attributes, replaces);
             // An abstract method is there to be replaced, which a `private` one never is.
             let written = if is_abstract && written == "private " { "protected " } else { written };
+            let written = if test.is_some() { "public " } else { written };
             self.write_access(&method.modifiers, function.span, written);
             access = Some(written);
         }
@@ -832,7 +863,7 @@ impl Converter<'_, '_> {
                 return;
             }
             // An interface's member and an abstract method are replaced by definition, so they take neither marker.
-            let opening = if is_interface || is_abstract {
+            let opening = if is_interface || is_abstract || test.is_some() {
                 ""
             } else if overrides {
                 "override "
@@ -928,10 +959,14 @@ impl Converter<'_, '_> {
                     returned: Vec::new(),
                     static_fields: Vec::new(),
                 });
-                if is_constructor && let Some(parent) = metadata.direct_parent_class {
+                if is_constructor
+                    && !is_set_up
+                    && let Some(parent) = metadata.direct_parent_class
+                {
                     self.super_call(method, block, parent);
                 }
                 self.block(block);
+                self.test_throws(block);
                 self.declare_locals();
                 self.static_fields(method.span());
                 if gives_null {

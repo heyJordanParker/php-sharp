@@ -49,18 +49,24 @@ impl<'input> Converter<'input, '_> {
                 self.refuse(extends.extends.span, format!("`{shown}` is deprecated, and the PHP# checker warns on a class that extends it (spec section 27)"));
             }
         }
-        self.parents(metadata, None, class.extends.as_ref(), class.implements.as_ref());
+        let is_test = self.extends_test_case(metadata);
+        if is_test && let Some(extends) = &class.extends {
+            self.edits.delete(class.name.span.end.offset, extends.span().end.offset);
+            self.read_providers(&class.members);
+        }
+        self.parents(metadata, None, class.extends.as_ref().filter(|_| !is_test), class.implements.as_ref());
         let last = class
             .implements
             .as_ref()
             .and_then(|implements| implements.types.last())
-            .or_else(|| class.extends.as_ref().and_then(|extends| extends.types.last()))
+            .or_else(|| class.extends.as_ref().filter(|_| !is_test).and_then(|extends| extends.types.last()))
             .map(|parent| parent.span().end.offset);
         self.header_traits(metadata, &class.members, last, class.name.span.end.offset);
         self.docblock(class.span());
 
         let is_final = has(&class.modifiers, |modifier| matches!(modifier, Modifier::Final(_))).is_some();
-        self.members(metadata, &class.name, is_final, set_by_constructor(class), &class.members);
+        let constructor: &[u8] = if is_test { b"setUp" } else { b"__construct" };
+        self.members(metadata, &class.name, is_final, set_by_constructor(class, constructor), &class.members);
     }
 
     /// An interface, whose members PHP# writes with no access modifier (spec section 22).
@@ -125,6 +131,7 @@ impl<'input> Converter<'input, '_> {
         let is_internal = self.in_project()
             && types_only_their_namespace_uses(codebase, self.input.references, self.input.test_files)
                 .contains(&codebase.class_key(metadata.name));
+        let is_internal = is_internal && !self.extends_test_case(metadata);
         self.edits.insert(start, if is_internal { "internal " } else { "public " });
         if let Some(parameters) = self.type_parameters(&metadata.template_types, &metadata.template_variance, name.span)
             && !parameters.is_empty()

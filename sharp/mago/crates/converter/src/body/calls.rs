@@ -236,6 +236,9 @@ impl<'input> Converter<'input, '_> {
 
     /// `call`, the call `expression` makes, whose result the code reads where `used` says so.
     pub(super) fn call(&mut self, expression: &Expression<'_>, call: &Call<'_>, used: bool) {
+        if self.assertion(call) {
+            return;
+        }
         match call {
             Call::Method(call) => {
                 self.member_of(call.object, "a method call");

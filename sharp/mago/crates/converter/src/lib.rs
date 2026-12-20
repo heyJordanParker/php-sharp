@@ -154,6 +154,7 @@ pub fn convert(input: &Input<'_, '_>) -> Result<Converted, Vec<Refusal>> {
         renamed: Vec::new(),
         variables: Vec::new(),
         loops: Vec::new(),
+        tests: declaration::Tests::default(),
     };
     converter.program();
     if !converter.refusals.is_empty() {
@@ -279,6 +280,8 @@ struct Converter<'input, 'arena> {
     /// The loops and `switch` statements around the code being converted, the innermost last, which PHP's `break 2`
     /// counts.
     loops: Vec<Loop>,
+    /// What the conversion of a PHPUnit test class remembers across its members.
+    tests: declaration::Tests,
 }
 
 /// A loop or a `switch` statement around the code being converted.
@@ -509,6 +512,9 @@ impl<'input> Converter<'input, '_> {
                 .as_ref()
                 .map_or_else(|| short.clone(), |alias| String::from_utf8_lossy(alias.identifier.value).into_owned());
             if Imports::is_default(&name) && alias == short {
+                continue;
+            }
+            if declaration::is_phpunit_import(&name) {
                 continue;
             }
             // A class of PHP's root namespace is named where the file names it, by its own name, so its line goes: a

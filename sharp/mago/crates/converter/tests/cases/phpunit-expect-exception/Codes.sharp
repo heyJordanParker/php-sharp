@@ -1,0 +1,12 @@
+namespace App;
+
+public static class Codes
+{
+    public static int checkDigit(int code)
+    {
+        if (code < 0) {
+            throw new InvalidArgumentException("negative");
+        }
+        return code % 7;
+    }
+}

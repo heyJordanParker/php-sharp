@@ -9,6 +9,10 @@
 mod class;
 mod constructor;
 mod members;
+mod test;
+
+pub(crate) use test::Tests;
+pub(crate) use test::is_phpunit_import;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

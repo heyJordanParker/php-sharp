@@ -267,9 +267,9 @@ pub(super) fn required_constructor(members: &Sequence<'_, ClassLikeMember<'_>>) 
 
 /// Each property, as `$name`, that `class`'s constructor sets with `$this->name = …` in a statement of its own body,
 /// which runs on every path through it.
-pub(super) fn set_by_constructor(class: &mago_syntax::cst::Class<'_>) -> Vec<Vec<u8>> {
+pub(super) fn set_by_constructor(class: &mago_syntax::cst::Class<'_>, name: &[u8]) -> Vec<Vec<u8>> {
     let constructor = class.members.iter().find_map(|member| match member {
-        ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(b"__construct") => Some(method),
+        ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(name) => Some(method),
         _ => None,
     });
     let Some(MethodBody::Concrete(block)) = constructor.map(|method| &method.body) else {

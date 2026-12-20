@@ -1,0 +1,6 @@
+namespace App;
+
+public class Tally
+{
+    public int total { get; set; } = 0;
+}
