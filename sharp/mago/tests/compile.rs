@@ -4900,22 +4900,6 @@ fn an_app_that_reads_a_pgsql_constant_loads_pgsql() {
     assert_eq!(extensions_to_load(root), ["pgsql"]);
 }
 
-/// The PHP# package lists every builtin function, so its own files name every extension and count as no use.
-#[test]
-fn the_php_sharp_package_that_lists_every_builtin_function_loads_no_extension() {
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Builtins.sharp",
-        "namespace Sharp;\n\n// imagecreatetruecolor pg_connect\n",
-    );
-
-    compile_succeeds(root);
-
-    assert_eq!(extensions_to_load(root), Vec::<String>::new());
-}
-
 /// A class an extension owns, built in the app's own code, loads it.
 #[test]
 fn an_app_that_builds_a_redis_object_loads_redis_and_the_igbinary_it_needs() {

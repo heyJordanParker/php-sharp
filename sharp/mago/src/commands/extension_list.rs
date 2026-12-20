@@ -19,8 +19,6 @@ pub(crate) const EXTENSIONS: &str = "extensions.json";
 
 const OPTIONAL: [&str; 5] = ["gd", "igbinary", "imagick", "pgsql", "redis"];
 
-const LIBRARY_FOLDER: &str = "vendor/heyjordanparker/php-sharp-composer";
-
 const SKIPPED_FOLDERS: [&str; 3] = [".sharp", ".git", "node_modules"];
 
 const SOURCE_EXTENSIONS: [&str; 5] = ["php", "sharp", "inc", "phtml", "module"];
@@ -47,7 +45,25 @@ fn is_identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'\\' || byte >= 0x80
 }
 
+fn without_declarations(source: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(source.len());
+    let mut skipping = false;
+    for line in source.split_inclusive(|byte| *byte == b'\n') {
+        if !skipping && line.trim_ascii_start().starts_with(b"extern ") {
+            skipping = true;
+        }
+        if !skipping {
+            kept.extend_from_slice(line);
+        } else if line.contains(&b';') {
+            skipping = false;
+        }
+    }
+
+    kept
+}
+
 fn used_in(owners: &Owners, source: &[u8]) -> BTreeSet<&'static str> {
+    let source = &without_declarations(source)[..];
     let mut used = BTreeSet::new();
     let mut lowered = Vec::new();
     let mut start = 0;
@@ -95,9 +111,7 @@ fn source_files(root: &Path) -> Vec<PathBuf> {
                 continue;
             };
             if kind.is_dir() {
-                let skipped = entry.file_name().to_str().is_some_and(|name| SKIPPED_FOLDERS.contains(&name))
-                    || path == root.join(LIBRARY_FOLDER);
-                if !skipped {
+                if !entry.file_name().to_str().is_some_and(|name| SKIPPED_FOLDERS.contains(&name)) {
                     folders.push(path);
                 }
             } else if path
@@ -166,4 +180,24 @@ pub(crate) fn extensions_json(root: &Path) -> Result<Vec<u8>, serde_json::Error>
     bytes.push(b'\n');
 
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_only_declarations_of_gd_functions_uses_no_extension() {
+        let source = b"namespace Sharp.Internal;\n\nextern global.imagecreatetruecolor uses none;\nextern global.imagecreate\n    uses none;\n";
+
+        assert!(used_in(&Owners::new(), source).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_declares_and_calls_a_gd_function_uses_gd() {
+        let source =
+            b"<?php\n\nextern global.imagecreate uses none;\n\nfunction make() { return imagecreate(1, 1); }\n";
+
+        assert_eq!(used_in(&Owners::new(), source), BTreeSet::from(["gd"]));
+    }
 }
