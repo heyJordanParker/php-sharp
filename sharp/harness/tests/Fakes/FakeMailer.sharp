@@ -2,7 +2,4 @@ namespace Tests.Fakes;
 
 import App.Mail.Mailer;
 
-public class FakeMailer : Mailer
-{
-    public override List<string> sent { get; set; } = [];
-}
+public class FakeMailer : Mailer {}
