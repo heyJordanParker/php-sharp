@@ -1668,49 +1668,50 @@ mv "$messages.part.$$" "$messages"
 # PHP# compiles the standard library once, as a release does: the sharp this run built compiles sharp/composer, the
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
 # place of the library's sources. The copies of the package sharp/bin/test and the sharp tests install carry the folder.
+# It takes the profile folder the sharp was built into.
+lay_out_standard_library() {
+  local profile=$1 built folder sapi library published engine_folder
+  built="$target/$profile/sharp"
+  (cd "$root/sharp/composer" \
+    && "$record" "sharp build of the standard library" -- "$built" --no-version-check --threads "$jobs" build)
+  # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
+  # its own executable: sharp's embedded engine from library-code beside the sharp, and the engine's php and php-http
+  # from library-code in its install's bin, which the CLI, phpdbg and php-http's test binaries in the build folder's
+  # sapi folders reach through a link, since the suites run those and not the installed copy. sharp publish writes
+  # that code into the .sharp folder it keeps, so it publishes a copy of the package, beside the harness its
+  # mago.toml includes, and leaves sharp/composer/.sharp whole for the compiles that read its codex.
+  published="$target/standard-library.$$"
+  temporaries+=("$published")
+  mkdir -p "$published"
+  tar -C "$root/sharp" -cf - composer harness | tar -C "$published" -xf -
+  (cd "$published/composer" \
+    && "$record" "sharp publish of the standard library" -- "$built" --no-version-check --threads "$jobs" publish)
+  for folder in "$(dirname "$built")/library-code" "${MAGO_ENGINE:-$install}/bin/library-code"; do
+    mkdir -p "$folder"
+    cp -R "$published/composer/.sharp/library-code/." "$folder"
+  done
+  # The library itself goes beside sharp as library, as a release ships it in libexec/sharp: its sources, the
+  # codex and compiled files of sharp/composer/.sharp that the checker reads, and the files a program loads.
+  library="$(dirname "$built")/library"
+  rm -rf "$library.$$"
+  temporaries+=("$library.$$")
+  mkdir -p "$library.$$"
+  (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library src/Psr .sharp) \
+    | tar -C "$library.$$" -xf -
+  rm -rf "$library"
+  mv "$library.$$" "$library"
+  # The engine finds the library beside its library-code, so each library-code above has a library beside it.
+  ln -sfn "$library" "${MAGO_ENGINE:-$install}/bin/library"
+  engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
+  for sapi in cli phpdbg http; do
+    mkdir -p "$engine_folder/sapi/$sapi"
+    ln -sfn ../../install/bin/library-code "$engine_folder/sapi/$sapi/library-code"
+    ln -sfn ../../install/bin/library "$engine_folder/sapi/$sapi/library"
+  done
+}
 case $mode in
-  tests | bin | release)
-    built="$target/debug/sharp"
-    if [[ $mode == release ]]; then
-      built="$target/release/sharp"
-    fi
-    (cd "$root/sharp/composer" \
-      && "$record" "sharp build of the standard library" -- "$built" --no-version-check --threads "$jobs" build)
-    # The library's trees serve every platform, and its code is one engine build's, which each engine loads from beside
-    # its own executable: sharp's embedded engine from library-code beside the sharp, and the engine's php and php-http
-    # from library-code in its install's bin, which the CLI, phpdbg and php-http's test binaries in the build folder's
-    # sapi folders reach through a link, since the suites run those and not the installed copy. sharp publish writes
-    # that code into the .sharp folder it keeps, so it publishes a copy of the package, beside the harness its
-    # mago.toml includes, and leaves sharp/composer/.sharp whole for the compiles that read its codex.
-    published="$target/standard-library.$$"
-    temporaries+=("$published")
-    mkdir -p "$published"
-    tar -C "$root/sharp" -cf - composer harness | tar -C "$published" -xf -
-    (cd "$published/composer" \
-      && "$record" "sharp publish of the standard library" -- "$built" --no-version-check --threads "$jobs" publish)
-    for folder in "$(dirname "$built")/library-code" "${MAGO_ENGINE:-$install}/bin/library-code"; do
-      mkdir -p "$folder"
-      cp -R "$published/composer/.sharp/library-code/." "$folder"
-    done
-    # The library itself goes beside sharp as library, as a release ships it in libexec/sharp: its sources, the
-    # codex and compiled files of sharp/composer/.sharp that the checker reads, and the files a program loads.
-    library="$(dirname "$built")/library"
-    rm -rf "$library.$$"
-    temporaries+=("$library.$$")
-    mkdir -p "$library.$$"
-    (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library src/Psr .sharp) \
-      | tar -C "$library.$$" -xf -
-    rm -rf "$library"
-    mv "$library.$$" "$library"
-    # The engine finds the library beside its library-code, so each library-code above has a library beside it.
-    ln -sfn "$library" "${MAGO_ENGINE:-$install}/bin/library"
-    engine_folder="$(dirname "${MAGO_ENGINE:-$install}")"
-    for sapi in cli phpdbg http; do
-      mkdir -p "$engine_folder/sapi/$sapi"
-      ln -sfn ../../install/bin/library-code "$engine_folder/sapi/$sapi/library-code"
-      ln -sfn ../../install/bin/library "$engine_folder/sapi/$sapi/library"
-    done
-    ;;
+  tests | bin) lay_out_standard_library debug ;;
+  release | profiling) lay_out_standard_library "$mode" ;;
 esac
 
 # Cargo never deletes a copy of a crate it no longer uses, so every edit that rebuilt a crate left the build before it
