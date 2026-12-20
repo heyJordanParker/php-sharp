@@ -2357,7 +2357,7 @@ fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
 /// the build is refused, naming the law and the values that break it.
 #[test]
 fn a_hash_that_reads_a_field_its_equality_ignores_is_refused() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Point.sharp",
         "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x;\n\n    public int hash() => this.x + this.z;\n}\n",
     )]);
@@ -2377,7 +2377,7 @@ fn a_hash_that_reads_a_field_its_equality_ignores_is_refused() {
 /// a law written in the class stands, so no error points past the end of the file.
 #[test]
 fn an_equality_that_changes_state_is_refused_at_the_class_name() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Counted.sharp",
         "namespace App;\n\npublic class Counted\n{\n    public static int runs { get; private set; } = 0;\n\n    public Counted(public int id { get; }) { }\n\n    public static bool operator ==(Counted a, Counted b)\n    {\n        Counted.runs += 1;\n\n        return a.id == b.id;\n    }\n\n    public int hash() => this.id;\n}\n",
     )]);
@@ -2397,7 +2397,7 @@ fn an_equality_that_changes_state_is_refused_at_the_class_name() {
 /// laws and builds.
 #[test]
 fn an_equality_against_another_type_owes_no_laws() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Coin.sharp",
         "namespace App;\n\npublic class Coin\n{\n    public Coin(public int cents { get; }) { }\n\n    public static bool operator ==(Coin a, int cents) => a.cents == cents;\n\n    public int hash() => this.cents;\n}\n",
     )]);
@@ -2410,7 +2410,7 @@ fn an_equality_against_another_type_owes_no_laws() {
 /// A type whose `operator ==` and `hash()` read the same fields keeps the laws they owe, so it builds.
 #[test]
 fn a_hash_that_reads_only_what_its_equality_compares_builds() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Point.sharp",
         "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x && a.z == b.z;\n\n    public int hash() => this.x + this.z;\n}\n",
     )]);
@@ -2436,7 +2436,7 @@ fn a_hash_through_a_pure_plain_php_function_keeps_the_laws_equality_owes() {
         "app/Tag.sharp",
         "namespace App;\n\nimport Lib;\n\npublic struct Tag\n{\n    public Tag(public string name { get; }, public int rank { get; }) { }\n\n    public static bool operator ==(Tag a, Tag b) => a.name == b.name;\n\n    public int hash() => Lib.measure(this.name);\n}\n",
     );
-    let directory = library_project(&[tag, helpers, stub]);
+    let directory = lawful_project(&[tag, helpers, stub]);
 
     let built = analyze(directory.path());
 

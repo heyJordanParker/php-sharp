@@ -363,6 +363,12 @@ impl Reach {
         self.files.get(&file_id).map_or(&[], Vec::as_slice)
     }
 
+    /// Forgets each law file `keep` refuses, so a file that states a law a project never proves, as a standard library
+    /// file whose laws its own release proved, states none.
+    pub fn retain_law_files(&mut self, keep: impl Fn(FileId) -> bool) {
+        self.files.retain(|file_id, _| keep(*file_id));
+    }
+
     /// Each file that states a law.
     pub fn law_files(&self) -> impl Iterator<Item = FileId> + '_ {
         self.files.keys().copied()
