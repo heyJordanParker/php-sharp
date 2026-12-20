@@ -82,16 +82,18 @@ module : App.Shop
 namespace App.Shop;
 
 import App.Mail.Mailer;
-import PHPUnit.Framework.Attributes.Test;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 import Tests.Fakes.FakeMailer;
 
 …
 
-public class CheckoutTest : TestCase
+public class CheckoutTest
 {
     [Test]
-    public void sendsTheReceipt() { }
+    public void sendsTheReceipt() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
 }
 -->
 ```csharp

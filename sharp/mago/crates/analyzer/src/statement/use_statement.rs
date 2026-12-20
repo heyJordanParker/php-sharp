@@ -253,6 +253,25 @@ pub(crate) fn check_internal_import(context: &mut Context<'_, '_>, name: &Identi
     );
 }
 
+/// Spec section 32: PHP# tests are `[Test]` methods that check with `Expect`, so no PHP# file imports PHPUnit, and
+/// `sharp convert` moves a test that does.
+pub(crate) fn check_phpunit_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
+    let imported = php_name(name);
+    let root = b"PHPUnit";
+    if !imported.get(..root.len()).is_some_and(|start| start.eq_ignore_ascii_case(root))
+        || !matches!(imported.get(root.len()), None | Some(b'\\'))
+    {
+        return;
+    }
+
+    context.collector.report_with_code(
+        IssueCode::PhpunitImport,
+        Issue::error("PHP# tests use `[Test]` and `Expect`, not PHPUnit.")
+            .with_annotation(Annotation::primary(name.span()).with_message("Imported here."))
+            .with_help("Run `sharp convert` to move the test."),
+    );
+}
+
 fn check_typed_import(context: &mut Context<'_, '_>, name: &Identifier<'_>, fqn: Word, use_type: &UseType<'_>) {
     match use_type {
         UseType::Function(_) => {

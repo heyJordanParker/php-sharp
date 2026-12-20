@@ -37,7 +37,8 @@ SHARP,
 namespace Tests.Feature.Orders;
 
 import App.Orders.Placer;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 import Sharp.IO.Console;
 import Sharp.Testing.FakeConsole;
 
@@ -47,8 +48,13 @@ module : Tests.Feature.Orders
     singleton Console(FakeConsole fake) = fake;
 }
 
-public class ArchiveTest : TestCase
+public class ArchiveTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
+
     public ArchiveTest(private FakeConsole fake) { }
 
     public async string placing(string path)

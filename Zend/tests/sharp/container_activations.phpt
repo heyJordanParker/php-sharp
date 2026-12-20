@@ -10,15 +10,20 @@ namespace App.Shop;
 
 import App.Mail.Mailer;
 import App.Mail.LogMailer;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
 module : App.Shop
 {
     singleton Mailer = LogMailer;
 }
 
-public class CheckoutTest : TestCase
+public class CheckoutTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
 }
 SHARP,
 ]);

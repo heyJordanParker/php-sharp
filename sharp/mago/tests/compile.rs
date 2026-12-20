@@ -6026,7 +6026,7 @@ fn compile_reports_an_unavailable_law_checker_on_each_file_that_needs_it_and_who
 }
 
 /// A project of `kind`, `"project"` or `"library"`, with `app/` under `autoload` and `tests/` under `autoload-dev`,
-/// whose `composer.lock` lists `phpunit/phpunit` under `packages-dev` and `acme/report` under `packages`, both
+/// whose `composer.lock` lists `acme/fixtures` under `packages-dev` and `acme/report` under `packages`, both
 /// installed in `vendor/` with their plain PHP classes, and `files`.
 fn dev_package_project(kind: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -6041,17 +6041,12 @@ fn dev_package_project(kind: &str, files: &[(&str, &str)]) -> tempfile::TempDir 
     write(
         root,
         "composer.lock",
-        "{\"packages\": [{\"name\": \"acme/report\"}], \"packages-dev\": [{\"name\": \"phpunit/phpunit\"}]}\n",
+        "{\"packages\": [{\"name\": \"acme/report\"}], \"packages-dev\": [{\"name\": \"acme/fixtures\"}]}\n",
     );
     write(
         root,
-        "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-        "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n}\n",
-    );
-    write(
-        root,
-        "vendor/phpunit/phpunit/src/Framework/Test.php",
-        "<?php\n\nnamespace PHPUnit\\Framework;\n\ninterface Test\n{\n}\n",
+        "vendor/acme/fixtures/src/Fixture.php",
+        "<?php\n\nnamespace Acme\\Fixtures;\n\nabstract class Fixture\n{\n}\n",
     );
     write(
         root,
@@ -6065,7 +6060,7 @@ fn dev_package_project(kind: &str, files: &[(&str, &str)]) -> tempfile::TempDir 
     directory
 }
 
-/// A test class outside every `autoload-dev` folder extends PHPUnit's `TestCase`, a class of a dev-only package, one
+/// A class outside every `autoload-dev` folder extends `Fixture`, a class of a dev-only package, one
 /// `composer.lock` lists under `packages-dev`: a production install leaves the package out, so the class is refused
 /// with where tests go, and no `unused-class` names it too.
 #[test]
@@ -6074,7 +6069,7 @@ fn production_code_that_extends_a_class_of_a_dev_only_package_is_refused_with_wh
         "project",
         &[(
             "app/OptInTest.sharp",
-            "namespace App;\n\nimport PHPUnit.Framework.TestCase;\n\ninternal class OptInTest : TestCase\n{\n}\n",
+            "namespace App;\n\nimport Acme.Fixtures.Fixture;\n\ninternal class OptInTest : Fixture\n{\n}\n",
         )],
     );
 
@@ -6083,14 +6078,14 @@ fn production_code_that_extends_a_class_of_a_dev_only_package_is_refused_with_wh
     assert_eq!(
         issue_lines(&output),
         [
-            "app/OptInTest.sharp:5:28:error - production-uses-dev-package: `OptInTest` extends `TestCase`, from phpunit/phpunit, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/."
+            "app/OptInTest.sharp:5:28:error - production-uses-dev-package: `OptInTest` extends `Fixture`, from acme/fixtures, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/."
         ],
         "{}",
         printed(&output)
     );
 }
 
-/// The same test class in `tests/`, a folder `composer.json` lists under `autoload-dev`, compiles, and so does
+/// The same class in `tests/`, a folder `composer.json` lists under `autoload-dev`, compiles, and so does
 /// production code that extends a class of a package `composer.lock` lists under `packages`.
 #[test]
 fn a_test_in_an_autoload_dev_folder_and_production_code_of_a_required_package_compile() {
@@ -6098,7 +6093,7 @@ fn a_test_in_an_autoload_dev_folder_and_production_code_of_a_required_package_co
         "project",
         &[(
             "tests/OptInTest.sharp",
-            "namespace Tests;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class OptInTest : TestCase\n{\n}\n",
+            "namespace Tests;\n\nimport Acme.Fixtures.Fixture;\n\npublic class OptInTest : Fixture\n{\n}\n",
         )],
     );
     let required = dev_package_project(
@@ -7810,7 +7805,7 @@ fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
 }
 
 /// A local that holds an `Async<T>` and goes to an `assertSame` whose `actual` takes any value and asserts its type,
-/// as PHPUnit's does, is awaited by one `sharp format`, so the assertion compares the value and compiles.
+/// as a test library's does, is awaited by one `sharp format`, so the assertion compares the value and compiles.
 #[test]
 fn format_awaits_a_local_an_assertion_reads() {
     let report = "<?php\n\nnamespace Acme\\Report;\n\nabstract class Report\n{\n    /**\n     * @template ExpectedType\n     * @param ExpectedType $expected\n     * @psalm-assert =ExpectedType $actual\n     */\n    final public static function assertSame(mixed $expected, mixed $actual, string $message = ''): void\n    {\n    }\n}\n";

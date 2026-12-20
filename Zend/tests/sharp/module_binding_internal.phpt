@@ -72,15 +72,20 @@ SHARP,
     'tests/Store/LedgerTest.sharp' => <<<'SHARP'
 namespace App.Store;
 
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
 module : App.Store
 {
     transient Counter = new Counter();
 }
 
-public class LedgerTest : TestCase
+public class LedgerTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
 }
 SHARP,
 ]);

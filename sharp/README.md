@@ -34,7 +34,7 @@ sharp/bin/test --shard 2/3      # run the second of three slices of the PHP# sui
 sharp/bin/test --census         # also check every write and comparison of a field that holds a PHP# mark
 sharp/bin/test --spec           # also compile and run every code example in docs/spec.md and README.md
 sharp/bin/test --differential   # also check that php -l compiles every Zend/tests/sharp/*/*.sharp file
-sharp/bin/test --phpunit        # also run the PHP# test class in sharp/phpunit/ under PHPUnit
+sharp/bin/test --projects       # also build and test the projects sharp new writes, in an empty folder
 sharp/bin/test --linux --upstream # run Zend/tests but Zend/tests/sharp, ext/reflection, ext/tokenizer and ext/opcache, without opcache
 sharp/bin/test --mago           # run sharp/mago/'s workspace tests
 sharp/bin/php-extensions gd zip # check that each PHP extension is loaded, and call into each one
@@ -53,8 +53,6 @@ The engine runs only `.sharpc` files that `sharp build` wrote. So before any tes
 Each run points `TMPDIR` at a folder of its own and removes it when the run ends, after it stops `run-tests.php`, its workers and their tests when the run ends early, as on SIGTERM, so no file a test writes in the temporary folder reaches another run.
 
 `--differential` checks that every `.sharp` fixture `sharp build` accepted makes `php -l` print nothing but "No syntax errors detected", so a compile warning or deprecation also fails the run.
-
-`--phpunit` installs `sharp/phpunit/`, a Composer project that requires `sharp/composer/` and the PHPUnit version its `composer.lock` pins, into an empty `vendor/`, because Composer keeps an earlier run's copy of `sharp/composer/` while the lock is unchanged. It compiles it with the `sharp` it built, and runs its tests with the engine under PHPUnit twice: in one process, and with `--process-isolation`. Its PHP# test class extends PHPUnit's `TestCase` and declares a test module, so the run fails when the test module does not apply in PHPUnit's process, in the child process of `#[RunInSeparateProcess]`, or before the test's own `Before` method. It needs `composer` on the path, which the `sharp/docker/` image installs.
 
 `sharp/bin/test` runs the suite in the four ways production runs the engine, as every pull request's CI does: without opcache, in opcache shared memory with each test twice in one process, under `opcache.jit=function`, which compiles each function of a file as the file loads, and under `opcache.jit=tracing`, with every hot counter at 1. So a test written once runs under each JIT, and no test copies another to set a JIT of its own. Each expects the output of the run without opcache. A test whose output depends on the whole optimizer, such as a count of oplines the JIT left to the VM, sets `opcache.optimization_level=0x7FFEBFFF` in its `--INI--` section. The run of the whole suite then runs the whole-project proof of `sharp convert`.
 
@@ -341,9 +339,9 @@ A test run loads a PHP# class the way the app does. The test runner includes a t
 
 A test runner includes each `.sharp` test file it lists itself, past the plugin's loader, and plain PHP prints a `.sharp` file's source as output: Pest then reports "No tests found" and exits 0. So `phpunit.xml` names the plugin's bootstrap, `<phpunit bootstrap="vendor/heyjordanparker/php-sharp-composer/require-engine.php">`, in place of `vendor/autoload.php`. PHPUnit, Pest and ParaTest load it before any test file, in each child process too. It loads `vendor/autoload.php` when the runner hasn't, and on plain PHP it stops the run with "This project needs the PHP# engine" before any test file is read.
 
-**PHPUnit** finds a PHP# test class when `phpunit.xml` lists its files, as `<directory suffix="Test.sharp">tests</directory>` beside `<directory suffix="Test.php">tests</directory>`. A test file's test module applies while each of its tests runs (spec section 32), in PHPUnit's process, in the child process of `#[RunInSeparateProcess]` and under `--process-isolation`. `sharp/phpunit/` is such a project, and `sharp/bin/test --phpunit` runs it.
+**PHPUnit** runs plain PHP test files that use PHP# classes, and no PHP# file imports PHPUnit: `sharp convert` moves a PHPUnit test class to a `[Test]` class, and `sharp test` runs it (spec section 32).
 
-**Pest** runs on PHPUnit, with the same `phpunit.xml`. A Pest test file is plain PHP, so its `test()` and `it()` calls use PHP# classes as any PHP code does, and it declares no test module. Pest also runs a PHP# test class that `phpunit.xml` lists, and that class's test module applies.
+**Pest** runs on PHPUnit, with the same `phpunit.xml`. A Pest test file is plain PHP, so its `test()` and `it()` calls use PHP# classes as any PHP code does, and it declares no test module.
 
 **Parallel Pest** runs each worker as its own PHP process, started with the `php` that runs Pest, so start Pest with the engine. Every worker reads the same `.sharp/` folder, which the one `sharp build` before the run wrote. In the CLI, opcache's shared memory belongs to one process, so the workers share bytecode only through `opcache.file_cache`, when `php.ini` sets it with `opcache.enable_cli=1`. The engine caches a `.sharp` file under the revision of its compiled unit, not under the source's modification time. With `opcache.validate_timestamps=1`, the default, workers that share a file cache need nothing beyond the one compile before the run:
 

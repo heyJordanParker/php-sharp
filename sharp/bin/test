@@ -3,11 +3,11 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: sharp/bin/test [--linux] [--no-build] [--census] [--spec] [--differential] [--phpunit] [--shard <i>/<n> | paths...]" >&2
+  echo "usage: sharp/bin/test [--linux] [--no-build] [--census] [--spec] [--differential] [--projects] [--shard <i>/<n> | paths...]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --bless paths..." >&2
   echo "       sharp/bin/test [--linux] [--no-build] --upstream" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --mago [--shard <i>/<n>]" >&2
-  echo "       sharp/bin/test [--linux] [--no-build] --mago [--census] [--spec] [--differential] [--phpunit]" >&2
+  echo "       sharp/bin/test [--linux] [--no-build] --mago [--census] [--spec] [--differential] [--projects]" >&2
   echo "       sharp/bin/test [--linux] [--no-build] --examples [--shard <i>/<n>]" >&2
   exit 2
 }
@@ -22,7 +22,7 @@ build=true
 census=false
 spec=false
 differential=false
-phpunit=false
+projects=false
 upstream=false
 mago=false
 examples=false
@@ -42,7 +42,7 @@ for ((a = 0; a < ${#args[@]}; a++)); do
     --census) census=true ;;
     --spec) spec=true ;;
     --differential) differential=true ;;
-    --phpunit) phpunit=true ;;
+    --projects) projects=true ;;
     --upstream) upstream=true ;;
     --mago) mago=true ;;
     --examples) examples=true ;;
@@ -56,20 +56,20 @@ done
 if { $upstream || $mago; } && [[ ${#tests[@]} -gt 0 ]] || { $upstream && $mago; }; then
   usage
 fi
-if $upstream && { $census || $spec || $differential || $phpunit; }; then
+if $upstream && { $census || $spec || $differential || $projects; }; then
   usage
 fi
 # --mago with any of the suite's options runs sharp's workspace tests and the PHP# suite in one pool, as the Mac's job
 # runs them.
 suite=true
-if $mago && ! $census && ! $spec && ! $differential && ! $phpunit; then
+if $mago && ! $census && ! $spec && ! $differential && ! $projects; then
   suite=false
 fi
 if $mago && $suite && [[ -n $shard ]]; then
   usage
 fi
 # --examples runs the code examples alone, the part of the run --spec adds, and --shard slices them.
-if $examples && { $mago || $upstream || $census || $spec || $differential || $phpunit || ((${#tests[@]})); }; then
+if $examples && { $mago || $upstream || $census || $spec || $differential || $projects || ((${#tests[@]})); }; then
   usage
 fi
 if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
@@ -1389,7 +1389,7 @@ if [[ $os == linux ]]; then
 fi
 # The PHP# suite's part: its tests in each mode, the checks this run adds to them, and the proof of sharp convert.
 suite_options=()
-for check in census differential phpunit; do
+for check in census differential projects; do
   if ${!check}; then
     suite_options+=("--$check")
   fi
@@ -1464,31 +1464,9 @@ if $differential; then
   ready_unit "$unit"
 fi
 
-# A PHP# test class runs with its file's test module under real PHPUnit, at the version sharp/phpunit/composer.lock
-# pins: in PHPUnit's own process, in the child process of #[RunInSeparateProcess], and with every test in a child. The
-# install starts from nothing installed, because Composer keeps the copy of sharp/composer an earlier run installed while
-# the lock is unchanged, and the compile starts from nothing compiled, with the fixture's extension host, which loads
-# vendor/autoload.php on the engine. composer run-script runs post-autoload-dump with no flags.
-check_phpunit() {
-  local project="$root/sharp/phpunit" isolation
-  rm -rf "$project/vendor" "$project/.sharp"
-  if ! composer install --no-interaction --no-progress --quiet --working-dir="$project" \
-    || ! composer run-script --no-interaction post-autoload-dump --working-dir="$project" \
-    || ! PATH="$(dirname "$php"):$PATH" "$sharp_executable" --no-version-check --colors never --workspace "$project" build; then
-    failed+=("the PHPUnit fixture's install, post-autoload-dump and compile")
-    return
-  fi
-  for isolation in "" --process-isolation; do
-    if ! "$php" -d opcache.jit=disable "$project/vendor/bin/phpunit" --configuration "$project/phpunit.xml" \
-      --testdox ${isolation:+"$isolation"}; then
-      failed+=("PHPUnit ${isolation:-in one process}")
-    fi
-  done
-}
-
 # The project sharp new web writes passes its own test: in an empty folder, sharp new web shop, the PHP# package from
 # this tree installed as a path repository in place of the release its composer.json names, then sharp test, which
-# builds the project and runs HomeTest under PHPUnit on the built engine.
+# builds the project and runs its HomeTests on the built engine.
 check_new_project() {
   local scratch="$TMPDIR/new-project" shop repository install
   rm -rf "$scratch"
@@ -1515,12 +1493,7 @@ check_new_project() {
   fi
 }
 
-if $phpunit; then
-  add_unit 1 "a PHP# test class under PHPUnit, in sharp/phpunit" '' "$root" check_phpunit
-  ready_unit "$unit"
-fi
-
-if $phpunit; then
+if $projects; then
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
 fi
@@ -1550,7 +1523,7 @@ check_new_console() {
   fi
 }
 
-if $phpunit; then
+if $projects; then
   add_unit 1 "sharp new console, then sharp run, with nothing installed" '' "$root" check_new_console
   ready_unit "$unit"
 fi

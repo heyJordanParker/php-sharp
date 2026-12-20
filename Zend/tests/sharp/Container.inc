@@ -4,15 +4,11 @@ require __DIR__ . '/project.inc';
 
 // An app whose modules bind each lifetime and each kind of value, with an environment module and a nested namespace's
 // module that overrides its parent's, beside the PHP# package install_library installs, as a Composer project holds
-// it, and stubs of PHPUnit's TestCase, which a test file's class extends and PHPUnit creates
-// with each test's name, and of its Extension, in phpunit/.
+// it.
 // container_project compiles it with $files, loads it with container_load, and returns the project's folder.
 function container_project(string $name, array $files = []): string
 {
-    $root = compile_project($name, CONTAINER_APP + $files + install_library('vendor') + [
-        'phpunit/Framework/TestCase.sharp' => "namespace PHPUnit.Framework;\n\npublic abstract class TestCase\n{\n    public TestCase(public string name { get; }) { }\n}\n",
-        'phpunit/Runner/Extension/Extension.sharp' => "namespace PHPUnit.Runner.Extension;\n\nimport Sharp.IO.Console;\n\npublic interface Extension\n{\n    void bootstrap() uses Console;\n}\n",
-    ]);
+    $root = compile_project($name, CONTAINER_APP + $files + install_library('vendor'));
     container_load($root);
 
     return $root;
@@ -20,7 +16,7 @@ function container_project(string $name, array $files = []): string
 
 // Names the library's module of the project at $root as the library's autoloader does, and loads each class as it does:
 // from the class map mago compile writes, .sharp/classes.php, which holds each module's class, else from its folder, a
-// class of Sharp from the library's, and a class of PHPUnit from phpunit/.
+// class of Sharp from the library's.
 function container_load(string $root): void
 {
     $library = library_folder() . '/library';
@@ -39,7 +35,6 @@ function container_load(string $root): void
 
         return match (true) {
             str_starts_with($class, 'Sharp\\') => "$library/$file",
-            str_starts_with($class, 'PHPUnit\\') => "$root/phpunit/" . substr($file, strlen('PHPUnit/')),
             default => "$root/" . lcfirst($file),
         };
     };

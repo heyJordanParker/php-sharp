@@ -477,26 +477,27 @@ Checkout.maximum;
   - Too wide is a compile error in an application, for example a `public` member that nothing outside its namespace uses: "`Cart.recount` is public, and nothing outside `App.Shop` uses it." It runs in a project: a package whose `composer.json` does not say `"type": "library"`, a folder with no `composer.json` above it included, so no line left out turns the rule off. A library's members are used by the projects that install it, which the checker never sees, so it never runs there, nor on the standard library or a package installed in `vendor/`. A constructor is exempt: `new` calls it, so it reaches as far as its class.
   - A `public` member takes the narrowest access level that reaches every use, tried in the order `private`, `protected`, `internal`, and the error names it: "`Report.title` is public, and nothing outside `Report` and its subclasses uses it." with "Declare it `protected`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class." The help names both fixes, since a member a framework calls by name throws at run time once it is narrowed. A member must be visible to each class that overrides it, so an override counts as a use from the overriding class, a subclass in another namespace included, which `protected` reaches and `internal` does not. A subclass outside the namespace and other code of the namespace together need `public`. A `virtual` or `abstract` member is never `private`, since a private member is never replaced, so one only its class uses is `protected`.
   - A `public` type is as wide as its uses, as a member is, so one that nothing outside its namespace uses is too wide, a class, an interface, a struct, an enum and an event alike: `public event Quiet(int id);`, which only `App.Shop` creates, is "`Quiet` is public, and nothing outside `App.Shop` uses it." with "Declare it `internal`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on it." A use of the type or of a member of it counts, an `extends` or an `implements` included, and so do plain PHP calling one of its `[Export]` methods and a framework reading a marked attribute of the type or of one of its members. A module and an enum's case are exempt, since no code names them as types.
-  - A use from plain PHP counts as one from PHP#, a callable array such as `[Carts::class, 'show']` included. A use from a test file, in a folder `composer.json` lists under `autoload-dev`, is no use of a class or member declared outside the test folders, for "too wide" and "Nothing uses" alike, since a deploy leaves the tests out: a public method only a test calls is too wide, and a class only tests use is unused. A helper only tests call belongs in the test folder. **Each reach the checker can't see counts as a use from outside any namespace,** for "too wide", "too narrow" and "Nothing uses" alike: a class that carries an attribute whose class is marked `[DynamicallyAccessed]`, with every public member it has, the ones it inherits included; a class that extends a class marked `[DynamicallyAccessed]` that is no attribute class, directly or not, with every public and protected method it declares, as Eloquent creates each model and calls its relations and accessors; a member that carries such an attribute, an `[Export]` method and a program's `main`, with its class; and, in a test folder, a class, since its test runner creates it, as PHPUnit creates a test class, each method marked PHPUnit's `[Test]`, which the runner calls, and each method a `[DataProvider(nameof(OrderTest.rows))]` of one names. The framework that reads a marked attribute reaches the members it covers through reflection, as a router reaches a `[Route]` method, so `handle`, which `[Scheduled] public class Nightly : Sweep` inherits from `Sweep`, is not too wide. The mark says that reflection reaches the members it covers. It goes on a class, in its declaration, as `#[\Sharp\DynamicallyAccessed]` in a plain PHP library's source, or on an `extern` line of one (section 29), as `[DynamicallyAccessed] extern Model uses Database;`. On an attribute class it covers the classes and members that carry the attribute, and on any other class it covers each class that extends it. A test class needs no mark: `[Test] public void testItLists()` in `public final class OrderTest : TestCase` compiles with no `extern` line for `Test`, and a public method of a test class that carries neither `[Test]` nor a `DataProvider`'s name is still too wide. An `[Export]` method is exempt too, since plain PHP calls it through the global function it declares (section 23). Any other attribute, as PHP's `[Deprecated]`, `[Import]` or `[Key]`, says nothing about who uses the member, so the member is checked as one without it is. A public member only a view template uses is `internal`, since the checker never reads a template.
+  - A use from plain PHP counts as one from PHP#, a callable array such as `[Carts::class, 'show']` included. A use from a test file, in a folder `composer.json` lists under `autoload-dev`, is no use of a class or member declared outside the test folders, for "too wide" and "Nothing uses" alike, since a deploy leaves the tests out: a public method only a test calls is too wide, and a class only tests use is unused. A helper only tests call belongs in the test folder. **Each reach the checker can't see counts as a use from outside any namespace,** for "too wide", "too narrow" and "Nothing uses" alike: a class that carries an attribute whose class is marked `[DynamicallyAccessed]`, with every public member it has, the ones it inherits included; a class that extends a class marked `[DynamicallyAccessed]` that is no attribute class, directly or not, with every public and protected method it declares, as Eloquent creates each model and calls its relations and accessors; a member that carries such an attribute, an `[Export]` method and a program's `main`, with its class; and, in a test folder, a class, since its test runner creates it, as `sharp test` creates a test class, and each method marked `[Test]`, which the runner calls. The framework that reads a marked attribute reaches the members it covers through reflection, as a router reaches a `[Route]` method, so `handle`, which `[Scheduled] public class Nightly : Sweep` inherits from `Sweep`, is not too wide. The mark says that reflection reaches the members it covers. It goes on a class, in its declaration, as `#[\Sharp\DynamicallyAccessed]` in a plain PHP library's source, or on an `extern` line of one (section 29), as `[DynamicallyAccessed] extern Model uses Database;`. On an attribute class it covers the classes and members that carry the attribute, and on any other class it covers each class that extends it. A test class needs no mark: `[Test] public void itLists()` in `public final class OrderTest` compiles, and a public method of a test class that carries no `[Test]` is still too wide. An `[Export]` method is exempt too, since plain PHP calls it through the global function it declares (section 23). Any other attribute, as PHP's `[Deprecated]`, `[Import]` or `[Key]`, says nothing about who uses the member, so the member is checked as one without it is. A public member only a view template uses is `internal`, since the checker never reads a template.
   - **`internal` on a class or a member a reach the checker can't see reaches is too narrow, a compile error at its declaration,** since that reach comes from outside any namespace, where the engine would throw when it runs. A class with no access modifier is `internal`, so a test class with no `public` is refused, and so is `[Route("/offers")] internal string list()`: "`CartOffer.offer` is internal, and the framework that `Model` declares reaches it from outside `App.Tenant.Store.Entities`, so it throws when it runs." with "Declare it public." The error names who reaches: "its test runner", "the framework that reads `Route`", "the framework that `Model` declares", "plain PHP's call of its `[Export]` function" or "the engine that runs the program". A member of an `internal` class reaches no further than its class, so the class is refused. A private method of a marked base class's subclass that no code uses is one the framework calls from the base class's code, as Eloquent calls an accessor, so it is refused with "Declare it protected." The engine's check at run time stays.
 - **The engine holds `internal` when the code runs.** Code reaches an `internal` member from the member's namespace and each namespace below it, as the class or function it runs in names that namespace, plain PHP and PHP# alike. A method's class names it, a function's own name does when it runs in no class, and a file's top-level code and a closure outside any class count as the global namespace, so a plain PHP script or a test's top-level code reaches only `public` members. A member is `internal` when it is written so, and so is a `public` member of an `internal` class, unless it replaces a member of a parent class or an interface that reaches further, since code reaches it through that member, as the checker allows. So a call, a property read or write, a constant, and a callable string or array that `call_user_func` or `Closure::fromCallable` resolves, made from anywhere else, throw `Error` that names the member and its namespace, as a private one's does: "Call to internal method App\Billing\Ledger::total() from App\Shop\Checkout, outside namespace App\Billing". So does `new` of an `internal` class: "Cannot instantiate internal class App\Billing\Ledger from App\Shop\Checkout, outside namespace App\Billing". The engine checks where it checks `private` and keeps the outcome where it keeps that one's, so a use it already allowed costs nothing more. An `internal set` holds each write to the namespace the same way, where PHP checks `protected(set)`: "Cannot modify internal(set) property App\Billing\Ledger::$views from App\Shop\Checkout, outside namespace App\Billing". `get_object_vars`, `var_export` and an array cast that plain PHP makes leave out an `internal` property its code doesn't reach, while `Json.encode` writes every one, by the standard library's own rules.
 - **A class of an application that nothing uses is a compile error,** as a plugin nothing wires in never runs: "Nothing uses `Ghost`, so it never runs." A class is used when code outside it creates it, binds it in a module, names it as a type, extends or implements it, or names it in `typeof` or an attribute, and a use from plain PHP counts. It runs in a project, as the too-wide error does, so a library's classes are exempt. A class each reach the checker can't see covers counts as used, as does a class with a listener, a method written with `on` (section 15), which runs when its event is emitted with nothing wired by hand. A class a framework finds by scanning folders does not: the application binds it or names it. A module and an enum's case are exempt.
 - **A public member names its types.** The types of a `public` member's property, parameters and result hold no `Any`, `Any?` or `Object` at any depth, so an app's API states every type it takes and gives: `public Map<string, Any> checkoutPayload()` is a compile error, "`Store.checkoutPayload` is public, and a public member names its types: `Any` in `Map<string, Any>`." A type parameter is a named type, so `public T first<T>(List<T> items)` compiles. An interface's members count. An `internal` or private member and an `internal` class's members are exempt, and an override keeps its parent's types, so an override of a plain PHP method that takes `mixed` takes `Any?`. A value of an unknown shape is named by a struct that parses it (section 10). It runs in every project, a library's included, since it counts no use of the code, and it never runs on the standard library or on a package in `vendor/`.
 - **There is no named reach,** such as `internal(App\Tenant)`. A helper shared by sibling namespaces moves to their parent namespace.
 
-Code a framework calls needs no other declaration. PHPUnit calls a test method marked `[Test]`, and Eloquent creates each model and calls its relations and accessors once `Model` carries the mark (section 29):
+Code a framework calls needs no other declaration. `sharp test` calls a test method marked `[Test]`, and Eloquent creates each model and calls its relations and accessors once `Model` carries the mark (section 29):
 
 <!-- example framework-test-method -->
 ```csharp
 // tests/Feature/OrderTest.sharp
 namespace Tests.Feature;
 
-import PHPUnit.Framework.Attributes.Test;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
-public final class OrderTest : TestCase {
+public final class OrderTest {
     [Test]
-    public void testItLists() { }   // compiles: its test runner calls it, so it is not too wide
+    public void itLists() { Expect.that(this.one() == 1); }   // compiles: its test runner calls it, so it is not too wide
+    private int one() => 1;
 }
 ```
 
@@ -522,11 +523,13 @@ public final class CartOffer : Model {
 // tests/Feature/Entitlements/OwnersTest.sharp
 namespace App.Shared.Entitlements;               // a test may declare what it tests
 
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
-public class OwnersTest : TestCase
+public class OwnersTest
 {
-    public void testItListsTheOwners() { new Owners().of(7); }   // compiles: internal reachable
+    [Test]
+    public void itListsTheOwners() { Expect.that(new Owners().of(7).count() == 0); }   // compiles: internal reachable
 }
 ```
 
@@ -614,7 +617,7 @@ public class Profile
 }
 ```
 
-**A `late` member may stay unset after the constructor.** It is an instance field or an instance property with storage and no initial value, and the constructor need not set it. A read before its first write throws an `Error` that names it as PHP# writes it, and plain PHP's `ReflectionProperty::isInitialized()` gives false until that write, so a framework that fills it after construction tells a value it loaded from one it never loaded, as a PHPUnit test fills a field in `setUp()` and an ORM fills a row after `new`. A `late` static, a `late` member with an initial value, and a `late` computed or `lazy` property are compile errors.
+**A `late` member may stay unset after the constructor.** It is an instance field or an instance property with storage and no initial value, and the constructor need not set it. A read before its first write throws an `Error` that names it as PHP# writes it, and plain PHP's `ReflectionProperty::isInitialized()` gives false until that write, so a framework that fills it after construction tells a value it loaded from one it never loaded, as an ORM fills a row after `new`. A `late` static, a `late` member with an initial value, and a `late` computed or `lazy` property are compile errors.
 
 <!-- example late-members -->
 ```csharp
@@ -654,13 +657,15 @@ $order->title();                     // "Order A-12"
 // tests/CartTest.sharp
 namespace Tests;
 
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
-public class CartTest : TestCase
+public class CartTest
 {
-    private late List<string> items;                       // compiles: setUp fills it before each test
+    private late List<string> items;                       // compiles: a test fills it before it reads it
 
-    protected override void setUp() { this.items = ["tea"]; }
+    [Test]
+    public void fillsItems() { this.items = ["tea"]; Expect.that(this.items.count() == 1); }
 }
 ```
 
@@ -10067,7 +10072,7 @@ module
 
 - **An environment module is `Module.<Environment>.sharp`** beside the `Module.sharp` it overrides, such as `Module.Production.sharp`. `SHARP_ENV` picks it.
 - **A test module is declared in the test file that uses it,** with the same header. While a test of that file runs, its services are the test module's over the base modules, with no environment module, which is the set the compiler checks. A test class takes its services in its main constructor, and each test gets a new test object whose services come from the test module over the base modules.
-- **A PHPUnit extension takes its services in its main constructor too.** PHPUnit creates it once, before the first test, and its services come from the base modules of its namespace.
+- **A PHPUnit test class is not PHP# code.** A PHP# file that imports PHPUnit is a compile error, "PHP# tests use `[Test]` and `Expect`, not PHPUnit.", and `sharp convert` moves a PHPUnit test class to the `[Test]` form.
 
 <!-- example environment-module -->
 ```csharp
@@ -10089,8 +10094,8 @@ module : App.Shop
 namespace App.Shop;
 
 import App.Mail.Mailer;
-import PHPUnit.Framework.Attributes.Test;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 import Tests.Fakes.FakeMailer;
 
 module : App.Shop
@@ -10098,7 +10103,7 @@ module : App.Shop
     singleton Mailer = FakeMailer;                                             // the tests in this file get a FakeMailer
 }
 
-public class CheckoutTest : TestCase
+public class CheckoutTest
 {
     public CheckoutTest(private Checkout checkout, private Mailer mailer) { }
 
@@ -10106,31 +10111,12 @@ public class CheckoutTest : TestCase
     public void sendsTheReceipt()
     {
         this.checkout.pay("ada@example.com");
-        this.assertSame(["ada@example.com"], this.mailer.sent);
+        Expect.that(this.mailer.sent == ["ada@example.com"]);
     }
 }
 ```
 
-<!-- example phpunit-extension -->
-```csharp
-// tests/Support/ProgressReporter.sharp
-namespace Tests.Support;
-
-import PHPUnit.Runner.Extension.Extension;
-import PHPUnit.Runner.Extension.Facade;
-import PHPUnit.Runner.Extension.ParameterCollection;
-import PHPUnit.TextUI.Configuration.Configuration;
-import Sharp.IO.Console;
-
-public class ProgressReporter : Extension
-{
-    public ProgressReporter(private Console console) { }                       // built once, before the first test, from the base modules
-
-    public void bootstrap(Configuration configuration, Facade facade, ParameterCollection parameters) { … }
-}
-```
-
-**A missing or mistyped service is a compile error.** PHP# creates the classes a module binds, the classes that declare an `on` method (section 15), and the test classes and PHPUnit extensions of a test folder, each through its main constructor (section 9.1). Every parameter of their constructors, and every binding parameter, needs a binding in the module of its namespace or of a namespace above it. The compiler checks every such class, whether or not another class takes it. A class no module binds is ordinary code, created with `new`, such as `Money`.
+**A missing or mistyped service is a compile error.** PHP# creates the classes a module binds, the classes that declare an `on` method (section 15), and the test classes of a test folder, each through its main constructor (section 9.1). Every parameter of their constructors, and every binding parameter, needs a binding in the module of its namespace or of a namespace above it. The compiler checks every such class, whether or not another class takes it. A class no module binds is ordinary code, created with `new`, such as `Money`.
 
 <!-- example missing-service -->
 ```csharp
@@ -10596,7 +10582,7 @@ public synchronized class Recorder
 
 A project is a Composer package whose `composer.json` says `"type": "project"`. Its PHP# files sit in one shape, which `sharp new` writes, so any project reads like any other.
 
-- **The standard library ships with `sharp`,** which reads it from beside itself, so a project installs no package to build or run: `sharp build` and `sharp run` compile `app/`, the folders `autoload` lists, and `sharp test` compiles `tests/`, the folders `autoload-dev` lists, too, and installs the project's packages first when `vendor/` holds no PHPUnit. A copy of the library in `vendor/` is never read.
+- **The standard library ships with `sharp`,** which reads it from beside itself, so a project installs no package to build or run: `sharp build` and `sharp run` compile `app/`, the folders `autoload` lists, and `sharp test` compiles `tests/`, the folders `autoload-dev` lists, too, with no package installed and no `vendor/` folder. A copy of the library in `vendor/` is never read.
 - **`sharp run <file.sharp> [arguments]` runs a lone file with no project around it,** when no `composer.json` or `sharp.toml` sits in the working folder or above it: the file builds as an implicit console project in `<cache folder>/run/<hash of its absolute path>`, a second run of an unchanged file builds nothing, and the program reads its arguments through `Environment.arguments()`. The file declares its own namespace and a class with a `main`, and a file with none of either is a compile error that names what to write. A first line `#!/usr/bin/env -S sharp run` makes `./file.sharp` run it.
 - **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
 - **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``

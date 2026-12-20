@@ -1912,11 +1912,11 @@ gate_build_release() {
 }
 
 # The PHP# suite on the thread-safe engine, in the sharp/docker image, in the four modes, with the census, the
-# differential, PHPUnit, the whole-project proof of sharp convert, and every rule and example of sharp/bin/spec, which
+# differential, the projects sharp new writes, the whole-project proof of sharp convert, and every rule and example of sharp/bin/spec, which
 # CI's LINUX and SPEC jobs share.
 gate_linux() {
   step sharp/bin/build --linux
-  step sharp/bin/test --linux --census --differential --phpunit --spec
+  step sharp/bin/test --linux --census --differential --projects --spec
 }
 gate_upstream() {
   step sharp/bin/build --linux
@@ -2041,8 +2041,7 @@ gate_mago_tests() {
 
 # PLAIN_PHP on this machine's own PHP, with the release sharp build-release built, or that CI's PLAIN_PHP downloads
 # there. It installs heyjordanparker/php-sharp-composer from sharp/composer, which autoloads only and installs no
-# binary, then runs the release sharp on a one-class .sharp project, and sharp/phpunit's tests stop before a .sharp
-# test file's source prints.
+# binary, then runs the release sharp on a one-class .sharp project.
 composer_install() {
   local sharp="$target/release/sharp" version project="$TMPDIR/project" output
   if [[ ! -f $sharp ]]; then
@@ -2094,30 +2093,8 @@ SHARP
   fi
   "$sharp" --no-version-check build
 }
-# Plain PHP prints a .sharp file's source, and PHPUnit includes the fixture's .sharp test file itself, past the
-# plugin's loader. The fixture's bootstrap, sharp/composer/require-engine.php, stops the run before it does.
-plain_phpunit() {
-  local output
-  cd "$root/sharp/phpunit"
-  composer install --no-interaction --no-progress
-  if output=$(vendor/bin/phpunit 2>&1); then
-    echo "$output"
-    echo "PHPUnit passed on plain PHP." >&2
-    return 1
-  fi
-  echo "$output"
-  if ! grep -q 'This project needs the PHP# engine' <<< "$output"; then
-    echo "PHPUnit stopped on plain PHP without the engine's error." >&2
-    return 1
-  fi
-  if grep -q 'singleton Mailer = LogMailer' <<< "$output"; then
-    echo "PHPUnit printed tests/Shop/CheckoutTest.sharp's source." >&2
-    return 1
-  fi
-}
 gate_plain_php() {
   step composer_install
-  step plain_phpunit
 }
 
 # SPEED: what proving and compiling cost, in counts no load changes, against its merge base's green push run's,

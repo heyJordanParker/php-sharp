@@ -23,11 +23,17 @@ SHARP,
 namespace Tests;
 
 import App.Web;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 import Sharp.Testing.TestServer;
 
-public class WebTest : TestCase
+public class WebTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
+
     public WebTest() { }
 
     public string serves() => new TestServer<Web>().get("/").body.toText();

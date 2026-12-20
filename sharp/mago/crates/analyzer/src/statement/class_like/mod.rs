@@ -744,7 +744,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Class<'arena> {
         {
             check_program_services(context, class_like_metadata);
         }
-        // Spec section 32: PHPUnit creates a test class and an extension, and the container fills their services.
+        // Spec section 32: `sharp test` creates a test class, and the container fills its services.
         if context.dialect.is_sharp() {
             check_filled_services(context, class_like_metadata);
             check_real_effects_of_test_class(context, class_like_metadata);
@@ -1397,7 +1397,6 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
     let has_complete_hierarchy = !class_like_metadata.has_incomplete_hierarchy();
     if context.dialect.is_sharp() && has_complete_hierarchy && class_like_metadata.kind.is_class() {
         method::check_super_call(context, class_like_metadata, members, name_span.unwrap_or(declaration_span));
-        method::check_test_method_parameters(context, class_like_metadata, members);
         test_method::check_test_methods(context, members);
         method::check_own_parse(context, class_like_metadata, members);
     }

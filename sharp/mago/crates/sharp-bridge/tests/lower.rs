@@ -815,6 +815,10 @@ fn the_standard_library_module_names_its_own_namespace_as_any_module_does() {
     }
 }
 
+/// The body of a test class with one test, which a lowered test file declares.
+const TEST_BODY: &str =
+    "{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n";
+
 /// Spec section 32: a test file's module applies while a test of the class the file declares runs, so the file hands
 /// its bindings to the container for its class, as
 /// `\Sharp\Internal\testModule('App\Shop\CheckoutTest', \App\Shop\Module«CheckoutTest»::bindings())`, and
@@ -832,25 +836,29 @@ fn a_test_module_hands_its_bindings_to_the_container_for_the_class_its_file_decl
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n",
         ),
         (
-            "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-            "<?php namespace PHPUnit\\Framework; abstract class TestCase {}",
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        ),
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
         ),
     ];
     let file = |types: &str| {
         format!(
-            "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.FakeMailer;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{{\n    singleton Mailer = FakeMailer;\n}}\n\n{types}"
+            "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.FakeMailer;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{{\n    singleton Mailer = FakeMailer;\n}}\n\n{types}"
         )
     };
 
     let two = Lowered(common::checked(
         "tests/Shop/CheckoutTest.sharp",
-        &file("public class CheckoutTest : TestCase\n{\n}\n\npublic class RefundTest : TestCase\n{\n}\n"),
+        &file(&format!("public class CheckoutTest\n{b}\npublic class RefundTest\n{b}", b = TEST_BODY)),
         &library,
         lower,
     ));
     assert_eq!(
         two.diagnostics(),
-        ["16:14 compile error: A `.sharp` file declares one type: move `RefundTest` to `RefundTest.sharp`."]
+        ["21:14 compile error: A `.sharp` file declares one type: move `RefundTest` to `RefundTest.sharp`."]
     );
 
     // Each call of `\Sharp\Internal\testModule` the file makes.
@@ -866,13 +874,13 @@ fn a_test_module_hands_its_bindings_to_the_container_for_the_class_its_file_decl
         Lowered(common::checked("tests/Shop/Step.sharp", &file("public interface Step\n{\n}\n"), &library, lower));
     assert_eq!(
         interface.diagnostics(),
-        ["7:1 compile error: `tests/Shop/Step.sharp` holds no test, so its test module would never run."]
+        ["8:1 compile error: `tests/Shop/Step.sharp` holds no test, so its test module would never run."]
     );
     assert_eq!(calls(&interface), Vec::<u32>::new());
 
     let lowered = Lowered(common::checked(
         "tests/Shop/CheckoutTest.sharp",
-        &file("public class CheckoutTest : TestCase\n{\n}\n"),
+        &file(&format!("public class CheckoutTest\n{TEST_BODY}")),
         &library,
         lower,
     ));
@@ -890,29 +898,32 @@ fn a_test_module_hands_its_bindings_to_the_container_for_the_class_its_file_decl
     );
 }
 
-/// Spec section 32: PHPUnit runs the methods `Before` and `After` mark in its own process and in a child one, so
-/// each class of a test file starts its tests with the file's module before every other `Before` method and `setUp`, then
-/// fills the test object's services from it, and ends them after every other `After` method and `tearDown`, by
-/// priority. A test module with no bindings still
-/// applies, so its tests run without the environment modules. A class of any other file gets neither method.
+/// Spec section 32: `sharp test` calls `__sharpStartTest` before each test and `__sharpEndTest` after it, so each class
+/// of a test file starts its tests with the file's module, then fills the test object's services from it, and ends
+/// them. A test module with no bindings still applies, so its tests run without the environment modules. A class of
+/// any other file gets neither method.
 #[test]
 fn a_test_files_class_starts_each_test_with_the_test_module_and_ends_it_after() {
     let library = [
         ("app/Mail/Mailer.sharp", "namespace App.Mail;\n\npublic effect abstract class Mailer\n{\n}\n"),
         ("app/Mail/FakeMailer.sharp", "namespace App.Mail;\n\npublic class FakeMailer : Mailer\n{\n}\n"),
         (
-            "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-            "<?php namespace PHPUnit\\Framework; abstract class TestCase {}",
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        ),
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
         ),
     ];
     let file = |members: &str| {
         format!(
-            "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.FakeMailer;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{{\n{members}}}\n\npublic class CheckoutTest : TestCase\n{{\n}}\n"
+            "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.FakeMailer;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{{\n{members}}}\n\npublic class CheckoutTest\n{TEST_BODY}"
         )
     };
-    let hook = |name: &str, function: &str, argument: &str, then: &str, attribute: &str, priority: i64| {
+    let hook = |name: &str, function: &str, argument: &str, then: &str| {
         format!(
-            "METHOD [1] {name:?} @{{line}}-{{end}}\n  PARAM_LIST\n  null\n  STMT_LIST\n    CALL\n      ZVAL {function:?}\n      ARG_LIST\n{argument}{then}  ZVAL [1] \"void\"\n  ATTRIBUTE_LIST\n    ATTRIBUTE_GROUP\n      ATTRIBUTE\n        ZVAL {attribute:?}\n        ARG_LIST\n          ZVAL {priority}\n"
+            "METHOD [1] {name:?} @{{line}}-{{end}}\n  PARAM_LIST\n  null\n  STMT_LIST\n    CALL\n      ZVAL {function:?}\n      ARG_LIST\n{argument}{then}  ZVAL [1] \"void\"\n  null\n"
         )
     };
     let start = hook(
@@ -920,17 +931,14 @@ fn a_test_files_class_starts_each_test_with_the_test_module_and_ends_it_after() 
         "Sharp\\Internal\\startTest",
         "        CLASS_NAME\n          ZVAL [1] \"static\"\n",
         "    CALL\n      ZVAL \"Sharp\\\\Internal\\\\fillTest\"\n      ARG_LIST\n        VAR\n          ZVAL \"this\"\n",
-        "PHPUnit\\Framework\\Attributes\\Before",
-        i64::MAX,
     );
-    let end =
-        hook("__sharpEndTest", "Sharp\\Internal\\endTest", "", "", "PHPUnit\\Framework\\Attributes\\After", i64::MIN);
+    let end = hook("__sharpEndTest", "Sharp\\Internal\\endTest", "", "");
 
     for (members, line, table) in
-        [("    singleton Mailer = FakeMailer;\n", 12, "ARRAY [3]\n  ARRAY_ELEM\n"), ("", 11, "ARRAY [3]\n")]
+        [("    singleton Mailer = FakeMailer;\n", 13, "ARRAY [3]\n  ARRAY_ELEM\n"), ("", 12, "ARRAY [3]\n")]
     {
         let lowered = Lowered(common::checked("tests/Shop/CheckoutTest.sharp", &file(members), &library, lower));
-        let at = |hook: &str| hook.replace("{line}", &line.to_string()).replace("{end}", &(line + 2).to_string());
+        let at = |hook: &str| hook.replace("{line}", &line.to_string()).replace("{end}", &(line + 6).to_string());
 
         assert_eq!(lowered.declared("__sharpStartTest"), at(&start), "{members:?}");
         assert_eq!(lowered.declared("__sharpEndTest"), at(&end), "{members:?}");
@@ -954,20 +962,24 @@ fn a_test_files_class_starts_each_test_with_the_test_module_and_ends_it_after() 
     assert!(!methods.iter().any(|method| method == "__sharpStartTest" || method == "__sharpEndTest"), "{methods:?}");
 }
 
-/// Spec section 32: PHPUnit 13's `TestCase::__construct` is final, so a test class's main constructor lowers to no PHP
-/// constructor. The container fills its services in `__sharpStartTest`, through `__sharpServices`, which holds the
-/// constructor's body and declares the property each parameter promotes.
+/// Spec section 32: a test class's main constructor lowers to no PHP constructor. The container fills its services in
+/// `__sharpStartTest`, through `__sharpServices`, which holds the constructor's body and declares the property each
+/// parameter promotes.
 #[test]
 fn a_test_class_with_a_main_constructor_declares_no_php_constructor() {
     let library = [
         ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic effect abstract class Checkout\n{\n}\n"),
         ("tests/Shop/FakeCheckout.sharp", "namespace App.Shop;\n\npublic class FakeCheckout : Checkout\n{\n}\n"),
         (
-            "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-            "<?php namespace PHPUnit\\Framework; abstract class TestCase { final public function __construct(string $name) {} }",
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        ),
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
         ),
     ];
-    let code = "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = FakeCheckout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n";
+    let code = "namespace App.Shop;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{\n    transient Checkout = FakeCheckout;\n}\n\npublic class CheckoutTest\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    [Test]\n    public void uses() { Expect.require(this.checkout); }\n}\n";
     let lowered = Lowered(common::checked("tests/Shop/CheckoutTest.sharp", code, &library, lower));
     assert_eq!(lowered.diagnostics(), Vec::<String>::new(), "the source lowers");
     let methods: Vec<String> = lowered

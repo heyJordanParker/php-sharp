@@ -772,8 +772,7 @@ jobs:
           end: true
 
   # Installs heyjordanparker/php-sharp-composer from sharp/composer on the runner's own PHP, which autoloads only and
-  # installs no binary. Then runs the binary BUILD_RELEASE built on a one-class .sharp project, and sharp/phpunit's tests,
-  # which stop. On macOS, MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the
+  # installs no binary. Then runs the binary BUILD_RELEASE built on a one-class .sharp project. On macOS, MAC_TESTS runs the same check on its dev build, and release.yml's Mac build runs it on the
   # release binary.
   PLAIN_PHP:
     needs: [CHANGES, BUILD_RELEASE]
@@ -782,8 +781,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      # As CHANGES' checkout explains. git archive packs sharp/mago from the checkout's blobs, and sharp/phpunit's
-      # Composer project requires sharp/composer by its path.
+      # As CHANGES' checkout explains. git archive packs sharp/mago from the checkout's blobs.
       - name: git checkout
         id: checkout
         timeout-minutes: 1 # its longest: 7 s
@@ -798,7 +796,6 @@ jobs:
             /sharp/bin/
             /sharp/mago/
             /sharp/composer/
-            /sharp/phpunit/
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -818,9 +815,8 @@ jobs:
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/release"
       - name: Name the release the sharp reports
         run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
-      # sharp/bin/check plain-php runs sharp from Composer on plain PHP, then stops sharp/phpunit's tests on plain PHP
-      # before a .sharp test file's source prints, as it does on a machine.
-      - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
+      # sharp/bin/check plain-php runs sharp from Composer on plain PHP, as it does on a machine.
+      - name: Run mago from Composer on plain PHP
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         run: sharp/bin/check plain-php
@@ -941,7 +937,7 @@ jobs:
   # LINUX runs the PHP# suite on the thread-safe engine php-http runs, in two slices, each without opcache, in shared
   # memory twice per process, and under the tracing JIT production runs with the opcache. The slices balance by the
   # seconds sharp/baseline/seconds lists, and the one that weighs least runs sharp convert's whole-project proof, as
-  # sharp/bin/test explains. The last slice also runs the census, the differential and PHPUnit. A hosted runner can be
+  # sharp/bin/test explains. The last slice also runs the census, the differential and the projects sharp new writes. A hosted runner can be
   # 1.9 times slower than another on the same slice: LINUX (2/2) on an AMD EPYC 7763 ran its 246 s of modes in 474 s on
   # run 45038360121. The test jobs after BUILD_LINUX run in 8 slots, where 14 asked for a slot at once and waited up to
   # 13 minutes for one on staging run 46050402034, and the MAGO_CHECKS chain or the Mac ends after them (#957).
@@ -1051,7 +1047,7 @@ jobs:
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
           sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
-          ${{ matrix.shard == 2 && '--census --differential --phpunit' || '' }}
+          ${{ matrix.shard == 2 && '--census --differential --projects' || '' }}
       - &upload-shard-test-report
         name: Upload the test report
         if: ${{ !cancelled() }}
@@ -1836,7 +1832,7 @@ jobs:
             the code examples, slice 2 of 2
         run: |
           status=0
-          sharp/bin/test --no-build --mago --census --spec --differential --phpunit || status=$?
+          sharp/bin/test --no-build --mago --census --spec --differential --projects || status=$?
           echo "The test step took $SECONDS s."
           exit "$status"
       # Each suite's time and each test's, which the timeline shows as the one step above (#855).
@@ -1849,7 +1845,7 @@ jobs:
           if-no-files-found: warn
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the dev build the suites ran, in the folder that check
       # reads the release sharp from.
-      - name: Run mago from Composer on plain PHP, and stop sharp/phpunit's tests on it
+      - name: Run mago from Composer on plain PHP
         run: |
           mkdir -p "$RUNNER_TEMP/target/release"
           cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/release/sharp"

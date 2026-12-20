@@ -56,11 +56,8 @@ use crate::utils::names::sharp_class_like_name;
 use crate::visibility::is_within_namespace;
 use crate::visibility::namespace_of;
 
-/// PHPUnit's attribute of a test method, which its test runner calls.
-const PHPUNIT_TEST: &str = "PHPUnit\\Framework\\Attributes\\Test";
-
-/// PHPUnit's attribute that names the method whose rows a test method runs with, which its test runner calls.
-const PHPUNIT_DATA_PROVIDER: &str = "PHPUnit\\Framework\\Attributes\\DataProvider";
+/// The standard library's attribute of a test method, which its test runner calls.
+const TEST: &str = "Sharp\\Testing\\Test";
 
 /// Represents a checkable member (property or method) with its metadata.
 #[derive(Clone)]
@@ -876,7 +873,7 @@ fn from_test_of(
 /// Who reaches a class or a member where the checker can't see it, spec section 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ReachedBy {
-    /// The test runner, which creates a test class and calls its test methods, as PHPUnit does.
+    /// The test runner, which creates a test class and calls its test methods.
     TestRunner,
     /// The framework that reads the marked attribute class, as a router reads `Route`.
     Attribute(Word),
@@ -924,11 +921,10 @@ struct Reach {
 /// An `internal` member is its namespace's, which no framework reaches.
 /// - a member that carries a marked attribute, an `[Export]` method, which plain PHP calls through the global function
 ///   it declares, section 23, and a program's `main`, which the engine calls, section 27: the member and its class
-/// - a class in one of `test_files`, the files of an `autoload-dev` folder, which its test runner creates, as PHPUnit
-///   creates a test class, each of its methods marked [`PHPUNIT_TEST`], and each method a [`PHPUNIT_DATA_PROVIDER`] of
-///   one of them names
+/// - a class in one of `test_files`, the files of an `autoload-dev` folder, which its test runner creates, and
+///   each of its methods marked [`TEST`]
 fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_files: &HashSet<FileId>) -> Vec<Reach> {
-    let (test, provider) = (codebase.class_key(word(PHPUNIT_TEST)), codebase.class_key(word(PHPUNIT_DATA_PROVIDER)));
+    let test = codebase.class_key(word(TEST));
     let mut reaches = Vec::new();
     for (class_name, class) in classes.iter().copied() {
         let on = |member: Word, by: ReachedBy| Reach { member, on: *class_name, by };
@@ -982,14 +978,6 @@ fn unseen_reaches(codebase: &CodebaseMetadata, classes: &[ClassLike<'_>], test_f
                 if method.attributes.iter().any(|attribute| codebase.class_key(attribute.name) == test) {
                     members.push((*name, ReachedBy::TestRunner));
                 }
-                members.extend(
-                    method
-                        .attributes
-                        .iter()
-                        .filter(|attribute| codebase.class_key(attribute.name) == provider)
-                        .filter_map(|attribute| codebase.attribute_text(attribute, 0, b"methodName"))
-                        .map(|provided| (word(provided.to_ascii_lowercase()), ReachedBy::TestRunner)),
-                );
             }
         }
         if let Some(base) = marked_base(codebase, class) {
@@ -1083,7 +1071,7 @@ fn namespace_types(
 /// method and each that declares `main`, which runs as a program, plain PHP calls an `[Export]` method by the name of
 /// its global function, and the code that reads a marked attribute of a class or of one of its members reaches the
 /// class through reflection, which no use records, so none of them is refused. A class in one of `test_files`, the files of an
-/// `autoload-dev` folder, runs under its test runner, as PHPUnit creates a test class, so it is never refused either,
+/// `autoload-dev` folder, runs under its test runner, which creates a test class, so it is never refused either,
 /// nor is a class that extends or implements a class-like of a dev-only package, which `production-uses-dev-package`
 /// already refuses with where tests go.
 #[must_use]

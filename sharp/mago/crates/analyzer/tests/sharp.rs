@@ -1332,35 +1332,28 @@ fn the_dynamically_accessed_mark_on_a_base_class_reaches_its_subclasses() {
     );
 }
 
-/// PHPUnit's base class of a test and its attributes of a test method, as a project's `vendor` folder holds them.
-const PHPUNIT: [(&str, &str); 3] = [
-    (
-        "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-        "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n}\n",
-    ),
-    (
-        "vendor/phpunit/phpunit/src/Framework/Attributes/Test.php",
-        "<?php\n\nnamespace PHPUnit\\Framework\\Attributes;\n\n#[\\Attribute(\\Attribute::TARGET_METHOD)]\nfinal class Test\n{\n}\n",
-    ),
-    (
-        "vendor/phpunit/phpunit/src/Framework/Attributes/DataProvider.php",
-        "<?php\n\nnamespace PHPUnit\\Framework\\Attributes;\n\n#[\\Attribute(\\Attribute::TARGET_METHOD | \\Attribute::IS_REPEATABLE)]\nfinal class DataProvider\n{\n    public function __construct(public string $methodName)\n    {\n    }\n}\n",
-    ),
-];
-
-/// Spec section 5: in a test folder, an `autoload-dev` one, the test runner calls each method marked PHPUnit's `Test`
-/// and each method a `DataProvider` of one names, which the checker never sees, so neither is too wide with no
-/// declaration of the project's. A public method of a test class with neither is still too wide.
+/// Spec section 5: in a test folder, an `autoload-dev` one, the test runner calls each method marked `Test`, which the
+/// checker never sees, so it is not too wide with no declaration of the project's. A public method of a test class
+/// with no mark is still too wide.
 #[test]
 fn a_test_method_marked_test_is_reached_by_the_runner() {
-    let test = "namespace App.Shop;\n\nimport PHPUnit.Framework.Attributes.DataProvider;\nimport PHPUnit.Framework.Attributes.Test;\nimport PHPUnit.Framework.TestCase;\n\npublic final class OrderTest : TestCase\n{\n    [Test]\n    [DataProvider(nameof(OrderTest.rows))]\n    public void testItLists(int count) { }\n\n    public static List<List<int>> rows() => [[1]];\n\n    public void helper() { }\n}\n";
-    let mut files = PHPUNIT.to_vec();
-    files.push(("tests/Shop/OrderTest.sharp", test));
+    let test = "namespace App.Shop;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic final class OrderTest\n{\n    [Test]\n    public void itLists() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n\n    public void helper() { }\n}\n";
+    let files = vec![
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        ),
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+        ),
+        ("tests/Shop/OrderTest.sharp", test),
+    ];
 
     assert_eq!(
         too_wide(&files),
         [
-            "tests/Shop/OrderTest.sharp 15:17 `OrderTest.helper` is public, and nothing outside `OrderTest` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
+            "tests/Shop/OrderTest.sharp 13:17 `OrderTest.helper` is public, and nothing outside `OrderTest` uses it. | Declare it `private`, or, when a framework reaches it by name or by reflection, put an attribute whose class is marked `[DynamicallyAccessed]` on its class."
         ]
     );
 }
@@ -26740,7 +26733,7 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
     let production = module("app/Module.Production.sharp", "App", " : App");
     let test = (
         "tests/Shop/CartTest.sharp",
-        "namespace App.Shop;\n\nimport App.Recorder;\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Dispatcher;\n\nmodule : App.Shop\n{\n    singleton Dispatcher = Recorder;\n}\n\npublic class CartTest : TestCase\n{\n}\n",
+        "namespace App.Shop;\n\nimport App.Recorder;\nimport Sharp.Dispatcher;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{\n    singleton Dispatcher = Recorder;\n}\n\npublic class CartTest\n{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n",
     );
     let package = module("vendor/acme/billing/src/Module.sharp", "Acme", "");
     let below = "8:5 invalid-binding Only `app/Module.sharp` binds `Dispatcher`: an app binds it once, in its top module. | Remove this binding. The app's dispatcher serves every `emit`, and a test module replaces it in tests.";
@@ -26755,7 +26748,7 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
         (shop, vec![top], vec![below.to_string()]),
         (shop, vec![], vec![]),
         (production, vec![top, shop], vec![]),
-        (test, vec![top, TEST_CASE], vec![]),
+        (test, vec![top, TESTING[0], TESTING[1]], vec![]),
         (top, vec![package], vec![]),
         (top, vec![admin], vec![tied("admin/Module.sharp")]),
         (admin, vec![top], vec![tied("app/Module.sharp")]),
@@ -26765,35 +26758,24 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
     }
 }
 
-/// Spec section 32: PHPUnit 13's `TestCase::__construct` is final, so a test class's main constructor, which the
-/// container fills and PHP never runs, replaces nothing: the checker accepts it.
-#[test]
-fn a_test_class_declares_a_main_constructor_beside_a_final_test_case_constructor() {
-    let test_case = (
-        "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-        "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n    final public function __construct(string $name)\n    {\n    }\n}\n",
-    );
-    let checkout = ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic effect abstract class Checkout\n{\n}\n");
-    let fake = ("tests/Shop/FakeCheckout.sharp", "namespace App.Shop;\n\npublic class FakeCheckout : Checkout\n{\n}\n");
-    let test = (
-        "tests/Shop/CheckoutTest.sharp",
-        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = FakeCheckout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n",
-    );
-
-    assert_eq!(issues(test, &[test_case, checkout, fake]), Vec::<String>::new());
-}
-
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
 const DISPATCHER: (&str, &str) = (
     "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp",
     include_str!("../../../../composer/library/Sharp/Dispatcher.sharp"),
 );
 
-/// PHPUnit's `TestCase`, at its place in a project that installs PHPUnit, which a test file's class extends.
-const TEST_CASE: (&str, &str) = (
-    "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-    "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n}\n",
-);
+/// The standard library's `Test` attribute and `Expect` checks, which a test file's class marks and writes its tests
+/// with.
+const TESTING: [(&str, &str); 2] = [
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+        include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+    ),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+        include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+    ),
+];
 
 /// Spec section 15: a dispatcher runs the listeners of every event, which may reach any effect, so an implementation
 /// of `Dispatcher.dispatch` may too, while an implementation of any other declaration stays held to it. A call of
@@ -27119,6 +27101,29 @@ fn only_the_standard_library_imports_sharp_internal() {
     assert_eq!(worded(EVENTS, &[]), Vec::<String>::new());
 }
 
+/// Spec section 32: PHP# tests are `[Test]` methods that check with `Expect`, so a file imports nothing of PHPUnit, and
+/// the refusal names the command that moves a PHPUnit test.
+#[test]
+fn a_file_importing_phpunit_is_refused_naming_sharp_convert() {
+    let importing = (
+        "tests/Shop/CartTest.sharp",
+        "namespace Tests.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class CartTest : TestCase\n{\n}\n",
+    );
+
+    assert_eq!(
+        worded(
+            importing,
+            &[(
+                "vendor/phpunit/phpunit/src/Framework/TestCase.php",
+                "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n}\n"
+            )]
+        ),
+        [
+            "3:8 phpunit-import PHP# tests use `[Test]` and `Expect`, not PHPUnit. | Imported here. | Run `sharp convert` to move the test."
+        ]
+    );
+}
+
 /// The services spec section 32's examples bind: two interfaces, their classes, a class that takes a `Mailer`, and
 /// classes a binding expression takes.
 const BOUND_SERVICES: [(&str, &str); 11] = [
@@ -27433,7 +27438,7 @@ fn a_program_s_constructor_needs_a_binding_for_each_service_it_takes() {
 }
 
 /// Spec section 32: only a test start turns a test module on, so a test module belongs in a file that holds a test: a
-/// test file, one an `autoload-dev` folder holds, whose class isn't abstract and extends PHPUnit's `TestCase`, directly
+/// test file, one an `autoload-dev` folder holds, whose class isn't abstract and has a method marked `[Test]`, directly
 /// or through a parent. In a program's file, under `app/` or under `tests/`, and in an abstract test base, it would do
 /// nothing, and it is refused with the file named. In a test's file it compiles.
 #[test]
@@ -27441,7 +27446,7 @@ fn a_test_module_outside_a_test_file_is_refused() {
     let app = ("app/Module.sharp", "namespace App;\n\nmodule\n{\n}\n");
     let base = (
         "tests/ShopTestCase.sharp",
-        "namespace App;\n\nimport PHPUnit.Framework.TestCase;\n\npublic abstract class ShopTestCase : TestCase\n{\n}\n",
+        "namespace App;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic abstract class ShopTestCase\n{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n",
     );
     let program = |path: &'static str, class: &str| {
         (
@@ -27451,14 +27456,16 @@ fn a_test_module_outside_a_test_file_is_refused() {
             )),
         )
     };
-    let test = |path: &'static str, header: &str| {
+    let test = |path: &'static str, header: &str, method: &str| {
         (
             path,
             leak(format!(
-                "namespace App;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App\n{{\n}}\n\n{header}\n{{\n}}\n"
+                "namespace App;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App\n{{\n}}\n\n{header}\n{{\n{method}}}\n"
             )),
         )
     };
+    let owned =
+        "    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n";
     let misplaced = |line: u32, file: &str| {
         format!(
             "{line}:1 invalid-binding `{file}` holds no test, so its test module would never run. | Move the module into the test file of the tests it serves."
@@ -27468,14 +27475,14 @@ fn a_test_module_outside_a_test_file_is_refused() {
     for (written, expected) in [
         (program("app/Main.sharp", "Main"), vec![misplaced(3, "app/Main.sharp")]),
         (program("tests/MainTest.sharp", "MainTest"), vec![misplaced(3, "tests/MainTest.sharp")]),
-        (test("tests/CheckoutTest.sharp", "public class CheckoutTest : TestCase"), vec![]),
+        (test("tests/CheckoutTest.sharp", "public class CheckoutTest", owned), vec![]),
         (
-            test("tests/BaseTest.sharp", "public abstract class BaseTest : TestCase"),
-            vec![misplaced(5, "tests/BaseTest.sharp")],
+            test("tests/BaseTest.sharp", "public abstract class BaseTest", owned),
+            vec![misplaced(6, "tests/BaseTest.sharp")],
         ),
-        (test("tests/CartTest.sharp", "public class CartTest : ShopTestCase"), vec![]),
+        (test("tests/CartTest.sharp", "public class CartTest : ShopTestCase", ""), vec![]),
     ] {
-        let refused: Vec<String> = refusals(written, &[app, TEST_CASE, base])
+        let refused: Vec<String> = refusals(written, &[app, TESTING[0], TESTING[1], base])
             .into_iter()
             .filter(|refusal| refusal.contains("holds no test"))
             .collect();
@@ -27483,24 +27490,11 @@ fn a_test_module_outside_a_test_file_is_refused() {
     }
 }
 
-/// Spec section 32: PHPUnit creates a test object for each test with the test's name, and the container fills the test
-/// class's main constructor from its file's test module over the base modules. So the constructor calls no super, each
-/// of its parameters needs a binding, and a test method takes only its data provider's values, as a `Before` method
-/// takes none.
+/// Spec section 32: `sharp test` creates a test object for each test, and the container fills the test class's main
+/// constructor from its file's test module over the base modules. So the constructor calls no super, and each of its
+/// parameters needs a binding.
 #[test]
-fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_none() {
-    let test_case = (
-        "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-        "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n    public function __construct(string $name)\n    {\n    }\n}\n",
-    );
-    let attribute = |name: &'static str| {
-        (
-            leak(format!("vendor/phpunit/phpunit/src/Framework/Attributes/{name}.php")),
-            leak(format!(
-                "<?php\n\nnamespace PHPUnit\\Framework\\Attributes;\n\n#[\\Attribute(\\Attribute::TARGET_METHOD)]\nfinal class {name}\n{{\n}}\n"
-            )),
-        )
-    };
+fn a_test_class_takes_its_services_in_its_constructor() {
     let shop = ("app/Shop/Module.sharp", "namespace App.Shop;\n\nmodule\n{\n}\n");
     let mailer = ("app/Shop/Mailer.sharp", "namespace App.Shop;\n\npublic effect abstract class Mailer\n{\n}\n");
     let fake = ("tests/Shop/FakeMailer.sharp", "namespace App.Shop;\n\npublic class FakeMailer : Mailer\n{\n}\n");
@@ -27509,43 +27503,35 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
         (
             "tests/Shop/CheckoutTest.sharp",
             leak(format!(
-                "namespace App.Shop;\n\nimport PHPUnit.Framework.Attributes.Before;\nimport PHPUnit.Framework.Attributes.Test;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{{\n    singleton Mailer = FakeMailer;\n}}\n\npublic class CheckoutTest : TestCase\n{{\n{body}\n}}\n"
+                "namespace App.Shop;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{{\n    singleton Mailer = FakeMailer;\n}}\n\npublic class CheckoutTest\n{{\n{body}\n}}\n"
             )),
         )
     };
-    let others = [test_case, attribute("Test"), attribute("Before"), shop, mailer, fake, clock];
+    let others = [TESTING[0], TESTING[1], shop, mailer, fake, clock];
 
     let takes = test(
-        "    public CheckoutTest(private Mailer mailer) { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
+        "    public CheckoutTest(private Mailer mailer) { }\n\n    [Test]\n    public void sends() { Expect.require(this.mailer); }",
     );
     assert_eq!(refusals(takes, &others), Vec::<String>::new());
 
     let calls_super = test(
-        "    public CheckoutTest(private Mailer mailer) : super(\"sends\") { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
+        "    public CheckoutTest(private Mailer mailer) : super() { }\n\n    [Test]\n    public void sends() { Expect.require(this.mailer); }",
     );
     assert_eq!(
         refusals(calls_super, &others),
         [
-            "14:48 test-class-super-call PHPUnit names each test, so a test class's constructor calls no super. | Remove `: super(…)`, and take the class's services as the constructor's parameters."
+            "13:48 test-class-super-call `sharp test` creates a test class with no argument, so a test class's constructor calls no super. | Remove `: super(…)`, and take the class's services as the constructor's parameters."
         ]
     );
 
-    let unbound =
-        test("    public CheckoutTest(private Clock clock) { }\n\n    [Test]\n    public Clock sends() => this.clock;");
+    let unbound = test(
+        "    public CheckoutTest(private Clock clock) { }\n\n    [Test]\n    public void sends() { Expect.require(this.clock); }",
+    );
     assert_eq!(
         refusals(unbound, &others),
         [
-            "14:25 missing-service `CheckoutTest` needs an `App.Shop.Clock`, and no module binds one: the container can't build `CheckoutTest`. | Bind `App.Shop.Clock` in a module of `CheckoutTest`'s namespace or one above it, as in `transient App.Shop.Clock = App.Shop.Clock;`."
+            "13:25 missing-service `CheckoutTest` needs an `App.Shop.Clock`, and no module binds one: the container can't build `CheckoutTest`. | Bind `App.Shop.Clock` in a module of `CheckoutTest`'s namespace or one above it, as in `transient App.Shop.Clock = App.Shop.Clock;`."
         ]
-    );
-
-    let with_parameters = test(
-        "    [Before]\n    public void prepare(Mailer mailer) { }\n\n    [Test]\n    public Mailer sends(Mailer mailer) => mailer;",
-    );
-    let refused = "A test method takes only its data provider's values: take services in the test class's constructor. | Move the parameter to the test class's constructor, and read it from `this`.";
-    assert_eq!(
-        refusals(with_parameters, &others),
-        [format!("15:25 test-method-parameter {refused}"), format!("18:25 test-method-parameter {refused}")]
     );
 }
 
@@ -27667,7 +27653,8 @@ fn an_environment_or_test_module_is_checked_with_the_base_bindings_it_changes() 
         "app/Module.sharp",
         "namespace App;\n\nimport App.Features.Flags;\nimport App.Mail.Mailer;\nimport App.Mail.Wrapper;\nimport App.Mail.FlaggedMailer;\n\nmodule\n{\n    singleton Mailer = Wrapper;\n    singleton Flags = Flags;\n    transient FlaggedMailer = FlaggedMailer;\n}\n",
     );
-    let others: Vec<_> = BOUND_SERVICES.iter().copied().chain([looping, flagged, wrapper, base, TEST_CASE]).collect();
+    let others: Vec<_> =
+        BOUND_SERVICES.iter().copied().chain([looping, flagged, wrapper, base, TESTING[0], TESTING[1]]).collect();
     let captive = "10:5 captive-service The singleton `Mailer` holds the scoped `Flags`, which would outlive the scope it belongs to. | Make `Mailer` scoped too, or make `Flags` a singleton.";
     let cycle = "10:5 service-cycle `Mailer` needs itself through `LoopMailer`, so the container can never build it. | Break the cycle: one of these services must not take the next one.";
 
@@ -27704,15 +27691,15 @@ fn an_environment_or_test_module_is_checked_with_the_base_bindings_it_changes() 
     );
     let flags_test = (
         "tests/Mail/WrapperTest.sharp",
-        "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\nimport App.Features.FakeFlags;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App\n{\n    scoped Flags = FakeFlags;\n}\n\npublic class WrapperTest : TestCase\n{\n}\n",
+        "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\nimport App.Features.FakeFlags;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App\n{\n    scoped Flags = FakeFlags;\n}\n\npublic class WrapperTest\n{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n",
     );
     let flags_others: Vec<_> = BOUND_SERVICES
         .iter()
         .copied()
         .filter(|file| file.0 != "app/Features/Flags.sharp")
-        .chain([looping, flagged, wrapper, flags_base, effect_flags, real_flags, fake_flags, TEST_CASE])
+        .chain([looping, flagged, wrapper, flags_base, effect_flags, real_flags, fake_flags, TESTING[0], TESTING[1]])
         .collect();
-    assert_eq!(refusals(flags_test, &flags_others), [captive.replace("10:5", "12:5")], "{}", flags_test.0);
+    assert_eq!(refusals(flags_test, &flags_others), [captive.replace("10:5", "13:5")], "{}", flags_test.0);
 
     // The container applies every `Module.<SHARP_ENV>.sharp` of a class's namespace and those above it at once, so an
     // environment is checked as one set: the base modules under all of its modules. `QueueMailer` in `App.Mail` takes
@@ -29116,7 +29103,7 @@ fn a_test_modules_store_of_the_same_tenant_type_builds() {
     );
     let test = (
         "tests/Shop/StoresTest.sharp",
-        "namespace Shop;\n\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = FakeStores;\n}\n\npublic class StoresTest : TestCase\n{\n}\n",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = FakeStores;\n}\n\npublic class StoresTest\n{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n",
     );
 
     let fake = (
@@ -29124,7 +29111,7 @@ fn a_test_modules_store_of_the_same_tenant_type_builds() {
         "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\npublic class FakeStores : TenantStore<Tenant>\n{\n    public override async Tenant? find(string host) => new Tenant(host);\n}\n",
     );
 
-    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, fake, TEST_CASE]), Vec::<String>::new());
+    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, fake, TESTING[0], TESTING[1]]), Vec::<String>::new());
 }
 
 /// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.

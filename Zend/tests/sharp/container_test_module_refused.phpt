@@ -1,5 +1,5 @@
 --TEST--
-mago compile refuses a test module in a file that holds no test, naming the file: a program under tests/lib whose module says module : App would never run, since only a test of a class that extends PHPUnit's TestCase turns a test module on
+mago compile refuses a test module in a file that holds no test, naming the file: a program under tests/lib whose module says module : App would never run, since only a test of a class with a [Test] method turns a test module on
 --FILE--
 <?php
 require __DIR__ . '/program.inc';

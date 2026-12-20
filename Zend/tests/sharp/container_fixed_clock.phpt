@@ -31,15 +31,20 @@ namespace App.Billing;
 import Sharp.Testing.FakeClock;
 import Sharp.Time.Clock;
 import Sharp.Time.Instant;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
 module : App.Billing
 {
     singleton Clock = new FakeClock(Instant.parse("2026-10-22T18:30:00Z").unwrap());
 }
 
-public class InvoiceTest : TestCase
+public class InvoiceTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
 }
 SHARP,
 ]);

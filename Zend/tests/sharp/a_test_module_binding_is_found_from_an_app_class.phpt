@@ -31,7 +31,8 @@ namespace Tests.Feature.Orders;
 
 import App.Orders.Archive;
 import App.Orders.Receipts;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
 module : Tests.Feature.Orders
 {
@@ -39,8 +40,13 @@ module : Tests.Feature.Orders
     transient Archive = Archive;
 }
 
-public class ArchiveTest : TestCase
+public class ArchiveTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
+
     public ArchiveTest(private Archive archive) { }
 
     public string labelled() => this.archive.label();

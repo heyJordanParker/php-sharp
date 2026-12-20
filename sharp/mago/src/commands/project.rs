@@ -381,12 +381,6 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        // A project with PHPUnit tests restores its packages to run them, as PHPUnit is the one package they need.
-        let phpunit = root.join("vendor/bin/phpunit");
-        let has_phpunit_tests = root.join("tests/phpunit.xml").is_file();
-        if has_phpunit_tests && !phpunit.exists() && install.composer(&root, &["install"]) != ExitCode::SUCCESS {
-            return Ok(ExitCode::FAILURE);
-        }
         if root.join("vendor").is_dir() && !configuration.source.includes.iter().any(|include| include == "vendor") {
             configuration.source.includes.insert(0, "vendor".to_owned());
         }
@@ -396,30 +390,7 @@ impl TestCommand {
             return Ok(outcome.exit_code);
         }
 
-        let mut result = run_test_methods(&install, &root, self.filter.as_deref(), threads, !has_phpunit_tests);
-        if !has_phpunit_tests {
-            return Ok(result);
-        }
-
-        // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine
-        // host runs it as a program.
-        let mut command = install.program();
-        command.current_dir(&root).arg(&phpunit).args(["-c", "tests/phpunit.xml"]);
-        if let Some(filter) = &self.filter {
-            command.args(["--filter", filter]);
-        }
-
-        match process::status(&mut command) {
-            Ok(status) if status.success() => {}
-            Ok(_) => result = ExitCode::FAILURE,
-            Err(error) => {
-                eprintln!("error: vendor/bin/phpunit could not run: {error}.");
-
-                result = ExitCode::FAILURE;
-            }
-        }
-
-        Ok(result)
+        Ok(run_test_methods(&install, &root, self.filter.as_deref(), threads))
     }
 }
 
@@ -436,15 +407,8 @@ const TEST_RUNNER: &str = include_str!("tests.php");
 
 /// Runs each `[Test]` method of the project's `autoload-dev` folders on a fresh object for each case, in at most
 /// `threads` processes of the install's engine host, each running its share of the cases in turn, and prints what failed
-/// and how the run ended. `report_empty` says whether a run that found no test prints its ending too. Succeeds when
-/// every case did.
-fn run_test_methods(
-    install: &Install,
-    root: &Path,
-    filter: Option<&str>,
-    threads: usize,
-    report_empty: bool,
-) -> ExitCode {
+/// and how the run ended. Succeeds when every case did.
+fn run_test_methods(install: &Install, root: &Path, filter: Option<&str>, threads: usize) -> ExitCode {
     let runner = root.join(".sharp/tests.php");
     if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
         && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
@@ -474,10 +438,6 @@ fn run_test_methods(
         }
     };
     let labels: Vec<&str> = listed.lines().collect();
-    if labels.is_empty() && !report_empty {
-        return ExitCode::SUCCESS;
-    }
-
     let workers = threads.min(labels.len());
     let failures: Mutex<Vec<Option<Option<String>>>> = Mutex::new(vec![None; labels.len()]);
     let ended: Mutex<Vec<String>> = Mutex::new(vec![String::new(); workers]);

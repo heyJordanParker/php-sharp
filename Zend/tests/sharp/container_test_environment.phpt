@@ -12,15 +12,20 @@ namespace App.Shop;
 
 import App.Pricing.PriceRule;
 import App.Pricing.TaxRule;
-import PHPUnit.Framework.TestCase;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
 
 module : App.Shop
 {
     transient List<PriceRule> = [TaxRule];
 }
 
-public class CheckoutTest : TestCase
+public class CheckoutTest
 {
+    [Test]
+    public void checks() { Expect.that(this.one() == 1); }
+
+    private int one() => 1;
 }
 SHARP,
 ]);

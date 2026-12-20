@@ -34,7 +34,7 @@ $number->setValue($order, 'A-12');
 $number->isInitialized($order);      // true
 ```
 
-A PHPUnit test's field set in `setUp()` and an ORM row filled through reflection after `new` declare their members without a dummy initial value, so a save writes only the columns the row loaded.
+An ORM row filled through reflection after `new` declares its members without a dummy initial value, so a save writes only the columns the row loaded.
 
 ### Rejected: `required`
 

@@ -3138,12 +3138,16 @@ fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_serv
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule : App.Shop\n{\n    singleton Mailer = SmtpMailer;\n}\n",
         ),
         (
-            "vendor/phpunit/phpunit/src/Framework/TestCase.php",
-            "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n}\n",
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        ),
+        (
+            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
+            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
         ),
         (
             "tests/Shop/PanelTest.sharp",
-            "namespace Tests.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Mailer = SmtpMailer;\n}\n\npublic class PanelTest : TestCase\n{\n}\n",
+            "namespace Tests.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{\n    transient Mailer = SmtpMailer;\n}\n\npublic class PanelTest\n{\n    [Test]\n    public void checks() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n}\n",
         ),
         ("app/Shop/OrderPaid.sharp", "namespace App.Shop;\n\npublic event OrderPaid(int orderId);\n"),
         (

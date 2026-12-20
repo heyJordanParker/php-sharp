@@ -302,10 +302,9 @@ pub(crate) fn check_program_services(context: &mut Context<'_, '_>, class: &Clas
     check_class_services(context, &services, class, Builds::Program(class.original_name));
 }
 
-/// Spec section 32: `sharp test` creates a test class, one with a method marked `[Test]`, for each test, and PHPUnit
-/// creates an extension, one that implements its `Extension`, once, with `new`, so the container fills each parameter of their main constructor
-/// as a bound class's: a test class's from its file's test module over the base modules, rebuilt for every test, and an
-/// extension's from the base modules. A problem is reported at the parameter.
+/// Spec section 32: `sharp test` creates a test class, one with a method marked `[Test]`, for each test, so the
+/// container fills each parameter of its main constructor as a bound class's: from its file's test module over the
+/// base modules, rebuilt for every test. A problem is reported at the parameter.
 pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let codebase = context.codebase;
     if !is_buildable(class) {
@@ -313,20 +312,14 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
     }
     let constructor = MethodIdentifier::new(class.name, word("__construct"));
     let declaring = codebase.get_declaring_method_identifier(&constructor).get_class_name();
-    if !codebase.is_test_class(declaring) && !codebase.class_implements(declaring, word(EXTENSION)) {
+    if !codebase.is_test_class(declaring) || !codebase.is_test_class(class.name) {
         return;
     }
-    let overrides = if codebase.is_test_class(class.name) {
-        codebase
-            .modules
-            .iter()
-            .filter(|module| module.kind == ModuleKind::Test && module.span.file_id == class.span.file_id)
-            .collect()
-    } else if codebase.class_implements(class.name, word(EXTENSION)) {
-        Vec::new()
-    } else {
-        return;
-    };
+    let overrides = codebase
+        .modules
+        .iter()
+        .filter(|module| module.kind == ModuleKind::Test && module.span.file_id == class.span.file_id)
+        .collect();
     let services = Services::reading(codebase, overrides);
 
     check_class_services(context, &services, class, Builds::Filled(class.original_name));
@@ -357,7 +350,7 @@ fn check_class_services(
 
 /// What the container builds when it fills a parameter: a class a binding binds, with that binding and the span of
 /// the class in its value, the service of a binding's expression, a listener's class, with the first event it
-/// listens to, a program's class, or a test class or PHPUnit extension, whose services the container fills.
+/// listens to, a program's class, or a test class, whose services the container fills.
 #[derive(Clone, Copy)]
 enum Builds<'ctx> {
     Bound(Word, &'ctx BindingMetadata, Span),
@@ -1490,9 +1483,6 @@ fn single_class<'ctx>(codebase: &'ctx CodebaseMetadata, service: &TUnion) -> Opt
 fn is_buildable(class: &ClassLikeMetadata) -> bool {
     class.kind.is_class() && !class.flags.is_abstract()
 }
-
-/// The interface every PHPUnit extension implements.
-const EXTENSION: &str = "PHPUnit\\Runner\\Extension\\Extension";
 
 /// Whether the file that declares `module`, a test module, holds a test, which alone turns a test module on, spec
 /// section 32: it is a test file, in a folder `composer.json` lists under `autoload-dev`, and its class isn't abstract

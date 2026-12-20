@@ -16296,7 +16296,7 @@ static void sharp_container_forget(void)
 
 /* Spec section 32: a test of class starts, so the container uses the module of class's test file before every
  * other module, and builds every service again. The method the compiler gives each class of a test file, which
- * PHPUnit runs before each of its tests, calls this. */
+ * `sharp test` runs before each of its tests, calls this. */
 ZEND_FUNCTION(Sharp_Internal_startTest)
 {
 	zend_string *class;
@@ -16311,8 +16311,8 @@ ZEND_FUNCTION(Sharp_Internal_startTest)
 	sharp_container_activations_clear();
 }
 
-/* Spec section 32: fills the services of object, a test object or a PHPUnit extension, which PHPUnit creates with
- * new and no services. The compiler moves the main constructor of their class into __sharpServices, which this calls
+/* Spec section 32: fills the services of object, a test object, which `sharp test` creates with
+ * new and no services. The compiler moves the main constructor of its class into __sharpServices, which this calls
  * with each parameter filled from the modules of its class's namespace, as sharp_container_build fills a
  * constructor's, the module of the running test first. A class without a main constructor has none, so nothing is
  * filled. False after an exception. */
@@ -16343,7 +16343,7 @@ static bool sharp_container_fill(zend_object *object)
 
 /* Spec section 32: the test that starts fills the services of its test object, after startTest switched the container
  * to the test file's module and forgot every service, so each test's services are its own. The method the compiler
- * gives each test class, which PHPUnit runs before each of its tests, calls this. */
+ * gives each test class, which `sharp test` runs before each of its tests, calls this. */
 ZEND_FUNCTION(Sharp_Internal_fillTest)
 {
 	zend_object *test;
@@ -16353,21 +16353,6 @@ ZEND_FUNCTION(Sharp_Internal_fillTest)
 	ZEND_PARSE_PARAMETERS_END();
 
 	if (!sharp_container_fill(test)) {
-		RETURN_THROWS();
-	}
-}
-
-/* Spec section 32: a PHPUnit extension's services, filled once from the modules of its namespace when PHPUnit creates
- * it with no arguments, before the first test. Its PHP constructor, which the compiler writes, calls this. */
-ZEND_FUNCTION(Sharp_Internal_fillExtension)
-{
-	zend_object *extension;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_OBJ(extension)
-	ZEND_PARSE_PARAMETERS_END();
-
-	if (!sharp_container_fill(extension)) {
 		RETURN_THROWS();
 	}
 }
