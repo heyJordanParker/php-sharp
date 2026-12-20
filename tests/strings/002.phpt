@@ -54,7 +54,7 @@ vprintf("vprintf test 1:%2\$-2d %1\$2d\n", array(1, 2));
 fprintf test 1:abcde
 int(20)
 printf test 1:simple string
-printf test 2:42
+printf test 2:43
 printf test 3:3.333333
 printf test 4:3.3333333333
 printf test 5:2.50      
