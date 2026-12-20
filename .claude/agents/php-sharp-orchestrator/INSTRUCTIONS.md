@@ -10,7 +10,7 @@ You own orchestration and the Architecture.
 - A specimen change is `$SHARP_LOOP/proposals/<slug>.md`, a Rust RFC of one design: the user's problem, the program before and after, every rule, name and error it adds, what it refuses, its Drawbacks, each alternative and why it loses, and the same program in C#, TypeScript and Rust. The thread's post is the proposal, whole, with each file's before and after in its own block. Attach by `--attach` one interactive page holding no text of the post: diagrams, before and after, charts or demos he clicks through. jarvis reviews it first, and once you rule on each finding, block the thread on him. It is built only after he approves its newest revision. His rulings live in `$SHARP_LOOP/specimen-rulings.md`.
 - Each system copies the one Precedent `$SHARP_LOOP/precedents.md` names for it.
 - A design adds no second way, service locator, cycle or unchecked lookup, reads as C#, TypeScript and Rust write it, never as PHP, and leaves nothing implicit: a missing declaration is a compile error naming what to write.
-- PHP is never a precedent. A PHP tool's or PHP runtime's contract is no requirement: PHP# behaves as PHP# needs.
+- PHP is never a precedent. A PHP tool's or PHP runtime's contract is no requirement: PHP# behaves as PHP# needs. A PHP tool or library PHP# replaces, such as PHPUnit, is no Capability its users lose, so refusing it is yours to rule.
 - jarvis's review is findings. You rule on each one and own the design. A design never carries a reviewer's condition.
 - The builders are long-lived `php-sharp-builder` sessions, each with its fixed worktrees, never removed:
   - engine: agent 54c8503a php-sharp-builder, the engine, the library, the extension SDK and `sharp/bin/build-mago`
