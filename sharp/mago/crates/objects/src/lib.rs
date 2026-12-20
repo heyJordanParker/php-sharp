@@ -749,15 +749,20 @@ struct BatchPack {
 
 impl Objects {
     /// A batch whose objects [`Batch::finish`] puts in the store as one pack, which starts as a temporary file of the
-    /// store holding a pack's header.
+    /// store holding a pack's header. A name a file of an earlier process already holds is skipped for the next one.
     ///
     /// # Errors
     ///
     /// Returns the error of creating the store's folder or the pack's file.
     pub fn batch(&self) -> io::Result<Batch<'_>> {
         fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
-        let path = self.temporary();
-        let file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path);
+        let (path, file) = loop {
+            let path = self.temporary();
+            match fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                file => break (path, file),
+            }
+        };
         let mut file = io::BufWriter::new(file.map_err(at(Operation::CreateFile, &path))?);
         let header = pack_header(0);
         file.write_all(&header).map_err(at(Operation::WriteFile, &path))?;
@@ -955,6 +960,29 @@ mod tests {
         assert_ne!(first, objects.write_blob(b"other bytes").unwrap());
         assert_eq!(objects.read_blob(first).unwrap(), b"bytes");
         objects.read_tree(first).unwrap_err();
+    }
+
+    #[test]
+    fn a_batch_stores_its_pack_beside_the_leftover_files_of_a_killed_process() {
+        let folder = tempfile::tempdir().unwrap();
+        let objects = Objects::at(folder.path().join("objects"));
+        fs::create_dir_all(&objects.folder).unwrap();
+        let next = WRITES.load(Ordering::Relaxed);
+        let leftovers: Vec<PathBuf> = (0..1000)
+            .map(|count| objects.folder.join(format!("{TEMPORARY_PREFIX}{}_{}", std::process::id(), next + count)))
+            .collect();
+        for leftover in &leftovers {
+            fs::write(leftover, b"left by a killed build").unwrap();
+        }
+
+        let batch = objects.batch().unwrap();
+        let id = batch.write_blob(b"bytes").unwrap();
+        batch.finish().unwrap();
+
+        assert_eq!(objects.read_blob(id).unwrap(), b"bytes");
+        for leftover in &leftovers {
+            assert_eq!(fs::read(leftover).unwrap(), b"left by a killed build");
+        }
     }
 
     #[test]
