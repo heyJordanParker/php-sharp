@@ -16642,11 +16642,35 @@ static bool sharp_scope_holds(const char *type, size_t length, const zend_class_
 	return true;
 }
 
-/* Whether `file` is code of the project, not of a Composer package under its vendor folder. */
+/* Whether `file` is inside the folder `folder` of `length` bytes. */
+static bool sharp_file_in_folder(const zval *file, const char *folder, size_t length)
+{
+	return Z_STRLEN_P(file) > length && Z_STRVAL_P(file)[length] == '/' && strncmp(Z_STRVAL_P(file), folder, length) == 0;
+}
+
+/* Whether `file` is code of the project, not of a Composer package under its vendor folder, and not of the standard
+ * library the engine reads from beside its library-code, by the path the engine names it with or the real path PHP
+ * gives a file it opened. */
 static bool sharp_project_file(const zval *file)
 {
-	return Z_TYPE_P(file) == IS_STRING && Z_STRLEN_P(file) != 0 && !strstr(Z_STRVAL_P(file), "/vendor/")
-		&& strncmp(Z_STRVAL_P(file), "vendor/", sizeof("vendor/") - 1) != 0;
+	const char *code = sharp_library_code_folder();
+	const char *slash = code ? strrchr(code, '/') : NULL;
+	char library[MAXPATHLEN], real[MAXPATHLEN];
+
+	if (Z_TYPE_P(file) != IS_STRING || Z_STRLEN_P(file) == 0 || strstr(Z_STRVAL_P(file), "/vendor/")
+		|| strncmp(Z_STRVAL_P(file), "vendor/", sizeof("vendor/") - 1) == 0) {
+		return false;
+	}
+	if (slash && (size_t) (slash - code) + sizeof("/library") <= sizeof(library)) {
+		memcpy(library, code, (size_t) (slash - code));
+		memcpy(library + (slash - code), "/library", sizeof("/library"));
+		if (sharp_file_in_folder(file, library, strlen(library))
+			|| (realpath(library, real) && sharp_file_in_folder(file, real, strlen(real)))) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 /* Spec section 27: the report of a throw that escapes a PHP# entry point, on stderr, as Rust reports a panic: "error: "
