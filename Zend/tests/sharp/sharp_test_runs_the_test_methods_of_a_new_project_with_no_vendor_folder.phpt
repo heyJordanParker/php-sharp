@@ -60,6 +60,47 @@ SHARP);
 [$output, $status] = $run();
 echo $clean($output), "\nexit $status\n";
 
+file_put_contents("$hello/tests/ExpectTests.sharp", <<<'SHARP'
+namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class ExpectTests
+{
+    [Test]
+    public void requireGivesTheValue()
+    {
+        int? value = 7;
+        Expect.that(Expect.require(value) == 7);
+    }
+
+    [Test]
+    public void requireOfNullFails()
+    {
+        int? value = null;
+        Expect.require(value);
+    }
+
+    [Test]
+    public void throwsGivesTheThrown()
+    {
+        const thrown = Expect.throws<ArgumentException>(() => { throw new ArgumentException("no", "size"); });
+        Expect.that(thrown.parameter != null);
+    }
+
+    [Test]
+    public void throwsOfNothingFails()
+    {
+        Expect.throws<ArgumentException>(() => {});
+    }
+}
+
+SHARP);
+[$output, $status] = $run();
+echo $clean($output), "\nexit $status\n";
+unlink("$hello/tests/ExpectTests.sharp");
+
 $commands = file_get_contents("$hello/tests/CommandsTests.sharp");
 file_put_contents("$hello/tests/CommandsTests.sharp", str_replace('Hello from', 'Goodbye from', $commands));
 [$output, $status] = $run();
@@ -74,6 +115,10 @@ new: exit 0
 exit 0; vendor folder: no
 ✔ Test run with 6 tests passed after N seconds.
 exit 0
+✘ Test requireOfNullFails() recorded an issue at <hello>/tests/ExpectTests.sharp:19: Expectation failed: a value was required, and it is null
+✘ Test throwsOfNothingFails() recorded an issue at <hello>/tests/ExpectTests.sharp:32: Expectation failed: the body threw nothing
+✘ Test run with 10 tests failed after N seconds with 2 issues.
+exit 1
 ✘ Test greets() recorded an issue at <hello>/tests/CommandsTests.sharp:15: Expectation failed
 ✘ Test run with 6 tests failed after N seconds with 1 issue.
 exit 1

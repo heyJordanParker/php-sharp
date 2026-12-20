@@ -29,26 +29,9 @@ function test_classes(string $root): array
     return $classes;
 }
 
-function test_cases(ReflectionMethod $method): ?array
+function test_cases(string $root, string $filter): array
 {
-    $attributes = $method->getAttributes(TEST);
-    if ($attributes === []) {
-        return null;
-    }
-    $given = $attributes[0]->getArguments();
-    $arguments = $given['arguments'] ?? $given[0] ?? null;
-
-    return $arguments === null ? [[]] : array_map(fn ($argument) => [$argument], $arguments);
-}
-
-function test_label(string $name, array $arguments): string
-{
-    return $name . '(' . implode(', ', array_map(fn ($argument) => json_encode($argument), $arguments)) . ')';
-}
-
-$mode = $_SERVER['argv'][1] ?? '';
-if ($mode === 'list') {
-    $filter = $_SERVER['argv'][2] ?? '';
+    $cases = [];
     foreach (test_classes($root) as $class) {
         try {
             if (!class_exists($class)) {
@@ -59,33 +42,50 @@ if ($mode === 'list') {
             continue;
         }
         foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
-            $cases = test_cases($method);
-            foreach ($cases ?? [] as $index => $arguments) {
-                if ($filter !== '' && !str_contains("$class::{$method->getName()}", $filter)) {
-                    continue;
-                }
-                echo implode("\t", [$class, $method->getName(), $index, test_label($method->getName(), $arguments)]), "\n";
+            $attributes = $method->getAttributes(TEST);
+            if ($attributes === [] || ($filter !== '' && !str_contains("$class::{$method->getName()}", $filter))) {
+                continue;
+            }
+            $given = $attributes[0]->getArguments();
+            $arguments = $given['arguments'] ?? $given[0] ?? null;
+            foreach ($arguments === null ? [[]] : array_map(fn ($argument) => [$argument], $arguments) as $values) {
+                $label = $method->getName() . '(' . implode(', ', array_map(fn ($value) => json_encode($value), $values)) . ')';
+                $cases[] = [$class, $method, $values, $label];
             }
         }
+    }
+
+    return $cases;
+}
+
+$mode = $_SERVER['argv'][1] ?? '';
+if ($mode === 'list') {
+    foreach (test_cases($root, $_SERVER['argv'][2] ?? '') as [, , , $label]) {
+        echo $label, "\n";
     }
     exit(0);
 }
 
 if ($mode === 'run') {
-    [, , $class, $name, $index] = $_SERVER['argv'];
-    $method = new ReflectionMethod($class, $name);
-    $arguments = test_cases($method)[(int) $index];
-    try {
-        $method->invokeArgs(new $class(), $arguments);
-    } catch (Throwable $failure) {
-        $frame = $failure instanceof Sharp\Testing\ExpectationFailed ? ($failure->getTrace()[0] ?? []) : [];
-        $file = $frame['file'] ?? $failure->getFile();
-        $line = $frame['line'] ?? $failure->getLine();
-        echo "$file:$line: ", $failure instanceof Sharp\Testing\ExpectationFailed ? $failure->getMessage() : $failure::class . ': ' . $failure->getMessage(), "\n";
-        exit(1);
+    $share = (int) $_SERVER['argv'][2];
+    $of = (int) $_SERVER['argv'][3];
+    foreach (test_cases($root, $_SERVER['argv'][4] ?? '') as $at => [$class, $method, $values, $label]) {
+        if ($at % $of !== $share) {
+            continue;
+        }
+        $failure = null;
+        try {
+            $method->invokeArgs(new $class(), $values);
+        } catch (Throwable $thrown) {
+            $expected = $thrown instanceof Sharp\Testing\ExpectationFailed;
+            $frame = $expected ? ($thrown->getTrace()[0] ?? []) : [];
+            $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': '
+                . ($expected ? $thrown->getMessage() : $thrown::class . ': ' . $thrown->getMessage());
+        }
+        echo json_encode(['at' => $at, 'label' => $label, 'failure' => $failure]), "\n";
     }
     exit(0);
 }
 
-fwrite(fopen('php://stderr', 'w'), "usage: tests.php list [filter] | run <class> <method> <case>\n");
+fwrite(fopen('php://stderr', 'w'), "usage: tests.php list [filter] | run <share> <of> [filter]\n");
 exit(2);

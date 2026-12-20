@@ -7,8 +7,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -425,22 +423,21 @@ impl TestCommand {
     }
 }
 
-/// One run of one `[Test]` method: `class` and `method` name it, `index` is the position of its argument in
-/// `[Test(arguments: [...])]`, and `label` is how a report names it.
-struct TestCase {
-    class: String,
-    method: String,
-    index: String,
-    label: String,
+/// What a worker process reports of one case: its position in the listing, and the line and message of its failure.
+#[derive(serde::Deserialize)]
+struct Reported {
+    at: usize,
+    failure: Option<String>,
 }
 
 /// The script that lists and runs the project's `[Test]` methods, written to the project's compiled folder, from where
 /// the engine finds the project's extensions.
 const TEST_RUNNER: &str = include_str!("tests.php");
 
-/// Runs each `[Test]` method of the project's `autoload-dev` folders, each case in a process of the install's engine
-/// host on a fresh object, `threads` at once, and prints what failed and how the run ended. `report_empty` says whether
-/// a run that found no test prints its ending too. Succeeds when every case did.
+/// Runs each `[Test]` method of the project's `autoload-dev` folders on a fresh object for each case, in at most
+/// `threads` processes of the install's engine host, each running its share of the cases in turn, and prints what failed
+/// and how the run ended. `report_empty` says whether a run that found no test prints its ending too. Succeeds when
+/// every case did.
 fn run_test_methods(
     install: &Install,
     root: &Path,
@@ -476,61 +473,60 @@ fn run_test_methods(
             return ExitCode::FAILURE;
         }
     };
-    let cases: Vec<TestCase> = listed
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(4, '\t');
-
-            Some(TestCase {
-                class: fields.next()?.to_owned(),
-                method: fields.next()?.to_owned(),
-                index: fields.next()?.to_owned(),
-                label: fields.next()?.to_owned(),
-            })
-        })
-        .collect();
-    if cases.is_empty() && !report_empty {
+    let labels: Vec<&str> = listed.lines().collect();
+    if labels.is_empty() && !report_empty {
         return ExitCode::SUCCESS;
     }
 
-    let next = AtomicUsize::new(0);
-    let failures: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; cases.len()]);
+    let workers = threads.min(labels.len());
+    let failures: Mutex<Vec<Option<Option<String>>>> = Mutex::new(vec![None; labels.len()]);
+    let ended: Mutex<Vec<String>> = Mutex::new(vec![String::new(); workers]);
     std::thread::scope(|scope| {
-        for _ in 0..threads.min(cases.len()) {
-            scope.spawn(|| {
-                loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(case) = cases.get(at) else { break };
-                    let mut command = install.program();
-                    command.current_dir(root).arg(&runner).args(["run", &case.class, &case.method, &case.index]);
-                    let failure = match process::output(&mut command) {
-                        Ok(output) if output.status.success() => None,
-                        Ok(output) => Some(
-                            format!(
-                                "{}{}",
-                                String::from_utf8_lossy(&output.stdout),
-                                String::from_utf8_lossy(&output.stderr)
-                            )
-                            .trim_end()
-                            .to_owned(),
-                        ),
-                        Err(error) => Some(format!("{}: {error}", root.display())),
-                    };
-                    failures.lock().unwrap_or_else(PoisonError::into_inner)[at] = failure;
+        for share in 0..workers {
+            let (failures, ended, runner) = (&failures, &ended, &runner);
+            scope.spawn(move || {
+                let mut command = install.program();
+                command.current_dir(root).arg(runner).args(["run", &share.to_string(), &workers.to_string()]);
+                if let Some(filter) = filter {
+                    command.arg(filter);
+                }
+                match process::output(&mut command) {
+                    Ok(output) => {
+                        let mut failures = failures.lock().unwrap_or_else(PoisonError::into_inner);
+                        for reported in String::from_utf8_lossy(&output.stdout)
+                            .lines()
+                            .filter_map(|line| serde_json::from_str::<Reported>(line).ok())
+                        {
+                            if let Some(slot) = failures.get_mut(reported.at) {
+                                *slot = Some(reported.failure);
+                            }
+                        }
+                        ended.lock().unwrap_or_else(PoisonError::into_inner)[share] =
+                            String::from_utf8_lossy(&output.stderr).trim_end().to_owned();
+                    }
+                    Err(error) => {
+                        ended.lock().unwrap_or_else(PoisonError::into_inner)[share] =
+                            format!("the engine host could not run: {error}");
+                    }
                 }
             });
         }
     });
 
     let failures = failures.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let ended = ended.into_inner().unwrap_or_else(PoisonError::into_inner);
     let mut issues = 0;
-    for (case, failure) in cases.iter().zip(&failures) {
+    for (at, (label, failure)) in labels.iter().zip(&failures).enumerate() {
+        let failure = match failure {
+            Some(failure) => failure.clone(),
+            None => Some(format!("{}: its process ended before it ran. {}", root.display(), ended[at % workers])),
+        };
         if let Some(failure) = failure {
             issues += 1;
-            println!("✘ Test {} recorded an issue at {failure}", case.label);
+            println!("✘ Test {label} recorded an issue at {failure}");
         }
     }
-    let count = cases.len();
+    let count = labels.len();
     let tests = if count == 1 { "1 test".to_owned() } else { format!("{count} tests") };
     let seconds = started.elapsed().as_secs_f64();
     if issues == 0 {
