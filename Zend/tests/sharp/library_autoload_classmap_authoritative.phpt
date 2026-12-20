@@ -102,7 +102,7 @@ var_dump(glob("$root/app/*.php"));
 
 foreach (require "$root/.sharp/classes.php" as $class => $file) {
     if (!str_starts_with($class, 'Sharp\\') || $class === 'Sharp\Text\StringMembers') {
-        echo $class, ' => ', str_replace(["$root/.sharp/../", library_folder()], ['', '<library>'], $file), "\n";
+        echo $class, ' => ', str_replace(["$root/.sharp/../", library_folder(), Sharp\Internal\libraryFolder()], ['', '<library>', '<library>'], $file), "\n";
     }
 }
 
