@@ -2,32 +2,32 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\AttributedEntryPoint;
-use Mago\Sdk\Analyzer\ClassLikeTarget;
-use Mago\Sdk\Analyzer\ClassTarget;
-use Mago\Sdk\Analyzer\FunctionTarget;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PropertyTarget;
-use Mago\Sdk\Analyzer\PropertyType;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ClassLikeStringType;
-use Mago\Sdk\Analyzer\Type\ClassLikeStringVariant;
-use Mago\Sdk\Analyzer\Type\FunctionLikeIdentifier;
-use Mago\Sdk\Analyzer\Type\FunctionLikeKind;
-use Mago\Sdk\Analyzer\Type\ScalarType;
-use Mago\Sdk\Analyzer\Type\ScalarTypeKind;
-use Mago\Sdk\Exception\InvalidArgumentException;
-use Mago\Sdk\Span;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\AttributedEntryPoint;
+use Sharp\Analysis\Analyzer\ClassLikeTarget;
+use Sharp\Analysis\Analyzer\ClassTarget;
+use Sharp\Analysis\Analyzer\FunctionTarget;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PropertyTarget;
+use Sharp\Analysis\Analyzer\PropertyType;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ClassLikeStringType;
+use Sharp\Analysis\Types\ClassLikeStringVariant;
+use Sharp\Analysis\Types\FunctionLikeIdentifier;
+use Sharp\Analysis\Types\FunctionLikeKind;
+use Sharp\Analysis\Types\ScalarType;
+use Sharp\Analysis\Types\ScalarTypeKind;
+use Sharp\ArgumentException;
 
 final class ValueTest extends TestCase
 {
     public function testInvalidSpanIsRejected(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new Span(2, 1);
     }
@@ -38,13 +38,13 @@ final class ValueTest extends TestCase
 
         self::assertSame(['example'], $plugin->aliases);
         self::assertSame('demo', FunctionTarget::exact('demo')->value);
-        self::assertSame('Model', ClassTarget::exact('Model')->class);
+        self::assertSame('Model', ClassTarget::exact('Model')->className);
         self::assertSame('FrameworkTestCase', ClassLikeTarget::descendantsOf('FrameworkTestCase')->ancestor);
-        self::assertSame('*', ClassTarget::any()->class);
-        self::assertSame('*', MethodTarget::anyClass('create')->class);
+        self::assertSame('*', ClassTarget::any()->className);
+        self::assertSame('*', MethodTarget::anyClass('create')->className);
         self::assertSame('*', PropertyTarget::allProperties('Model')->property);
         $entryPoint = new AttributedEntryPoint('FrameworkTestCase', 'FrameworkTest');
-        self::assertSame('FrameworkTestCase', $entryPoint->class->class);
+        self::assertSame('FrameworkTestCase', $entryPoint->target->className);
         self::assertSame('FrameworkTest', $entryPoint->attribute);
 
         $method = new FunctionLikeIdentifier(FunctionLikeKind::Method, 'run', 'Job');
@@ -69,7 +69,7 @@ final class ValueTest extends TestCase
         self::assertFalse($total->equals(
             new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box', true, true),
         ));
-        self::assertFalse((new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box'))->equals($total));
+        self::assertFalse(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'Total', 'Demo\Box')->equals($total));
         self::assertFalse($total->equals(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'Demo\BOX')));
 
         $synced = new FunctionLikeIdentifier(FunctionLikeKind::Method, 'syncedId', 'Room', exactNames: true);
@@ -79,49 +79,49 @@ final class ValueTest extends TestCase
 
     public function testOnlyAMethodCarriesItsClassRule(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
-        new FunctionLikeIdentifier(FunctionLikeKind::Function_, 'total', exactNames: true);
+        new FunctionLikeIdentifier(FunctionLikeKind::Function, 'total', exactNames: true);
     }
 
     public function testAPhpSharpClassHasExactNames(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'Demo\Box', sharp: true);
     }
 
     public function testPropertyTypeRequiresAtLeastOneAccessType(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new PropertyType();
     }
 
     public function testPropertyTargetRejectsDollarPrefixedNames(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         PropertyTarget::exact('Model', '$name');
     }
 
     public function testClassTargetRejectsEmbeddedWildcards(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new ClassTarget('App\\*\\Model');
     }
 
     public function testClassLikeTargetRejectsInvalidAncestors(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         ClassLikeTarget::descendantsOf('App\\Invalid-Class');
     }
 
     public function testAttributedEntryPointRejectsAnEmptyAttribute(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new AttributedEntryPoint('FrameworkTestCase', '');
     }
@@ -144,14 +144,14 @@ final class ValueTest extends TestCase
             ),
         );
 
-        self::assertSame(-42, Type::literalInt(-42)->getLiteralInt());
-        self::assertSame('value', Type::literalString('value')->getLiteralString());
-        self::assertTrue(Type::true()->getLiteralBool());
-        self::assertFalse(Type::false()->getLiteralBool());
-        self::assertSame('App\\Example', $classString->getLiteralString());
-        self::assertSame('App\\Example', $classString->getLiteralClassString());
-        self::assertNull(Type::literalString('App\\Example')->getLiteralClassString());
-        self::assertNull(Type::string()->getLiteralString());
-        self::assertNull(Type::bool()->getLiteralBool());
+        self::assertSame(-42, Type::literalInt(-42)->literalIntValue);
+        self::assertSame('value', Type::literalString('value')->literalStringValue);
+        self::assertTrue(Type::true()->literalBoolValue);
+        self::assertFalse(Type::false()->literalBoolValue);
+        self::assertSame('App\\Example', $classString->literalStringValue);
+        self::assertSame('App\\Example', $classString->literalClassStringValue);
+        self::assertNull(Type::literalString('App\\Example')->literalClassStringValue);
+        self::assertNull(Type::string()->literalStringValue);
+        self::assertNull(Type::bool()->literalBoolValue);
     }
 }

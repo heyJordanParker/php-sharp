@@ -458,6 +458,10 @@ fn report_non_existent_constant<'ctx>(
     class_span: Span,
     const_span: Span,
 ) {
+    if crate::sdk_names::report_renamed_case(context, metadata, const_name, const_span) {
+        return;
+    }
+
     let class_kind_str = metadata.kind.as_str();
     let class_str = display_class_like_name(context, metadata.original_name);
 

@@ -1447,6 +1447,17 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
                 continue;
             };
 
+            if method_metadata.is_abstract
+                && crate::sdk_names::report_implemented_method(
+                    context,
+                    declaring_class_like_metadata,
+                    members,
+                    function_like.original_name,
+                )
+            {
+                continue;
+            }
+
             if method_metadata.is_abstract {
                 let fqcn = declaring_class_like_metadata.original_name;
                 let method_span = function_like.name_span.unwrap_or(function_like.span);
@@ -1564,6 +1575,15 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
                             hook_metadata.span,
                         );
 
+                        break;
+                    } else if !is_implemented
+                        && crate::sdk_names::report_implemented_getter(
+                            context,
+                            parent_metadata,
+                            members,
+                            *property_name,
+                        )
+                    {
                         break;
                     } else if !is_implemented {
                         let fqcn = parent_metadata.original_name;

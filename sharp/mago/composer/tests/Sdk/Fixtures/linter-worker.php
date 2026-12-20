@@ -2,17 +2,17 @@
 
 declare(strict_types=1);
 
-use Mago\Sdk\Extension;
-use Mago\Sdk\Linter\LintContext;
-use Mago\Sdk\Linter\Rule;
-use Mago\Sdk\Linter\RuleDefinition;
-use Mago\Sdk\Reporting\Issue;
-use Mago\Sdk\Reporting\Level;
-use Mago\Sdk\Reporting\Safety;
-use Mago\Sdk\Reporting\TextEdit;
-use Mago\Sdk\Span;
-use Mago\Sdk\Syntax\NodeKind;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Linter\LintContext;
+use Sharp\Analysis\Linter\Rule;
+use Sharp\Analysis\Linter\RuleDefinition;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Reporting\Safety;
+use Sharp\Analysis\Reporting\TextEdit;
+use Sharp\Analysis\Span;
+use Sharp\Analysis\Syntax\NodeKind;
+use Sharp\Analysis\Worker;
 
 require_once __DIR__ . '/../../../../vendor/autoload.php';
 
@@ -21,7 +21,7 @@ require_once __DIR__ . '/../../../../vendor/autoload.php';
  */
 final class NoCallRule implements Rule
 {
-    public function getDefinition(): RuleDefinition
+    public RuleDefinition $definition { get
     {
         return new RuleDefinition(
             code: 'acme/no-call',
@@ -31,12 +31,12 @@ final class NoCallRule implements Rule
             defaultEnabled: true,
             targets: [NodeKind::FunctionCall],
         );
-    }
+    } }
 
     public function lint(LintContext $context): void
     {
         $issue = Issue::new('Do not call this function', $context->node->span, 'Call occurs here');
-        $resolvedName = $context->getResolvedName();
+        $resolvedName = $context->resolvedName();
         if ($resolvedName !== null && str_ends_with(strtolower($resolvedName->name), '\\run')) {
             $start = $context->node->span->start;
             $issue = $issue->withEdit(TextEdit::replace(new Span($start, $start + 1), 'run_safely')->withSafety(
@@ -59,7 +59,7 @@ final class FixedRule implements Rule
         private readonly Level $level,
     ) {}
 
-    public function getDefinition(): RuleDefinition
+    public RuleDefinition $definition { get
     {
         return new RuleDefinition(
             code: $this->code,
@@ -69,7 +69,7 @@ final class FixedRule implements Rule
             defaultEnabled: true,
             targets: [$this->target],
         );
-    }
+    } }
 
     public function lint(LintContext $context): void {}
 }
@@ -92,7 +92,7 @@ $extensions = match ($scenario) {
         )]),
         new Extension('acme/architecture', 'Architecture', '2.0.0', linterRules: [new FixedRule(
             'acme/no-interface',
-            NodeKind::Interface,
+            NodeKind::InterfaceDeclaration,
             Level::Warning,
         )]),
     ],

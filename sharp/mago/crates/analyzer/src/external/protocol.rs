@@ -284,10 +284,10 @@ pub(super) struct InitializationStub {
     pub contents: Vec<u8>,
 }
 
-/// The SDK's class `name`, under `Mago\Sdk`.
+/// The SDK's class `name`, under `Sharp\Analysis`.
 macro_rules! sdk_class {
     ($name:literal) => {
-        concat!("Mago\\Sdk\\", $name)
+        concat!("Sharp\\Analysis\\", $name)
     };
 }
 pub(super) use sdk_class;
@@ -951,7 +951,7 @@ fn provider_request_payload(
 ) -> Vec<Value> {
     let mut writer = message_writer(message_kind);
     writer.write_value(object(
-        sdk_class!("Internal\\Analyzer\\ReturnTypeRequest"),
+        sdk_class!("ReturnTypeRequest"),
         vec![
             ("generation", Value::Int(generation.cast_signed())),
             ("providerIndices", provider_indices_value(provider_indices)),
@@ -1027,7 +1027,7 @@ pub(super) fn encode_property_type_request<'type_info>(
     let access = object(
         sdk_class!("Analyzer\\PropertyAccess"),
         vec![
-            ("class", Value::String(class.to_vec())),
+            ("className", Value::String(class.to_vec())),
             ("property", Value::String(property.to_vec())),
             (
                 "kind",
@@ -1045,7 +1045,7 @@ pub(super) fn encode_property_type_request<'type_info>(
     );
     let mut writer = message_writer(PROPERTY_TYPE_REQUEST);
     writer.write_value(object(
-        sdk_class!("Internal\\Analyzer\\PropertyTypeRequest"),
+        sdk_class!("PropertyTypeRequest"),
         vec![
             ("generation", Value::Int(generation.cast_signed())),
             ("providerIndices", provider_indices_value(provider_indices)),
@@ -1101,11 +1101,11 @@ pub(super) fn encode_call_forwarding_request<'type_info>(
     let type_snapshot_duration = snapshot_start.map_or(Duration::ZERO, |start| start.elapsed());
     let mut writer = message_writer(CALL_FORWARDING_REQUEST);
     writer.write_value(object(
-        sdk_class!("Internal\\Analyzer\\CallForwardingRequest"),
+        sdk_class!("CallForwardingRequest"),
         vec![
             ("generation", Value::Int(generation.cast_signed())),
             ("providerIndices", provider_indices_value(provider_indices)),
-            ("class", Value::String(class.to_vec())),
+            ("className", Value::String(class.to_vec())),
             ("member", Value::String(member.to_vec())),
             ("property", Value::Bool(property)),
             ("receiverType", receiver_type),
@@ -1704,12 +1704,12 @@ impl SnapshotObjects {
         let atomic_types = self.atomic_list(count)?;
         let payload = if self.references { vec![Value::Int(0), Value::Int(handle)] } else { Vec::new() };
         Ok(object(
-            sdk_class!("Analyzer\\Type"),
+            sdk_class!("Type"),
             vec![
                 ("payload", Value::List(payload)),
                 ("description", description),
                 ("atomicTypes", atomic_types),
-                ("flags", object(sdk_class!("Analyzer\\Type\\TypeFlags"), flags.collect())),
+                ("flags", object(sdk_class!("Types\\TypeFlags"), flags.collect())),
             ],
         ))
     }
@@ -1762,7 +1762,7 @@ impl SnapshotObjects {
                 4 => "Bivariant",
                 tag => return Err(Self::unknown("variance", tag)),
             };
-            Ok(case(sdk_class!("Analyzer\\Type\\Variance"), variance))
+            Ok(case(sdk_class!("Types\\Variance"), variance))
         })
         .take(count)
         .collect::<Result<_, _>>()
@@ -1772,8 +1772,8 @@ impl SnapshotObjects {
     fn atomic(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let simple = |kind| {
             object(
-                sdk_class!("Analyzer\\Type\\SimpleAtomicType"),
-                vec![("kind", case(sdk_class!("Analyzer\\Type\\SimpleAtomicTypeKind"), kind))],
+                sdk_class!("Types\\SimpleAtomicType"),
+                vec![("kind", case(sdk_class!("Types\\SimpleAtomicTypeKind"), kind))],
             )
         };
         Ok(match self.tag()? {
@@ -1787,7 +1787,7 @@ impl SnapshotObjects {
                 tag => return Err(Self::unknown("array type kind", tag)),
             },
             6 => object(
-                sdk_class!("Analyzer\\Type\\IterableType"),
+                sdk_class!("Types\\IterableType"),
                 vec![
                     ("keyType", self.nested()?),
                     ("valueType", self.nested()?),
@@ -1801,11 +1801,11 @@ impl SnapshotObjects {
                     2 => Value::Bool(true),
                     tag => return Err(Self::unknown("resource state", tag)),
                 };
-                object(sdk_class!("Analyzer\\Type\\ResourceType"), vec![("closed", closed)])
+                object(sdk_class!("Types\\ResourceType"), vec![("closed", closed)])
             }
             8 => self.reference()?,
             9 => object(
-                sdk_class!("Analyzer\\Type\\GenericParameterType"),
+                sdk_class!("Types\\GenericParameterType"),
                 vec![
                     ("name", self.bytes()?),
                     ("constraint", self.nested()?),
@@ -1813,9 +1813,9 @@ impl SnapshotObjects {
                     ("intersections", self.optional_atomics()?),
                 ],
             ),
-            10 => object(sdk_class!("Analyzer\\Type\\VariableType"), vec![("name", self.bytes()?)]),
+            10 => object(sdk_class!("Types\\VariableType"), vec![("name", self.bytes()?)]),
             11 => object(
-                sdk_class!("Analyzer\\Type\\ConditionalType"),
+                sdk_class!("Types\\ConditionalType"),
                 vec![
                     ("subject", self.nested()?),
                     ("target", self.nested()?),
@@ -1825,10 +1825,7 @@ impl SnapshotObjects {
                 ],
             ),
             12 => self.derived()?,
-            13 => object(
-                sdk_class!("Analyzer\\Type\\AliasType"),
-                vec![("class", self.bytes()?), ("alias", self.bytes()?)],
-            ),
+            13 => object(sdk_class!("Types\\AliasType"), vec![("className", self.bytes()?), ("alias", self.bytes()?)]),
             14 => simple("Never"),
             15 => simple("Null"),
             16 => simple("Void"),
@@ -1858,8 +1855,8 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("scalar type kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\ScalarType"),
-            vec![("kind", case(sdk_class!("Analyzer\\Type\\ScalarTypeKind"), kind)), ("refinement", refinement)],
+            sdk_class!("Types\\ScalarType"),
+            vec![("kind", case(sdk_class!("Types\\ScalarTypeKind"), kind)), ("refinement", refinement)],
         ))
     }
 
@@ -1877,9 +1874,9 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("integer type kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\IntegerType"),
+            sdk_class!("Types\\IntegerType"),
             vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\IntegerTypeKind"), kind)),
+                ("kind", case(sdk_class!("Types\\IntegerTypeKind"), kind)),
                 ("minimum", minimum),
                 ("maximum", maximum),
             ],
@@ -1897,8 +1894,8 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("float type kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\FloatType"),
-            vec![("kind", case(sdk_class!("Analyzer\\Type\\FloatTypeKind"), kind)), ("value", value)],
+            sdk_class!("Types\\FloatType"),
+            vec![("kind", case(sdk_class!("Types\\FloatTypeKind"), kind)), ("value", value)],
         ))
     }
 
@@ -1917,28 +1914,28 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("string casing", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\StringType"),
+            sdk_class!("Types\\StringType"),
             vec![
-                ("literalKind", case(sdk_class!("Analyzer\\Type\\StringLiteralKind"), literal_kind)),
+                ("literalKind", case(sdk_class!("Types\\StringLiteralKind"), literal_kind)),
                 ("literalValue", literal_value),
                 ("numeric", Value::Bool(bits & 1 != 0)),
                 ("truthy", Value::Bool(bits & (1 << 1) != 0)),
                 ("nonEmpty", Value::Bool(bits & (1 << 2) != 0)),
                 ("callable", Value::Bool(bits & (1 << 3) != 0)),
-                ("casing", case(sdk_class!("Analyzer\\Type\\StringCasing"), casing)),
+                ("casing", case(sdk_class!("Types\\StringCasing"), casing)),
             ],
         ))
     }
 
     fn class_like_string_kind(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let kind = match self.tag()? {
-            1 => "Class_",
+            1 => "ClassString",
             2 => "Interface",
             3 => "Enum",
             4 => "Trait",
             tag => return Err(Self::unknown("class-like string kind", tag)),
         };
-        Ok(case(sdk_class!("Analyzer\\Type\\ClassLikeStringKind"), kind))
+        Ok(case(sdk_class!("Types\\ClassLikeStringKind"), kind))
     }
 
     fn class_like_string(&mut self) -> Result<Value, ExternalAnalyzerError> {
@@ -1958,9 +1955,9 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("class-like string variant", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\ClassLikeStringType"),
+            sdk_class!("Types\\ClassLikeStringType"),
             vec![
-                ("variant", case(sdk_class!("Analyzer\\Type\\ClassLikeStringVariant"), variant)),
+                ("variant", case(sdk_class!("Types\\ClassLikeStringVariant"), variant)),
                 ("kind", kind),
                 ("literal", literal),
                 ("parameterName", parameter_name),
@@ -1977,18 +1974,14 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("generic parent kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\GenericParent"),
-            vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\GenericParentKind"), kind)),
-                ("name", name),
-                ("member", member),
-            ],
+            sdk_class!("Types\\GenericParent"),
+            vec![("kind", case(sdk_class!("Types\\GenericParentKind"), kind)), ("name", name), ("member", member)],
         ))
     }
 
     fn function_like(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let (kind, name, class, sharp, exact_names) = match self.tag()? {
-            1 => ("Function_", self.bytes()?, Value::Null, false, false),
+            1 => ("Function", self.bytes()?, Value::Null, false, false),
             2 => {
                 let class = self.bytes()?;
                 let name = self.bytes()?;
@@ -2002,11 +1995,11 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("function-like identifier kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\FunctionLikeIdentifier"),
+            sdk_class!("Types\\FunctionLikeIdentifier"),
             vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\FunctionLikeKind"), kind)),
+                ("kind", case(sdk_class!("Types\\FunctionLikeKind"), kind)),
                 ("name", name),
-                ("class", class),
+                ("className", class),
                 ("sharp", Value::Bool(sharp)),
                 ("exactNames", Value::Bool(exact_names)),
             ],
@@ -2015,7 +2008,7 @@ impl SnapshotObjects {
 
     fn callable(&mut self) -> Result<Value, ExternalAnalyzerError> {
         let callable = |signature, alias| {
-            object(sdk_class!("Analyzer\\Type\\CallableType"), vec![("signature", signature), ("alias", alias)])
+            object(sdk_class!("Types\\CallableType"), vec![("signature", signature), ("alias", alias)])
         };
         match self.tag()? {
             2 => return Ok(callable(Value::Null, self.function_like()?)),
@@ -2030,7 +2023,7 @@ impl SnapshotObjects {
         for _ in 0..parameter_count {
             let name = if self.bool()? { self.bytes()? } else { Value::Null };
             parameters.push(object(
-                sdk_class!("Analyzer\\Type\\CallableParameter"),
+                sdk_class!("Types\\CallableParameter"),
                 vec![
                     ("name", name),
                     ("type", self.optional_nested()?),
@@ -2050,7 +2043,7 @@ impl SnapshotObjects {
             let name_count = self.count()?;
             let names = std::iter::repeat_with(|| self.bytes()).take(name_count).collect::<Result<_, _>>()?;
             constraints.push(object(
-                sdk_class!("Analyzer\\Type\\CallableConstraint"),
+                sdk_class!("Types\\CallableConstraint"),
                 vec![
                     ("parameterNames", Value::List(names)),
                     ("inputType", self.nested()?),
@@ -2060,7 +2053,7 @@ impl SnapshotObjects {
         }
 
         let signature = object(
-            sdk_class!("Analyzer\\Type\\CallableSignature"),
+            sdk_class!("Types\\CallableSignature"),
             vec![
                 ("pure", Value::Bool(pure)),
                 ("closure", Value::Bool(closure)),
@@ -2082,34 +2075,34 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("mixed truthiness", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\MixedType"),
+            sdk_class!("Types\\MixedType"),
             vec![
                 ("issetFromLoop", Value::Bool(bits & 1 != 0)),
                 ("nonNull", Value::Bool(bits & (1 << 1) != 0)),
                 ("empty", Value::Bool(bits & (1 << 2) != 0)),
-                ("truthiness", case(sdk_class!("Analyzer\\Type\\MixedTruthiness"), truthiness)),
+                ("truthiness", case(sdk_class!("Types\\MixedTruthiness"), truthiness)),
             ],
         ))
     }
 
     fn object_type(&mut self) -> Result<Value, ExternalAnalyzerError> {
         Ok(match self.tag()? {
-            1 => object(sdk_class!("Analyzer\\Type\\AnyObjectType"), Vec::new()),
+            1 => object(sdk_class!("Types\\AnyObjectType"), Vec::new()),
             2 => object(
-                sdk_class!("Analyzer\\Type\\NamedObjectType"),
+                sdk_class!("Types\\NamedObjectType"),
                 vec![
                     ("name", self.bytes()?),
                     ("parameters", self.optional_nested_list()?),
                     ("variances", self.optional_variances()?),
-                    ("static", Value::Bool(self.bool()?)),
+                    ("isStatic", Value::Bool(self.bool()?)),
                     ("isThis", Value::Bool(self.bool()?)),
                     ("intersections", self.optional_atomics()?),
                     ("remappedParameters", Value::Bool(self.bool()?)),
                 ],
             ),
             3 => object(
-                sdk_class!("Analyzer\\Type\\EnumType"),
-                vec![("name", self.bytes()?), ("case", self.optional_bytes()?)],
+                sdk_class!("Types\\EnumType"),
+                vec![("name", self.bytes()?), ("caseName", self.optional_bytes()?)],
             ),
             4 => {
                 let sealed = self.bool()?;
@@ -2117,7 +2110,7 @@ impl SnapshotObjects {
                 let mut properties = Vec::with_capacity(count);
                 for _ in 0..count {
                     properties.push(object(
-                        sdk_class!("Analyzer\\Type\\ObjectProperty"),
+                        sdk_class!("Types\\ObjectProperty"),
                         vec![
                             ("name", self.bytes()?),
                             ("optional", Value::Bool(self.bool()?)),
@@ -2126,16 +2119,16 @@ impl SnapshotObjects {
                     ));
                 }
                 object(
-                    sdk_class!("Analyzer\\Type\\ObjectShapeType"),
-                    vec![("properties", Value::List(properties)), ("sealed", Value::Bool(sealed))],
+                    sdk_class!("Types\\ObjectShapeType"),
+                    vec![("properties", Value::List(properties)), ("isSealed", Value::Bool(sealed))],
                 )
             }
             5 => object(
-                sdk_class!("Analyzer\\Type\\ObjectWithMethodType"),
+                sdk_class!("Types\\ObjectWithMethodType"),
                 vec![("method", self.bytes()?), ("intersections", self.optional_atomics()?)],
             ),
             6 => object(
-                sdk_class!("Analyzer\\Type\\ObjectWithPropertyType"),
+                sdk_class!("Types\\ObjectWithPropertyType"),
                 vec![("property", self.bytes()?), ("intersections", self.optional_atomics()?)],
             ),
             tag => return Err(Self::unknown("object type kind", tag)),
@@ -2149,7 +2142,7 @@ impl SnapshotObjects {
             let mut elements = Vec::with_capacity(count);
             for _ in 0..count {
                 elements.push(object(
-                    sdk_class!("Analyzer\\Type\\ListElement"),
+                    sdk_class!("Types\\ListElement"),
                     vec![
                         ("index", Value::Int(self.int()?)),
                         ("optional", Value::Bool(self.bool()?)),
@@ -2163,7 +2156,7 @@ impl SnapshotObjects {
         };
         let known_count = if self.bool()? { Value::Int(self.int()?) } else { Value::Null };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\ListType"),
+            sdk_class!("Types\\ListType"),
             vec![
                 ("elementType", element_type),
                 ("knownElements", known_elements),
@@ -2179,7 +2172,7 @@ impl SnapshotObjects {
             let mut items = Vec::with_capacity(count);
             for _ in 0..count {
                 items.push(object(
-                    sdk_class!("Analyzer\\Type\\ArrayItem"),
+                    sdk_class!("Types\\ArrayItem"),
                     vec![("key", self.array_key()?), ("optional", Value::Bool(self.bool()?)), ("type", self.nested()?)],
                 ));
             }
@@ -2190,7 +2183,7 @@ impl SnapshotObjects {
         let (key_type, value_type) =
             if self.bool()? { (self.nested()?, self.nested()?) } else { (Value::Null, Value::Null) };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\KeyedArrayType"),
+            sdk_class!("Types\\KeyedArrayType"),
             vec![
                 ("knownItems", known_items),
                 ("keyType", key_type),
@@ -2208,12 +2201,8 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("array key kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\ArrayKey"),
-            vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\ArrayKeyKind"), kind)),
-                ("value", value),
-                ("constant", constant),
-            ],
+            sdk_class!("Types\\ArrayKey"),
+            vec![("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)), ("value", value), ("constant", constant)],
         ))
     }
 
@@ -2240,12 +2229,12 @@ impl SnapshotObjects {
                 4 => (self.bytes()?, "EndsWith"),
                 tag => return Err(Self::unknown("reference selector kind", tag)),
             };
-            (member, case(sdk_class!("Analyzer\\Type\\ReferenceSelectorKind"), selector))
+            (member, case(sdk_class!("Types\\ReferenceSelectorKind"), selector))
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\ReferenceType"),
+            sdk_class!("Types\\ReferenceType"),
             vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\ReferenceTypeKind"), kind)),
+                ("kind", case(sdk_class!("Types\\ReferenceTypeKind"), kind)),
                 ("name", name),
                 ("parameters", parameters),
                 ("variances", variances),
@@ -2272,11 +2261,11 @@ impl SnapshotObjects {
                     3 => Some("Private"),
                     tag => return Err(Self::unknown("properties-of visibility", tag)),
                 };
-                visibility = kind.map_or(Value::Null, |kind| case(sdk_class!("Analyzer\\Type\\Visibility"), kind));
+                visibility = kind.map_or(Value::Null, |kind| case("Sharp\\Visibility", kind));
                 ("PropertiesOf", vec![self.nested()?])
             }
             6 => ("IndexAccess", vec![self.nested()?, self.nested()?]),
-            7 => ("New_", vec![self.nested()?]),
+            7 => ("New", vec![self.nested()?]),
             8 => ("TemplateType", vec![self.nested()?, self.nested()?, self.nested()?]),
             9 => {
                 let operands = vec![self.nested()?];
@@ -2286,9 +2275,9 @@ impl SnapshotObjects {
             tag => return Err(Self::unknown("derived type kind", tag)),
         };
         Ok(object(
-            sdk_class!("Analyzer\\Type\\DerivedType"),
+            sdk_class!("Types\\DerivedType"),
             vec![
-                ("kind", case(sdk_class!("Analyzer\\Type\\DerivedTypeKind"), kind)),
+                ("kind", case(sdk_class!("Types\\DerivedTypeKind"), kind)),
                 ("operands", Value::List(operands)),
                 ("intersections", intersections),
                 ("visibility", visibility),

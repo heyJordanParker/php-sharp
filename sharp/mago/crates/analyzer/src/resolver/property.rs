@@ -2619,6 +2619,10 @@ fn report_non_existent_property(
         );
     }
 
+    if !is_sealed_object && crate::sdk_names::report_renamed_property(context, classname, prop_name, selector_span) {
+        return;
+    }
+
     let class_kind_str = context.codebase.get_class_like(classname).map_or("class", |m| m.kind.as_str());
     let getter = public_getter(context.codebase, classname, prop_name.as_bytes());
     let classname = display_class_like_name(context, classname);

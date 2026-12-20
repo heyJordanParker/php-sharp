@@ -12,6 +12,9 @@ use mago_database::Database;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_extension_api::Value;
+use mago_extension_api::WorkerError;
+use mago_extension_api::WorkerRequestHandler;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_php_version::PHPVersion;
 use mago_syntax::settings::ParserSettings;
@@ -135,39 +138,100 @@ fn the_unchanged_worker_answers_every_request() {
 
 #[test]
 fn a_message_of_another_protocol_is_refused() {
-    assert!(!analyze(RETURN_TYPE_SOURCE, &["MAGO_INVOCATION_WIRE_FOREIGN_PROTOCOL"]).is_empty());
+    assert!(!analyze_corrupted(RETURN_TYPE_SOURCE, &[], foreign_protocol).is_empty());
 }
 
 #[test]
 fn a_type_comparison_batch_of_no_comparisons_is_refused() {
-    assert!(!analyze(RETURN_TYPE_SOURCE, &["MAGO_INVOCATION_WIRE_EMPTY_COMPARISON"]).is_empty());
+    assert!(!analyze_corrupted(RETURN_TYPE_SOURCE, &[], empty_comparison).is_empty());
 }
 
 #[test]
 fn a_signature_naming_a_parameter_with_no_variable_name_is_refused() {
-    assert!(!analyze(SIGNATURE_SOURCE, &["MAGO_INVOCATION_WIRE_SIGNATURE_NAME"]).is_empty());
+    assert!(!analyze_corrupted(SIGNATURE_SOURCE, &[], signature_name).is_empty());
 }
 
 #[test]
 fn an_assertion_answer_that_asserts_nothing_is_refused() {
-    assert!(!analyze(ASSERTION_SOURCE, &["MAGO_INVOCATION_WIRE_EMPTY_ASSERTION"]).is_empty());
+    assert!(!analyze_corrupted(ASSERTION_SOURCE, &[], empty_assertion).is_empty());
 }
 
 #[test]
 fn a_class_initializer_that_is_no_method_name_is_refused() {
     let accepted = analyze(INITIALIZER_SOURCE, &[]);
-    let refused = analyze(INITIALIZER_SOURCE, &["MAGO_INVOCATION_WIRE_INITIALIZER_NAME"]);
+    let refused = analyze_corrupted(INITIALIZER_SOURCE, &[], initializer_name);
 
     assert_ne!(accepted, refused);
 }
 
 #[test]
 fn an_issue_filter_removing_one_issue_twice_fails_the_analysis() {
-    let mut switches = FILTER_SWITCHES.to_vec();
-    switches.push("MAGO_INVOCATION_WIRE_FILTER_ORDER");
-
-    let error = try_analyze(FILTER_SOURCE, &switches).expect_err("the analysis fails");
+    let error = run(&[("src/invocation.php", FILTER_SOURCE)], &FILTER_SWITCHES, INVOCATION_WORKER, Some(filter_order))
+        .expect_err("the analysis fails");
     assert!(error.contains("strictly increasing"), "{error}");
+}
+
+const INVOCATION_WORKER: &str = "analyzer-invocation-worker.php";
+
+fn kind(response: &[Value]) -> Option<i64> {
+    match response.get(1) {
+        Some(Value::Int(kind)) => Some(*kind),
+        _ => None,
+    }
+}
+
+fn foreign_protocol(mut response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) == Some(0x8002) {
+        response[0] = Value::String(b"linter".to_vec());
+    }
+
+    Ok(response)
+}
+
+fn empty_comparison(response: Vec<Value>, handler: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) == Some(0x8002) {
+        handler.handle(&[response[0].clone(), Value::Int(16), Value::Int(0)]).map_err(|message| {
+            WorkerError::Remote { host: "acme".to_owned(), message: String::from_utf8_lossy(&message).into_owned() }
+        })?;
+    }
+
+    Ok(response)
+}
+
+fn signature_name(response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) != Some(0x800C) {
+        return Ok(response);
+    }
+
+    Ok(response
+        .into_iter()
+        .map(|value| if value == Value::String(b"$value".to_vec()) { Value::String(b"$".to_vec()) } else { value })
+        .collect())
+}
+
+fn empty_assertion(response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) != Some(0x8012) {
+        return Ok(response);
+    }
+
+    Ok(vec![response[0].clone(), Value::Int(0x8012), Value::Bool(true), Value::Int(0), Value::Int(0), Value::Int(0)])
+}
+
+fn initializer_name(response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) != Some(0x8011) {
+        return Ok(response);
+    }
+
+    Ok(vec![response[0].clone(), Value::Int(0x8011), Value::Int(1), Value::String(b"not-a-method".to_vec())])
+}
+
+fn filter_order(mut response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) == Some(0x800F) {
+        response.truncate(response.len() - 3);
+        response.extend([Value::Int(2), Value::Int(2), Value::Int(1), Value::Int(1)]);
+    }
+
+    Ok(response)
 }
 
 const FILTER_SWITCHES: [&str; 2] = ["MAGO_INVOCATION_FUNCTION_ONLY", "MAGO_INVOCATION_ISSUE_FILTER"];
@@ -188,13 +252,29 @@ fn try_analyze_with(source: &str, switches: &[&str], worker: &str) -> Result<Vec
     run_files(&[("src/invocation.php", source)], switches, worker).map(|observation| observation.issues)
 }
 
+fn analyze_corrupted(source: &str, switches: &[&str], corruption: common::Corruption) -> Vec<String> {
+    run(&[("src/invocation.php", source)], switches, INVOCATION_WORKER, Some(corruption))
+        .expect("the analysis completes")
+        .issues
+}
+
+fn run(
+    files: &[(&'static str, &str)],
+    switches: &[&str],
+    worker: &str,
+    corruption: Option<common::Corruption>,
+) -> Result<Observation, String> {
+    run_files_with_plugins(files, switches, worker, &[], false, corruption)
+}
+
+#[derive(Debug)]
 struct Observation {
     issues: Vec<String>,
     audit: Vec<String>,
 }
 
 fn run_files(files: &[(&'static str, &str)], switches: &[&str], worker: &str) -> Result<Observation, String> {
-    run_files_with_plugins(files, switches, worker, &[], false)
+    run_files_with_plugins(files, switches, worker, &[], false, None)
 }
 
 fn run_files_with_plugins(
@@ -203,6 +283,7 @@ fn run_files_with_plugins(
     worker: &str,
     enabled_plugins: &[String],
     disable_defaults: bool,
+    corruption: Option<common::Corruption>,
 ) -> Result<Observation, String> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
@@ -212,12 +293,15 @@ fn run_files_with_plugins(
     std::fs::write(&audit, []).expect("audit file");
     let mut environment = vec![("MAGO_INVOCATION_AUDIT_LOG", audit.to_str().expect("a UTF-8 path"))];
     environment.extend(switches.iter().map(|switch| (*switch, "1")));
-    let host = common::host(
+    let mut host = common::host(
         &repository.join("composer/tests/Sdk/Fixtures").join(worker),
         common::NO_DEADLINE,
         common::NO_DEADLINE,
         &environment,
     );
+    if let Some(corruption) = corruption {
+        host = Box::new(common::Corrupted { host, corruption });
+    }
     let external = ExternalAnalyzer::initialize([host], PHPVersion::PHP85, enabled_plugins, disable_defaults)
         .expect("the worker registers");
     let mut registry = PluginRegistry::with_library_providers();
@@ -435,17 +519,24 @@ fn an_edit_analyzes_the_files_of_a_worker_again_only_when_its_metadata_query_ans
 }
 
 fn reads_registry(audit: &Path, switches: &[&str]) -> PluginRegistry {
+    reads_registry_corrupted(audit, switches, None)
+}
+
+fn reads_registry_corrupted(audit: &Path, switches: &[&str], corruption: Option<common::Corruption>) -> PluginRegistry {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
     std::fs::write(audit, []).expect("audit file");
     let mut environment = vec![("MAGO_INVOCATION_AUDIT_LOG", audit.to_str().expect("a UTF-8 path"))];
     environment.extend(switches.iter().map(|switch| (*switch, "1")));
-    let host = common::host(
+    let mut host = common::host(
         &repository.join("composer/tests/Sdk/Fixtures/analyzer-reads-worker.php"),
         common::NO_DEADLINE,
         common::NO_DEADLINE,
         &environment,
     );
+    if let Some(corruption) = corruption {
+        host = Box::new(common::Corrupted { host, corruption });
+    }
     let external = ExternalAnalyzer::initialize([host], PHPVersion::PHP85, &[], false).expect("the worker registers");
     let mut registry = PluginRegistry::with_library_providers();
     registry.set_external_analyzer(Arc::new(ExternalAnalyzerHandle::ready(external)));
@@ -590,6 +681,7 @@ fn a_default_plugin_is_initialized_and_runs_once_disabled_defaults_are_re_enable
             "analyzer-echo-worker.php",
             &enabled,
             disable_defaults,
+            None,
         )
         .expect("the analysis completes")
         .audit;
@@ -630,10 +722,10 @@ fn a_provider_of_a_plain_class_serves_a_php_sharp_subclass_by_the_exact_method_n
 
 #[test]
 fn the_reads_of_a_response_cut_short_or_naming_a_file_mago_did_not_analyze_are_refused() {
-    let analyze = |corruption: &str| {
+    let analyze = |corruption: Option<common::Corruption>| {
         let temporary = tempfile::tempdir().expect("temporary directory");
         let audit = temporary.path().join("analyzed.txt");
-        let registry = reads_registry(&audit, &[corruption]);
+        let registry = reads_registry_corrupted(&audit, &[], corruption);
         let mut service = IncrementalAnalysisService::new(
             owners_database(&[("src/A.php", owners_source("A", &[("run", true)]))]).read_only(),
             Default::default,
@@ -645,9 +737,32 @@ fn the_reads_of_a_response_cut_short_or_naming_a_file_mago_did_not_analyze_are_r
         service.analyze().map(|_| ()).map_err(|error| error.to_string())
     };
 
-    assert_eq!(analyze("MAGO_READS_UNCORRUPTED"), Ok(()));
-    assert!(analyze("MAGO_READS_SHORT").is_err());
-    assert!(analyze("MAGO_READS_UNKNOWN").is_err());
+    assert_eq!(analyze(None), Ok(()));
+    assert!(analyze(Some(reads_short)).is_err());
+    assert!(analyze(Some(reads_unknown)).is_err());
+}
+
+fn reads_short(mut response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) == Some(0x8009) {
+        response.pop();
+    }
+
+    Ok(response)
+}
+
+fn reads_unknown(response: Vec<Value>, _: &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError> {
+    if kind(&response) != Some(0x8009) {
+        return Ok(response);
+    }
+
+    Ok(response
+        .into_iter()
+        .map(
+            |value| {
+                if value == Value::String(b"src/A.php".to_vec()) { Value::String(b"src/b.php".to_vec()) } else { value }
+            },
+        )
+        .collect())
 }
 
 #[test]

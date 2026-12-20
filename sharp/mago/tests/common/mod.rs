@@ -21,6 +21,9 @@ use mago_database::process;
 use mago_extension::HostFile;
 use mago_extension::Hosts;
 use mago_extension_api::ExtensionHost;
+use mago_extension_api::Value;
+use mago_extension_api::WorkerError;
+use mago_extension_api::WorkerRequestHandler;
 
 /// The deadline and the backstop of a host whose test checks neither: a day, longer than any CI job runs, so a loaded
 /// machine never reaches it, where `Duration::MAX` would overflow the engine's clock.
@@ -129,16 +132,34 @@ pub fn host(
         deadline,
         backstop,
         environment: environment.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
-        ini: Default::default(),
+        ini: built_code(),
     };
     let sdk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk");
+    let library = built_folder("library").join("autoload.php");
 
     Box::new(
-        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None)
+        Hosts::new(vec![file], repository.to_path_buf(), &sdk, Some(library), None)
             .expect("the extension host starts")
             .hosts()
             .remove(0),
     )
+}
+
+/// The PHP settings that point a test's engine at the library's and the analysis SDK's code, which
+/// `sharp/bin/build-mago` writes beside mago, one folder above the test binaries in `deps`.
+pub fn built_code() -> std::collections::BTreeMap<String, String> {
+    [("sharp.library_code", "library-code"), ("sharp.analysis_code", "analysis-code")]
+        .into_iter()
+        .map(|(setting, folder)| (setting.to_owned(), built_folder(folder).to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// The folder `sharp/bin/build-mago` writes beside mago, one folder above the test binaries in `deps`.
+fn built_folder(name: &str) -> PathBuf {
+    let executable = std::env::current_exe().expect("the test binary has a path");
+    let profile = executable.parent().and_then(Path::parent).expect("the test binary is in the profile's deps");
+
+    profile.join(name)
 }
 
 pub fn database_configuration(
@@ -153,5 +174,49 @@ pub fn database_configuration(
         excludes: Vec::new(),
         extensions: vec![Cow::Borrowed(b"php")],
         glob: GlobSettings::default(),
+    }
+}
+
+/// What a malformed worker answers: its own `response` changed, after the codebase queries it asks through `handler`.
+pub type Corruption = fn(Vec<Value>, &mut dyn WorkerRequestHandler) -> Result<Vec<Value>, WorkerError>;
+
+/// The host `host` whose worker answers each request as `corruption` changes its answer, as a worker whose message
+/// mago can't read does.
+#[derive(Debug)]
+pub struct Corrupted {
+    pub host: Box<dyn ExtensionHost>,
+    pub corruption: Corruption,
+}
+
+impl ExtensionHost for Corrupted {
+    fn broadcast(&self, request: &[Value]) -> Result<Vec<Value>, WorkerError> {
+        self.host.broadcast(request)
+    }
+
+    fn broadcast_sequence(&self, group: Option<u64>, requests: &[Vec<Value>]) -> Result<Vec<Vec<Value>>, WorkerError> {
+        self.host.broadcast_sequence(group, requests)
+    }
+
+    fn request(
+        &self,
+        request: Vec<Value>,
+        running: Option<&dyn std::fmt::Display>,
+        handler: &mut dyn WorkerRequestHandler,
+    ) -> Result<Vec<Value>, WorkerError> {
+        let response = self.host.request(request, running, handler)?;
+
+        (self.corruption)(response, handler)
+    }
+
+    fn reload_holding(&self, classes: &[&[u8]]) {
+        self.host.reload_holding(classes);
+    }
+
+    fn enable_worker_reduction(&self) {
+        self.host.enable_worker_reduction();
+    }
+
+    fn reduce(&self) -> Result<Vec<Value>, WorkerError> {
+        self.host.reduce()
     }
 }

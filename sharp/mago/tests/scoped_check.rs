@@ -205,7 +205,7 @@ fn a_host_that_throws_while_it_loads_fails_the_analysis_naming_the_host_and_its_
 #[test]
 fn a_host_that_logs_to_stderr_while_it_loads_runs_and_its_log_reaches_mago_s_stderr() {
     let workspace = host_workspace(
-        "fwrite(STDERR, \"acme loads its rules\\n\");\n(new Mago\\Sdk\\Worker(new Mago\\Sdk\\Extension('acme/rules', 'Rules', '1.0.0')))->run();",
+        "fwrite(STDERR, \"acme loads its rules\\n\");\n(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/rules', 'Rules', '1.0.0')))->run();",
     );
 
     let output = analyze_within(workspace.path(), Duration::from_secs(120));

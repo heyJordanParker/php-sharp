@@ -238,6 +238,26 @@ fn imports_of_namespace(context: &Context<'_, '_>, namespace: &[u8]) -> Option<V
     Some(imports)
 }
 
+/// The analysis SDK serves extension hosts alone, since only a host loads its code, so only a host's file, or a file of
+/// its code folder, imports `Sharp.Analysis` or a name under it.
+pub(crate) fn check_analysis_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
+    let imported = php_name(name);
+    let is_analysis = imported.eq_ignore_ascii_case(b"Sharp\\Analysis")
+        || imported.get(..15).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Sharp\\Analysis\\"));
+    let file = String::from_utf8_lossy(&context.source_file.name).into_owned();
+    if context.source_file.is_standard_library || !is_analysis || context.settings.extension_host_files.contains(&file)
+    {
+        return;
+    }
+
+    context.collector.report_with_code(
+        IssueCode::AnalysisOutsideHost,
+        Issue::error("`Sharp.Analysis` serves extension hosts, and only a host's files import it.")
+            .with_annotation(Annotation::primary(name.span()).with_message("Imported here."))
+            .with_help("Move this file into the folder of an extension host's `file`, whose files the host loads."),
+    );
+}
+
 /// Spec section 15: PHP# code listens with `Events.on` and raises events with `emit`, so only the standard library
 /// imports `Sharp.Internal`, the namespace of the engine's functions, or a name under it.
 pub(crate) fn check_internal_import(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
