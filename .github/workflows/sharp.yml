@@ -1,10 +1,9 @@
 name: PHP#
 on:
-  # A car of the land train (decision 103): its land/<thread id> branch holds master's tip, every car ahead of it, and the
-  # builder's commits rebased onto the last car, with sharp/bin/land's `release: <version>` commit on top, the tree that
-  # lands: its run runs every check, the Mac's among them, on that exact commit, and TRAIN moves master to it as a
-  # fast-forward once it and every car ahead of it passed, which landed.yml releases. master's own push starts no run
-  # here, since its commit is one a land run already tested.
+  # A builder's land/<thread id> branch holds master's tip with the builder's commits rebased onto it, and sharp/bin/land's
+  # `release: <version>` commit on top, the tree that lands: its run runs every check, the Mac's among them, on that exact
+  # commit, and the builder then pushes it to master as a fast-forward, which landed.yml releases. master's own push
+  # starts no run here, since its commit is one a land run already tested.
   push:
     branches:
       - land/**
@@ -12,9 +11,7 @@ on:
     branches:
       - master
   # ASAN alone, dispatched on master's tip by release.yml's PUBLISH at most once a day, or by hand, as a fix of a red
-  # ASAN run shows it green. On a land branch, the run its push would start: TRAIN's push of a car it rebased starts no
-  # workflow, so TRAIN dispatches it there, and every job reads a land branch from github.ref, which a push and a
-  # dispatch name alike.
+  # ASAN run shows it green.
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,9 +19,9 @@ permissions:
 # push to the pull request cancels its run in progress, so no push to one pull request cancels another's run: one group
 # for every lane cancelled the pending runs of PRs #792 and #864, which then had no CI_PASSED (#872). A pull request's
 # run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. Each land branch's
-# runs share a group, so a new head of land/<thread id>, pushed or dispatched, cancels the branch's earlier run, running or
-# queued: TRAIN rebased that head onto another car ahead of it, so it can never reach master, and 12 such runs held the
-# one Mac for 106 of the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels its land run, which can no
+# runs share a group, so a new head pushed to land/<thread id> cancels the branch's earlier run, running or queued: that
+# head was landed again because master moved, so it can never reach master, and 12 such runs held the one Mac for 106 of
+# the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels its land run, which can no
 # longer land, so the Mac takes the next land run, as .github/actions/cancel-failed-run explains. A pull request's run
 # runs every job to its end, so one run reports every failure: each of PR #972's runs reported one failed test, as its
 # cancel stopped the jobs that would have printed the rest, and a newer push still cancels it through this group
@@ -32,10 +29,10 @@ permissions:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url
-    || startsWith(github.ref, 'refs/heads/land/') && github.ref || github.run_id }}
+    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') && github.ref || github.run_id }}
   cancel-in-progress: >-
     ${{ github.event_name == 'pull_request'
-    || startsWith(github.ref, 'refs/heads/land/') }}
+    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') }}
 jobs:
   # CI_PASSED is this workflow's one required check. Every pull request's push runs every Linux suite, whatever it
   # changed, each job on 4 cores. A land run runs every check, the Mac's and the runtime images' among them, on the
@@ -48,7 +45,7 @@ jobs:
   # publishes master's tip, once a builder landed it, with the sharp and php-http its land run built. A red land run leaves
   # master where it was, and its builder fixes the branch and lands it again.
   CHANGES:
-    if: &checked ${{ startsWith(github.ref, 'refs/heads/land/') || github.event_name == 'pull_request' }}
+    if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -115,7 +112,7 @@ jobs:
       # builder moves master to this commit once this run passed.
       - name: Find master's tip, which the land branch is rebased onto
         id: base
-        if: &land ${{ startsWith(github.ref, 'refs/heads/land/') }}
+        if: &land ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -136,9 +133,9 @@ jobs:
             exit 1
           fi
           echo "This landing releases at $version."
-      # Each car of the land train carries the REVIEW of its patch from review/<thread id>'s head, as sharp/bin/carry-review
-      # explains, so TRAIN lands it the moment this run passes (#2427).
-      - name: A car carries its patch's REVIEW
+      # A land that ran again only because master moved carries the REVIEW of its patch, as sharp/bin/carry-review
+      # explains, so its builder pushes it the moment this run passes (#2427).
+      - name: A reland of a reviewed patch carries its REVIEW
         if: *land
         env:
           GH_TOKEN: ${{ github.token }}
@@ -273,7 +270,7 @@ jobs:
       - name: Build the engine the suites run on and mago links
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
       # cargo's --timings report of the build, uploaded below, so every run carries the split of its sharp build by unit,
       # as a build profile is written on every build (#1249).
@@ -282,7 +279,7 @@ jobs:
       - name: Build mago and its test binaries
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-x86_64/install sharp/bin/build-mago --timings
       # sharp/bin/build-mago lists each package it published in sharp/build/published-packages, which BUILD_LINUX_PACKAGES
       # builds again on arm64 (#2147), and sharp's build only when a line names the third-party crates' package, the only
@@ -544,7 +541,7 @@ jobs:
       - name: Build the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine
       # An artifact keeps no file's mode, so the engine travels in a tar, which holds the install's files, since
       # build-mago's install folder is a link to them.
@@ -641,7 +638,7 @@ jobs:
       - name: Build the release sharp and write the standard library's code for the engine sharp links
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/check build-release
       # The release sharp, for PLAIN_PHP and SPEED, which run on x86_64 alone.
@@ -1577,7 +1574,7 @@ jobs:
   # the stores a PHP# mark passes through, and leave out the upstream tests, whose baseline lists a build without ASan.
   # A failed run opens the red-master issue.
   ASAN:
-    if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/heads/land/')
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -1819,7 +1816,7 @@ jobs:
       - name: Build the debug engine mago links and the PHP# suite runs on
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/build-mago --engine --debug
       # The Lean the checkout's lean-toolchain pins, before the build, since the law checker's build script requires it
       # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
@@ -1831,7 +1828,7 @@ jobs:
       - name: Build mago and its test binaries
         env:
           GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: ${{ startsWith(github.ref, 'refs/heads/land/') && '1' || '' }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: sharp/bin/build-mago --quiet
       # One sharp/bin/test runs the PHP# suite and sharp's workspace tests in one pool of the Mac's cores, the
@@ -1919,7 +1916,7 @@ jobs:
   # runs only in a land run and is no check of this job (#2465). It needs no release build, so a builder lands once the
   # checks pass (#952).
   CI_PASSED:
-    if: always() && (startsWith(github.ref, 'refs/heads/land/') || github.event_name == 'pull_request')
+    if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
     needs:
       - CHANGES
       - PACKAGES
@@ -2043,155 +2040,6 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # The land train moves itself, as GitLab's merge train does (decision 103). When a car's run ends, this job reads the
-  # train, sharp/bin/land --train, front first. A car whose CI_PASSED, SPEC_GUARD, COMPLETES and REVIEW passed, with every
-  # car ahead of it landed, lands: master moves to it by fast-forward, and landed.yml releases it. This job's token
-  # starts no workflow with its push, so the job starts landed.yml itself. A car that failed leaves the train, and each
-  # car behind it is rebased onto the car ahead of it, at the version that car's release commit counts from, keeping the
-  # bump its own release commit made, then pushed, and its runs started. A car whose rebase conflicts leaves the train
-  # too, and so does a car that changes .github/workflows behind a car that changed one: this job's token can't push
-  # workflow files no branch holds, so its builder runs sharp/bin/land again. A car that leaves gets the commit status
-  # TRAIN, failure, on its head, naming the reason, the same line in the run's summary, and its land branch deleted. Each move pushes with a lease on the head it read, so of two runs that end at once only one moves each ref, and
-  # the other reads the train again. The run's own car waits up to 20 minutes for completes.yml's checks first, so a car
-  # whose Spec guard ends after its run still moves the train.
-  TRAIN:
-    needs: CI_PASSED
-    if: always() && startsWith(github.ref, 'refs/heads/land/')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      actions: write
-      checks: read
-      contents: write
-      statuses: write
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 2
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &train-checkout
-          fetch-depth: 0
-          filter: blob:none
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *train-checkout
-      - name: Move the land train
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          checks() {
-            sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$1/check-runs?filter=latest&per_page=100" \
-              --jq '.check_runs[] | select(.name == "CI_PASSED" or .name == "SPEC_GUARD" or .name == "COMPLETES")
-                | "\(.name) \(.conclusion // "pending")"'
-          }
-          verdict() {
-            local runs
-            runs=$(checks "$1")
-            if [[ -n $(awk 'NF && $2 != "success" && $2 != "pending"' <<< "$runs") ]]; then
-              echo failed
-            elif (($(awk 'NF && $2 == "success"' <<< "$runs" | wc -l) < 3)); then
-              echo pending
-            elif [[ $(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$1/statuses" \
-              --jq 'map(select(.context == "REVIEW"))[0].state // ""') == success ]]; then
-              echo passed
-            else
-              echo failed
-            fi
-          }
-          # The rebased car, or nothing when its patch conflicts with the car it now follows.
-          rebase() {
-            local head=$1 onto=$2 base version title
-            base=$(sharp/bin/land-patch "$head" | cut -d ' ' -f 1)
-            version=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$head")
-            title='release: '
-            if [[ ${version%.*} != "$(git log -1 --format='%(trailers:key=Version,valueonly)' "$base" | sed 's/\.[0-9]*$//')" ]]; then
-              title='release!: '
-            fi
-            if ! git rebase --quiet --onto "$onto" "$base" "$head^" > /dev/null 2>&1; then
-              git rebase --abort
-              return
-            fi
-            version=$(sharp/bin/next-version "$title")
-            git commit --quiet --allow-empty --author="$(git log -1 --format='%an <%ae>' "$head")" \
-              --date="$(git log -1 --format=%aI "$head")" -m "release: $version" -m "Version: $version"
-            git rev-parse HEAD
-          }
-          # Pushes <commit> to <ref> with a lease on <expected>, and succeeds only when this push moved it.
-          move() {
-            sharp/bin/network git push --porcelain --force-with-lease="$2:$3" origin "$1:$2" 2> /dev/null \
-              | grep -E $'^[ +*-]\t' > /dev/null
-          }
-          # Takes a car out of the train: its TRAIN status on the head, failure, names the reason, the run's summary
-          # holds the same line, and its land branch goes. Fails when another run moved the branch first.
-          drop() {
-            move "" "refs/heads/$1" "$2" || return 1
-            sharp/bin/network gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$2" -f state=failure -f context=TRAIN \
-              -f description="$3" > /dev/null
-            echo "::error title=${1//:/%3A} left the train::$3"
-            echo "$1 left the train at ${2:0:11}: $3" >> "$GITHUB_STEP_SUMMARY"
-          }
-          workflows_changed() {
-            [[ -n $(git diff --name-only "$1" "$2" -- .github/workflows) ]]
-          }
-          for _ in $(seq 40); do
-            if (($(checks "$GITHUB_SHA" | awk 'NF && $2 != "pending"' | wc -l) >= 3)); then
-              break
-            fi
-            sleep 30
-          done
-          for _ in $(seq 10); do
-            again=false
-            sharp/bin/land --train > "$RUNNER_TEMP/cars"
-            ahead=$(git rev-parse origin/master)
-            front=true
-            while read -r branch head; do
-              if [[ $(sharp/bin/land-patch "$head" | cut -d ' ' -f 1) != "$ahead" ]]; then
-                if workflows_changed "$(sharp/bin/land-patch "$head" | cut -d ' ' -f 1)" "$head" \
-                  && workflows_changed origin/master "$ahead"; then
-                  drop "$branch" "$head" "Its rebase brings workflow files no branch holds: run sharp/bin/land again." \
-                    || { again=true; break; }
-                  continue
-                fi
-                rebased=$(rebase "$head" "$ahead")
-                if [[ -z $rebased ]]; then
-                  drop "$branch" "$head" "Its rebase onto ${ahead:0:11}, the car ahead of it, conflicts." \
-                    || { again=true; break; }
-                  continue
-                fi
-                move "$rebased" "refs/heads/$branch" "$head" || { again=true; break; }
-                gh workflow run sharp.yml --ref "$branch"
-                gh workflow run completes.yml --ref "$branch"
-                echo "$branch: rebased onto ${ahead:0:11} as ${rebased:0:11}, and its runs started."
-                ahead=$rebased
-                front=false
-                continue
-              fi
-              case $(verdict "$head") in
-                failed)
-                  drop "$branch" "$head" "Its run at ${head:0:11} failed." || { again=true; break; }
-                  continue
-                  ;;
-                passed)
-                  if $front; then
-                    move "$head" refs/heads/master "$ahead" || { again=true; break; }
-                    gh workflow run landed.yml --ref master -f sha="$head"
-                    echo "$branch: master moved to ${head:0:11}."
-                  fi
-                  ;;
-                pending)
-                  front=false
-                  ;;
-              esac
-              ahead=$head
-            done < "$RUNNER_TEMP/cars"
-            if ! $again; then
-              break
-            fi
-          done
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
   # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
   # it built.

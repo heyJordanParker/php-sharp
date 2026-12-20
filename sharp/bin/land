@@ -1,89 +1,47 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# sharp/bin/land <thread id> <title>: puts this branch's commits on the land train, as a GitLab merge request joins its
-# merge train (decision 103). A patch joins only once review/<thread id> holds it with REVIEW, as a merge request joins
-# only once approved: the builder pushes the branch, rebased onto origin/master, to review/<thread id>, which no workflow
-# runs, and the maintainer sets REVIEW on that head. It rebases the branch onto the last car of the train, or onto
-# origin/master when the train is empty, adds one empty commit `release: <version>` whose Version trailer is
-# sharp/bin/next-version's version for <title>, counted from the car ahead's release commit, as semantic-release's
-# release commit names the version it releases, and pushes the branch as land/<thread id>. sharp.yml and completes.yml
-# run every check on that exact commit, which holds master and every car ahead of it, and sharp.yml's TRAIN job moves
-# master to it once it and every car ahead of it passed.
-#
-# sharp/bin/land --train prints the train's cars in the order they joined, each as its land branch and head: every
-# land/ branch whose head holds origin/master's tip and isn't it. Each car joins on the last one, so a car holds more
-# commits above master than every car ahead of it, and two cars that joined on the same car go in the order of their
-# release commits' author dates.
-root="$(cd "$(dirname "$0")/../.." && pwd)"
-cd "$root"
-
-fetch() {
-  sharp/bin/network git fetch --quiet --prune --no-tags origin '+refs/heads/master:refs/remotes/origin/master' \
-    '+refs/heads/land/*:refs/remotes/origin/land/*' '+refs/heads/review/*:refs/remotes/origin/review/*'
-}
-
-train() {
-  local master branch head
-  master=$(git rev-parse origin/master)
-  git for-each-ref --format='%(refname:lstrip=3) %(objectname)' refs/remotes/origin/land/ | while read -r branch head; do
-    if [[ $head != "$master" ]] && git merge-base --is-ancestor "$master" "$head"; then
-      echo "$(git rev-list --count "$master..$head") $(git log -1 --format=%at "$head") $branch $head"
-    fi
-  done | sort -k 1,1n -k 2,2n -k 4,4 | cut -d ' ' -f 3-
-}
-
-if [[ ${1:-} == --train && $# -eq 1 ]]; then
-  fetch
-  train
-  exit
-fi
+# sharp/bin/land <thread id> <title>: pushes this branch's commits to land, as GitLab Flow lands a branch on its
+# development branch. It rebases the branch onto origin/master, adds one empty commit `release: <version>` whose Version
+# trailer is sharp/bin/next-version's version for <title>, as semantic-release's release commit names the version it
+# releases, and pushes the branch as land/<thread id>. sharp.yml and completes.yml run every check on that exact commit,
+# and once they pass, `git push origin land/<thread id>:master` lands it and landed.yml releases it. A run that lost the
+# race to master runs again: the rebase drops the last run's release commit, which starts empty, the version counts
+# from the trailer the winner landed, and it deletes its own land/<thread id> and pushes the rebased branch in its place,
+# with no force: the ref is the builder's alone, and master takes only a commit with its own green run.
 if (($# != 2)); then
   echo "usage: sharp/bin/land <thread id> <title>" >&2
-  echo "       sharp/bin/land --train" >&2
   exit 2
 fi
 thread=$1
 title=$2
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
 
 if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
   echo "The worktree has changes no commit holds, so the land branch wouldn't hold the tree it checks." >&2
   exit 1
 fi
-fetch
-review=$(git rev-parse --verify --quiet "refs/remotes/origin/review/$thread" || true)
-if [[ -z $review ]]; then
-  echo "origin holds no review/$thread. Push this branch, rebased onto origin/master, to review/$thread, and land it once that head holds REVIEW." >&2
-  exit 1
-fi
-state=$(sharp/bin/network gh api "repos/{owner}/{repo}/commits/$review/statuses" \
-  --jq 'map(select(.context == "REVIEW"))[0].state // ""')
-if [[ $state != success ]]; then
-  echo "review/$thread's head ${review:0:11} holds no REVIEW, so its patch can't join the train yet." >&2
-  exit 1
-fi
-cars=$(train)
-place=$(($(grep -c . <<< "$cars" || true) + 1))
-own=$(awk -v branch="land/$thread" '$1 == branch { print $2 }' <<< "$cars")
-if [[ -n $own ]]; then
-  echo "land/$thread is in the train at ${own:0:11}: its run decides it, and a car that fails leaves the train." >&2
-  exit 1
-fi
-base=$(tail -n 1 <<< "$cars" | cut -s -d ' ' -f 2)
-base=${base:-$(git rev-parse origin/master)}
-git rebase --quiet --force-rebase --no-keep-empty "$base"
+sharp/bin/network git fetch --quiet --no-tags origin master
+git rebase --quiet --force-rebase --no-keep-empty origin/master
 # Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
 # land refuses that commit with the same check before any run starts (#2427).
-sharp/bin/release-notes --require "$base"
-patch=$(sharp/bin/land-patch HEAD | cut -d ' ' -f 2)
-if [[ $(sharp/bin/land-patch "$review" | cut -d ' ' -f 2) != "$patch" ]]; then
-  echo "This branch's patch differs from review/$thread's head ${review:0:11}, which holds the REVIEW. Push this branch to review/$thread for its own REVIEW." >&2
-  exit 1
-fi
+sharp/bin/release-notes --require origin/master
+# A run of this land branch that already checks this patch on this master, running or passed, makes another run of the
+# same tree an extra one: four of 12-18's 47 extra land runs were (#2427). So the land names that run and stops.
+own=$(sharp/bin/land-patch HEAD)
+while read -r run head; do
+  if [[ $(sharp/bin/land-patch "$head") == "$own" ]]; then
+    echo "Run $run already checks this patch on master ${own:0:11}, at $head: push that head once it passes." >&2
+    exit 1
+  fi
+done < <(sharp/bin/network gh api \
+  "repos/{owner}/{repo}/actions/workflows/sharp.yml/runs?branch=land/$thread&event=push&per_page=100" \
+  --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | "\(.id) \(.head_sha)"')
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
-if git rev-parse --verify --quiet "refs/remotes/origin/land/$thread" > /dev/null; then
+if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread") ]]; then
   sharp/bin/network git push --quiet origin --delete "land/$thread"
 fi
 sharp/bin/network git push --quiet origin "HEAD:refs/heads/land/$thread"
-echo "land/$thread holds $(git rev-parse --short HEAD), release $version, car $place of the train, on ${base:0:11}."
+echo "land/$thread holds $(git rev-parse --short HEAD), release $version, on origin/master $(git rev-parse --short origin/master)."
