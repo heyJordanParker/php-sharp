@@ -135,10 +135,10 @@ pub fn host(
         ini: built_code(),
     };
     let sdk = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk");
-    let autoload = repository.join("vendor/autoload.php");
+    let library = built_folder("library").join("autoload.php");
 
     Box::new(
-        Hosts::new(vec![file], repository.to_path_buf(), &sdk, None, Some(autoload))
+        Hosts::new(vec![file], repository.to_path_buf(), &sdk, Some(library), None)
             .expect("the extension host starts")
             .hosts()
             .remove(0),
@@ -148,13 +148,18 @@ pub fn host(
 /// The PHP settings that point a test's engine at the library's and the analysis SDK's code, which
 /// `sharp/bin/build-mago` writes beside mago, one folder above the test binaries in `deps`.
 pub fn built_code() -> std::collections::BTreeMap<String, String> {
+    [("sharp.library_code", "library-code"), ("sharp.analysis_code", "analysis-code")]
+        .into_iter()
+        .map(|(setting, folder)| (setting.to_owned(), built_folder(folder).to_string_lossy().into_owned()))
+        .collect()
+}
+
+/// The folder `sharp/bin/build-mago` writes beside mago, one folder above the test binaries in `deps`.
+fn built_folder(name: &str) -> PathBuf {
     let executable = std::env::current_exe().expect("the test binary has a path");
     let profile = executable.parent().and_then(Path::parent).expect("the test binary is in the profile's deps");
 
-    [("sharp.library_code", "library-code"), ("sharp.analysis_code", "analysis-code")]
-        .into_iter()
-        .map(|(setting, folder)| (setting.to_owned(), profile.join(folder).to_string_lossy().into_owned()))
-        .collect()
+    profile.join(name)
 }
 
 pub fn database_configuration(
