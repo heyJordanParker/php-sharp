@@ -58,6 +58,8 @@ public static class Report
             Json.parse<JsonValue>("{\"a\":{\"b\":[true]}}").unwrap() == Json.parse<JsonValue>(
                 "{\"a\":{\"b\":[false]}}",
             ).unwrap(),
+            Json.parse<JsonValue>("1000000000000000").unwrap() == Json.parse<JsonValue>("1.0e15").unwrap(),
+            Json.parse<JsonValue>("9007199254740993").unwrap() == Json.parse<JsonValue>("9007199254740992").unwrap(),
         ];
 
     internal static Any? value(string json) => Json.parse<JsonValue>(json).unwrap().value;
