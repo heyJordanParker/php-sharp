@@ -291,14 +291,14 @@ jobs:
           fi
           docker run --rm --user 1000:1000 --env ARCHIVE="$archive" "$IMAGE" \
             sh -c 'test -f "$XDG_CACHE_HOME/mago/lean/$ARCHIVE/lib/lean/Init.olean" && touch "$XDG_CACHE_HOME/mago/install.lock"'
-      - name: Check that php -m lists each extension, and call into each one
+      - name: Check that each extension is loaded, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS is a list of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src --env EXTENSIONS="$EXTENSIONS" "$IMAGE" sh -c \
             'mkdir /tmp/extensions; folder=$(echo /usr/local/lib/php/extensions/*); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" /usr/local/libexec/sharp/php-http run sharp/bin/php-extensions $EXTENSIONS'
-      - name: Check that the -dev image's php -m lists each extension and the ones it adds, and call into each one
+      - name: Check that the -dev image loads each extension and the ones it adds, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: |

@@ -13,7 +13,8 @@ set -euo pipefail
 if [ "${1:-}" = --inside ]; then
     checkout=/src
     work=$(mktemp -d)
-    php -r 'copy("https://getcomposer.org/download/latest-stable/composer.phar", "/tmp/composer.phar");'
+    curl --fail --silent --show-error --location https://getcomposer.org/download/latest-stable/composer.phar --output /tmp/composer.phar
+    composer() { /usr/local/libexec/sharp/php-http run "$checkout/sharp/mago/src/commands/composer.php" /tmp/composer.phar "$@"; }
     failed=0
     app() {
         local name=$1 expected=$2
@@ -75,12 +76,12 @@ SHARP
         esac
         (
             cd "$app"
-            php /tmp/composer.phar config --no-interaction --json repositories.library "{\"type\":\"path\",\"url\":\"$checkout/sharp/composer\",\"options\":{\"symlink\":false}}"
-            php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
+            composer config --no-interaction --json repositories.library "{\"type\":\"path\",\"url\":\"$checkout/sharp/composer\",\"options\":{\"symlink\":false}}"
+            composer require --quiet --no-interaction heyjordanparker/php-sharp-composer:@dev
             case $name in
                 vendor | string)
-                    php /tmp/composer.phar config --no-interaction --json repositories.thumbs "{\"type\":\"path\",\"url\":\"$app/packages/thumbs\",\"options\":{\"symlink\":false}}"
-                    php /tmp/composer.phar require --quiet --no-interaction acme/thumbs:@dev
+                    composer config --no-interaction --json repositories.thumbs "{\"type\":\"path\",\"url\":\"$app/packages/thumbs\",\"options\":{\"symlink\":false}}"
+                    composer require --quiet --no-interaction acme/thumbs:@dev
                     ;;
             esac
             sharp --no-version-check build >&2
@@ -89,7 +90,7 @@ SHARP
         local server=$!
         local answer=
         for _ in $(seq 1 100); do
-            answer=$(php -n -r 'echo @file_get_contents("http://127.0.0.1:8080/?name=gd");')
+            answer=$({ exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /?name=gd HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && sed '1,/^\r$/d' <&3; } 2>/dev/null || true)
             [ -n "$answer" ] && break
             kill -0 "$server" 2>/dev/null || break
         done

@@ -37,7 +37,7 @@ sharp/bin/test --differential   # also check that php -l compiles every Zend/tes
 sharp/bin/test --phpunit        # also run the PHP# test class in sharp/phpunit/ under PHPUnit
 sharp/bin/test --linux --upstream # run Zend/tests but Zend/tests/sharp, ext/reflection, ext/tokenizer and ext/opcache, without opcache
 sharp/bin/test --mago           # run sharp/mago/'s workspace tests
-sharp/bin/php-extensions gd zip # check that php -m lists each PHP extension, and call into each one
+sharp/bin/php-extensions gd zip # check that each PHP extension is loaded, and call into each one
 ```
 
 Every build and test runs as many jobs at once as `sharp/bin/jobs` prints: `CARGO_BUILD_JOBS` when it is set, or else 6, or the machine's cores when it has fewer. `sharp/bin/build`'s `make` and the cargo build of `ext/sharp` it runs, `sharp/bin/build-mago`'s cargo, `sharp/bin/test`'s `run-tests.php` workers and test threads, and `sharp/bin/spec`'s compiles read it. The build host has 20 cores and 128 GiB, and runs other builders' work and the runner's jobs beside each run, so 6 keeps one run from taking the machine. Its `~/.cargo/config.toml` sets `[build] jobs = 6`, so a bare `cargo` command there runs the same 6.

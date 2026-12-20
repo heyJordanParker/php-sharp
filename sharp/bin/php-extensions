@@ -1,6 +1,6 @@
-#!/usr/bin/env php
+#!/usr/bin/env -S sharp run
 <?php
-// Checks that each PHP extension named on the command line loads into this engine: `php -m` lists it, and a call into
+// Checks that each PHP extension named on the command line loads into this engine: the loaded extensions list it, and a call into
 // it from this process answers. No server runs, so a database or cache client connects to a closed port and checks
 // that the failure comes from its own driver.
 
@@ -173,20 +173,22 @@ $calls = [
     },
 ];
 
+$stderr = fopen('php://stderr', 'w');
 $names = array_slice($argv, 1);
 if ($names === []) {
-    fwrite(STDERR, "usage: sharp/bin/php-extensions <extension>...\n");
+    fwrite($stderr, "usage: sharp/bin/php-extensions <extension>...\n");
     exit(2);
 }
 
-exec('php -m', $listed, $status);
-echo "== php -m\n", implode("\n", $listed), "\n== each extension, from ", PHP_BINARY, "\n";
+$listed = array_map('strtolower', get_loaded_extensions());
+sort($listed);
+echo "== loaded extensions\n", implode("\n", $listed), "\n== each extension\n";
 
 $failed = [];
 foreach ($names as $name) {
     try {
-        if ($status !== 0 || !in_array($name, $listed, true)) {
-            throw new RuntimeException('php -m does not list it');
+        if (!in_array($name, $listed, true)) {
+            throw new RuntimeException('the loaded extensions do not list it');
         }
         if (!extension_loaded($name)) {
             throw new RuntimeException('it is not loaded in this process');
@@ -203,6 +205,6 @@ foreach ($names as $name) {
 }
 
 if ($failed !== []) {
-    fwrite(STDERR, 'Failed: ' . implode(', ', $failed) . "\n");
+    fwrite($stderr, 'Failed: ' . implode(', ', $failed) . "\n");
     exit(1);
 }
