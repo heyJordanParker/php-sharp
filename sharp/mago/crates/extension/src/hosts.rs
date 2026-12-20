@@ -656,6 +656,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    /// The autoloader of the standard library beside the profile's folder, as `analysis-code` lies.
+    fn library() -> Option<PathBuf> {
+        let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+        let folder = executable.parent()?;
+        let folder = if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
+
+        Some(folder.join("library").join("autoload.php"))
+    }
+
     /// The hosts of `files`, each a host's name and the PHP after its `<?php`, written into a folder of their own.
     fn hosts_of(folder: &str, files: &[(&str, &str)]) -> Arc<Hosts> {
         let directory = std::env::temp_dir().join(format!("mago-hosts-{folder}-{}", std::process::id()));
@@ -676,7 +685,7 @@ mod tests {
             })
             .collect();
 
-        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None, None).unwrap()
+        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), library(), None).unwrap()
     }
 
     const WORKER: &str =
@@ -720,7 +729,7 @@ mod tests {
                 ("error_log".to_owned(), "host-errors.log".to_owned()),
             ]),
         };
-        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None, None).unwrap();
+        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), library(), None).unwrap();
 
         let served = hosts.hosts()[0].broadcast(&[Value::String(b"describe".to_vec())]);
 
