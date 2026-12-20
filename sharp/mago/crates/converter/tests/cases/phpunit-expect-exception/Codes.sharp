@@ -5,7 +5,7 @@ public static class Codes
     public static int checkDigit(int code)
     {
         if (code < 0) {
-            throw new ArgumentException("negative");
+                throw new ArgumentException("negative");
         }
         return code % 7;
     }
