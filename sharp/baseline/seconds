@@ -31,7 +31,7 @@
 15	Zend/tests/sharp/scope_fibers_building.phpt
 13	Zend/tests/sharp/container_exact_class_names.phpt
 13	Zend/tests/sharp/container_framework_object.phpt
-13	Zend/tests/sharp/container_phpunit.phpt
+13	Zend/tests/sharp/container_test_class_hooks.phpt
 13	Zend/tests/sharp/container_resolution.phpt
 13	Zend/tests/sharp/events_dispatcher.phpt
 13	Zend/tests/sharp/events_scoped.phpt
