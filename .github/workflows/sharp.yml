@@ -1055,7 +1055,7 @@ jobs:
           SHARP_TEST_REDIS: redis://172.17.0.1:6379
           TEST_PARTS: |
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
           sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
@@ -1625,7 +1625,7 @@ jobs:
           TEST_PARTS: |
             sharp/bin/build-mago --bin
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
@@ -1845,7 +1845,7 @@ jobs:
             composer install in sharp/mago, and the pinned Lean
             the list of each test binary's tests
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             mago's workspace tests, slice 1 of 2
             mago's workspace tests, slice 2 of 2
             the PHP# suite
