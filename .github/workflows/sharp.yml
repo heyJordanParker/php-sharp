@@ -1517,7 +1517,6 @@ jobs:
         uses: ./.github/actions/archive
         with:
           sharp: ${{ runner.temp }}/release/bin/sharp
-          php: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/php
           php-http: ${{ runner.temp }}/php-http/php-http
           folder: ${{ runner.temp }}/install
       - name: Pack the install as an archive, for BOOT_IMAGE
@@ -1879,7 +1878,6 @@ jobs:
         uses: ./.github/actions/archive
         with:
           sharp: ${{ github.workspace }}/sharp/build/darwin-arm64/mago/debug/sharp
-          php: ${{ github.workspace }}/sharp/build/darwin-arm64/sapi/cli/php
           php-http: ${{ github.workspace }}/sharp/build/darwin-arm64/install/bin/php-http
           folder: ${{ runner.temp }}/install
       - name: Restore, build and serve a project with the install alone

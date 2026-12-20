@@ -171,7 +171,7 @@ pub enum SharpCommand {
 
     /// Build the project and run it.
     ///
-    /// **Usage**: `sharp run [--urls <url>] [--no-build] [<file.sharp> [<argument>...]]`
+    /// **Usage**: `sharp run [--urls <url>] [--no-build] [<file> [<argument>...]]`, where `<file>` is a .sharp program or a PHP script
     #[command(name = "run")]
     Run(RunCommand),
 

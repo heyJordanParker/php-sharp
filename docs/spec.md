@@ -8042,7 +8042,7 @@ public class StoreHelper { … }        // compile error: move StoreHelper to St
 
 Plain PHP files keep `.php` and `<?php`, and the two call each other freely. Composer's autoloader tries `.sharp` after `.php`.
 
-**A `.sharp` file whose class declares `main` runs as a program.** PHP runs it by its path, as in `php app/Console/Import.sharp data.csv`, or through its `#!` line, as in `./app/Console/Import.sharp data.csv`:
+**A `.sharp` file whose class declares `main` runs as a program.** `sharp run` runs it by its path, as in `sharp run app/Console/Import.sharp data.csv`, or through its `#!` line, as in `./app/Console/Import.sharp data.csv`:
 
 <!-- example program -->
 ```csharp
@@ -8400,7 +8400,7 @@ public class Load
 public int main() { return 0; }          // compile error: main returns void, ExitCode or Result<ExitCode, TError>
 ```
 
-A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `php app.php orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 1.
+A program maps its console commands with `Sharp.System.Commands`, as System.CommandLine does. A command's handler takes a struct, and the program's options are read into its constructor's parameters: `--dry-run` binds `dryRun`, and a parameter the line leaves out takes its default. `sharp run app.sharp orders:prune --days 7 --dry-run` calls `prune(new PruneOptions(7, true))` and exits with the `ExitCode` it returns. `--help` lists the commands, and `orders:prune --help` lists that command's options. An unknown command, an unknown option or a value an option can't read writes its problem to standard error and exits 1.
 
 <!-- example program-commands -->
 ```csharp

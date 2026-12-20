@@ -45,6 +45,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::ptr::null;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -644,6 +645,8 @@ unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn php_embed_shutdown();
     fn http_sapi_init(script: *const c_char) -> c_int;
+    fn http_program_init(compiled: *const c_char);
+    fn http_program_run(file: *const c_char) -> c_int;
     fn http_extensions(names: *const *const c_char, count: usize);
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
@@ -2414,6 +2417,10 @@ fn stop_on_signal() -> std::io::Result<()> {
 }
 
 const USAGE: &str = "usage: php-http <front controller> [--listen <address>]
+       php-http run <file> [argument...]
+
+`php-http run` runs <file>, a PHP# program or a PHP script, with its arguments, on the same engine and functions as the
+web host, and exits with its exit code. The program's output goes to standard output.
 
 Serves the PHP# app whose front controller is <front controller> over HTTP/1.1 on <address>, else on the listen of
 composer.json's extra.sharp.server, 127.0.0.1:8080 by default, and over HTTPS alone with the certificate of its
@@ -2424,8 +2431,72 @@ front controller.
 SIGTERM or SIGINT stops it: it accepts no new connection, lets each request in flight finish within [server]
 shutdown-timeout, 30 s by default, then exits 0, or 1 when it cut one.";
 
+/// The `.sharp` folder of the project that holds `file`, the nearest one above it whose `autoload.php` a build wrote.
+fn compiled_folder_above(file: &Path) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .map(|folder| folder.join(".sharp"))
+        .find(|compiled| compiled.join("autoload.php").is_file())
+}
+
+/// `php-http run <file> [argument...]`: runs the file as the engine's one request, with the program's arguments, and
+/// returns its exit code. Its own path out of `main`: no generations, no listener, no workers.
+fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
+    let Some(file) = arguments.next() else {
+        eprintln!("usage: php-http run <file> [argument...]");
+        return ExitCode::from(2);
+    };
+    let file = match std::fs::canonicalize(&file) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("php-http: {file}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let compiled = compiled_folder_above(&file);
+    let running = compiled.as_ref().and_then(|compiled| newest_build(&compiled.join("generations")));
+    let extensions = compiled.as_ref().zip(running.as_ref()).map_or_else(Vec::new, |(compiled, (number, _))| {
+        load_extensions(&compiled.join("generations").join(number.to_string()))
+    });
+    let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
+    let file = file.to_string_lossy().into_owned();
+    let words: Vec<CString> = std::iter::once(file.clone()).chain(arguments).map(|word| text(&word)).collect();
+    let mut argv: Vec<*mut c_char> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
+    argv.push(null_mut());
+    let Ok(argc) = c_int::try_from(words.len()) else {
+        eprintln!("php-http: too many arguments");
+        return ExitCode::from(2);
+    };
+    let file = text(&file);
+    let compiled_text = compiled.as_ref().map(|compiled| text(&compiled.to_string_lossy()));
+    // SAFETY: the SAPI's callbacks and the extension names go in before the engine starts, once, on the main thread, and
+    // the names, the words and argv live until the process exits.
+    unsafe {
+        http_program_init(compiled_text.as_ref().map_or(null(), |text| text.as_ptr()));
+        http_extensions(names.as_ptr(), names.len());
+        if php_embed_init(argc, argv.as_mut_ptr()) != 0 {
+            eprintln!("php-http: the engine failed to start");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Some((_, build)) = &running {
+        take_build(build);
+    }
+    // SAFETY: the engine started on this thread, which runs the one request, and file lives past the call.
+    let status = unsafe { http_program_run(file.as_ptr()) };
+    // SAFETY: the engine's I/O thread takes the call from any thread, and waits for nothing past the milliseconds.
+    unsafe { sharp_io_drain(10_000) };
+    // SAFETY: php_embed_init started the engine on this thread, and the request has ended.
+    unsafe { php_embed_shutdown() };
+
+    std::process::exit(status)
+}
+
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
+    if std::env::args().nth(1).as_deref() == Some("run") {
+        return run_program(arguments.skip(1));
+    }
     let usage = USAGE.lines().next().unwrap_or(USAGE);
     let (Some(script), listen) = (arguments.next(), arguments.next()) else {
         eprintln!("{usage}");

@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::ExitCode;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -398,8 +397,8 @@ impl TestCommand {
         }
 
         // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine
-        // runs it as the script of its own command line.
-        let mut command = Command::new(&install.php);
+        // host runs it as a program.
+        let mut command = install.program();
         command.current_dir(&root).arg(&phpunit).args(["-c", "tests/phpunit.xml"]);
         if let Some(filter) = &self.filter {
             command.args(["--filter", filter]);

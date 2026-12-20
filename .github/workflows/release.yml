@@ -442,7 +442,6 @@ jobs:
         run: |
           chmod 755 "$RUNNER_TEMP/php-http/php-http"
           echo "PHP_HTTP=$RUNNER_TEMP/php-http/php-http" >> "$GITHUB_ENV"
-          echo "ENGINE_PHP=$GITHUB_WORKSPACE/sharp/build/linux-$(uname -m)-engine/install/bin/php" >> "$GITHUB_ENV"
       - name: Build php-http against the engine
         if: runner.os == 'macOS'
         shell: bash
@@ -453,14 +452,12 @@ jobs:
             --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="vendor"' \
             --target-dir "$engine/sapi/http/target"
           echo "PHP_HTTP=$engine/sapi/http/target/release/php-http" >> "$GITHUB_ENV"
-          echo "ENGINE_PHP=$engine/install/bin/php" >> "$GITHUB_ENV"
 
       # The install an archive unpacks, which sharp.yml's ARCHIVE lays out the same way and starts on a clean machine.
       - name: Lay out the install
         uses: ./.github/actions/archive
         with:
           sharp: ${{ steps.bin.outputs.BIN_PATH }}
-          php: ${{ env.ENGINE_PHP }}
           php-http: ${{ env.PHP_HTTP }}
           folder: ${{ env.CICD_INTERMEDIATES_DIR }}/package/sharp-${{ steps.version.outputs.VERSION }}-${{ matrix.job.target }}
 

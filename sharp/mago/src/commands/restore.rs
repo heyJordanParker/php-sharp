@@ -6,12 +6,10 @@ use std::process::ExitCode;
 use clap::Parser;
 
 /// The programs of the install a `sharp` runs from: an archive unpacks `bin/sharp` beside `libexec/sharp/`, which holds
-/// the engine, `php-http` and Composer, so `sharp` finds them by its own path.
+/// the engine host, `php-http`, and Composer, so `sharp` finds them by its own path.
 #[derive(Debug)]
 pub struct Install {
-    /// The engine's command line program, with its extensions.
-    pub php: PathBuf,
-    /// The server that runs an app.
+    /// The engine's one host, which serves an app and runs a program.
     pub php_http: PathBuf,
     /// The Composer release the install pins.
     pub composer: PathBuf,
@@ -28,12 +26,8 @@ impl Install {
             .and_then(Path::parent)
             .map(|root| root.join("libexec").join("sharp"))
             .ok_or_else(|| format!("error: {} is in no install folder.", executable.display()))?;
-        let install = Self {
-            php: libexec.join("php"),
-            php_http: libexec.join("php-http"),
-            composer: libexec.join("composer.phar"),
-        };
-        for program in [&install.php, &install.php_http, &install.composer] {
+        let install = Self { php_http: libexec.join("php-http"), composer: libexec.join("composer.phar") };
+        for program in [&install.php_http, &install.composer] {
             if !program.is_file() {
                 return Err(format!(
                     "error: {} is missing, so {} is no install. Unpack the sharp release archive for this platform.",
@@ -46,10 +40,18 @@ impl Install {
         Ok(install)
     }
 
+    /// The command that runs a program file on the install's engine host, which the caller gives the file and its arguments.
+    pub fn program(&self) -> Command {
+        let mut command = Command::new(&self.php_http);
+        command.arg("run");
+
+        command
+    }
+
     /// Runs the install's Composer on the project in `workspace` with the install's engine, and exits as Composer does.
     pub fn composer(&self, workspace: &Path, arguments: &[&str]) -> ExitCode {
         let status = mago_database::process::status(
-            Command::new(&self.php)
+            self.program()
                 .arg(&self.composer)
                 .args(arguments)
                 .arg("--no-interaction")
@@ -60,7 +62,7 @@ impl Install {
             Ok(status) if status.success() => ExitCode::SUCCESS,
             Ok(_) => ExitCode::FAILURE,
             Err(error) => {
-                eprintln!("error: sharp can't run {}: {error}", self.php.display());
+                eprintln!("error: sharp can't run {}: {error}", self.php_http.display());
 
                 ExitCode::FAILURE
             }

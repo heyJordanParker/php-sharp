@@ -255,16 +255,11 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
-      # No job runs the PHP# suite on arm64, so this platform's engine shows here that it starts and loads PHP#.
-      - name: The image's php prints its version and lists the sharp extension
+      # No job runs the PHP# suite on arm64, so this platform's engine shows here that its host starts.
+      - name: The image's php-http prints its usage
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
-        run: |
-          docker run --rm "$IMAGE" php -v
-          if ! docker run --rm "$IMAGE" php -m | grep -qx sharp; then
-            echo "::error::php -m in the $PLATFORM image lists no sharp extension."
-            exit 1
-          fi
+        run: docker run --rm "$IMAGE" /usr/local/libexec/sharp/php-http --help
       # The images hold the sharp that BUILD_RELEASE built, which reports the version of the commit's Version
       # trailer, as the engine does, and the tree's 0.0.0 for a commit with none. A project pinned to the release refuses a
       # sharp that reports another (#2813).
@@ -302,26 +297,26 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS is a list of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src --env EXTENSIONS="$EXTENSIONS" "$IMAGE" sh -c \
-            'mkdir /tmp/extensions; folder=$(php -n -r "echo ini_get(\"extension_dir\");"); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" php sharp/bin/php-extensions $EXTENSIONS'
+            'mkdir /tmp/extensions; folder=$(echo /usr/local/lib/php/extensions/*); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" /usr/local/libexec/sharp/php-http run sharp/bin/php-extensions $EXTENSIONS'
       - name: Check that the -dev image's php -m lists each extension and the ones it adds, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
           docker run --rm --volume "$PWD:/src" --workdir /src --env EXTENSIONS="$EXTENSIONS" --env DEV_EXTENSIONS="$DEV_EXTENSIONS" "$IMAGE" sh -c \
-            'mkdir /tmp/extensions; folder=$(php -n -r "echo ini_get(\"extension_dir\");"); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS'
+            'mkdir /tmp/extensions; folder=$(echo /usr/local/lib/php/extensions/*); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" /usr/local/libexec/sharp/php-http run sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS'
       - name: Check that php-http loads gd for each app that uses it and for none that does not
         env:
           DEV: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: sharp/bin/extension-apps "$DEV"
-      # The image installs the release archive's layout: sharp, php and the scripts an app's image runs to add an extension
-      # are on the PATH, and php-http, Composer and the standard library's code sit in /usr/local/libexec/sharp.
-      - name: Check the image's PATH holds sharp, php, install-php-extensions and docker-php-ext-install, and not php-http
+      # The image installs the release archive's layout: sharp is the one program on the PATH, and php-http, Composer and
+      # the standard library's code sit in /usr/local/libexec/sharp.
+      - name: Check the image's PATH holds sharp alone, no php or PHP tool, and not php-http
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: |
-          printed="$(docker run --rm "$IMAGE" sh -c 'command -v php-http; command -v php; command -v sharp; command -v install-php-extensions; command -v docker-php-ext-install; test -x /usr/local/libexec/sharp/php-http && test -f /usr/local/libexec/sharp/composer.phar && test -d /usr/local/libexec/sharp/library-code')"
-          expected="$(printf '%s\n' /usr/local/bin/php /usr/local/bin/sharp /usr/local/bin/install-php-extensions /usr/local/bin/docker-php-ext-install)"
+          printed="$(docker run --rm "$IMAGE" sh -c 'command -v php-http; command -v php; command -v pecl; command -v pear; command -v phpize; command -v php-config; command -v install-php-extensions; command -v docker-php-ext-install; command -v sharp; test -x /usr/local/libexec/sharp/php-http && test -f /usr/local/libexec/sharp/composer.phar && test -d /usr/local/libexec/sharp/library-code')"
+          expected=/usr/local/bin/sharp
           if [[ $printed != "$expected" ]]; then
             echo "::error::The image's PATH printed '$printed', not '$expected'."
             exit 1
@@ -332,10 +327,10 @@ jobs:
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: |
-          docker run --rm -i "$IMAGE" sh -s <<'SCRIPT'
+          docker run --rm -i --volume "$PWD/sharp/build/linux-$(uname -m)-engine/install/bin/php:/engine-php:ro" "$IMAGE" sh -s <<'SCRIPT'
           status=0
-          extension_dir=$(php -r 'echo ini_get("extension_dir");')
-          nm -D --defined-only /usr/local/bin/php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
+          extension_dir=$(echo /usr/local/lib/php/extensions/*)
+          nm -D --defined-only /engine-php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
           nm -D --defined-only /usr/local/libexec/sharp/php-http | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-http-defined
           for extension in "$extension_dir"/*.so; do
             nm -D --undefined-only "$extension" | awk 'NF == 2 { print $2 }' | sort -u | comm -12 - /tmp/php-defined | comm -23 - /tmp/php-http-defined > /tmp/missing
@@ -350,10 +345,10 @@ jobs:
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: |
-          docker run --rm -i "$IMAGE" sh -s <<'SCRIPT'
+          docker run --rm -i --volume "$PWD/sharp/build/linux-$(uname -m)-engine/install/bin/php:/engine-php:ro" "$IMAGE" sh -s <<'SCRIPT'
           status=0
-          extension_dir=$(php -r 'echo ini_get("extension_dir");')
-          nm -D --defined-only /usr/local/bin/php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
+          extension_dir=$(echo /usr/local/lib/php/extensions/*)
+          nm -D --defined-only /engine-php | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-defined
           nm -D --defined-only /usr/local/libexec/sharp/php-http | awk 'NF == 3 { print $3 }' | sort -u > /tmp/php-http-defined
           for extension in "$extension_dir"/*.so; do
             nm -D --undefined-only "$extension" | awk 'NF == 2 { print $2 }' | sort -u | comm -12 - /tmp/php-defined | comm -23 - /tmp/php-http-defined > /tmp/missing

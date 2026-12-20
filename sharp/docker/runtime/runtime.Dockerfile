@@ -176,8 +176,6 @@ RUN set -eux; \
 	rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
 		/var/cache/fontconfig
 
-ENTRYPOINT ["docker-php-entrypoint"]
-
 FROM base AS source
 
 COPY --exclude=sharp/build . /usr/src/php
@@ -319,15 +317,11 @@ FROM scratch AS extensions
 
 COPY --from=extension-build /extensions/ /
 
-# PHP#: the fixed files above base, each a layer of its own: the docker-php scripts, install-php-extensions, and the
-# folders stage's folders. A copy into a folder that exists keeps the folder's mode, so a project's image that copies the
+# PHP#: the fixed files above base, each a layer of its own: Composer and the folders stage's folders. A copy into a folder that exists keeps the folder's mode, so a project's image that copies the
 # -dev image's Lean with COPY --from=…-dev /var/cache/mago /var/cache/mago gets a folder www-data writes in, where COPY
 # makes a folder it creates root's with mode 755.
 FROM base AS fixed
 
-COPY --link sharp/docker/runtime/docker-php-source sharp/docker/runtime/docker-php-ext-* /usr/local/bin/
-COPY --link sharp/docker/runtime/zts/docker-php-entrypoint /usr/local/bin/
-COPY --link --from=tools /runtime/install-php-extensions /usr/local/bin/install-php-extensions
 COPY --link --from=tools /runtime/composer.phar /usr/local/libexec/sharp/composer.phar
 COPY --link --from=folders /folders/ /
 
@@ -343,16 +337,25 @@ ENV XDG_CACHE_HOME=/var/cache
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 
-# PHP#: the runtime image: the fixed layers, then what each release's build writes, the PHP source, php-build's
-# /usr/local, the extensions and php-http.
+# PHP#: php-build's /usr/local as the images run it: sharp and the library links are the only programs in its bin, and
+# libexec/sharp holds php-http, Composer and the library, with no php, pecl, pear, phpize, php-config, docker-php-*
+# script or install-php-extensions, which only the build stages above run.
+FROM php-build AS install
+
+RUN set -eux; \
+	mkdir /install/; \
+	tar -C /usr/local --exclude='./bin/*' --exclude=./libexec/sharp/php -cf - . | tar -C /install -xf -; \
+	mkdir /install/bin; \
+	cp -a /usr/local/bin/sharp /usr/local/bin/library /usr/local/bin/library-code /install/bin/
+
+# PHP#: the runtime image: the fixed layers, then what each release's build writes, the install, the extensions and
+# php-http.
 FROM fixed AS runner
 
-COPY --link --from=source /usr/src/php.tar.xz /usr/src/
-COPY --link --from=php-build /usr/local/ /usr/local/
+COPY --link --from=install /install/ /usr/local/
 COPY --link --from=extensions /common/files/ /
 RUN /usr/local/libexec/sharp/php-http --help && \
-	sharp --version && \
-	php --ri sharp
+	sharp --version
 
 # The Lean the law checker runs, where sharp reads it: `lean/<archive>/` in Mago's cache folder, named as Lean's release
 # archive for the platform is, which sharp/mago/crates/sharp-lean/src/library.rs pins. It is the tools stage's elan
@@ -407,13 +410,11 @@ RUN --mount=type=bind,from=extensions,source=/dev/packages,target=/tmp/packages 
 # The folder's contents, so the copy keeps the mode of mago/ too.
 COPY --link --from=lean /cache/ /var/cache/
 
-COPY --link --from=source /usr/src/php.tar.xz /usr/src/
-COPY --link --from=php-build /usr/local/ /usr/local/
+COPY --link --from=install /install/ /usr/local/
 COPY --link --from=extensions /common/files/ /
 COPY --link --from=extensions /dev/files/ /
 RUN /usr/local/libexec/sharp/php-http --help && \
-	sharp --version && \
-	php --ri sharp
+	sharp --version
 
 # The runtime image stays the stage a build without --target makes.
 FROM runner

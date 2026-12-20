@@ -19,6 +19,7 @@
 #include <pthread.h>
 #include <sapi/embed/php_embed.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -1211,6 +1212,62 @@ int http_sapi_init(const char *script) {
     }
   }
   return FAILURE;
+}
+
+/* What a program prints goes to the process's standard output, as it does under `dotnet run`. */
+static size_t program_ub_write(const char *str, size_t str_length) {
+  size_t written = 0;
+  while (written < str_length) {
+    ssize_t count = write(STDOUT_FILENO, str + written, str_length - written);
+    if (count < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    written += (size_t)count;
+  }
+  return str_length;
+}
+
+static const char *program_script = "";
+
+/* What a PHP tool reads of its own command line from $_SERVER, as Composer's and PHPUnit's entry points do: the process's
+ * environment, and the script's name and path. */
+static void program_register_variables(zval *track_vars_array) {
+  php_import_environment_variables(track_vars_array);
+  size_t length = strlen(program_script);
+  php_register_variable_safe("PHP_SELF", program_script, length, track_vars_array);
+  php_register_variable_safe("SCRIPT_NAME", program_script, length, track_vars_array);
+  php_register_variable_safe("SCRIPT_FILENAME", program_script, length, track_vars_array);
+  php_register_variable_safe("PATH_TRANSLATED", program_script, length, track_vars_array);
+  php_register_variable_safe("DOCUMENT_ROOT", "", 0, track_vars_array);
+}
+
+/* The SAPI of `php-http run`: the module of the web host beside the engine's, so every function the host registers
+ * exists in a program too, with the output going to standard output. */
+void http_program_init(const char *compiled) {
+  compiled_folder = compiled ? strdup(compiled) : NULL;
+  php_embed_module.startup = http_startup;
+  php_embed_module.ub_write = program_ub_write;
+  php_embed_module.ini_defaults = http_ini_defaults;
+  php_embed_module.register_server_variables = program_register_variables;
+}
+
+/* Runs the file at `file` as the engine's one request and returns its exit status. */
+int http_program_run(const char *file) {
+  int status = 0;
+  program_script = file;
+  zend_first_try {
+    zend_file_handle handle;
+    zend_stream_init_filename(&handle, file);
+    CG(skip_shebang) = 1;
+    php_execute_script(&handle);
+    status = EG(exit_status);
+    zend_destroy_file_handle(&handle);
+  }
+  zend_end_try();
+  return status;
 }
 
 /* A whole number of bytes `text`, a line of cgroup v2's memory.max, spells, or 0 when it spells none, as its "max" does. */

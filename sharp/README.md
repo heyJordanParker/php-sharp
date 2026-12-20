@@ -131,7 +131,7 @@ FROM ghcr.io/heyjordanparker/php-sharp:<version>
 COPY --from=ghcr.io/heyjordanparker/php-sharp:<version>-dev /var/cache/mago /var/cache/mago
 ```
 
-`sharp/docker/runtime/runtime.Dockerfile` builds the engine with docker-library's `8.5/trixie/zts` recipe, from this repository's source instead of the php.net tarball, with `ext/sharp` built in, then copies `php-http`, PHP#'s server in `sapi/http`, which a CI job builds in release against that engine and which the release's archive ships as built, into `/usr/local/libexec/sharp`. It keeps docker-library's layout, so `docker-php-ext-*` and `install-php-extensions` work unchanged. The `docker-php-*` scripts are verbatim copies, and `zts/docker-php-entrypoint` is docker-library's `zts` variant's. `install-php-extensions` 2.13.2 is pinned. The PECL extensions' sources are fetched by their releases' commits, and the `install-php-extensions` script and the PEAR installer are checked against their SHA-256s, all in the tools image, so the image build downloads none of them from github.com. Compare the Dockerfile, the shared scripts and `zts/docker-php-entrypoint` with docker-library's `8.5/trixie/zts` on every merge from it. The image holds no app and names no front controller: it exposes port 8080 and stops on `SIGTERM`, and the app's image names what php-http runs.
+`sharp/docker/runtime/runtime.Dockerfile` builds the engine with docker-library's `8.5/trixie/zts` recipe, from this repository's source instead of the php.net tarball, with `ext/sharp` built in, then copies `php-http`, PHP#'s server in `sapi/http`, which a CI job builds in release against that engine and which the release's archive ships as built, into `/usr/local/libexec/sharp`. The build stages keep docker-library's layout and its `docker-php-*` scripts, which are verbatim copies, with `zts/docker-php-entrypoint` from docker-library's `zts` variant, and `install-php-extensions` 2.13.2 is pinned, and the image's last stages copy only `sharp`, the library links and `libexec/sharp`, so the image holds none of them. The PECL extensions' sources are fetched by their releases' commits, and the `install-php-extensions` script and the PEAR installer are checked against their SHA-256s, all in the tools image, so the image build downloads none of them from github.com. Compare the Dockerfile, the shared scripts and `zts/docker-php-entrypoint` with docker-library's `8.5/trixie/zts` on every merge from it. The image holds no app and names no front controller: it exposes port 8080 and stops on `SIGTERM`, and the app's image names what php-http runs.
 
 The build context is the checkout, which CI builds from at the run's commit. The repository's `.dockerignore` leaves out the checkout's build output. The tools image `sharp/docker/tools/Dockerfile` builds, the one place each is pinned, gives the image its PHP-Parser, the `-dev` image's Lean, and every source and script the build reads, so a build tags it `php-sharp-tools` first:
 
@@ -213,7 +213,7 @@ Beside the extensions PHP builds by default, the image holds the ones an app's i
 
 php-http loads `gd`, `igbinary`, `imagick`, `pgsql` and `redis` only when the app uses them, so an app that uses none starts with their libraries unloaded. `vendor/bin/sharp build` lists the ones an app uses in `.sharp/generations/<n>/extensions.json`: each one whose function, class, constant or name appears in a file of the project or of a package in `vendor/`, in code or in a string, and each `ext-<name>` that `composer.json` or `composer.lock` requires. php-http loads that list at startup, each extension after the ones it requires, and loads all five when a build wrote no list. The image's `php` command loads none of the five: its `php -m` lists them once a line `extension=gd.so` is in an ini file.
 
-The app's image installs every other extension it needs with [`install-php-extensions`](https://github.com/mlocati/docker-php-extension-installer), which the image ships, such as `xsl`, `gettext`, `ffi`, or a development extension such as `xdebug` or `pcov`. The `-dev` image also holds `excimer`. A line that installs an extension the image holds builds nothing: `install-php-extensions` says "Module already installed" for it.
+The image holds `php-http`, `sharp` and the extensions above, and puts no `php`, `pecl`, `pear`, `phpize`, `php-config`, `docker-php-*` script or `install-php-extensions` on its PATH: a program starts with `sharp run <file>`.
 
 ### The app's image
 
@@ -221,7 +221,6 @@ The app builds its own image on the release, with its extensions, the production
 
 ```dockerfile
 FROM ghcr.io/heyjordanparker/php-sharp:0.6
-RUN install-php-extensions xsl
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
 COPY app.ini "$PHP_INI_DIR/conf.d/"
 COPY . /app

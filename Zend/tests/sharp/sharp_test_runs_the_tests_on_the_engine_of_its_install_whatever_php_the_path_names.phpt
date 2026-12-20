@@ -21,7 +21,7 @@ $output = array_filter($output, fn ($line) => !str_contains($line, ' INFO '));
 echo implode("\n", $output), "\nexit $status\n";
 
 // An install with no engine.
-unlink("$root-install/libexec/sharp/php");
+unlink("$root-install/libexec/sharp/php-http");
 [$output, $status] = sharp($root, 'test');
 echo str_replace($root, '<root>', $output), "\nexit $status\n";
 
@@ -32,5 +32,5 @@ remove_project($root);
 --EXPECT--
 OK (1 test, 1 assertion)
 exit 0
-error: <root>-install/libexec/sharp/php is missing, so <root>-install/bin/sharp is no install. Unpack the sharp release archive for this platform.
+error: <root>-install/libexec/sharp/php-http is missing, so <root>-install/bin/sharp is no install. Unpack the sharp release archive for this platform.
 exit 1

@@ -107,12 +107,12 @@ impl App {
                 command
             }
             Program::Script(file) => {
-                let mut command = Command::new(&self.install.php);
+                let mut command = self.install.program();
                 command.arg(file);
                 command
             }
             Program::File { file, arguments } => {
-                let mut command = Command::new(&self.install.php);
+                let mut command = self.install.program();
                 command.arg(file).args(arguments);
                 command
             }

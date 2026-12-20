@@ -1,7 +1,7 @@
 name: Assemble the sharp install archive
 description: >-
   Lays out the install one archive unpacks, as the dotnet SDK's archive does: bin/sharp, and beside it in
-  libexec/sharp the engine's php, php-http, a pinned Composer release, library, the standard library sharp reads, and
+  libexec/sharp the engine's one host, php-http, a pinned Composer release, library, the standard library sharp reads, and
   library-code, the standard library's code
   that every engine executable of the install loads from beside itself. bin/library-code and bin/library link to them, since sharp's own
   engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
@@ -11,11 +11,8 @@ inputs:
   sharp:
     description: The sharp binary, with the standard library's code in the folder library-code beside it, as every build writes it.
     required: true
-  php:
-    description: The engine's command line program, from the engine's install.
-    required: true
   php-http:
-    description: The server, built against the same engine.
+    description: The engine's one host, which serves an app and runs a program, built against the engine.
     required: true
   folder:
     description: The folder to lay the install out in, which it creates.
@@ -28,7 +25,6 @@ runs:
       shell: bash
       env:
         SHARP: ${{ inputs.sharp }}
-        PHP: ${{ inputs.php }}
         PHP_HTTP: ${{ inputs.php-http }}
         FOLDER: ${{ inputs.folder }}
         # Composer's release 2.11.4 and the SHA-256 getcomposer.org publishes for its composer.phar.
@@ -41,7 +37,6 @@ runs:
           "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar" --output "$FOLDER/libexec/sharp/composer.phar"
         echo "$COMPOSER_SHA256  $FOLDER/libexec/sharp/composer.phar" | shasum -a 256 --check --strict
         install -m 755 "$SHARP" "$FOLDER/bin/sharp"
-        install -m 755 "$PHP" "$FOLDER/libexec/sharp/php"
         install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
         cp -R "$(dirname "$SHARP")/library-code" "$FOLDER/libexec/sharp/library-code"
         cp -R "$(dirname "$SHARP")/library" "$FOLDER/libexec/sharp/library"

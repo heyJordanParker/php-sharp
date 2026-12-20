@@ -50,7 +50,6 @@ function sharp_install(string $root): string
     @link($sharp, "$install/bin/sharp") || copy($sharp, "$install/bin/sharp");
     chmod("$install/bin/sharp", 0755);
     $php = realpath(getenv('TEST_PHP_EXECUTABLE'));
-    symlink($php, "$install/libexec/sharp/php");
     // php-http is built beside the engine's CLI: the build's install/bin holds it.
     symlink(dirname($php, 3) . '/install/bin/php-http', "$install/libexec/sharp/php-http");
     touch("$install/libexec/sharp/composer.phar");
