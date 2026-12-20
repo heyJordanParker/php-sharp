@@ -570,7 +570,26 @@ pub(crate) fn hosts_of_current_compile(
 /// Runs `compile` with its own thread's log silenced, as the hosts' compile runs: the run with the hosts that follows
 /// reports the project's errors.
 fn silenced<T>(compile: impl FnOnce() -> T) -> T {
-    tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), compile)
+    let outer = tracing::dispatcher::get_default(Clone::clone);
+    let previous = HOSTS_LOG.with(|log| log.replace(Some(outer)));
+    let result = tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), compile);
+    HOSTS_LOG.with(|log| log.replace(previous));
+
+    result
+}
+
+thread_local! {
+    /// The log of the run whose hosts' compile [`silenced`] runs, which [`end_hosts_step`] logs its steps to.
+    static HOSTS_LOG: std::cell::RefCell<Option<tracing::Dispatch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Ends `step`, a step of the hosts' compile, as "Phase hosts load took 0.12 s.", in the log of the run [`silenced`]
+/// silenced, so each step's time shows beside the `hosts` phase it is part of.
+fn end_hosts_step(step: Phase) {
+    match HOSTS_LOG.with(|log| log.borrow().clone()) {
+        Some(outer) => tracing::dispatcher::with_default(&outer, || step.end()),
+        None => step.end(),
+    }
 }
 
 /// Lets go of the lock of each hosts' folder this process holds, so other runs compile into it while its hosts read
@@ -937,7 +956,9 @@ impl HostsCompile {
             last.autoloader.as_deref(),
             &stamps,
         );
+        let step = Phase::start("hosts write");
         let compiled = write_hosts_folder(&self.configuration, &self.root, &self.folder, &mut last, record, &stamps)?;
+        end_hosts_step(step);
         lock.unlock().and_then(|()| lock.lock_shared()).map_err(locking)?;
         hold(lock, last.hashes.record);
         self.last = Some(last);
@@ -968,16 +989,16 @@ fn compile_into(
     // A record that holds in all but the source files, written with the `.sharp` folder's marker, names the analysis the
     // compile of both folders left, which this compile restores and rechecks the changed files from, as the project's
     // own compile does.
-    let analysis = last_record
+    let restored = last_record
         .as_ref()
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps))
-        .and_then(|record| {
-            Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, analysis_key(configuration, record.marker)))
-        });
+        .and_then(|record| Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, record.marker)));
+    let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
     // The last compile's outputs, which this one deletes when it no longer writes them.
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
     // A record the compile can't delete is in a folder it then fails to write its compiled files to.
     let _ = std::fs::remove_file(&record_path);
+    // The record keeps the marker of the analysis it restores, so the next compile restores that analysis again.
     let record = Record::start(
         configuration,
         root,
@@ -986,11 +1007,17 @@ fn compile_into(
         folder,
         orchestrator.autoloader().as_deref(),
         stamps,
-    );
+    )
+    .map(|record| match restored {
+        Some((_, marker)) => record.with_marker(marker),
+        None => record,
+    });
     let mut last =
         LastCompile::analyzed(configuration, root, folder, orchestrator, listing, sources, outputs, analysis.as_ref())?;
     stamps.load(last.server.database().files());
+    let step = Phase::start("hosts write");
     let compiled = write_hosts_folder(configuration, root, folder, &mut last, record, stamps)?;
+    end_hosts_step(step);
 
     Ok((compiled, last))
 }
@@ -1067,8 +1094,10 @@ impl LastCompile {
         outputs: Outputs,
         analysis: Option<&(ObjectId, Vec<u8>)>,
     ) -> Result<Self, Error> {
+        let step = Phase::start("hosts load");
         let (database, _) =
             with_packages(orchestrator.load_listed(&configuration.source.workspace, listing)?.into_static());
+        end_hosts_step(step);
         let library = standard_library(root, &database).map_err(OrchestratorError::General)?;
         let codex = library_codex(root, &database).map_err(OrchestratorError::General)?;
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(orchestrator))
@@ -1078,7 +1107,9 @@ impl LastCompile {
             let store = objects(&root.join(unit::COMPILED_FOLDER));
             server.restore(&store, *tree, key, None, &CanonicalFolders::default())?;
         }
+        let step = Phase::start("hosts analysis");
         server.analyze_changed()?;
+        end_hosts_step(step);
         let compiled_files = held_compiled_files(folder);
 
         Ok(Self {
@@ -4292,6 +4323,15 @@ impl Record {
 }
 
 impl Record {
+    /// The record with `marker` as its marker, the start of an earlier compile whose analysis this one restored, so a
+    /// later compile restores that analysis under the same key. A marker older than the compile only makes the next
+    /// walk read again the folders that changed since it.
+    fn with_marker(mut self, marker: i64) -> Self {
+        self.marker = marker;
+
+        self
+    }
+
     /// The record `bytes` hold, or none when they hold no record the compile reads.
     fn decode(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
@@ -5748,6 +5788,41 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let scratch = hosts_folder(&scratch_root, &scratch_configuration);
 
         assert_eq!((seeded.1, seeded.2), (scratch.1, scratch.2));
+    }
+
+    /// A hosts' compile after an edit restores the analysis the compile of both folders stored, and keeps its marker,
+    /// so the hosts' compile after a second edit restores that analysis again instead of analyzing the whole project.
+    #[test]
+    fn a_hosts_compile_after_two_edits_restores_the_stored_analysis_each_time() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 1;\n}\n",
+        );
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let stored =
+            Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 2;\n}\n",
+        );
+        compile_for_hosts(&configuration).unwrap();
+        release_hosts_folders();
+        write(
+            &root,
+            "app/Counted.sharp",
+            "namespace App;\n\npublic class Counted\n{\n    public int count() => 3;\n}\n",
+        );
+        compile_for_hosts(&configuration).unwrap();
+        release_hosts_folders();
+        let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
+
+        assert_eq!(second.marker, stored.marker, "the second hosts' compile names no stored analysis");
     }
 
     /// Two configurations of one project keep a hosts' compile each: a compile with the first, after the second's
