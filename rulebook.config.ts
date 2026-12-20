@@ -14,6 +14,7 @@ export default defineConfig({
     'sharp/block-relative-newermt': 'error',
     'sharp/block-check-reruns': 'error',
     'sharp/require-slow-run-watches': 'error',
+    'sharp/block-lane-tree-copies': 'error',
     'sharp/block-php-reasons': 'error',
     'sharp/block-plumbing-commits': 'error',
     'sharp/block-auto-merge-off': 'error',
