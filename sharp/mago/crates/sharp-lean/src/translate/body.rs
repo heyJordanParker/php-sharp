@@ -299,7 +299,8 @@ impl<'body, 'program> Body<'body, 'program> {
                 }
             }
             Hint::Function(_) => self.unmodeled(hint.span(), "a function type".to_owned(), issues::LAMBDA),
-            Hint::Mixed(_) => self.unmodeled(hint.span(), "Any".to_owned(), issues::TYPE_TEST),
+            Hint::Mixed(_) => ANY_VALUE.to_owned(),
+            Hint::Object(_) => OBJECT_VALUE.to_owned(),
             Hint::Iterable(_) => self.unmodeled(hint.span(), "Iterable".to_owned(), issues::LAZY),
             Hint::Union(_) if let Some(r#enum) = self.union_enum(hint) => self.named_type(hint.span(), r#enum),
             _ => self.unmodeled(hint.span(), format!("the type `{}`", self.source(hint.span())), issues::TYPE),
@@ -581,6 +582,9 @@ impl<'body, 'program> Body<'body, 'program> {
             Expression::Call(Call::Method(call)) => self.method_call(expression, call),
             Expression::Call(Call::NullSafeMethod(call)) => self.null_safe_call(expression, call),
             Expression::Call(Call::Function(call)) => {
+                if let Some(term) = self.opaque_function(expression, &call.argument_list) {
+                    return term;
+                }
                 let what = format!("the plain PHP function `{}`", self.source(call.function.span()));
                 self.unmodeled(expression.span(), what, issues::PLAIN_PHP)
             }
@@ -1651,6 +1655,15 @@ impl<'body, 'program> Body<'body, 'program> {
             return format!("{}.{constructor}", self.class_value_type(family));
         }
 
+        if let Hint::Identifier(identifier) = &type_of.r#type
+            && !self.checked.names().is_type_parameter(identifier)
+        {
+            // A class no family holds is the one class its name gives, which Lean knows only as that class.
+            let name = String::from_utf8_lossy(self.checked.names().get(identifier)).into_owned();
+
+            return format!("(Sharp.php (β := {CLASS_VALUE}) {:?} ())", format!("typeof {name}"));
+        }
+
         self.unmodeled(expression.span(), "a type test".to_owned(), issues::TYPE_TEST)
     }
 
@@ -1802,6 +1815,9 @@ impl<'body, 'program> Body<'body, 'program> {
             }
             // Spec section 23: `Pdf.render(…)` calls a plain PHP function through its namespace.
             if self.checked.types().namespace_function(expression).is_some() {
+                if let Some(term) = self.opaque_function(expression, &call.argument_list) {
+                    return term;
+                }
                 let what =
                     format!("the plain PHP function `{}`", self.source(call.object.span().join(call.method.span())));
                 return self.unmodeled(expression.span(), what, issues::PLAIN_PHP);
@@ -1814,6 +1830,15 @@ impl<'body, 'program> Body<'body, 'program> {
                 && let Some(family) = self.class_value_family(self.checked.types().expression_type(expression))
             {
                 return self.class_of(argument.value(), family);
+            }
+            if class.as_bytes().eq_ignore_ascii_case(br"Sharp\Class")
+                && matches!(&call.method, ClassLikeMemberSelector::Identifier(method) if method.value == b"of")
+                && let [argument] = call.argument_list.arguments.as_slice()
+            {
+                // A value no family's classes hold runs as a class Lean knows only as a function of the value.
+                let value = self.value(argument.value());
+
+                return format!("(Sharp.php (β := {CLASS_VALUE}) \"Class.of\" {value})");
             }
             if let Some(lean) = self.checked.types().lean_function(expression) {
                 return self.folded(&String::from_utf8_lossy(lean.as_bytes()), &call.argument_list);
@@ -2470,6 +2495,27 @@ impl<'body, 'program> Body<'body, 'program> {
         Some(arguments)
     }
 
+    /// A call of a plain PHP function whose `extern` line says `uses none`, spec section 29, as `Sharp.php` applies it: the
+    /// function by name to its arguments, a function Lean knows only gives equal results for equal arguments. None for
+    /// any other call, and for a result Lean has no type for.
+    fn opaque_function(&mut self, expression: &Expression, list: &ArgumentList) -> Option<String> {
+        let name = self.checked.types().pure_plain_function(expression)?;
+        let result = match self.kind(self.checked.types().expression_type(expression)) {
+            Kind::Int => "int",
+            Kind::Bool => "Bool",
+            Kind::String => "string",
+            _ => return None,
+        };
+        let arguments = self.arguments(list, None)?;
+        let applied = match arguments.as_slice() {
+            [] => "()".to_owned(),
+            [only] => only.clone(),
+            many => format!("({})", many.join(", ")),
+        };
+
+        Some(format!("(Sharp.php (β := {result}) {:?} {applied})", String::from_utf8_lossy(name.as_bytes())))
+    }
+
     /// The default of each parameter at `positions` of the method `key` of `class`, spec section 7, which a call that
     /// leaves those arguments out passes, as the declarations [`names::default`] names.
     fn defaults(&mut self, class: Word, key: &str, place: &str, positions: Range<usize>) -> Vec<String> {
@@ -2724,7 +2770,11 @@ impl<'body, 'program> Body<'body, 'program> {
             );
         }
 
-        self.unmodeled(expression.span(), format!("a call to the overridable method {place}"), issues::OVERRIDABLE)
+        self.unmodeled(
+            expression.span(),
+            format!("a call to the overridable method {place}"),
+            issues::overridable_method(&String::from_utf8_lossy(method)),
+        )
     }
 
     /// The Lean type of the class `class` a hint names: the sealed interface it implements, spec section 20.1, as a
@@ -3121,6 +3171,11 @@ pub(crate) fn indented(lines: &[String], by: usize) -> impl Iterator<Item = Stri
 /// The Lean type of a class value of a type no family names, spec section 25, as `Class<Object>`: one opaque type of
 /// `Sharp/Lean/Interface.lean`, so a law holds and compares such values and knows nothing else about them.
 const CLASS_VALUE: &str = "(Interface \"Sharp.Class\")";
+
+/// The Lean type of an `Object`, and of an `Any`, spec section 25: an opaque type of `Sharp/Lean/Interface.lean`, so a
+/// law holds and compares such values and knows nothing else about them, as of a class value.
+const OBJECT_VALUE: &str = "(Interface \"Sharp.Object\")";
+const ANY_VALUE: &str = "(Interface \"Sharp.Any\")";
 
 /// Whether `r#type` is a class value and never null, spec section 25.
 fn is_class_value(r#type: &TUnion) -> bool {
