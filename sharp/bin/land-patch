@@ -5,7 +5,9 @@ set -euo pipefail
 # the same patch on another base are one change landed again after master moved (#2427). The base is the nearest
 # commit below <commit> that is a `release: <version>` commit with its Version trailer, which master's tip always is,
 # since each landing's tip is sharp/bin/land's release commit, and <commit>'s own release commit is empty, so the patch
-# is the change's alone. A CI checkout holds one commit, so a shallow repository fetches the commits below <commit>.
+# is the change's alone. A CI checkout holds one commit, so a shallow repository fetches the commits below <commit>, 50 at first, then 100
+# more at a time until it reaches the release commit or the repository is no longer shallow, as a land of any number of
+# commits has one (#531).
 if (($# != 1)); then
   echo "usage: sharp/bin/land-patch <commit>" >&2
   exit 2
@@ -17,7 +19,14 @@ if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
 elif ! git cat-file -e "$commit^{commit}" 2> /dev/null; then
   "$root/sharp/bin/network" git fetch --quiet --no-tags origin "$commit"
 fi
-base=$(git log --first-parent -1 --format=%H --all-match --grep='^release: ' --grep='^Version: ' "$commit^")
+release_below() {
+  git log --first-parent -1 --format=%H --all-match --grep='^release: ' --grep='^Version: ' "$commit^"
+}
+base=$(release_below)
+while [[ -z $base && $(git rev-parse --is-shallow-repository) == true ]]; do
+  "$root/sharp/bin/network" git fetch --quiet --no-tags --filter=blob:none --deepen=100 origin "$commit"
+  base=$(release_below)
+done
 if [[ -z $base ]]; then
   echo "No release commit sits below $commit, so it isn't a land head on master's history." >&2
   exit 1

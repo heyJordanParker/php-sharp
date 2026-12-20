@@ -1052,6 +1052,39 @@ release_notes_reads_a_long_history() {
     return 1
   fi
 }
+# sharp/bin/land-patch in a shallow clone of a land head 93 commits above its release commit, as CI's checkout of a land
+# of that many commits is, reaches the release commit and prints it with the change's patch: its first fetch holds only
+# 50 commits, so the read grows the history until it reaches the release commit (#531).
+land_patch_reaches_a_release_commit_beyond_a_shallow_fetch() {
+  local folder="$TMPDIR/land-patch-depth" release printed
+  mkdir -p "$folder/source/sharp/bin"
+  git -C "$folder/source" init -q -b master
+  cp "$root/sharp/bin/land-patch" "$root/sharp/bin/network" "$folder/source/sharp/bin/"
+  git -C "$folder/source" add sharp
+  git -C "$folder/source" -c user.name=check -c user.email=check@example.com commit -q \
+    -m 'release: 0.0.1' -m 'Version: 0.0.1'
+  release=$(git -C "$folder/source" rev-parse HEAD)
+  awk 'BEGIN { for (i = 1; i <= 92; i++) printf "commit refs/heads/master\ncommitter check <check@example.com> %d +0000\ndata 4\nold\n%s\n", i + 1, i == 1 ? "from refs/heads/master^0\n" : "" }' \
+    | git -C "$folder/source" fast-import --quiet
+  git -C "$folder/source" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
+    -m 'release: 0.0.2' -m 'Version: 0.0.2'
+  git clone -q --bare "$folder/source" "$folder/origin.git"
+  git clone -q --depth=1 "file://$folder/origin.git" "$folder/clone"
+  if [[ $(git -C "$folder/clone" rev-list --count HEAD) != 1 ]]; then
+    echo "The fixture's clone holds more than the land head, so it is not shallow." >&2
+    return 1
+  fi
+  if ! printed="$(cd "$folder/clone" && sharp/bin/land-patch "$(git rev-parse HEAD)" 2> "$folder/stderr")"; then
+    echo "sharp/bin/land-patch failed in a shallow clone of a land head 93 commits above its release commit:" >&2
+    cat "$folder/stderr" >&2
+    return 1
+  fi
+  if [[ ${printed%% *} != "$release" ]]; then
+    echo "sharp/bin/land-patch printed '$printed' in a shallow clone of a land head 93 commits above its release" \
+      "commit, where the release commit is ${release:0:11}." >&2
+    return 1
+  fi
+}
 # sharp/bin/release-notes writes a release's notes from the ## Changelog sections of the commits since the previous
 # Version trailer, and with no entry prints its empty case (#1125). Each folder under sharp/bin/fixtures/release-notes
 # holds commit messages, named by number, the notes in expected.md, each commit named by its number, and in
@@ -1614,6 +1647,7 @@ gate_workflows() {
   step network_reads
   step release_notes
   step release_notes_reads_a_long_history
+  step land_patch_reaches_a_release_commit_beyond_a_shallow_fetch
   step declared_test_parts
   step build_once
   step artifact_names
