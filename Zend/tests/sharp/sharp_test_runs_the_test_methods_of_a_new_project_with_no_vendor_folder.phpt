@@ -119,6 +119,6 @@ exit 0
 ✘ Test throwsOfNothingFails() recorded an issue at <hello>/tests/ExpectTests.sharp:32: Expectation failed: the body threw nothing
 ✘ Test run with 10 tests failed after N seconds with 2 issues.
 exit 1
-✘ Test greets() recorded an issue at <hello>/tests/CommandsTests.sharp:15: Expectation failed
+✘ Test greets() recorded an issue at <hello>/tests/CommandsTests.sharp:15: Expectation failed: (console.written → ["Hello from hello.\n"]) == (["Goodbye from hello.\n"] → ["Goodbye from hello.\n"])
 ✘ Test run with 6 tests failed after N seconds with 1 issue.
 exit 1

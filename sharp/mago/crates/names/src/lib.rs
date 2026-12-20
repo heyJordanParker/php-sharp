@@ -629,6 +629,17 @@ impl<'arena> ResolvedNames<'arena> {
             && call.argument_list.arguments.is_empty()
     }
 
+    /// Returns whether `call` is the standard library's `Expect.that(...)` with one argument, a static call of
+    /// `Sharp\Testing\Expect`'s `that`, both names compared ignoring case, as PHP compares them. Returns `false` for
+    /// every call in a PHP file.
+    #[must_use]
+    pub fn is_expectation(&self, call: &MethodCall<'_>) -> bool {
+        self.static_call_class(call)
+            .is_some_and(|class| self.get(&class.name).eq_ignore_ascii_case(b"Sharp\\Testing\\Expect"))
+            && matches!(&call.method, ClassLikeMemberSelector::Identifier(method) if method.value.eq_ignore_ascii_case(b"that"))
+            && call.argument_list.arguments.len() == 1
+    }
+
     /// Returns what a parameter's `default` takes of the caller's position, spec section 27: `Some(None)` for
     /// `Position.current()`, the whole position, and `Some(Some(field))` for one field of it, as
     /// `Position.current().line`, as C#'s `[CallerLineNumber]` and Swift's `#line` take the line alone. `None` for any

@@ -401,8 +401,12 @@ fn runs_as_program(class: &Class) -> bool {
     )
 }
 
-/// The offset each line starts at, counted as the Zend scanner counts: `\n`, `\r\n` and a lone `\r` each end a line.
-struct Lines(Vec<u32>);
+/// The offset each line starts at, counted as the Zend scanner counts: `\n`, `\r\n` and a lone `\r` each end a line,
+/// and the source they count.
+struct Lines {
+    starts: Vec<u32>,
+    source: Vec<u8>,
+}
 
 impl Lines {
     fn new(source: &[u8]) -> Self {
@@ -413,24 +417,29 @@ impl Lines {
             }
         }
 
-        Self(starts)
+        Self { starts, source: source.to_vec() }
+    }
+
+    /// The source text `span` covers.
+    fn text(&self, span: Span) -> &[u8] {
+        &self.source[span.start.offset as usize..span.end.offset as usize]
     }
 
     /// The 1-based line `offset` is on.
     fn line(&self, offset: u32) -> u32 {
-        self.0.partition_point(|&start| start <= offset) as u32
+        self.starts.partition_point(|&start| start <= offset) as u32
     }
 
     /// The file's last line, the one after its last line ending.
     fn last(&self) -> u32 {
-        self.0.len() as u32
+        self.starts.len() as u32
     }
 
     /// The 1-based line and byte column `offset` is at.
     fn line_and_column(&self, offset: u32) -> (u32, u32) {
         let line = self.line(offset);
 
-        (line, offset - self.0[line as usize - 1] + 1)
+        (line, offset - self.starts[line as usize - 1] + 1)
     }
 }
 
@@ -547,6 +556,9 @@ struct Lowering<'lowering, 'arena> {
     /// The receivers being lowered that a hidden variable holds, by span, with its name: a null-safe chain's, and the
     /// object of a plain PHP property a write renumbers first.
     held_receivers: Vec<(Span, Vec<u8>)>,
+    /// The operands of the `Expect.that(...)` comparison being lowered, by span, with the hidden variable each one's
+    /// value is assigned to as it is evaluated, so a failed expectation prints it, as [`Self::expectation`] says.
+    captured_operands: Vec<(Span, Vec<u8>)>,
     /// The span of the `Routes` call whose arguments are being lowered, spec section 29, whose lambda handler or filter
     /// is lifted to a method, as [`Self::route_handler`] says.
     routes_call: Option<Span>,
@@ -650,6 +662,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             texts: Vec::new(),
             temporaries: 0,
             held_receivers: Vec::new(),
+            captured_operands: Vec::new(),
             routes_call: None,
             route_handlers: Vec::new(),
             in_static: false,
@@ -6343,6 +6356,13 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// `expression`, as [`Self::expression`] lowers it where PHP# reads it, and as `arrival` says where plain PHP's
     /// array the checker reads as a `List` goes elsewhere.
     fn arriving(&mut self, expression: &Expression, arrival: Arrival) -> u32 {
+        if let Some(at) = self.captured_operands.iter().position(|(span, _)| *span == expression.span()) {
+            let (span, name) = self.captured_operands.remove(at);
+            let value = self.arriving(expression, arrival);
+            let place = self.variable(span, &name);
+
+            return self.node(SHARP_AST_ASSIGN, 0, self.line(span), &[place, value]);
+        }
         let narrowing = std::mem::take(&mut self.narrowing);
         let line = self.line(expression);
         if let Some((_, name)) = self.held_receivers.iter().find(|(span, _)| *span == expression.span()) {
@@ -9543,6 +9563,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         if self.names.is_current_position(call) {
             return self.position(call.object.span());
         }
+        if self.names.is_expectation(call)
+            && let Some(expectation) = self.expectation(call)
+        {
+            return expectation;
+        }
         if let Some(position) = self.types.element_call(expression) {
             return self.tuple_element_call(call.span(), call.object, &call.argument_list, position);
         }
@@ -10344,6 +10369,70 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// a plain PHP caller gets. A PHP# call passes its own start instead, as [`Self::sharp_arguments`] says. The engine
     /// compiles the file under its source's absolute path, which `__FILE__` reads where the file runs, so the compiled
     /// file holds no path.
+    /// `Expect.that(left operator right)` of a comparison as `Expect.compared(left operator right, "left", left, "operator",
+    /// "right", right)`, where each operand that is not a literal is evaluated once, into a hidden variable that the
+    /// call passes, so a failed expectation prints its value, as Swift Testing's `#expect` does. A literal passes its
+    /// own value with no source, which the call prints as it is. `None` when the argument is no comparison.
+    fn expectation(&mut self, call: &MethodCall) -> Option<u32> {
+        let Some(Argument::Positional(argument)) = call.argument_list.arguments.first() else {
+            return None;
+        };
+        let Expression::Binary(binary) = argument.value.unparenthesized() else {
+            return None;
+        };
+        if !matches!(
+            binary.operator,
+            BinaryOperator::Equal(_)
+                | BinaryOperator::NotEqual(_)
+                | BinaryOperator::AngledNotEqual(_)
+                | BinaryOperator::Identical(_)
+                | BinaryOperator::NotIdentical(_)
+                | BinaryOperator::LessThan(_)
+                | BinaryOperator::LessThanOrEqual(_)
+                | BinaryOperator::GreaterThan(_)
+                | BinaryOperator::GreaterThanOrEqual(_)
+        ) {
+            return None;
+        }
+
+        let line = self.line(call);
+        let mut held = Vec::new();
+        for side in [binary.lhs, binary.rhs] {
+            if matches!(side.unparenthesized(), Expression::Literal(_)) {
+                held.push((side, None));
+            } else {
+                let hidden = self.hidden("operand");
+                self.captured_operands.push((side.span(), hidden.clone()));
+                held.push((side, Some(hidden)));
+            }
+        }
+        let condition = self.expression(argument.value);
+        self.captured_operands.clear();
+
+        let mut arguments = vec![condition];
+        for (position, (side, hidden)) in held.into_iter().enumerate() {
+            if position == 1 {
+                let operator = self.lines.text(binary.operator.span()).to_vec();
+                arguments.push(self.string(0, line, &operator));
+            }
+            let (source, value) = match hidden {
+                Some(hidden) => {
+                    let source = self.lines.text(side.span()).to_vec();
+
+                    (self.string(0, line, &source), self.variable(side.span(), &hidden))
+                }
+                None => (self.string(0, line, b""), self.expression(side)),
+            };
+            arguments.push(source);
+            arguments.push(value);
+        }
+        let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\Testing\\Expect");
+        let method = self.string(0, line, b"compared");
+        let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &arguments);
+
+        Some(self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, method, arguments]))
+    }
+
     fn position(&mut self, at: Span) -> u32 {
         let (line, column) = self.lines.line_and_column(at.start.offset);
         let name = self.string(ZEND_NAME_FQ, line, b"Sharp\\Position");
