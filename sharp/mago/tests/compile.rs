@@ -4874,19 +4874,18 @@ fn compile_reads_a_source_rewritten_at_the_same_size_within_the_records_racy_win
     assert_eq!(header.source_hash, source_hash(rewritten.as_bytes()));
 }
 
-/// A refusal whose issue points into the installed standard library, as a law that reaches the plain PHP function a
-/// library `operator ==` calls does, prints again, with the library's lines, from the record of a compile with nothing
-/// to do.
+/// A refusal whose issue points into the installed standard library, as a law that reaches a library method's float
+/// does, prints again, with the library's lines, from the record of a compile with nothing to do.
 #[test]
 fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
-    let law = "namespace App;\n\nimport Sharp.Box;\n\npublic class Order\n{\n    law same(Box a) => a == a;\n}\n";
+    let law = "namespace App;\n\nimport Sharp.Box;\n\npublic class Order\n{\n    law same(Box a) => a.half() == a.half();\n}\n";
     let directory = project(law, MONEY);
     let root = directory.path();
     let install = copied_install();
     let box_file = install.library.join("library/Sharp/Box.sharp");
     std::fs::write(
         &box_file,
-        "namespace Sharp;\n\nimport Sharp.Internal;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => Internal.equals(a.value, b.value);\n\n    public int hash() => this.value;\n}\n",
+        "namespace Sharp;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => a.value == b.value;\n\n    public int hash() => this.value;\n\n    public bool half() => this.value / 2.0 == 1.0;\n}\n",
     )
     .unwrap();
     release_library(&install.library);
@@ -4903,7 +4902,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
     };
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
-    assert!(printed(&refused).contains("the plain PHP function `Internal.equals`"), "{}", printed(&refused));
+    assert!(printed(&refused).contains("Law same reaches a float in Box.half"), "{}", printed(&refused));
     assert!(printed(&refused).contains("library/Sharp/Box.sharp"), "{}", printed(&refused));
 
     let again = rich();
