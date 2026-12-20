@@ -1851,7 +1851,7 @@ fn flags(flags: MetadataFlags) -> Value {
 
 fn visibility(visibility: Visibility) -> Value {
     case(
-        sdk_class!("Types\\Visibility"),
+        "Sharp\\Visibility",
         match visibility {
             Visibility::Public => "Public",
             Visibility::Protected => "Protected",
