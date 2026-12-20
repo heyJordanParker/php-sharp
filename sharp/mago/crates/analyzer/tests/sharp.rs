@@ -25420,6 +25420,11 @@ fn applying_an_operator_has_the_effects_of_its_body() {
             "app/Shop/Cart.sharp:26:29 impure-law: Law `evens` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Cart.sharp:28:32 impure-law: Law `cheapens` reaches `Money.operator <=>`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
             "app/Shop/Cart.sharp:30:31 impure-law: Law `doubles` reaches `Money.operator +`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Money.sharp:5:14 impure-law: Law `equalityIsReflexive` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Money.sharp:5:14 impure-law: Law `equalityIsSymmetric` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Money.sharp:5:14 impure-law: Law `equalityIsTransitive` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Money.sharp:5:14 impure-law: Law `hashFollowsEquality` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
+            "app/Shop/Money.sharp:5:14 impure-law: Law `orderingFollowsEquality` reaches `Money.operator ==`, which calls `Chrono.now` with the effect `Clock`. Laws hold only over pure code.",
         ]
     );
 }

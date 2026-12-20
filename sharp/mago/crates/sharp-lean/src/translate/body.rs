@@ -784,7 +784,7 @@ impl<'body, 'program> Body<'body, 'program> {
             return compared;
         }
         match binary.operator {
-            BinaryOperator::Spaceship(_) if ints => {
+            BinaryOperator::Spaceship(_) if ordered => {
                 format!("(if {lhs} < {rhs} then (-1 : int) else if {lhs} > {rhs} then (1 : int) else (0 : int))")
             }
             BinaryOperator::Addition(_) if ints => self.bind(format!("int.add {lhs} {rhs}")),
