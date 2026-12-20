@@ -146,7 +146,9 @@ pub fn release_library(package: &Path) {
     // compile reads them from its vendor folder.
     let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/Psr");
     for (folder, psr) in [("Container", "container"), ("EventDispatcher", "event-dispatcher")] {
-        for file in files_under(&harness.join(folder)) {
+        let files = files_under(&harness.join(folder));
+        assert!(!files.is_empty(), "{} holds no PHP files", harness.join(folder).display());
+        for file in files {
             let source = std::fs::read_to_string(harness.join(folder).join(&file)).unwrap();
             write(package, &format!("vendor/psr/{psr}/src/{}", file.display()), &source);
         }
