@@ -2376,6 +2376,40 @@ fn a_hash_that_reads_a_field_its_equality_ignores_is_refused() {
     assert!(printed(&built).contains("fails for: a = new Point(0, 0), b = new Point(0, 1)"), "{}", printed(&built));
 }
 
+/// A `==` that changes state is refused by each law it owes, at the name of the class that declares it, as a refusal of
+/// a law written in the class stands, so no error points past the end of the file.
+#[test]
+fn an_equality_that_changes_state_is_refused_at_the_class_name() {
+    let directory = library_project(&[(
+        "app/Counted.sharp",
+        "namespace App;\n\npublic class Counted\n{\n    public static int runs { get; private set; } = 0;\n\n    public Counted(public int id { get; }) { }\n\n    public static bool operator ==(Counted a, Counted b)\n    {\n        Counted.runs += 1;\n\n        return a.id == b.id;\n    }\n\n    public int hash() => this.id;\n}\n",
+    )]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains("app/Counted.sharp:3:14: error[impure-law]: Law `equalityIsReflexive` reaches"),
+        "{}",
+        printed(&built)
+    );
+    assert!(!printed(&built).contains("app/Counted.sharp:18"), "{}", printed(&built));
+}
+
+/// An `==` that takes a value of the class and another type compares two values of no one type, so the class owes no
+/// laws and builds.
+#[test]
+fn an_equality_against_another_type_owes_no_laws() {
+    let directory = library_project(&[(
+        "app/Coin.sharp",
+        "namespace App;\n\npublic class Coin\n{\n    public Coin(public int cents { get; }) { }\n\n    public static bool operator ==(Coin a, int cents) => a.cents == cents;\n\n    public int hash() => this.cents;\n}\n",
+    )]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(0), "{}", printed(&built));
+}
+
 /// A type whose `operator ==` and `hash()` read the same fields keeps the laws they owe, so it builds.
 #[test]
 fn a_hash_that_reads_only_what_its_equality_compares_builds() {
@@ -3989,8 +4023,8 @@ fn each_refusal_a_law_reaches_says_what_to_write_instead() {
     assert_eq!(output.status.code(), Some(1), "{printed}");
     for message in [
         "Law l1 reaches the type `int|string` in Shape.union. Give it a type a law reasons about: int, bool, string, a List, a Map, or a PHP# class, enum or interface, with or without `?`.",
-        "Law l2 reaches the operator `**` here in Shape.power. Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints and on those values, `== !=`, `! && ||` and `??`.",
-        "Law l3 reaches the operator `~` in Shape.complement. Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints and on those values, `== !=`, `! && ||` and `??`.",
+        "Law l2 reaches the operator `**` here in Shape.power. Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints, on strings and on those values, `== !=`, `! && ||` and `??`.",
+        "Law l3 reaches the operator `~` in Shape.complement. Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints, on strings and on those values, `== !=`, `! && ||` and `??`.",
         "Law l4 reaches a string template in Shape.template. Join the strings with `+`.",
         "Law l5 reaches a guard that can throw in Shape.guard. Write the guard without calls or arithmetic, which can throw, and compute such a value in the arm.",
         "Law l6 reaches a named or spread argument in Shape.named. Pass each argument by its position.",

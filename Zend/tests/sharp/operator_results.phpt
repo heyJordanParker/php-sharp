@@ -57,17 +57,16 @@ namespace {
         attempt(fn () => $amount($operators->settled(new Money(1000, 'EUR'), new Money(300, 'EUR'), 3)));
         attempt(fn () => $operators->sameOrder(new Order(7), new Order(7)));
 
-        $runs = Money::$equalityRuns;
         attempt(fn () => $operators->totalIsZero($zero, new Money(0, 'EUR')));
         attempt(fn () => $operators->priceIsZero($price, $zero));
-        attempt(fn () => Money::$equalityRuns - $runs);
-        $runs = Money::$equalityRuns;
+        $tripwire = new Money(-1, 'EUR');
         attempt(fn () => $operators->unpriced(null));
         attempt(fn () => $operators->priceIsZero(null, $zero));
         attempt(fn () => $operators->priceIsNotZero(null, $zero));
         attempt(fn () => $operators->priced(null));
         attempt(fn () => $operators->priced($price));
-        attempt(fn () => Money::$equalityRuns - $runs);
+        attempt(fn () => $operators->priceIsZero(null, $tripwire));
+        attempt(fn () => $operators->priceIsNotZero(null, $tripwire));
 
         attempt(fn () => $skus($operators->byPrice([
             new Line('a', new Money(500, 'EUR')),
@@ -117,13 +116,13 @@ string(5) "1 EUR"
 bool(true)
 bool(true)
 bool(false)
-int(2)
 bool(true)
 bool(false)
 bool(true)
 bool(false)
 bool(true)
-int(0)
+bool(false)
+bool(true)
 string(5) "c a b"
 string(16) "10 9 Zebra apple"
 int(20)
