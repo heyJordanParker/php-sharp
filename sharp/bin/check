@@ -14,7 +14,7 @@ set -euo pipefail
 #
 # With --speed-baseline, it downloads the speed.json the SPEED gate compares the commit with into the folder it names.
 usage() {
-  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order]..." >&2
+  echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
   echo "       sharp/bin/check --release" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
@@ -285,7 +285,7 @@ esac
 
 all=(seconds workflows spec-guard build-release mago-checks linux upstream generated mago-tests plain-php speed)
 for gate in "$@"; do
-  if [[ " ${all[*]} text-order " != *" $gate "* ]]; then
+  if [[ " ${all[*]} text-order pre-land " != *" $gate "* ]]; then
     usage
   fi
 done
@@ -339,7 +339,7 @@ unchanged_by() {
   "$@"
   after="$(tree_state)"
   if [[ $before != "$after" ]]; then
-    echo "These files differ from what their generator writes, which is now in the working tree:" >&2
+    echo "These files differ from what their generator writes, which is now in the working tree: $*" >&2
     diff <(echo "$before") <(echo "$after") | sed -n 's/^> [^ ]* /  /p' >&2
     return 1
   fi
@@ -1821,11 +1821,10 @@ workspace_hack() {
     return 1
   fi
 }
-# sharp/bin/land, on a commit whose Rust cargo fmt would change, refuses before it pushes and names the command that
-# formats the tree, since MAGO_CHECKS' format check would cancel the land run after its other jobs started (#3103). The
-# fixture is a clone with the repository's sharp/bin and toolchain pin, a one-crate sharp/mago and a bare origin.
-land_refuses_unformatted_rust() {
-  local folder="$TMPDIR/land-format" printed
+# The fixtures of sharp/bin/land: a clone with the repository's sharp/bin and toolchain pin, a one-crate sharp/mago and a
+# bare origin that holds master, and a gh that answers the version and no run.
+land_fixture() {
+  local folder=$1
   mkdir -p "$folder/bin"
   git init -q --bare "$folder/origin.git"
   git init -q "$folder/tree"
@@ -1839,12 +1838,22 @@ land_refuses_unformatted_rust() {
   git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
   git -C "$folder/tree" remote add origin "file://$folder/origin.git"
   git -C "$folder/tree" push -q origin HEAD:refs/heads/master
-  printf 'pub fn two( ) -> i32 { 2 }\n' >> "$folder/tree/sharp/mago/src/lib.rs"
-  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -am "chore: an unformatted function"
   printf '#!/bin/sh\ncase "$*" in *actions/workflows*) ;; *) printf "v0.1.0\\n" ;; esac\n' > "$folder/bin/gh"
   chmod +x "$folder/bin/gh"
-  if printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
-    GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land format "chore: two" 2>&1)"; then
+}
+land_in() {
+  local folder=$1 thread=$2 title=$3
+  (cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
+    GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land "$thread" "$title" 2>&1)
+}
+# sharp/bin/land, on a commit whose Rust cargo fmt would change, refuses before it pushes and names the command that
+# formats the tree, since MAGO_CHECKS' format check would cancel the land run after its other jobs started (#3103).
+land_refuses_unformatted_rust() {
+  local folder="$TMPDIR/land-format" printed
+  land_fixture "$folder"
+  printf 'pub fn two( ) -> i32 { 2 }\n' >> "$folder/tree/sharp/mago/src/lib.rs"
+  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -am "chore: an unformatted function"
+  if printed="$(land_in "$folder" format "chore: two")"; then
     echo "sharp/bin/land landed a commit whose Rust isn't formatted, and printed: $printed" >&2
     return 1
   fi
@@ -1854,6 +1863,28 @@ land_refuses_unformatted_rust() {
   fi
   if [[ $printed != *"(cd sharp/mago && cargo fmt --all)"* ]]; then
     echo "sharp/bin/land refused a commit whose Rust isn't formatted without naming the command that formats it: $printed" >&2
+    return 1
+  fi
+}
+# sharp/bin/land, on a commit whose generated files differ from what their generators write, refuses before it pushes
+# and prints what sharp/bin/check pre-land names, since BUILD_LINUX's step that verifies them would fail the land run
+# 15 minutes after its jobs started. The fixture's sharp/bin/check is the one pre-land that finds a stale SHARP_NATIVE
+# fingerprint, which sharp/bin/check runs on the repository's own tree.
+land_refuses_stale_generated_files() {
+  local folder="$TMPDIR/land-generated" printed
+  land_fixture "$folder"
+  printf '#!/bin/sh\necho "These files differ from what their generator writes, which is now in the working tree: sharp/bin/native" >&2\necho "  ext/sharp/sharp_native.h" >&2\nexit 1\n' > "$folder/tree/sharp/bin/check"
+  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -am "chore: a stale fingerprint"
+  if printed="$(land_in "$folder" generated "chore: two")"; then
+    echo "sharp/bin/land landed a commit whose generated files are stale, and printed: $printed" >&2
+    return 1
+  fi
+  if [[ -n $(git -C "$folder/tree" ls-remote --heads origin refs/heads/land/generated) ]]; then
+    echo "sharp/bin/land pushed land/generated before it refused a commit whose generated files are stale." >&2
+    return 1
+  fi
+  if [[ $printed != *"sharp/bin/native"* ]]; then
+    echo "sharp/bin/land refused a commit whose generated files are stale without naming the generator: $printed" >&2
     return 1
   fi
 }
@@ -1881,6 +1912,7 @@ gate_mago_checks() {
   step unchanged_by php scripts/regen-sdk-node-kinds.php
   step rustup run "$rust" cargo fmt --all -- --check
   step land_refuses_unformatted_rust
+  step land_refuses_stale_generated_files
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
@@ -2022,16 +2054,29 @@ cargo_lock_files() {
       (cd "$folder" && rustup run "$rust" cargo metadata --format-version 1 > /dev/null) || exit 1
     done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz ext/sharp sapi/http
 }
-gate_generated() {
+# The generated files that read no build output, which gate_pre_land runs as sharp/bin/land does before it pushes.
+generated_without_build_output() {
   step local_sources
   step fuzz_lock_versions
   step unchanged_by cargo_lock_files
-  step unchanged_by php_src_generated
   # sharp/bin/native is PHP, which can't hand itself to the recorder, so its run is recorded here.
   step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run sharp/bin/native
   step unchanged_by builtins
+}
+gate_generated() {
+  generated_without_build_output
+  step unchanged_by php_src_generated
   step sharp_kinds
   step sharp_unit_header
+}
+
+# What sharp/bin/land checks before it fetches or pushes, as rust-lang's x.py runs tidy before a push: a land whose
+# generated files, lockfiles or workspace-hack crate differ from what their generators write fails the same step of the
+# land run 15 minutes after every job started (50568519817, 50575511091, 50579583270, 50577104466).
+gate_pre_land() {
+  generated_without_build_output
+  cd "$root/sharp/mago"
+  step workspace_hack
 }
 
 # sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's MAGO jobs and BUILD_LINUX run them in three slices.

@@ -29,6 +29,15 @@ if ! (cd sharp/mago && cargo fmt --all -- --check --files-with-diff) >&2; then
   echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would cancel the land run. Run (cd sharp/mago && cargo fmt --all), commit, and land again." >&2
   exit 1
 fi
+# BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' workspace-hack check, fail a land run whose tree
+# differs from what their generators write 15 minutes after its jobs started: the signal wait's land runs 50568519817,
+# 50575511091, 50579583270 and 50577104466. So the land runs the steps of them that read no build output before it
+# pushes, as x.py runs tidy. The files that differ are then in the working tree, to commit.
+if ! sharp/bin/check pre-land >&2; then
+  echo "The land run would fail: what is named above differs from what its generator writes." >&2
+  echo "Each generator has written its files into the working tree: commit them, and land again." >&2
+  exit 1
+fi
 sharp/bin/network git fetch --quiet --no-tags origin master
 git rebase --quiet --force-rebase --no-keep-empty origin/master
 # Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
