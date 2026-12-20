@@ -4,5 +4,7 @@ import Sharp.Logging.Logger;
 
 public class Tally
 {
-    public Tally(private Logger logger) { }
+    public Tally(
+        private Logger logger,
+    ) {}
 }
