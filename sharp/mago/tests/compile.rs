@@ -6427,6 +6427,87 @@ fn a_signal_that_ends_a_compile_ends_the_lean_it_waits_on() {
     }
 }
 
+/// An extension host that stalls in its analysis of a file while the file `stall` exists in the project.
+const HOST_STALLING_WHILE_A_FILE_EXISTS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
+use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
+use Mago\Sdk\Analyzer\Plugin;
+use Mago\Sdk\Analyzer\PluginDefinition;
+use Mago\Sdk\Analyzer\PluginRegistry;
+use Mago\Sdk\Extension;
+use Mago\Sdk\Worker;
+
+final class StallsWhileAFileExists implements Plugin, AfterFileAnalysisHook
+{
+    public function getDefinition(): PluginDefinition
+    {
+        return new PluginDefinition('stalls', 'Stalls', 'Stalls while a file exists.');
+    }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerAfterFileAnalysisHook($this);
+    }
+
+    public function getRequirements(): array
+    {
+        return [];
+    }
+
+    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
+    {
+        if (is_file('stall')) {
+            file_put_contents('stalled', '1');
+            sleep(300);
+        }
+    }
+}
+
+(new Worker(new Extension('counter', 'Counter', '0.0.0', analyzerPlugins: [new StallsWhileAFileExists()])))->run();
+"#;
+
+/// A build killed while its extension hosts analyze, after its compile ran and before its analysis is stored, leaves no
+/// record that names an analysis it didn't store, so the next whole build stores its analysis and a named build after it
+/// restores that analysis, as it does after a build that finished.
+#[cfg(unix)]
+#[test]
+fn a_build_killed_while_the_hosts_analyze_leaves_an_analysis_the_next_build_restores() {
+    use std::os::unix::process::CommandExt;
+    use std::time::Duration;
+
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "tools/host.php", HOST_STALLING_WHILE_A_FILE_EXISTS);
+    sharp_settings(root, r#"{"extension-hosts": {"counter": {"file": "tools/host.php"}}}"#);
+    compile(root);
+    write(root, "app/Order.sharp", &format!("{ORDER}\n// edited\n"));
+    write(root, "stall", "");
+
+    let mut building = command(root, "never");
+    building.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    let mut build = process::spawn(&mut building).unwrap();
+    let stalled = poll_until(Duration::from_secs(300), || root.join("stalled").exists());
+    let group = -i32::try_from(build.id()).unwrap();
+    // SAFETY: `kill` only sends a signal, to the group the build leads, as an editor's kill does.
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    build.wait().unwrap();
+    assert!(stalled, "the host never reached the file the build edited");
+    std::fs::remove_file(root.join("stall")).unwrap();
+
+    compile(root);
+    let named = process::output(
+        command(root, "never").arg("app/Order.sharp").env("MAGO_LOG", "debug").env("MAGO_REPORTING_FORMAT", "emacs"),
+    )
+    .unwrap();
+
+    let log = String::from_utf8_lossy(&named.stderr);
+    assert!(log.contains("Restored the analysis of"), "the named build after the kill analyzed from scratch: {log}");
+}
+
 /// Spec section 23: a call only `__call` or `__callStatic` answers, instance or static, is a missing method in a library
 /// and in a project alike, where a release compiled it.
 #[test]

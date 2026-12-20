@@ -2758,6 +2758,8 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let (outcome, compiled_database, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, Some(&hosts), keeping, &folders)?;
     if outcome.refused() {
+        write_pending(configuration, kept)?;
+
         return outcome.print(compiled_database, configuration, color_choice);
     }
     if let Some(errors) = kept.as_ref().and_then(|kept| kept.hosts_errors.clone()) {
@@ -2766,9 +2768,13 @@ fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<C
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
     // The hosts run while this holds them, so their reads are there once the analysis is done.
     let running = started.clone();
-    let (server, issues) = match hosted(configuration, color_choice, started, loaded, kept, &folders) {
+    let (server, issues, sealed) = match hosted(configuration, color_choice, started, loaded, kept, &folders) {
         Ok(hosted) => hosted,
         Err(failure) => return failed_host(failure, outcome)?.print(compiled_database, configuration, color_choice),
+    };
+    let held = match (held, sealed) {
+        (Some((marker, _)), Some(sealed)) => Some((marker, sealed)),
+        (held, _) => held,
     };
     let database = server.database().read_only();
     let lowered = |issue: &Issue| reported_file(issue).is_none_or(|file| database.get_ref(&file).is_ok_and(is_lowered));
@@ -2955,7 +2961,7 @@ fn hosted(
     loaded: Loaded,
     kept: Option<Kept>,
     folders: &CanonicalFolders,
-) -> Result<(Server, IssueCollection), Error> {
+) -> Result<(Server, IssueCollection, Option<Held>), Error> {
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     if let Some(started) = started {
         orchestrator.set_external_analyzer_handle(started);
@@ -2979,13 +2985,33 @@ fn hosted(
     orchestrator.add_external_initialization_files(server.database_mut())?;
     let issues =
         server.analyze_with_hosts(orchestrator.get_analyzer_plugin_registry(), hosts.to_vec(), folders)?.issues;
-    if let Some(Kept { marker, analysis, .. }) = kept {
+    let mut sealed = None;
+    if let Some(Kept { marker, analysis, pending, .. }) = kept {
         let key = analysis_key(configuration, marker);
         let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
         store_analysis(&server, &hosts_folder, &root, &compiled_folder, &key, marker, analysis)?;
+        sealed = pending.map(Pending::write).transpose()?.flatten();
     }
 
-    Ok((server, issues))
+    Ok((server, issues, sealed))
+}
+
+/// Writes the record `kept` holds unwritten, for a run that ends without the hosts' analysis that would store the analysis
+/// the record names: it refused the project before it.
+///
+/// # Errors
+///
+/// Returns the error of locking or of writing the record.
+fn write_pending(configuration: &Configuration, kept: Option<Kept>) -> Result<(), Error> {
+    let Some(pending) = kept.and_then(|kept| kept.pending) else {
+        return Ok(());
+    };
+    let workspace = configuration.source.workspace.as_path();
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
+    let _writing = mago_database::lock::exclusive(&root.join(unit::COMPILED_FOLDER).join(WRITE_LOCK))?;
+    pending.write()?;
+
+    Ok(())
 }
 
 /// Keeps the extension hosts' run in the `.sharp` folder's [`HOSTED`] file, for the compile whose record's marker is
@@ -3096,6 +3122,31 @@ struct Kept {
     /// holds them, and every file and variable the hosts read is as they read it. The run prints them and starts no
     /// hook.
     hosts_errors: Option<IssueCollection>,
+    /// The record of a compile whose analysis the hosts' analysis after it stores, which that analysis writes once it
+    /// stored the analysis, so a run that ends before it leaves the record of the compile before, which names the
+    /// analysis stored with it.
+    pending: Option<Pending>,
+}
+
+/// A record the compile finished and left unwritten, with what [`Record::write`] takes.
+struct Pending {
+    record: Record,
+    path: PathBuf,
+    outcome: Outcome,
+    database: ReadDatabase,
+    inputs: Vec<Stamp>,
+}
+
+impl Pending {
+    /// Writes the record, under the `.sharp` folder's write lock the caller holds. Gives the files and inputs it holds,
+    /// or none when it wrote none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading a file or of writing the record.
+    fn write(self) -> Result<Option<Held>, Error> {
+        Ok(self.record.write(&self.path, self.outcome, &self.database, self.inputs)?.map(|(_, names)| names))
+    }
 }
 
 /// What [`compiled`] keeps for a whole `mago analyze`, as [`Loaded`] gives it.
@@ -3148,12 +3199,18 @@ pub(crate) fn compile_with_hosts(
     let (outcome, _, loaded, started, mut kept) =
         compiled(&without_hosts(configuration), color_choice, hosts.enabled.then_some(&hosts), keeping, &folders)?;
     if !(analysis && hosts.enabled) || outcome.refused {
+        write_pending(configuration, kept)?;
+
         return Ok((started, outcome, loaded));
     }
     let held = kept.as_mut().map(|kept| (kept.marker, std::mem::take(&mut kept.names)));
-    let (server, issues) = match hosted(configuration, color_choice, started.clone(), loaded, kept, &folders) {
+    let (server, issues, sealed) = match hosted(configuration, color_choice, started.clone(), loaded, kept, &folders) {
         Ok(hosted) => hosted,
         Err(failure) => return failed_host(failure, outcome).map(|outcome| (started, outcome, Loaded::Nothing)),
+    };
+    let held = match (held, sealed) {
+        (Some((marker, _)), Some(sealed)) => Some((marker, sealed)),
+        (held, _) => held,
     };
     if let (true, Some((marker, held)), Some(reads)) = (keeps_hosts_run, &held, host_reads(hosts.extension_hosts())) {
         let database = server.database().read_only();
@@ -3330,7 +3387,7 @@ fn compiled(
             database,
             loaded,
             (!refused && hosts_errors.is_none()).then(start).flatten(),
-            Some(Kept { marker, names, analysis, hosts_errors }),
+            Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
         ));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
@@ -3438,7 +3495,7 @@ fn compiled(
                 database,
                 loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
                 started,
-                kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None }),
+                kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None, pending: None }),
             ));
         }
     };
@@ -3860,7 +3917,24 @@ fn compiled(
         )?;
         hosts_recorded = hashes.record;
     }
-    let (outcome, database, kept) = finish(record, &record_path, outcome, database, stamped.into_iter().chain(listed))?;
+    // The record is the compile's commit point, written once the analysis it names is stored. A compile the hosts'
+    // analysis follows stores that analysis there, after the hosts ran, so the record waits for it.
+    let inputs = stamped.into_iter().chain(listed);
+    let (outcome, database, kept, pending) = match record {
+        Some(record) if unloaded.is_none() && matches!(keeping, Keeping::Hosts(_)) => {
+            let marker = record.marker;
+            let inputs = inputs.collect();
+            let pending =
+                Pending { record, path: record_path, outcome: outcome.clone(), database: database.read_only(), inputs };
+
+            (outcome, database.read_only(), Some((marker, Held::default())), Some(pending))
+        }
+        record => {
+            let (outcome, database, kept) = finish(record, &record_path, outcome, database, inputs)?;
+
+            (outcome, database, kept, None)
+        }
+    };
     write_phase.end();
     drop(writing);
     if let Some((hosts, lock, held, exclusive, _)) = held {
@@ -3880,7 +3954,7 @@ fn compiled(
         Some(error) => failed_host(error.into(), outcome)?,
         None => outcome,
     };
-    let kept = kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None });
+    let kept = kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None, pending });
 
     Ok((outcome, database, loaded, started, kept))
 }
