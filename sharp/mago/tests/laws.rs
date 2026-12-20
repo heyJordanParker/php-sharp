@@ -4741,3 +4741,24 @@ fn compile_checks_a_refused_test_again_when_a_method_it_calls_changes() {
 
     assert!(output.status.success(), "{}", printed(&output));
 }
+
+#[test]
+fn compile_accepts_a_test_of_cases_that_reads_its_class_state() {
+    let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CasesTests\n{\n    private int limit = 4;\n\n    [Test(arguments: [1, 2, 3])]\n    public void isUnderFour(int number)\n    {\n        Expect.that(number < this.limit);\n    }\n}\n";
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/CasesTests.sharp", tests)]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_refuses_a_test_of_cases_whose_conditions_a_law_proves() {
+    let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CasesTests\n{\n    [Test(arguments: [1, 2, 3])]\n    public void isUnderFour(int number)\n    {\n        Expect.that(number < 4);\n    }\n}\n";
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/CasesTests.sharp", tests)]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(printed(&output).contains("test-a-law-proves"), "{}", printed(&output));
+    assert!(printed(&output).contains("law isUnderFourCase1() => 1 < 4;"), "{}", printed(&output));
+}

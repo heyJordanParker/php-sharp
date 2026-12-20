@@ -34,11 +34,12 @@ import Sharp.Testing.Test;
 public class CasesTests
 {
     private int count = 0;
+    private int limit = 4;
 
     [Test(arguments: [1, 2, 3])]
     public void isUnderFour(int number)
     {
-        Expect.that(number < 4);
+        Expect.that(number < this.limit);
     }
 
     [Test]
