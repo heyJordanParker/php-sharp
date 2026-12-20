@@ -328,3 +328,37 @@ fn build_reads_the_sources_composer_json_autoloads() {
     assert_eq!(output.status.code(), Some(0), "{printed}");
     assert!(!printed.contains("no-error-control-operator"), "{printed}");
 }
+
+/// `sharp test --no-run` compiles what `sharp test` compiles, the `autoload` and `autoload-dev` folders, and runs
+/// nothing, as `cargo test --no-run` does: an app that imports a class of `autoload-dev` builds, with no PHPUnit and no
+/// install.
+#[test]
+fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let files = [
+        (
+            "composer.json",
+            r#"{"autoload": {"psr-4": {"App\\": "app/"}}, "autoload-dev": {"psr-4": {"Support\\": "support/"}}}"#,
+        ),
+        (
+            "support/Fixed.php",
+            "<?php\n\nnamespace Support;\n\nfinal class Fixed\n{\n    public static function two(): int\n    {\n        return 2;\n    }\n}\n",
+        ),
+        (
+            "app/Commands.sharp",
+            "namespace App;\n\nimport Sharp.System.ExitCode;\nimport Support.Fixed;\n\nextern Fixed uses none;\n\npublic class Commands\n{\n    public ExitCode main() => new ExitCode(Fixed.two());\n}\n",
+        ),
+    ];
+    for (name, contents) in files {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), contents).unwrap();
+    }
+
+    let output = run(root, "test", &["--no-run"]);
+
+    let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(!printed.contains("PHPUnit"), "{printed}");
+    assert!(!root.join("vendor").exists(), "{printed}");
+}

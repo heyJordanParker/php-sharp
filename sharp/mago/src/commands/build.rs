@@ -19,7 +19,7 @@ use crate::error::Error;
 /// Checks and compiles the project: the analyzer, which compiles a whole project into `.sharp` from its one analysis,
 /// then the linter and the guard, stopping at the first stage that reports an error. Named paths are checked by the
 /// same stages, inside the project's sources or outside them, and compile nothing.
-#[derive(Parser, Debug, Default)]
+#[derive(Parser, Debug)]
 #[command(name = "build", about = "Check and compile the project")]
 pub struct BuildCommand {
     /// Check these files or folders, even outside the project's sources, and compile nothing.
@@ -46,6 +46,20 @@ pub struct BuildCommand {
         value_parser = enum_variants!(ReportingFormat)
     )]
     pub reporting_format: ReportingFormat,
+}
+
+/// The build `sharp run`, `sharp test` and `sharp watch` start: the whole project, in the format `sharp build` reports
+/// in, `MAGO_REPORTING_FORMAT`'s included.
+impl Default for BuildCommand {
+    fn default() -> Self {
+        Self {
+            path: Vec::new(),
+            staged: false,
+            stdin_input: None,
+            watch: false,
+            reporting_format: default_reporting_format(),
+        }
+    }
 }
 
 impl BuildCommand {

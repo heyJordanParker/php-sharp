@@ -123,13 +123,20 @@ pub struct Host {
 
 impl Hosts {
     /// Starts the engine for `hosts`, whose interpreters each start in `directory`, the configuration's directory, and
-    /// writes mago's own SDK to `cache`, where each interpreter loads it from.
+    /// writes mago's own SDK to `cache`, where each interpreter loads it from. Each interpreter then runs `library`, the
+    /// autoloader of the standard library that ships with sharp, when there is one, so a host's code reaches the
+    /// library as a program's does.
     ///
     /// # Errors
     ///
     /// Returns an error when two hosts set one environment variable or one PHP setting to different values, the SDK
     /// can't be written, or the engine can't start.
-    pub fn new(hosts: Vec<HostFile>, directory: PathBuf, cache: &Path) -> Result<Arc<Self>, WorkerError> {
+    pub fn new(
+        hosts: Vec<HostFile>,
+        directory: PathBuf,
+        cache: &Path,
+        library: Option<PathBuf>,
+    ) -> Result<Arc<Self>, WorkerError> {
         let id = NEXT_HOSTS.fetch_add(1, Ordering::Relaxed);
         let variables = shared(&hosts, Shared::Variable)?;
         let mut settings = shared(&hosts, Shared::Setting)?;
@@ -139,8 +146,8 @@ impl Hosts {
         settings.retain(|(name, _)| name.as_bytes() != b"opcache.revalidate_freq");
         settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
         let preload = write_sdk(cache, id).map_err(WorkerError::Sdk)?;
-        let engine =
-            Engine::new(vec![preload], variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
+        let scripts = std::iter::once(preload).chain(library).collect();
+        let engine = Engine::new(scripts, variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
         Ok(Arc::new(Self {
@@ -658,7 +665,7 @@ mod tests {
             })
             .collect();
 
-        Hosts::new(hosts, directory.clone(), &directory.join("sdk")).unwrap()
+        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None).unwrap()
     }
 
     const WORKER: &str = "(new Mago\\Sdk\\Worker(new Mago\\Sdk\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
@@ -701,7 +708,7 @@ mod tests {
                 ("error_log".to_owned(), "host-errors.log".to_owned()),
             ]),
         };
-        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk")).unwrap();
+        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None).unwrap();
 
         let served = hosts.hosts()[0].broadcast(&[Value::String(b"describe".to_vec())]);
 

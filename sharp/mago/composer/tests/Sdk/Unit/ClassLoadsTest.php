@@ -19,7 +19,7 @@ final class ClassLoadsTest extends TestCase
      */
     public function testAClassTheWorkerNeverDeclaredIsLoggedAndSentOnce(): void
     {
-        $loads = new ClassLoads();
+        $loads = new ClassLoads(Mago::classCount(...));
         $before = $loads->end();
         self::assertFalse(class_exists('App\Missing\Order'));
         $end = $loads->end();

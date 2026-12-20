@@ -30,7 +30,6 @@ use common::compiling::files_under;
 use common::compiling::generation_file;
 use common::compiling::issue_lines;
 use common::compiling::lawful_project;
-use common::compiling::library_project;
 use common::compiling::money_and_wallet;
 use common::compiling::printed;
 use common::compiling::source_lean_files;
@@ -292,7 +291,7 @@ fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
 #[test]
 fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_changed() {
     let checks_again = |first: &dyn Fn(&Path) -> std::process::Output, why: &str| {
-        let directory = library_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
+        let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
         let root = directory.path();
         let refused = first(root);
         assert!(printed(&refused).contains(why), "{why}: {}", printed(&refused));
@@ -409,7 +408,7 @@ fn a_law_reaches_an_enum_s_cases_in_declaration_order() {
     let mut files =
         vec![("app/Auth/Level.sharp".to_owned(), level("Level.lowest() == Level.Low && Level.cases().count() == 3"))];
     files.extend(apart("Breaking", &[("app/Auth/Level.sharp", &level("Level.lowest() == Level.High"))]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -494,7 +493,7 @@ fn compile_proves_a_transition_law_with_a_class_as_its_event() {
 /// The machine of spec section 20.2's specimen, whose `pay` runs `check` before it gives `Paid`.
 fn order_status(check: &str) -> String {
     format!(
-        "namespace App.Shop;\n\nimport DomainException;\nextern DomainException uses none;\n\npublic machine OrderStatus : string\n{{\n    case Draft = \"draft\"\n    {{\n        public OrderStatus.Paid pay(int cents)\n        {{\n{check}            return OrderStatus.Paid(cents);\n        }}\n\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }}\n\n    case Paid(int cents) = \"paid\"\n    {{\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }}\n\n    final case Shipped = \"shipped\";\n    final case Cancelled = \"cancelled\";\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n\n    law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;\n}}\n"
+        "namespace App.Shop;\n\nimport DomainException;\n\npublic machine OrderStatus : string\n{{\n    case Draft = \"draft\"\n    {{\n        public OrderStatus.Paid pay(int cents)\n        {{\n{check}            return OrderStatus.Paid(cents);\n        }}\n\n        public OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;\n    }}\n\n    case Paid(int cents) = \"paid\"\n    {{\n        public OrderStatus.Shipped ship() => OrderStatus.Shipped;\n    }}\n\n    final case Shipped = \"shipped\";\n    final case Cancelled = \"cancelled\";\n\n    public static OrderStatus.Draft open() => OrderStatus.Draft;\n\n    law paidIsPositive(OrderStatus.Paid paid) => paid.cents > 0;\n}}\n"
     )
 }
 
@@ -604,7 +603,7 @@ fn an_entry_point_keeps_a_machine_s_invariant_from_the_value_it_takes() {
     let mut files = vec![("app/Runs/Run.sharp".to_owned(), keeps)];
     files.extend(apart("Breaks", &[("app/Runs/Run.sharp", &breaks)]));
     files.extend(apart("Empty", &[("app/Runs/Run.sharp", &empty)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -665,7 +664,7 @@ fn trail(finish: &str) -> String {
 /// invariant of the case it gives is still refused with the moves that break it.
 #[test]
 fn a_machine_s_invariant_holds_from_every_invariant_of_the_case_a_move_starts_from() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Trail.sharp", &trail("Trail.Done(this.ids)")),
         (
             "app/Tally.sharp",
@@ -750,7 +749,7 @@ const SUBSCRIPTION_STATUS: &str = "namespace App.Repro;\n\nimport Sharp.Time.Ins
 /// prove.
 #[test]
 fn a_law_proves_whatever_its_parameters_and_the_fields_it_reaches_are_named() {
-    let directory = library_project(&[("app/Repro/SubscriptionStatus.sharp", SUBSCRIPTION_STATUS)]);
+    let directory = lawful_project(&[("app/Repro/SubscriptionStatus.sharp", SUBSCRIPTION_STATUS)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -770,7 +769,7 @@ fn holder(law: &str) -> String {
 /// builds and carries it proves, as `Holder`'s `JsonValue?` here.
 #[test]
 fn a_law_that_only_carries_a_value_it_cannot_read_proves() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Holder.sharp",
         &holder("law holdingKeepsTheId(int id) => new Holder(id, null).id == id;"),
     )]);
@@ -786,7 +785,7 @@ fn a_law_that_only_carries_a_value_it_cannot_read_proves() {
 #[test]
 fn a_law_that_reads_into_a_value_it_cannot_read_is_refused() {
     let law = "law readsThePayload(int id, JsonValue payload) => new Holder(id, payload).payload?.value == null;";
-    let directory = library_project(&[("app/Shared/Holder.sharp", &holder(law))]);
+    let directory = lawful_project(&[("app/Shared/Holder.sharp", &holder(law))]);
     let root = directory.path();
 
     let output = compile_without_lean(root);
@@ -1031,7 +1030,7 @@ fn compile_proves_a_law_over_a_sealed_interface_no_class_implements() {
 /// over one state of a sealed family proves though another state holds an `Instant`.
 #[test]
 fn compile_proves_a_law_over_a_state_beside_one_that_holds_an_instant() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Delivery/DeliveryStatus.sharp",
             "namespace App.Delivery;\n\npublic sealed interface DeliveryStatus\n{\n}\n",
@@ -1298,7 +1297,7 @@ fn compile_proves_a_law_that_orders_two_instants_through_their_own_comparison() 
         schedule("law laterNanosecondIsEarlier(Instant a, Instant b) when a.nanosecond > b.nanosecond => a < b;");
     let mut files = vec![("app/Shared/Schedule.sharp".to_owned(), ordered)];
     files.extend(apart("Later", &[("app/Shared/Schedule.sharp", &misordered)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -1324,7 +1323,7 @@ fn later(laws: &str) -> String {
 /// refuses, the law would be false.
 #[test]
 fn a_law_over_an_instant_it_takes_reads_the_checks_of_instant_s_constructor() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Later.sharp",
         &later("law laterIsAfter(Instant at) => at.plus(Duration.ofMinutes(5)) > at;"),
     )]);
@@ -1340,7 +1339,7 @@ fn a_law_over_an_instant_it_takes_reads_the_checks_of_instant_s_constructor() {
 /// every `Instant` it takes keeps the constructor's checks.
 #[test]
 fn a_false_law_over_an_instant_its_constructor_builds_is_not_proven() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Later.sharp",
         &later("law laterIsTheSame(Instant at) => at.plus(Duration.ofMinutes(5)) == at;"),
     )]);
@@ -1366,7 +1365,7 @@ const OFFER_AVAILABILITY: &str = "namespace App.Offers;\n\nimport Sharp.Time.Ins
 /// proves within its time, as it did before a regression.
 #[test]
 fn a_law_over_instants_a_machine_compares_under_its_ifs_proves_in_time() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Offers/Variant.sharp", "namespace App.Offers;\n\npublic interface Variant { }\n"),
         ("app/Offers/OfferAvailability.sharp", OFFER_AVAILABILITY),
     ]);
@@ -1388,7 +1387,7 @@ fn a_false_law_over_a_chain_of_tests_on_one_value_is_not_proven() {
         "law aSoldOutOfferBecomesAvailable(Instant now) => OfferAvailability.at(OfferAvailability.SoldOut(null, null), now) is OfferAvailability.Available;",
     );
     assert_ne!(offer, OFFER_AVAILABILITY, "the machine states the law the test replaces");
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Offers/Variant.sharp", "namespace App.Offers;\n\npublic interface Variant { }\n"),
         ("app/Offers/OfferAvailability.sharp", &offer),
     ]);
@@ -1415,7 +1414,7 @@ const PLAN_STATE: &str = "namespace App.Plans;\n\nimport Sharp.Key;\nimport Shar
 /// before it left out, and ran out of time.
 #[test]
 fn a_law_over_a_match_whose_last_arm_names_each_other_case_with_or_proves_in_time() {
-    let directory = library_project(&[("app/Plans/PlanState.sharp", PLAN_STATE)]);
+    let directory = lawful_project(&[("app/Plans/PlanState.sharp", PLAN_STATE)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -1433,7 +1432,7 @@ fn a_false_law_over_a_match_whose_last_arm_names_each_other_case_with_or_is_not_
         "law aStoppingPlanIsChargeable(Instant chargeAt) => PlanState.Live(true, chargeAt).chargeable();",
     );
     assert_ne!(plan, PLAN_STATE, "the machine states the law the test replaces");
-    let directory = library_project(&[("app/Plans/PlanState.sharp", &plan)]);
+    let directory = lawful_project(&[("app/Plans/PlanState.sharp", &plan)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -1453,7 +1452,7 @@ fn a_false_law_over_a_match_whose_last_arm_names_each_other_case_with_or_is_not_
 /// `Instant` it holds has a nanosecond in range.
 #[test]
 fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Slot.sharp",
         "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic struct Slot\n{\n    public Slot(public Instant at { get; }) { }\n\n    law nanosecondInRange(Slot slot) => slot.at.nanosecond <= 999_999_999;\n}\n",
     )]);
@@ -1469,7 +1468,7 @@ fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
 /// falls behind its start holds after a move that adds a second to it.
 #[test]
 fn a_machine_s_invariant_over_its_case_s_instants_holds_after_a_move_that_adds_a_duration() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Clock.sharp",
         "namespace App.Shared;\n\nimport Sharp.Time.Duration;\nimport Sharp.Time.Instant;\n\npublic machine Clock\n{\n    case Ticking(Instant start, Instant now)\n    {\n        public Clock.Ticking tick() => Clock.Ticking(this.start, this.now.plus(Duration.ofSeconds(1)));\n    }\n\n    public static Clock.Ticking begin(Instant at) => Clock.Ticking(at, at);\n\n    law nowNeverBeforeStart(Clock.Ticking clock) => clock.now >= clock.start;\n}\n",
     )]);
@@ -1486,7 +1485,7 @@ fn a_machine_s_invariant_over_its_case_s_instants_holds_after_a_move_that_adds_a
 /// does one it builds, whatever nanosecond it builds it with.
 #[test]
 fn a_law_s_call_shows_that_each_instant_it_passes_keeps_instant_s_checks() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Calls.sharp",
         "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Calls\n{\n    law sameSecond(Instant at) => at.epochSeconds == at.epochSeconds;\n    law inRange(Instant at) => at.nanosecond <= 999_999_999;\n    law callsOnItsOwn(Instant at) => at.nanosecond < 1_000_000_000\n    {\n        Calls.inRange(at);\n    }\n    law callsOnBuilt(int s) => true\n    {\n        Calls.sameSecond(new Instant(s, 5));\n    }\n    law callsOnAnyBuilt(int s, int n) => true\n    {\n        Calls.sameSecond(new Instant(s, n));\n    }\n}\n",
     )]);
@@ -1718,7 +1717,7 @@ fn settings(laws: &str) -> String {
 /// `int`, so a settings map with a missing value is never active.
 #[test]
 fn a_law_reads_a_filtered_map_and_a_template_that_names_what_it_kept() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Setup/Settings.sharp",
         &settings(
             "law aMissingValueIsNeverActive(Map<string, string?> settings, string key) when settings.has(key) && settings.get(key) == null => !Settings.active(settings);",
@@ -1736,7 +1735,7 @@ fn a_law_reads_a_filtered_map_and_a_template_that_names_what_it_kept() {
 /// and `count() > 0` of the same list prove.
 #[test]
 fn a_list_s_is_empty_proves_what_its_count_proves() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Stock.sharp",
         "namespace App.Shared;\n\npublic final class Stock\n{\n    public static List<int> low(List<int> items) => items.filter(x => x < 5);\n\n    law emptyIsNoneCounted(List<int> items) => Stock.low(items).isEmpty() == (Stock.low(items).count() == 0);\n    law notEmptyIsSomeCounted(List<int> items) => Stock.low(items).isNotEmpty() == (Stock.low(items).count() > 0);\n}\n",
     )]);
@@ -1771,7 +1770,7 @@ fn requirements(laws: &str) -> String {
 /// an equal value, by the value's own `==`, so a law reads that a map a value keeps is the map it was given.
 #[test]
 fn a_law_compares_two_maps_by_their_values_own_equality() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Setup/Requirement.sharp", REQUIREMENT),
         (
             "app/Setup/Readiness.sharp",
@@ -1791,7 +1790,7 @@ fn a_law_compares_two_maps_by_their_values_own_equality() {
 /// A false law over two `Map`s' `==` is refused as not proven, with its claim still to show.
 #[test]
 fn a_false_law_over_two_maps_equality_is_not_proven() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Setup/Requirement.sharp", REQUIREMENT),
         (
             "app/Setup/Readiness.sharp",
@@ -1824,7 +1823,7 @@ const SETUP_STATUS: &str = "namespace App.Shared;\n\nimport Sharp.Time.Duration;
 /// reaches the text it gives and is refused only as not proven, never as reaching state or plain PHP.
 #[test]
 fn a_law_formats_an_instant_as_its_utc_text() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Stamp.sharp",
         "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic final class Stamp\n{\n    law formats(int s, int n, string other) => new Instant(s, n).toString() != other;\n}\n",
     )]);
@@ -1844,7 +1843,7 @@ fn a_law_formats_an_instant_as_its_utc_text() {
 /// builds, so a law builds an `Instant`, relies on its nanosecond's range, orders two, and moves one with `plus`.
 #[test]
 fn a_law_builds_orders_and_moves_an_instant_through_its_constructor_s_checks() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Shared/Stamp.sharp", STAMP),
         ("app/Shared/Deadline.sharp", DEADLINE),
         ("app/Shared/SetupStatus.sharp", SETUP_STATUS),
@@ -1931,7 +1930,7 @@ fn compile_proves_a_law_whose_calls_leave_out_defaulted_arguments() {
         "Breaking",
         "law failedHoldsNothing(int unused) => Pending.failed().error == null;\n    law deliveredAtAnother(Instant at, Instant other) => new Pending().deliver(at).doneAt == other;",
     ));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -1951,7 +1950,7 @@ fn compile_proves_a_law_whose_calls_leave_out_defaulted_arguments() {
 /// element by element, by the class's own `==`, so a law that a struct equals itself proves.
 #[test]
 fn a_law_comparing_structs_whose_field_is_a_list_of_a_class_s_values_proves() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Shape.sharp",
         "namespace App.Shared;\n\nimport Sharp.Time.Instant;\n\npublic struct Shape\n{\n    public Shape(public List<Instant> closedAt { get; }) { }\n\n    law same(Shape shape) => shape == shape;\n}\n",
     )]);
@@ -1978,7 +1977,7 @@ fn a_law_compares_a_nullable_instant_with_eq() {
     let equals = stamp("law nullEqualsAnInstant(Instant at) => new Stamp(null).at == at;");
     let mut files = vec![("app/Stamp.sharp".to_owned(), keeps)];
     files.extend(apart("Breaking", &[("app/Stamp.sharp", &equals)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -2007,7 +2006,7 @@ fn a_law_compares_structs_whose_field_is_a_nullable_instant() {
     let equals = shape("law openEqualsClosed(Instant at) => new Shape(null) == new Shape(at);");
     let mut files = vec![("app/Shared/Shape.sharp".to_owned(), differs)];
     files.extend(apart("Breaking", &[("app/Shared/Shape.sharp", &equals)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -2065,10 +2064,8 @@ fn a_law_that_leaves_out_an_argument_whose_default_a_law_cannot_read_is_refused_
             "namespace App.Shared;\n\npublic class Shape\n{{\n    public static int capped(int limit = 2 ** 3) => limit;\n\n    {law}\n}}\n"
         )
     };
-    let directory = library_project(&[(
-        "app/Shared/Shape.sharp",
-        &shape("law cappedAtTen(int unused) => Shape.capped(10) == 10;"),
-    )]);
+    let directory =
+        lawful_project(&[("app/Shared/Shape.sharp", &shape("law cappedAtTen(int unused) => Shape.capped(10) == 10;"))]);
 
     let output = compile(directory.path());
 
@@ -2303,7 +2300,7 @@ fn an_inherited_equality_between_two_classes_runs_each_side_s_override() {
 /// compile` refuses it with, once, though both its analysis and its compile refuse it, and compiles no file it refuses.
 #[test]
 fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_does() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Shared/Shape.sharp",
             "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n\n    law shapeIsShape(Shape s) => Shape.isShape(s);\n    law sameValue(int value) => value == value;\n}\n",
@@ -2345,7 +2342,7 @@ fn analyze_refuses_a_law_that_reaches_an_unmodeled_construct_once_as_compile_doe
 /// A build that names a file refuses it for a law another file states that reaches it, as a build of every file does.
 #[test]
 fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Shared/Shape.sharp",
             "namespace App.Shared;\n\npublic class Shape : Figure\n{\n    public static bool isShape(Figure figure) => figure is Shape;\n}\n",
@@ -2378,7 +2375,7 @@ fn a_named_build_refuses_its_file_for_a_law_another_file_states() {
 /// law that reaches the standard library is refused for nothing, where it once was refused for errors no file had.
 #[test]
 fn analyze_proves_a_law_that_reaches_the_standard_library() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Stamp.sharp",
         "namespace App;\n\nimport Sharp.Time.Instant;\n\npublic struct Stamp\n{\n    public Stamp(public Instant at { get; }) { }\n\n    law keepsTheInstant(Instant at) => new Stamp(at).at.epochSeconds == at.epochSeconds && new Stamp(at).at.nanosecond == at.nanosecond;\n}\n",
     )]);
@@ -2394,7 +2391,7 @@ fn analyze_proves_a_law_that_reaches_the_standard_library() {
 fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     let money = LAWFUL_MONEY
         .replace("    law addKeepsCurrency", "    public int broken() => \"text\";\n\n    law addKeepsCurrency");
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Shared/Money.sharp", &money),
         (
             "app/Shared/Ledger.sharp",
@@ -2586,7 +2583,7 @@ fn assert_unmodeled(source: &str, message: &str) {
 fn assert_unmodeled_beside(source: &str, others: &[(&str, &str)], message: &str) {
     let files: Vec<(&str, &str)> =
         [("app/Shared/Shape.sharp", source)].into_iter().chain(others.iter().copied()).collect();
-    let directory = library_project(&files);
+    let directory = lawful_project(&files);
     let root = directory.path();
 
     let output = compile_without_lean(root);
@@ -2698,7 +2695,7 @@ fn a_law_reads_a_map_s_lookups_keys_values_entries_and_count() {
         ("app/Billing/Quota.sharp".to_owned(), QUOTA.to_owned()),
     ];
     files.extend(apart("Zero", &[("app/Billing/Limit.sharp", LIMIT), ("app/Billing/Plan.sharp", &unbounded)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -2734,7 +2731,7 @@ const RUN_STATUS: &str = "namespace App.Runs;\n\npublic machine RunStatus\n{\n  
 /// a `List`.
 #[test]
 fn a_law_builds_takes_and_reads_a_struct_that_holds_a_map() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Runs/Mark.sharp", MARK),
         ("app/Runs/Cursor.sharp", CURSOR),
         ("app/Runs/Trail.sharp", TRAIL),
@@ -2761,7 +2758,7 @@ fn prepared(laws: &str) -> String {
 #[test]
 fn a_law_follows_a_nullable_field_a_move_copies_through_is_int() {
     let laws = "law preparingKeepsTheStepMarksAndPosition(Cursor cursor, int position, Map<string, int> arguments) when position >= 0 => (Prepared.Running(cursor, position).prepare(arguments).cursor.step is int at ? (cursor.step is int was ? at == was : false) : cursor.step is null) && Prepared.Running(cursor, position).prepare(arguments).cursor.marks.count() == cursor.marks.count() && Prepared.Running(cursor, position).prepare(arguments).position == position;\n    law keepingKeepsTheStep(Cursor cursor, int position) => Prepared.Running(cursor, position).keep().cursor.step is int at ? (cursor.step is int was ? at == was : false) : cursor.step is null;";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Runs/Mark.sharp", MARK),
         ("app/Runs/Cursor.sharp", CURSOR),
         ("app/Runs/Prepared.sharp", &prepared(laws)),
@@ -2779,7 +2776,7 @@ fn a_law_follows_a_nullable_field_a_move_copies_through_is_int() {
 #[test]
 fn a_false_law_over_a_nullable_field_a_move_copies_is_not_proven() {
     let law = "law preparingMovesTheStep(Cursor cursor, int position, Map<string, int> arguments) => Prepared.Running(cursor, position).prepare(arguments).cursor.step is int at ? (cursor.step is int was ? at == was + 1 : false) : cursor.step is null;";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Runs/Mark.sharp", MARK),
         ("app/Runs/Cursor.sharp", CURSOR),
         ("app/Runs/Prepared.sharp", &prepared(law)),
@@ -2817,7 +2814,7 @@ fn worker(laws: &str) -> String {
 #[test]
 fn a_law_follows_an_enum_s_case_a_move_copies_through_a_test_that_names_one_case() {
     let laws = "law advancingKeepsThePhase(Slot slot, int position) when position >= 0 => (Worker.Running(slot, position).advance().slot.phase is Phase.Busy(int at) ? (slot.phase is Phase.Busy(int was) ? at == was : false) : slot.phase is Phase.Idle || (slot.phase is Phase.Failed(string reason) ? true : false)) && Worker.Running(slot, position).advance().slot.count == slot.count && Worker.Running(slot, position).advance().position == position + 1;\n    law keepingKeepsThePhase(Slot slot, int position) => Worker.Running(slot, position).keep().slot.phase is Phase.Busy(int at) ? (slot.phase is Phase.Busy(int was) ? at == was : false) : slot.phase is Phase.Idle || (slot.phase is Phase.Failed(string reason) ? true : false);\n    law advancingKeepsIdle(Slot slot, int position) => (Worker.Running(slot, position).advance().slot.phase is Phase.Idle) == (slot.phase is Phase.Idle);";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Runs/Phase.sharp", PHASE),
         ("app/Runs/Slot.sharp", SLOT),
         ("app/Runs/Worker.sharp", &worker(laws)),
@@ -2835,7 +2832,7 @@ fn a_law_follows_an_enum_s_case_a_move_copies_through_a_test_that_names_one_case
 #[test]
 fn a_false_law_over_an_enum_s_case_a_move_copies_is_not_proven() {
     let law = "law advancingMovesTheJob(Slot slot, int position) => Worker.Running(slot, position).advance().slot.phase is Phase.Busy(int at) ? (slot.phase is Phase.Busy(int was) ? at == was + 1 : false) : slot.phase is Phase.Idle || (slot.phase is Phase.Failed(string reason) ? true : false);";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Runs/Phase.sharp", PHASE),
         ("app/Runs/Slot.sharp", SLOT),
         ("app/Runs/Worker.sharp", &worker(law)),
@@ -2868,7 +2865,7 @@ fn compile_proves_a_law_over_map_filter_and_count() {
 /// reads their `filter`, so a rule that every value or some value matches proves as it is written.
 #[test]
 fn a_law_reads_a_lists_all_and_any_and_a_maps_any() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Probe/Scores.sharp",
         "namespace App.Probe;\n\ninternal final class Scores\n{\n    private static bool allPositive(List<int> values) => values.all((int value) => value > 0);\n\n    private static bool noneAtMostZero(List<int> values) => values.any((int value) => value <= 0) == false;\n\n    private static bool anyZero(Map<string, int> scores) => scores.any((int score) => score == 0);\n\n    law aNegativeValueFailsAll(int negative) => negative >= 0 || !Scores.allPositive([1, negative]);\n\n    law aNegativeValueFailsAny(int negative) => negative >= 0 || !Scores.noneAtMostZero([1, negative]);\n\n    law aZeroScoreIsFound(string name, int score) => !Scores.anyZero([name: score]) || score == 0;\n}\n",
     )]);
@@ -2894,7 +2891,7 @@ fn retry(law: &str) -> String {
 #[test]
 fn compile_proves_a_law_over_a_list_index_read() {
     let laws = "law backoffNeverShrinks(Retry retry, int index) => index < 0 || index + 1 >= retry.backoff().count() || retry.backoff()[index] <= retry.backoff()[index + 1];\n    law rampNeverShrinks(int index) => index < 0 || index + 1 >= Retry.ExponentialRamp.backoff().count() || Retry.ExponentialRamp.backoff()[index] <= Retry.ExponentialRamp.backoff()[index + 1];\n    law rampStartsAtThirty(int unused) => Retry.ExponentialRamp.backoff()[0] == 30;\n    law backoffWaits(Retry retry, int index) => retry.backoff()[index] >= 1;";
-    let directory = library_project(&[("app/Jobs/Retry.sharp", &retry(laws))]);
+    let directory = lawful_project(&[("app/Jobs/Retry.sharp", &retry(laws))]);
     let root = directory.path();
 
     let output = compile(root);
@@ -2916,7 +2913,7 @@ fn a_law_without_a_body_reports_each_enum_case_it_does_not_prove() {
     for (source, cases) in
         [(ramp, vec!["Retry.ExponentialRamp"]), (linear, vec!["Retry.Linear", "Retry.ExponentialRamp"])]
     {
-        let directory = library_project(&[("app/Jobs/Retry.sharp", &source)]);
+        let directory = lawful_project(&[("app/Jobs/Retry.sharp", &source)]);
 
         let output = compile(directory.path());
 
@@ -2988,7 +2985,7 @@ fn assert_backoff_split_on(last: &str, when: &str) {
     let shrinking = retry(&law).replace("[30, 60, 300", "[30, 20, 300");
     let mut files = vec![("app/Jobs/Retry.sharp".to_owned(), retry(&law))];
     files.extend(apart("Shrinking", &[("app/Jobs/Retry.sharp", &shrinking)]));
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -3009,7 +3006,7 @@ fn assert_backoff_split_on(last: &str, when: &str) {
 /// arm for each case is.
 #[test]
 fn compile_proves_a_law_whose_body_matches_cases_joined_with_or() {
-    let directory = library_project(&[("app/Jobs/Retry.sharp", &joined_retry("[30, 60, 300]"))]);
+    let directory = lawful_project(&[("app/Jobs/Retry.sharp", &joined_retry("[30, 60, 300]"))]);
     let root = directory.path();
 
     let output = compile(root);
@@ -3022,7 +3019,7 @@ fn compile_proves_a_law_whose_body_matches_cases_joined_with_or() {
 /// not proven in that case, and the error names that case alone.
 #[test]
 fn a_law_whose_body_joins_cases_with_or_is_refused_in_the_case_it_does_not_prove() {
-    let directory = library_project(&[("app/Jobs/Retry.sharp", &joined_retry("[30, 20, 300]"))]);
+    let directory = lawful_project(&[("app/Jobs/Retry.sharp", &joined_retry("[30, 20, 300]"))]);
 
     let output = compile(directory.path());
 
@@ -3066,7 +3063,7 @@ fn assert_proven(class: &str, source: &str, twin: &str) {
     let Some(law) = twin.strip_prefix("law ").and_then(|twin| twin.split('(').next()) else {
         panic!("{twin} is no law");
     };
-    let directory = library_project(&[(&name, source), (&twin_name, &with_twin)]);
+    let directory = lawful_project(&[(&name, source), (&twin_name, &with_twin)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -3467,7 +3464,7 @@ fn a_law_reasons_about_math_max_and_math_min_as_the_largest_and_the_smallest_int
     ] {
         files.extend(apart(part, &[("app/Shared/Bounds.sharp", &bounds(law))]));
     }
-    let directory = library_project(&borrowed(&files));
+    let directory = lawful_project(&borrowed(&files));
     let root = directory.path();
 
     let output = compile(root);
@@ -3489,7 +3486,7 @@ fn compile_proves_a_law_whose_body_tests_its_bound_with_a_comparison_arm() {
         "        match (n) {\n            <= 0 => { return; },\n            default => {\n                Money.timesKeepsCurrency(m, n - 1);\n                Money.addKeepsCurrency(m, m.times(n - 1));\n            },\n        }\n",
     );
     assert_ne!(money, SPECIMEN_MONEY);
-    let directory = library_project(&[("app/Shared/Money.sharp", &money)]);
+    let directory = lawful_project(&[("app/Shared/Money.sharp", &money)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -3506,7 +3503,7 @@ fn a_call_of_a_when_law_where_its_condition_is_not_known_names_the_condition_to_
         "        => Money.refundable(paid, refunded) <= paid;\n",
         "        => Money.refundable(paid, refunded) <= paid;\n    law refundOfAnything(int p, int r) => p < 0 || Money.refundable(p, r) <= p\n    {\n        Money.neverAbovePaid(p, r);\n    }\n",
     );
-    let directory = library_project(&[("app/Shared/Money.sharp", &money)]);
+    let directory = lawful_project(&[("app/Shared/Money.sharp", &money)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -3529,7 +3526,7 @@ fn a_call_of_a_when_law_where_each_part_of_its_condition_is_known_proves() {
         "        => Money.refundable(paid, refunded) <= paid;\n",
         "        => Money.refundable(paid, refunded) <= paid;\n    law refundOfKnown(int p, int r) => p < 0 || r < 0 || Money.refundable(p, r) <= p\n    {\n        if (p < 0) {\n            return;\n        }\n        if (r < 0) {\n            return;\n        }\n        Money.neverAbovePaid(p, r);\n    }\n",
     );
-    let directory = library_project(&[("app/Shared/Money.sharp", &money)]);
+    let directory = lawful_project(&[("app/Shared/Money.sharp", &money)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -3682,7 +3679,7 @@ fn a_law_reaching_another_list_method_is_refused_naming_the_members_it_reads() {
 /// string enum is a value of another.
 #[test]
 fn a_law_lambda_may_call_a_method_that_cannot_throw() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Kinds/Color.sharp",
             "namespace App.Kinds;\n\npublic enum Color : string\n{\n    case Red = \"red\";\n    case Blue = \"blue\";\n}\n",
@@ -3709,7 +3706,7 @@ fn a_law_lambda_may_call_a_method_that_cannot_throw() {
 /// is not proved, and no construct refuses it.
 #[test]
 fn a_law_lambda_that_can_throw_translates() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Shape.sharp",
         "namespace App.Shared;\n\npublic class Shape\n{\n    public static List<int> doubled(List<int> items) => items.map(x => x * 2);\n\n    law same(List<int> items) => Shape.doubled(items).count() == items.count();\n}\n",
     )]);
@@ -3727,7 +3724,7 @@ fn a_law_lambda_that_can_throw_translates() {
 /// class values.
 #[test]
 fn a_law_over_a_type_with_a_class_value_field_translates() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Shape.sharp",
         "namespace App.Shared;\n\nimport Sharp.Parameter;\n\npublic static class Shape\n{\n    law namedAsItself(Parameter parameter) => parameter.name == parameter.name;\n\n    law sameType(Parameter a) => a.type == a.type;\n}\n",
     )]);
@@ -3743,7 +3740,7 @@ fn a_law_over_a_type_with_a_class_value_field_translates() {
 /// the law.
 #[test]
 fn a_refused_law_construct_prints_once() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Shared/Box.sharp",
             "namespace App.Shared;\n\npublic class Box\n{\n    public Box(public string label { get; }, public Function<int(int)> first { get; }, public Function<int(int)> second { get; }) { }\n}\n",
@@ -3818,7 +3815,7 @@ fn a_law_reaching_a_type_that_holds_itself_is_refused() {
 /// a value a law reasons about, as one that holds itself in one `List` is.
 #[test]
 fn a_law_proves_over_an_enum_that_holds_itself_through_nested_containers() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Tree.sharp",
         "namespace App.Shared;\n\npublic enum Tree\n{\n    case Leaf(int value);\n    case Rows(List<List<Tree>> rows);\n    case Groups(Map<string, List<Tree>> groups);\n    case Maybe(Tree? inner);\n\n    law aTreeEqualsItself(Tree tree) => tree == tree;\n\n    law aFalseOne(Tree a, Tree b) => a == b;\n}\n",
     )]);
@@ -3836,7 +3833,7 @@ fn a_law_proves_over_an_enum_that_holds_itself_through_nested_containers() {
 /// whose property holds the class does, and a law over it is refused.
 #[test]
 fn an_enum_that_holds_itself_outside_a_container_is_refused() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Doc.sharp",
         "namespace App.Shared;\n\npublic enum Doc\n{\n    case Text(string text);\n    case Wrapped(Doc inner);\n\n    law sameIsSame(Doc a) => a == a;\n}\n",
     )]);
@@ -3857,7 +3854,7 @@ fn an_enum_that_holds_itself_outside_a_container_is_refused() {
 /// does is, so a law that a copy of it equals it proves.
 #[test]
 fn a_law_proves_over_a_struct_that_holds_a_list_of_itself() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Tree.sharp",
         "namespace App.Shared;\n\npublic struct Tree\n{\n    public Tree(public int label { get; }, public List<Tree> children { get; }) { }\n\n    law copyIsEqual(Tree tree) => new Tree(tree.label, tree.children) == tree;\n}\n",
     )]);
@@ -3871,7 +3868,7 @@ fn a_law_proves_over_a_struct_that_holds_a_list_of_itself() {
 /// nullable is a value a law reasons about, as one that holds a `List` of itself is.
 #[test]
 fn a_law_proves_over_a_class_that_holds_a_map_of_itself_and_a_nullable_of_itself() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Branch.sharp",
         "namespace App.Shared;\n\npublic struct Branch\n{\n    public Branch(public int label { get; }, public Map<string, Branch> children { get; }, public Branch? parent { get; }) { }\n\n    law copyIsEqual(Branch branch) => new Branch(branch.label, branch.children, branch.parent) == branch;\n}\n",
     )]);
@@ -3885,7 +3882,7 @@ fn a_law_proves_over_a_class_that_holds_a_map_of_itself_and_a_nullable_of_itself
 /// that its label alone decides it is not proven, and a value with children breaks it.
 #[test]
 fn a_law_that_ignores_a_self_holding_struct_s_children_is_not_proven() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Shared/Tree.sharp",
         "namespace App.Shared;\n\npublic struct Tree\n{\n    public Tree(public int label { get; }, public List<Tree> children { get; }) { }\n\n    law childrenDontMatter(Tree tree) => new Tree(tree.label, []) == tree;\n}\n",
     )]);
@@ -3911,7 +3908,7 @@ fn a_law_over_a_class_that_holds_a_data_case_two_classes_down_names_the_case_tha
         "namespace App.Shop;\n\npublic class Order\n{\n    public Order(public Status status { get; }) { }\n}\n";
     let status =
         "namespace App.Shop;\n\npublic enum Status\n{\n    case Paid(int cents);\n    case Owed(int cents);\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Shop/Cart.sharp", cart),
         ("app/Shop/Order.sharp", order),
         ("app/Shop/Status.sharp", status),
@@ -3984,7 +3981,7 @@ fn each_refusal_of_code_a_law_cannot_read_says_what_to_write_instead() {
         "app/Shared/Shape.sharp",
         "namespace App.Shared;\n\nimport Lib;\nimport Lib.Clock;\n\npublic class Shape\n{\n    public Shape(public int raw { get; }) { }\n    public int scaled { get => field; set => field = value; } = 0;\n\n    public static int hour(int a) => Clock.hour();\n    public static int length(string s) => Lib.measure(s);\n    public static int kept<T>(T item) => 1;\n\n    law l1(int a) => Shape.hour(a) == Shape.hour(a);\n    law l2(string s) => Shape.length(s) == Shape.length(s);\n    law l3(int a) => Shape.kept(a) == 1;\n    law l4(Shape s) => s.scaled == s.scaled;\n}\n",
     );
-    let directory = library_project(&[shape, clock, helpers, stub]);
+    let directory = lawful_project(&[shape, clock, helpers, stub]);
     let root = directory.path();
 
     let output = compile_without_lean(root);
@@ -4207,7 +4204,7 @@ const READINESS: &str = "namespace App;\n\npublic machine Readiness\n{\n    case
 fn compile_proves_a_law_over_a_computed_property_in_a_machine_case_s_block() {
     let law = "    law readsItsReason(string reason) => Readiness.open().stop(reason).failureMessage == reason;\n}\n";
     let machine = format!("{}\n{law}", READINESS.strip_suffix("}\n").unwrap_or(READINESS));
-    let directory = library_project(&[("app/Readiness.sharp", &machine)]);
+    let directory = lawful_project(&[("app/Readiness.sharp", &machine)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -4227,7 +4224,7 @@ fn notice(laws: &str) -> String {
 #[test]
 fn compile_proves_a_law_over_a_joined_list_of_strings() {
     let laws = "    law twoStepsJoin(string a, string b) => new Notice(\"\", [a, b]).checklist == `${a}, ${b}`;\n\n    law emptyJoinsEmpty() => new Notice(\"\", []).checklist == new Notice(\"\", [\"\"]).checklist;\n";
-    let directory = library_project(&[("app/Notice.sharp", &notice(laws))]);
+    let directory = lawful_project(&[("app/Notice.sharp", &notice(laws))]);
     let root = directory.path();
 
     let output = compile(root);
@@ -4240,7 +4237,7 @@ fn compile_proves_a_law_over_a_joined_list_of_strings() {
 #[test]
 fn a_false_law_over_a_join_is_not_proven() {
     let laws = "    law joinsWithoutSpace(string a, string b) => [a, b].join(\", \") == `${a},${b}`;\n";
-    let directory = library_project(&[("app/Notice.sharp", &notice(laws))]);
+    let directory = lawful_project(&[("app/Notice.sharp", &notice(laws))]);
 
     let output = compile(directory.path());
 
@@ -4259,7 +4256,7 @@ const VISIT: &str = "namespace App.Visits;\n\nimport Sharp.Time.Duration;\nimpor
 /// and so does a law over the case a `?:` between two `Instant`s chooses.
 #[test]
 fn a_law_over_instant_plus_a_constant_duration_proves() {
-    let directory = library_project(&[("app/Visits/Visit.sharp", VISIT)]);
+    let directory = lawful_project(&[("app/Visits/Visit.sharp", VISIT)]);
     let root = directory.path();
 
     let output = compile(root);
@@ -4378,7 +4375,7 @@ public machine OrderStatus : Variant
 fn a_law_over_one_case_of_a_machine_beside_another_parameter_holds_for_each_value_of_that_case() {
     let laws = "    law aFurtherRefundKeepsThePayment(OrderStatus.PartiallyRefunded partly, int cents, int amount) when cents > 0 && partly.refundedCents + cents <= amount\n        => partly.refund(cents, amount).snapshot().transactionId == partly.payment.transactionId;\n\n    law aRefundedOrderRefundsTheAmount(OrderStatus.Refunded refunded, int amount) => refunded.refunded(amount) == amount;\n";
     let order = refunding_order(laws);
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Store/OrderStatus.sharp", &order),
         ("app/Store/Receipt.sharp", RECEIPT),
         ("app/Store/Variant.sharp", VARIANT),
@@ -4397,7 +4394,7 @@ fn a_law_over_one_case_of_a_machine_beside_another_parameter_holds_for_each_valu
 fn a_law_over_one_case_of_a_machine_another_file_declares_holds_for_each_value_of_that_case() {
     let refunds = "namespace App.Store;\n\npublic final class Refunds\n{\n    law aRefundedOrderRefundsTheAmount(OrderStatus.Refunded refunded, int amount) => refunded.refunded(amount) == amount;\n}\n";
     let order = refunding_order("");
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Store/OrderStatus.sharp", &order),
         ("app/Store/Receipt.sharp", RECEIPT),
         ("app/Store/Refunds.sharp", refunds),
@@ -4417,7 +4414,7 @@ fn a_law_over_one_case_of_a_machine_another_file_declares_holds_for_each_value_o
 fn a_law_over_two_cases_of_a_machine_holds_for_each_pair_of_their_values() {
     let laws = "    law aRefundedOrderSettlesWhereAPartlyRefundedOneHoldsARefund(OrderStatus.Refunded refunded, OrderStatus.PartiallyRefunded partly)\n        => refunded.settled() && !partly.settled() && partly.refundedCents > 0;\n";
     let order = refunding_order(laws);
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Store/OrderStatus.sharp", &order),
         ("app/Store/Receipt.sharp", RECEIPT),
         ("app/Store/Variant.sharp", VARIANT),
@@ -4436,7 +4433,7 @@ fn a_law_over_two_cases_of_a_machine_holds_for_each_pair_of_their_values() {
 #[test]
 fn a_law_true_after_every_move_but_false_of_a_decoded_case_is_not_proven_and_names_a_value_its_case_keeps() {
     let order = "namespace App;\n\nimport Sharp.Key;\nimport Sharp.Tag;\n\n[Tag(\"status\")]\npublic machine Order\n{\n    [Key(\"open\")] case Open\n    {\n        public Order.Paid pay() => Order.Paid(5);\n    }\n\n    [Key(\"paid\")] final case Paid(int cents);\n\n    public static Order.Open open() => Order.Open;\n\n    law paidIsPositive(Order.Paid paid) => paid.cents > 0;\n\n    law paidIsFive(Order.Paid paid, int x) => paid.cents == 5;\n}\n";
-    let directory = library_project(&[("app/Order.sharp", order)]);
+    let directory = lawful_project(&[("app/Order.sharp", order)]);
 
     let output = compile(directory.path());
 
@@ -4465,7 +4462,7 @@ fn refunding_machine(variants: usize) -> [(String, String); 2] {
 /// The thousands of heartbeats `sharp build`'s log gives the law `refundKeepsNote` of a machine of `variants` cases.
 fn refund_law_heartbeats(variants: usize) -> u64 {
     let files = refunding_machine(variants);
-    let directory = library_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);
+    let directory = lawful_project(&[(&files[0].0, &files[0].1), (&files[1].0, &files[1].1)]);
     let output = process::output(command(directory.path(), "never").env("MAGO_LOG", "debug")).unwrap();
     let log = printed(&output);
     let line = log

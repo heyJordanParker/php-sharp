@@ -48,10 +48,13 @@ use RuntimeException;
 use function count;
 use function is_string;
 
-require_once __DIR__ . '/Engine.php';
-
 final class WorkerTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        Hosts::useEngine(Mago::ask(...), Mago::classCount(...));
+    }
+
     private const CODEBASE_QUERY_RESPONSE = 0x8004;
     private const GENERATION = 1;
     private const ROUTE_CLASS = 'App\Http\Routes';

@@ -68,6 +68,60 @@ pub fn compile(root: &Path) -> Output {
     process::output(&mut command(root, "never")).unwrap()
 }
 
+/// A copy of the `sharp` under test with the standard library beside it, in a temporary folder, so a test changes
+/// the library a `sharp` ships with in the copy alone.
+pub struct CopiedInstall {
+    _folder: tempfile::TempDir,
+    pub sharp: PathBuf,
+    pub library: PathBuf,
+}
+
+pub fn copied_install() -> CopiedInstall {
+    let folder = tempfile::tempdir().unwrap();
+    let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
+    let sharp = folder.path().join("sharp");
+    std::fs::copy(built, &sharp).unwrap();
+    let library = folder.path().join("library");
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
+    assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+
+    CopiedInstall { _folder: folder, sharp, library }
+}
+
+/// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in
+/// `libexec/sharp/library`, and `bin/library` linking to it.
+pub fn linked_install() -> CopiedInstall {
+    let folder = tempfile::tempdir().unwrap();
+    let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
+    std::fs::create_dir_all(folder.path().join("bin")).unwrap();
+    std::fs::create_dir_all(folder.path().join("libexec/sharp")).unwrap();
+    let sharp = folder.path().join("bin/sharp");
+    std::fs::copy(built, &sharp).unwrap();
+    let library = folder.path().join("libexec/sharp/library");
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
+    assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+    std::os::unix::fs::symlink("../libexec/sharp/library", folder.path().join("bin/library")).unwrap();
+
+    CopiedInstall { _folder: folder, sharp, library }
+}
+
+/// `sharp build` of `root` with the copy `install`, which reads the library beside it.
+pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
+    let command = command(root, "never");
+    let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+    let mut copied = Command::new(&install.sharp);
+    copied.args(arguments).current_dir(root);
+    for (key, value) in command.get_envs() {
+        if let Some(value) = value {
+            copied.env(key, value);
+        }
+    }
+
+    process::output(&mut copied).unwrap()
+}
+
 /// Compiles the standard library's package at `package`, its `library/` folder, as PHP# compiles the library at its
 /// release, so a project that installs it there reads its compiled files and codex.
 pub fn release_library(package: &Path) {
@@ -244,40 +298,6 @@ pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
         write(root, name, contents);
     }
     directory
-}
-
-/// A project that installs the whole standard library, as every project does, holding `files`.
-pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let directory = lawful_project(files);
-    install_standard_library(directory.path());
-
-    directory
-}
-
-/// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
-/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does.
-pub fn install_standard_library(root: &Path) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/composer.json",
-        "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n",
-    );
-    for file in files_under(&package.join("library")) {
-        let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
-        write(root, &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()), &source);
-    }
-    // A release ships the `.sharp` folder's store, its newest generation as the first, and the library's codex.
-    let compiled = package.join(".sharp");
-    let installed = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp");
-    for file in files_under(&compiled.join(sharp::OBJECTS)) {
-        let target = installed.join(sharp::OBJECTS).join(&file);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(compiled.join(sharp::OBJECTS).join(&file), target).unwrap();
-    }
-    std::fs::create_dir_all(installed.join("generations")).unwrap();
-    std::fs::copy(newest_generation(&package), installed.join("generations/1")).unwrap();
-    std::fs::copy(compiled.join("library.codex"), installed.join("library.codex")).unwrap();
 }
 
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.

@@ -749,7 +749,7 @@ impl HostsCompile {
         let file = RecordFile::read(self.folder.join(INPUTS));
         let mut listing = orchestrator.list_database(&self.configuration.source.workspace, &file.listed_folders())?;
         let mut sources = source_files(&self.root, &listing, orchestrator.autoloader().as_deref());
-        if !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
+        if !sources.keys().any(|name| is_project_sharp_name(name)) {
             return Ok(HostsChange::Unchanged);
         }
 
@@ -3207,8 +3207,7 @@ fn compiled(
     let mut verdicts = Verdicts::new();
     // The hosts' folder, locked, while the project has a PHP# file for the hosts to load, with whether it is out of
     // date.
-    let hosts = match hosts.filter(|_| sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes())))
-    {
+    let hosts = match hosts.filter(|_| sources.keys().any(|name| is_project_sharp_name(name))) {
         Some(hosts) => {
             let hosts_file = RecordFile::read(hosts.folder.join(INPUTS));
             let locked = hosts.lock(hosts_file, &mut listing, &mut sources, &orchestrator, &stamps, &mut verdicts)?;
@@ -3221,7 +3220,7 @@ fn compiled(
     // lock waits on no other lock.
     let writing = sources
         .keys()
-        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+        .any(|name| is_project_sharp_name(name))
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
     file.read_again();
@@ -3338,7 +3337,7 @@ fn compiled(
     // A project with no PHP# file gets no `.sharp` folder to keep a record in.
     let mut record = sources
         .keys()
-        .any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+        .any(|name| is_project_sharp_name(name))
         .then(|| {
             Record::start(
                 configuration,
@@ -3434,7 +3433,7 @@ fn compiled(
     let releases_library = database.files().any(|file| {
         file.is_standard_library
             && file.file_type == FileType::Host
-            && library_package(&root, &file).is_ok_and(|package| package == root)
+            && library_package(&root, &file).is_some_and(|package| package == root)
     });
     let released_sources = releases_library.then(|| {
         let library: Vec<Arc<File>> =
@@ -4231,7 +4230,7 @@ fn every_compiled_file_is_current(
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
 ) -> bool {
-    !sources.keys().any(|name| mago_database::markup::is_sharp_name(name.as_bytes()))
+    !sources.keys().any(|name| is_project_sharp_name(name))
         || record.is_some_and(|record| every_input_is_current(record, configuration, root, sources, verdicts, stamps))
 }
 
@@ -4364,6 +4363,7 @@ impl Record {
         let mut inputs = Vec::new();
         let mut folders = HashSet::new();
         let mut library_codex_stamped = false;
+        let library_folder = crate::config::standard_library_folder();
         for name in sources.keys().filter(|name| mago_database::markup::is_sharp_name(name.as_bytes())) {
             for folder in root.join(name).ancestors().skip(1) {
                 if !folders.insert(folder.to_path_buf()) {
@@ -4375,12 +4375,13 @@ impl Record {
                     break;
                 }
             }
+            let library = library_folder.as_deref().filter(|library| Path::new(name).starts_with(library));
             match package_of(name.as_bytes()) {
-                Some(package) if package == STANDARD_LIBRARY_PACKAGE => {
-                    let codex = format!("vendor/{package}/{}/{LIBRARY_CODEX}", unit::COMPILED_FOLDER);
+                _ if let Some(library) = library => {
                     if !library_codex_stamped {
-                        inputs.push(stamp(codex.as_bytes())?);
-                        inputs.push(stamp(format!("vendor/{package}/native.php").as_bytes())?);
+                        let codex = library.join(unit::COMPILED_FOLDER).join(LIBRARY_CODEX);
+                        inputs.push(stamp(codex.to_string_lossy().as_bytes())?);
+                        inputs.push(stamp(library.join("native.php").to_string_lossy().as_bytes())?);
                         library_codex_stamped = true;
                     }
                 }
@@ -4857,47 +4858,26 @@ fn output_path(root: &Path, generation: &Path, name: &str) -> PathBuf {
 }
 
 /// The name the database gives the file at `path` in the project at `root`, as [`File::logical_name`] gives it.
+/// Whether the source `name` is a PHP# file of the project, as the library beside sharp, named by its absolute path,
+/// is not.
+fn is_project_sharp_name(name: &str) -> bool {
+    mago_database::markup::is_sharp_name(name.as_bytes()) && !Path::new(name).is_absolute()
+}
+
 fn source_name(root: &Path, path: &Path) -> String {
     String::from_utf8_lossy(&File::logical_name(root, path)).into_owned()
 }
 
-/// The standard library the project's files compile against: the native fingerprint its package's `native.php` gives,
-/// which the engine compares with its own, and the version the `installed.json` of the `vendor/` folder that holds the
-/// package lists, which the engine's refusal names, or none outside `vendor/`. A project without the standard library,
-/// or whose library declares no native bodies in a `native.php`, compiles against none, an all-zero fingerprint.
-///
-/// Fails when the package's `native.php` gives no fingerprint, so no compiled file names a library it was not checked
-/// against, and when the package is a release other than mago's own, since mago reads the library it ships with, as
-/// the `Dispatcher` it marks. A Composer dev version, as `dev-master` or `0.6.x-dev`, and a library outside `vendor/`
-/// name no release, so they compile.
+/// The standard library the project's files compile against: the native fingerprint its `native.php` gives, which the
+/// engine compares with its own, and sharp's release. A library that declares no native bodies compiles against none,
+/// an all-zero fingerprint.
 pub(crate) fn standard_library(root: &Path, database: &impl DatabaseReader) -> Result<unit::Library, String> {
     let Some(file) = database.files().find(|file| file.is_standard_library) else {
         return Ok(unit::Library::default());
     };
-    let package = library_package(root, &file)?;
-    let package = package.as_path();
-
-    let installed = package.parent().and_then(Path::parent).map(|vendor| vendor.join("composer/installed.json"));
-    let version = installed
-        .and_then(|installed| std::fs::read(installed).ok())
-        .and_then(|installed| serde_json::from_slice::<serde_json::Value>(&installed).ok())
-        .and_then(|installed| {
-            let packages = installed.get("packages").unwrap_or(&installed).as_array()?.clone();
-            packages
-                .into_iter()
-                .find(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(STANDARD_LIBRARY_PACKAGE))
-        })
-        .and_then(|entry| entry.get("version").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_default();
-    // A tag names its release with a `v`, as the engine reads it.
-    let release =
-        version.strip_prefix('v').filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(&version);
-    if !release.is_empty() && !release.starts_with("dev-") && !release.ends_with("-dev") && release != VERSION {
-        return Err(format!(
-            "This project's PHP# standard library is {release}, and mago is {VERSION}. Move mago and the standard library \
-             to the same release: require {STANDARD_LIBRARY_PACKAGE} {VERSION}, or heyjordanparker/mago-sharp {release}."
-        ));
-    }
+    let Some(package) = library_package(root, &file) else {
+        return Ok(unit::Library::default());
+    };
 
     let native = package.join("native.php");
     if !native.exists() {
@@ -4913,23 +4893,18 @@ pub(crate) fn standard_library(root: &Path, database: &impl DatabaseReader) -> R
         Some(fingerprint)
     });
     let Some(native_fingerprint) = fingerprint else {
-        return Err(format!("{} gives no native fingerprint. Reinstall {STANDARD_LIBRARY_PACKAGE}.", native.display()));
+        return Ok(unit::Library::default());
     };
 
-    Ok(unit::Library { native_fingerprint, version: version.into_bytes() })
+    Ok(unit::Library { native_fingerprint, version: VERSION.as_bytes().to_vec() })
 }
 
-/// The folder of the Composer package that holds `file`, a file of the standard library of the project at `root`.
-///
-/// Fails when no `composer.json` is above the file.
-fn library_package(root: &Path, file: &File) -> Result<PathBuf, String> {
+/// The folder of the standard library that holds `file`, a file of the standard library of the project at `root`: the
+/// folder above it that holds the library's `composer.json`.
+fn library_package(root: &Path, file: &File) -> Option<PathBuf> {
     let source = source_path(root, file);
-    match source.ancestors().skip(1).find(|folder| folder.join("composer.json").is_file()) {
-        Some(package) => Ok(package.to_path_buf()),
-        None => {
-            Err(format!("{} belongs to no Composer package. Reinstall {STANDARD_LIBRARY_PACKAGE}.", source.display()))
-        }
-    }
+
+    source.ancestors().skip(1).find(|folder| folder.join("composer.json").is_file()).map(Path::to_path_buf)
 }
 
 /// The checker the standard library's generation names: the release `VERSION`, which every `mago` of that release
@@ -4961,9 +4936,11 @@ pub(crate) fn library_codex(root: &Path, database: &impl DatabaseReader) -> Resu
     let Some(first) = library.first() else {
         return Ok(None);
     };
-    let package = library_package(root, first)?;
+    let Some(package) = library_package(root, first) else {
+        return Ok(None);
+    };
     let folder = package.join(unit::COMPILED_FOLDER);
-    let reinstall = format!("Reinstall {STANDARD_LIBRARY_PACKAGE} {VERSION}.");
+    let reinstall = "Reinstall PHP#.";
     let path = folder.join(LIBRARY_CODEX);
     let Ok(bytes) = std::fs::read(&path) else {
         return Err(format!("{} is missing, so the PHP# standard library can't be read. {reinstall}", path.display()));
@@ -5276,9 +5253,10 @@ fn package_folders(root: &Path) -> Vec<String> {
     })
 }
 
-/// The PHP source of `autoload.php`, spec section 27, which requires the Composer autoloader of the vendor folder of
-/// `root`, the one `composer.json`'s `config.vendor-dir` names, else `vendor`. A vendor folder inside the project is
-/// named from the `.sharp` folder, so the project runs wherever it is moved.
+/// The PHP source of `autoload.php`, spec section 27, which requires the autoloader of the standard library of the PHP#
+/// engine that runs it, `Sharp\Internal\libraryFolder()`, then the Composer autoloader of the vendor folder of `root`, the one `composer.json`'s
+/// `config.vendor-dir` names, else `vendor`, when the project has one. A vendor folder inside the project is named from
+/// the `.sharp` folder, so the project runs wherever it is moved.
 ///
 /// # Errors
 ///
@@ -5286,7 +5264,15 @@ fn package_folders(root: &Path) -> Vec<String> {
 fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     let vendor = vendor_folder(root).map_err(|error| OrchestratorError::General(error.to_string()))?;
     let autoloader = vendor.join("autoload.php");
-    let mut script = b"<?php\n\n// mago compile writes this file, the project's Composer autoloader. It rewrites it on every compile.\n\nrequire_once ".to_vec();
+    let mut script =
+        b"<?php\n\n// mago compile writes this file, the project's autoloader. It rewrites it on every compile.\n\n"
+            .to_vec();
+    // The standard library of the PHP# engine that runs the project loads first, so a copy of it in vendor/ is never
+    // read, and the project holds no path of the machine that built it.
+    script.extend_from_slice(
+        b"$GLOBALS['sharpProjects'][] = dirname(__DIR__);\nrequire_once \\Sharp\\Internal\\libraryFolder() . '/autoload.php';\n",
+    );
+    script.extend_from_slice(b"if (is_file($autoloader = ");
     match autoloader.strip_prefix(root) {
         Ok(inside) => {
             script.extend_from_slice(b"__DIR__ . ");
@@ -5294,15 +5280,18 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
         }
         Err(_) => quoted(&mut script, autoloader.as_os_str().as_encoded_bytes()),
     }
-    script.extend_from_slice(b";\n");
+    script.extend_from_slice(b")) {\n    require_once $autoloader;\n}\n");
 
     Ok(script)
 }
 
 /// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, each class-like a
 /// file it refused declares, so loading one gives the file's refusal, and each class of `library`, the standard
-/// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder.
+/// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder,
+/// or, in the standard library beside sharp, from the library of the engine that runs it, `Sharp\Internal\libraryFolder()`.
 fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
+    let shipped = crate::config::standard_library_folder();
+    let shipped = shipped.as_deref().map(|folder| folder.as_os_str().as_encoded_bytes());
     let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
     let classes: BTreeMap<Vec<u8>, &[u8]> =
         library.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
@@ -5313,7 +5302,12 @@ fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
         script.extend_from_slice(b"    ");
         quoted(&mut script, &class);
         script.extend_from_slice(b" => ");
-        if file.starts_with(b"/") {
+        if let Some(inside) =
+            shipped.and_then(|folder| file.strip_prefix(folder)).filter(|inside| inside.starts_with(b"/"))
+        {
+            script.extend_from_slice(b"\\Sharp\\Internal\\libraryFolder() . ");
+            quoted(&mut script, inside);
+        } else if file.starts_with(b"/") {
             quoted(&mut script, file);
         } else {
             script.extend_from_slice(b"__DIR__ . ");
@@ -5346,7 +5340,7 @@ fn exports_script(compiled: &CompiledFiles) -> Vec<u8> {
 fn library_classes(root: &Path, database: &impl DatabaseReader, codex: Option<&LibraryCodex>) -> Vec<(Word, Vec<u8>)> {
     let library: Vec<Arc<File>> =
         database.files().filter(|file| file.is_standard_library && file.file_type == FileType::Builtin).collect();
-    let (Some(codex), Some(Ok(package))) = (codex, library.first().map(|first| library_package(root, first))) else {
+    let (Some(codex), Some(Some(package))) = (codex, library.first().map(|first| library_package(root, first))) else {
         return Vec::new();
     };
     let names: HashMap<FileId, &[u8]> =
@@ -6068,39 +6062,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(matches!(compile(), HostsChange::Recompiled(_)), "the vendor edit compiles again");
         assert_ne!(paced(), before);
-    }
-
-    /// The hosts' compile refuses a standard library of another release as `mago compile` does, with the same message,
-    /// where it once compiled against no library.
-    #[test]
-    fn the_hosts_compile_refuses_a_standard_library_of_another_release() {
-        let (_directory, root, configuration) = project();
-        let library = "vendor/heyjordanparker/php-sharp-composer";
-        write(&root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-        write(
-            &root,
-            &format!("{library}/library/Sharp/Math.sharp"),
-            "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-        );
-        write(
-            &root,
-            "vendor/composer/installed.json",
-            "{\"packages\": [{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v0.5.9\"}]}\n",
-        );
-        let folder = tempfile::tempdir().unwrap();
-
-        let Err(error) = HostsCompile::at(&configuration, &root, folder.path()).compile_whole(false) else {
-            panic!("the hosts' compile accepted library 0.5.9");
-        };
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "Orchestrator error: This project's PHP# standard library is 0.5.9, and mago is {VERSION}. Move mago and \
-                 the standard library to the same release: require heyjordanparker/php-sharp-composer {VERSION}, or \
-                 heyjordanparker/mago-sharp 0.5.9."
-            )
-        );
-        assert!(!folder.path().join("app/Order.sharpc").exists());
     }
 
     /// The project of [`project`] as a library, so spec section 5's rules for a project refuse none of its unused

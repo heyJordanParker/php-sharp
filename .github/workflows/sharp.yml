@@ -318,7 +318,8 @@ jobs:
           tar --zstd -cf "$RUNNER_TEMP/build.tar.zst" --exclude="$build/install/lib/libphp.a" \
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
-            "$build/sapi/http/library-code" "$build/mago/debug/sharp" sharp/composer/.sharp
+            "$build/sapi/http/library-code" "$build/sapi/cli/library" "$build/sapi/phpdbg/library" \
+            "$build/sapi/http/library" "$build/mago/debug/sharp" "$build/mago/debug/library" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -338,7 +339,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" "$build/debug/library" \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
@@ -652,12 +653,17 @@ jobs:
           path: |
             sharp/build/linux-x86_64/mago/release/sharp
             sharp/build/linux-x86_64/mago/release/library-code
+            sharp/build/linux-x86_64/mago/release/library
           if-no-files-found: error
+          # The library's compiled files and codex are in its .sharp folder, which upload-artifact leaves out unless asked.
+          include-hidden-files: true
       - name: Pack the standard library's code and sharp
         run: |
           install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/release/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
           strip --strip-all sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
-          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/sharp
+          rm -rf sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
+          cp -R sharp/build/linux-${{ matrix.architecture }}/mago/release/library sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/library bin/sharp
       - name: Upload the standard library's code and sharp
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1052,7 +1058,7 @@ jobs:
           SHARP_TEST_REDIS: redis://172.17.0.1:6379
           TEST_PARTS: |
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             the PHP# suite, slice ${{ matrix.shard }} of 2
         run: >-
           sharp/bin/test --linux --no-build --shard ${{ matrix.shard }}/2
@@ -1622,7 +1628,7 @@ jobs:
           TEST_PARTS: |
             sharp/bin/build-mago --bin
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             the PHP# suite
         run: |
           sharp/docker/run env USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 SKIP_ASAN=1 SKIP_PERF_SENSITIVE=1 \
@@ -1842,7 +1848,7 @@ jobs:
             composer install in sharp/mago, and the pinned Lean
             the list of each test binary's tests
             composer install in Zend/tests/sharp
-            sharp build, built from sharp/mago
+            sharp test --no-run, built from sharp/mago
             mago's workspace tests, slice 1 of 2
             mago's workspace tests, slice 2 of 2
             the PHP# suite
@@ -1868,6 +1874,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/target/release"
           cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/release/sharp"
           cp -R sharp/build/darwin-arm64/mago/debug/library-code "$RUNNER_TEMP/target/release/library-code"
+          cp -R sharp/build/darwin-arm64/mago/debug/library "$RUNNER_TEMP/target/release/library"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
       # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
       # Composer, as ARCHIVE starts it on a clean Debian.

@@ -213,9 +213,9 @@ pub(crate) fn host_failure(error: &Error) -> Option<HostFailure> {
     None
 }
 
-/// How the engine's refusal of a standard library built for other native bodies starts, `ext/sharp/sharp.c`'s
+/// How the engine's refusal of a project compiled against other native bodies starts, `ext/sharp/sharp.c`'s
 /// `sharp_native_refusal`.
-const ENGINE_REFUSAL: &str = "This project's PHP# library ";
+const ENGINE_REFUSAL: &str = "This project was compiled ";
 
 /// The extension host whose failure `error` holds, when it holds one.
 pub(crate) fn failed_host(error: &Error) -> Option<String> {

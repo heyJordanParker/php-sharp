@@ -361,11 +361,21 @@ pub struct TestCommand {
     /// Run only the tests whose name matches.
     #[arg(long, value_name = "NAME")]
     pub filter: Option<String>,
+
+    /// Compile, but don't run tests.
+    #[arg(long)]
+    pub no_run: bool,
 }
 
 impl TestCommand {
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root: PathBuf = configuration.source.workspace.clone();
+        // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
+        let tests = std::mem::take(&mut configuration.test_paths);
+        configuration.source.paths.extend(tests);
+        if self.no_run {
+            return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
+        }
         let install = match Install::find() {
             Ok(install) => install,
             Err(message) => {
@@ -374,16 +384,17 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        // A project restores its packages only to test, as PHPUnit is the one package it needs to run its tests.
+        let phpunit = root.join("vendor/bin/phpunit");
+        if !phpunit.exists() && install.composer(&root, &["install"]) != ExitCode::SUCCESS {
+            return Ok(ExitCode::FAILURE);
+        }
+        if !configuration.source.includes.iter().any(|include| include == "vendor") {
+            configuration.source.includes.insert(0, "vendor".to_owned());
+        }
         let outcome = BuildCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
-        }
-
-        let phpunit = root.join("vendor/bin/phpunit");
-        if !phpunit.exists() {
-            eprintln!("error: vendor/bin/phpunit is missing. Run sharp restore.");
-
-            return Ok(ExitCode::FAILURE);
         }
 
         // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine

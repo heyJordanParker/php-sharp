@@ -4,8 +4,9 @@ Naming the standard library's module reads no file, and Sharp\Container's first 
 <?php
 require __DIR__ . '/Container.inc';
 
+$library = copy_library(sys_get_temp_dir() . '/sharp-test-container-missing-library-module-library-' . getmypid());
 $root = container_project('container-missing-library-module');
-$module = "$root/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp";
+$module = "$library/library/Sharp/Module.sharp";
 rename($module, "$module.gone");
 Sharp\Internal\readModule($module);
 echo "named\n";
@@ -14,6 +15,7 @@ try {
 } catch (Error $error) {
     echo get_class($error), ': ', str_replace($root, '<project>', $error->getMessage()), "\n";
 }
+remove_project(dirname($library));
 ?>
 --EXPECT--
 named

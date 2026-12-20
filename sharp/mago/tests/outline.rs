@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::common::compiling::compile;
 use crate::common::compiling::compile_succeeds;
-use crate::common::compiling::library_project;
+use crate::common::compiling::lawful_project;
 use crate::common::compiling::printed;
 use crate::common::compiling::write;
 
@@ -219,7 +219,7 @@ fn a_sharp_file_prints_its_symbols_imports_and_references() {
     let store_source =
         std::fs::read_to_string(repository_file("sharp/mago/tests/fixtures/outline/Store.sharp")).unwrap();
     let composer = mapping(&[("Paging", "app/Paging/"), ("Lib", "app/Lib/")]);
-    let project = library_project(&[
+    let project = lawful_project(&[
         (composer.0, &composer.1),
         ("app/Paging/Store.sharp", &store_source),
         ("app/Lib/Entity.sharp", "namespace Lib;\n\npublic interface Entity\n{\n}\n"),
@@ -313,7 +313,7 @@ fn each_call_in_a_chain_names_the_call_it_is_made_on() {
 #[test]
 fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
     let composer = mapping(&[("Shop", "app/Shop/")]);
-    let project = library_project(&[
+    let project = lawful_project(&[
         (composer.0, &composer.1),
         (
             "app/Shop/HasLabel.sharp",
@@ -338,7 +338,7 @@ fn a_call_on_super_of_an_interface_targets_that_interfaces_method() {
 #[test]
 fn a_call_on_super_targets_the_base_class_method() {
     let composer = mapping(&[("Shop", "app/Shop/")]);
-    let project = library_project(&[
+    let project = lawful_project(&[
         (composer.0, &composer.1),
         (
             "app/Shop/Shape.sharp",
@@ -425,7 +425,7 @@ const CAPTIONS: &str = "namespace App.Checkout;\n\nimport App.Billing.Order;\nim
 
 /// A library whose `Captions` calls `caption` on an `Order`, a member the extension class `OrderLabels` declares.
 fn captions_project() -> tempfile::TempDir {
-    library_project(&[
+    lawful_project(&[
         ("app/Billing/Order.sharp", ORDER),
         ("app/Billing/OrderLabels.sharp", ORDER_LABELS),
         ("app/Checkout/Captions.sharp", CAPTIONS),
@@ -445,7 +445,7 @@ fn outline_names_the_extension_member_a_call_reaches() {
 
 #[test]
 fn outline_names_the_standard_library_member_a_call_on_a_built_in_receiver_reaches() {
-    let project = library_project(&[(
+    let project = lawful_project(&[(
         "app/Checkout/Calls.sharp",
         "namespace App.Checkout;\n\npublic static class Calls\n{\n    public static int? find(int id)\n    {\n        Map<int, int> stores = [1: 2];\n        return stores.get(id);\n    }\n\n    public static List<int> doubled(List<int> sizes) => sizes.map(size => size * 2);\n\n    public static string trimmed()\n    {\n        string title = \" Spring Sale \";\n        return title.trim();\n    }\n\n    public static int absolute(int amount) => amount.abs();\n}\n",
     )]);
@@ -480,7 +480,7 @@ fn outline_of_a_file_changed_since_the_last_compile_gives_no_targets() {
 
 #[test]
 fn outline_gives_a_union_call_no_target_and_a_magic_call_its_magic_method() {
-    let project = library_project(&[
+    let project = lawful_project(&[
         (
             "app/Shapes/Square.sharp",
             "namespace App.Shapes;\n\npublic class Square\n{\n    public string name() => \"square\";\n}\n",

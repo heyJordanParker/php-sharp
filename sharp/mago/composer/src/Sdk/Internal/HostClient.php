@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Mago\Sdk\Internal;
 
+use Closure;
 use Mago\Sdk\Exception\ProtocolException;
 use RuntimeException;
 
 use function is_array;
-use function Mago\Engine\ask;
 
 /**
  * Asks mago, which runs the worker in its own process, what a hook or provider needs while it runs.
@@ -17,6 +17,14 @@ use function Mago\Engine\ask;
  */
 final class HostClient
 {
+    /**
+     * @param Closure(string, string|list<null|bool|int|float|string|list<mixed>>): ?list<null|bool|int|float|string|list<mixed>> $ask
+     *     mago's engine's `Mago\Engine\ask()`, which Hosts gives
+     */
+    public function __construct(
+        private readonly Closure $ask,
+    ) {}
+
     /**
      * Sends mago a codebase query, a message of values, and returns its answer, which is one too.
      *
@@ -29,7 +37,7 @@ final class HostClient
     public function request(array $payload): array
     {
         try {
-            $answer = ask('query', $payload);
+            $answer = ($this->ask)('query', $payload);
         } catch (RuntimeException $exception) {
             throw new ProtocolException($exception->getMessage(), 0, $exception);
         }
@@ -47,6 +55,6 @@ final class HostClient
      */
     public function progress(string $running): void
     {
-        ask('progress', $running);
+        ($this->ask)('progress', $running);
     }
 }

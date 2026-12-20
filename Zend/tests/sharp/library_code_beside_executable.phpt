@@ -9,6 +9,7 @@ $install = sys_get_temp_dir() . '/sharp-install-' . getmypid();
 mkdir("$install/bin", 0777, true);
 copy(PHP_BINARY, "$install/bin/php");
 chmod("$install/bin/php", 0755);
+symlink(dirname(PHP_BINARY) . '/library', "$install/bin/library");
 
 $script = 'require ' . var_export(__DIR__ . '/vendor/autoload.php', true) . ';'
     . '$basket = new Prebuilt\Basket(); Sharp\\Internal\\drive($basket->sell("tea", 2)); echo $basket->counted(), "\n";';
@@ -36,6 +37,7 @@ $output = $run();
 echo str_contains($output, "The standard library's code is missing")
     && str_contains($output, realpath("$install/bin") . '/library-code') ? "The missing folder is named.\n" : "No folder named: $output\n";
 
+unlink("$install/bin/library");
 unlink("$install/bin/php");
 rmdir("$install/bin");
 rmdir($install);

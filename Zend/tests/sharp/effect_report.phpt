@@ -90,6 +90,12 @@ $files = [
         PHP,
 ];
 $files += library_sources($library);
+// The run loads the library's StringMembers from the library beside sharp, as a project's autoloader does.
+$files['run.php'] = str_replace(
+    "__DIR__ . '/libs/heyjordanparker/php-sharp-composer/library/",
+    var_export(library_folder() . '/library/', true) . ' . \'',
+    $files['run.php'],
+);
 $root = compile_project('effect-report', $files);
 
 $php = escapeshellarg(getenv('TEST_PHP_EXECUTABLE'));

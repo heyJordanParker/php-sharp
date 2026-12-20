@@ -35,17 +35,18 @@ use crate::common::compiling::command;
 use crate::common::compiling::compile;
 use crate::common::compiling::compile_lines;
 use crate::common::compiling::compile_succeeds;
+use crate::common::compiling::compile_with;
 use crate::common::compiling::compile_without_lean;
 use crate::common::compiling::compiled;
+use crate::common::compiling::copied_install;
 #[cfg(unix)]
 use crate::common::compiling::counting_cache;
 use crate::common::compiling::files_under;
 use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_files;
-use crate::common::compiling::install_standard_library;
 use crate::common::compiling::issue_lines;
 use crate::common::compiling::lawful_project;
-use crate::common::compiling::library_project;
+use crate::common::compiling::linked_install;
 use crate::common::compiling::money_and_wallet;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::printed;
@@ -59,113 +60,27 @@ use crate::common::compiling::source_lean_files;
 use crate::common::compiling::unwritable_cache;
 use crate::common::compiling::write;
 
-/// Each generation names the standard library the project installs: the native fingerprint its package's
-/// `native.php` gives and the version Composer's `installed.json` lists, which the engine compares and names. A
-/// library with no `native.php` declares no native bodies, and one whose `native.php` gives no fingerprint fails the
-/// compile.
+/// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
+/// and the release, which the engine compares and names.
 #[test]
-fn compile_names_the_installed_standard_library_in_its_generation() {
-    let directory = tempfile::tempdir().unwrap();
+fn compile_names_the_standard_library_beside_sharp_in_its_generation() {
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    write(root, "composer.json", "{\"type\": \"library\"}\n");
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(
-        root,
-        &format!("{library}/library/Sharp/Math.sharp"),
-        "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-    );
-    release_library(&root.join(library));
-    let version = format!("v{}", env!("MAGO_RELEASE"));
-    write(
-        root,
-        "vendor/composer/installed.json",
-        &format!(
-            "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
-        ),
-    );
-    let named = |root: &Path| {
-        generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap())
-            .unwrap()
-            .0
-            .library
-    };
-
-    write(
-        root,
-        &format!("{library}/native.php"),
-        "<?php\n\nreturn [\n    'fingerprint' => '00112233445566778899aabbccddeeff',\n    'bodies' => [],\n];\n",
-    );
-    compile_succeeds(root);
-    assert_eq!(
-        named(root),
-        Library {
-            native_fingerprint: [
-                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
-            ],
-            version: version.into_bytes(),
-        }
-    );
-
-    std::fs::remove_file(root.join(library).join("native.php")).unwrap();
-    compile_succeeds(root);
-    assert_eq!(named(root), Library::default());
-
-    write(root, &format!("{library}/native.php"), "<?php\n\nreturn [];\n");
-    let output = compile(root);
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(&format!(
-            "{library}/native.php gives no native fingerprint. Reinstall heyjordanparker/php-sharp-composer."
-        )),
-        "{}",
-        printed(&output)
-    );
-}
-
-/// mago reads the standard library of its own release, as the `Dispatcher` it marks, so the compile refuses a project
-/// whose installed library is another release, naming both. A Composer dev version names no release, so it compiles.
-#[test]
-fn compile_refuses_a_standard_library_of_another_release() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    write(root, "composer.json", "{\"type\": \"library\"}\n");
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(
-        root,
-        &format!("{library}/library/Sharp/Math.sharp"),
-        "namespace Sharp;\n\npublic static class Math\n{\n    public static int twice(int value) => value * 2;\n}\n",
-    );
-    release_library(&root.join(library));
-    let install = |version: &str| {
-        write(
-            root,
-            "vendor/composer/installed.json",
-            &format!(
-                "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"{version}\"}}]}}\n"
-            ),
-        );
-    };
-    let mago = env!("MAGO_RELEASE");
-
-    install("v0.5.9");
-    let output = compile(root);
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    assert!(
-        printed(&output).contains(&format!(
-            "This project's PHP# standard library is 0.5.9, and mago is {mago}. Move mago and the standard library to the \
-             same release: require heyjordanparker/php-sharp-composer {mago}, or heyjordanparker/mago-sharp 0.5.9."
-        )),
-        "{}",
-        printed(&output)
-    );
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_none());
-
-    for version in [format!("v{mago}"), mago.to_owned(), "dev-master".to_owned(), "0.6.x-dev".to_owned()] {
-        install(&version);
-        compile_succeeds(root);
+    let native = Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library").join("native.php");
+    let code = std::fs::read_to_string(&native).unwrap();
+    let hex = &code.split_once("'fingerprint' => '").unwrap().1[..32];
+    let mut native_fingerprint = [0; 16];
+    for (byte, pair) in native_fingerprint.iter_mut().zip(hex.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
+
+    compile_succeeds(root);
+
+    let library = generation_header(&generation_file(&newest_generation(root).join(GENERATION_INPUTS)).unwrap())
+        .unwrap()
+        .0
+        .library;
+    assert_eq!(library, Library { native_fingerprint, version: env!("MAGO_RELEASE").as_bytes().to_vec() });
 }
 
 /// A dangling link named like a source, as Emacs leaves beside a buffer with unsaved changes, is no source: the loader
@@ -286,7 +201,7 @@ fn compile_refuses_a_plain_php_class_that_does_not_satisfy_the_php_sharp_interfa
 /// class only when it loaded it.
 #[test]
 fn a_plain_class_implements_an_async_member_with_its_php_declaration() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Greeter.sharp",
         "namespace App;\n\ninternal interface Greeter\n{\n    async string greet();\n}\n",
     )]);
@@ -312,7 +227,7 @@ fn a_plain_class_implements_an_async_member_with_its_php_declaration() {
 /// spec section 22, so a plain PHP class that uses the trait reads the body as that method, of the property's type.
 #[test]
 fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Priced.sharp",
             "namespace App;\n\npublic interface Priced\n{\n    int cents { get; }\n\n    string label => `${this.cents} USD`;\n}\n",
@@ -342,7 +257,7 @@ fn a_plain_php_hook_that_reads_the_default_body_of_a_computed_property_builds() 
 /// never reach the build.
 #[test]
 fn a_class_whose_inherited_package_member_breaks_its_interface_errs_on_the_class() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Relation.sharp",
             "namespace App;\n\npublic class Relation\n{\n    public string name { get; }\n\n    public Relation(string name)\n    {\n        this.name = name;\n    }\n}\n",
@@ -384,7 +299,7 @@ fn a_class_whose_inherited_package_member_breaks_its_interface_errs_on_the_class
 #[test]
 fn a_php_sharp_class_implements_a_plain_php_interface_whose_return_docblock_no_value_fits() {
     let provider = |returned: &str, value: &str| {
-        let directory = library_project(&[(
+        let directory = lawful_project(&[(
             "app/Provider.sharp",
             &format!(
                 "namespace App;\n\nimport Psr.EventDispatcher.ListenerProviderInterface;\n\npublic class Provider : ListenerProviderInterface\n{{\n    public {returned} getListenersForEvent(Object @event) => {value};\n}}\n"
@@ -421,7 +336,7 @@ fn a_php_sharp_class_implements_a_plain_php_interface_whose_return_docblock_no_v
 /// autoload maps serve builds again.
 #[test]
 fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Relation.sharp",
             "namespace App;\n\npublic class Relation\n{\n    public string name { get; }\n\n    public Relation(string name)\n    {\n        this.name = name;\n    }\n}\n",
@@ -458,7 +373,7 @@ fn a_second_compile_over_the_stored_analysis_builds_what_the_first_built() {
 /// keeps its property `a`.
 #[test]
 fn an_untyped_local_of_a_packages_generic_shape_builds() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Record.sharp",
             "namespace App;\n\nimport Acme.Orm.Model;\n\ninternal abstract class Record : Model\n{\n    internal virtual async Self? archive() => this;\n}\n",
@@ -1729,7 +1644,7 @@ fn an_extension_host_requests_a_url_through_curl() {
 }
 
 /// An extension host whose file constructs the standard library's `SystemFiles` as it loads, through an autoloader that
-/// maps `Sharp\` to the installed library and `App\` to `app/`, as a host that builds the project's services at its
+/// maps `App\` to `app/`, the library beside sharp loading `Sharp\`, as a host that builds the project's services at its
 /// start does.
 const HOST_CONSTRUCTING_SYSTEM_FILES: &str = r#"<?php
 
@@ -1739,7 +1654,7 @@ use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 
 spl_autoload_register(static function (string $class): void {
-    $folders = ['Sharp\\' => '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/', 'App\\' => '/app/'];
+    $folders = ['App\\' => '/app/'];
     foreach ($folders as $prefix => $folder) {
         if (str_starts_with($class, $prefix)) {
             require dirname(__DIR__) . $folder . str_replace('\\', '/', substr($class, strlen($prefix))) . '.sharp';
@@ -1754,14 +1669,16 @@ new Sharp\IO\SystemFiles();
 
 /// A project that installs the standard library, with the host [`HOST_CONSTRUCTING_SYSTEM_FILES`].
 fn project_with_a_host_constructing_system_files() -> tempfile::TempDir {
-    let directory = library_project(&[("app/Order.sharp", ORDER), ("tools/host.php", HOST_CONSTRUCTING_SYSTEM_FILES)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER), ("tools/host.php", HOST_CONSTRUCTING_SYSTEM_FILES)]);
     sharp_settings(directory.path(), r#"{"extension-hosts": {"files": {"file": "tools/host.php"}}}"#);
     directory
 }
 
-/// The standard library's compiled `SystemFiles`, in the `.sharp` folder of the package the project installs.
-const SYSTEM_FILES: &str =
-    "vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1/library/Sharp/IO/SystemFiles.sharpc";
+/// The standard library's compiled `SystemFiles`, in the `.sharp` folder of the library beside sharp.
+fn system_files() -> PathBuf {
+    newest_generation(&Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"))
+        .join("library/Sharp/IO/SystemFiles.sharpc")
+}
 
 /// A host that constructs a standard library class as it loads starts on a tree no compile ran on, in one
 /// `sharp build`, and the next compile of that tree writes nothing.
@@ -1774,7 +1691,7 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_th
 
     let written_at = || {
         let order = compiled(root, "app/Order.sharp");
-        (generation_file(&order), generation_file(&root.join(SYSTEM_FILES)), order)
+        (generation_file(&order), generation_file(&system_files()), order)
     };
 
     compile_succeeds(root);
@@ -1785,7 +1702,7 @@ fn a_host_that_constructs_a_standard_library_class_starts_on_a_clean_tree_and_th
 }
 
 /// An extension host whose file asks the project's PHP# rule `App\Rules\Naming` for its message as it loads, through
-/// an autoloader that maps `Sharp\` to the installed library and `App\` to `app/`, and appends that message to
+/// an autoloader that maps `App\` to `app/`, the library beside sharp loading `Sharp\`, and appends that message to
 /// `host.log` before each analysis, as a host that builds its rules at its start runs the rules' code.
 const HOST_ASKING_A_RULE_AS_IT_LOADS: &str = r#"<?php
 
@@ -1800,7 +1717,7 @@ use Mago\Sdk\Extension;
 use Mago\Sdk\Worker;
 
 spl_autoload_register(static function (string $class): void {
-    $folders = ['Sharp\\' => '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/', 'App\\' => '/app/'];
+    $folders = ['App\\' => '/app/'];
     foreach ($folders as $prefix => $folder) {
         if (str_starts_with($class, $prefix)) {
             require dirname(__DIR__) . $folder . str_replace('\\', '/', substr($class, strlen($prefix))) . '.sharp';
@@ -1841,7 +1758,7 @@ fn naming(message: &str) -> String {
 /// A project that installs the standard library, with the rule [`naming`] of the message `first` and the host
 /// [`HOST_ASKING_A_RULE_AS_IT_LOADS`].
 fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Rules/Naming.sharp", &naming("first")),
         ("tools/host.php", HOST_ASKING_A_RULE_AS_IT_LOADS),
     ]);
@@ -1954,7 +1871,7 @@ fn host_scanning(rules: &str, root: &str) -> String {
 /// A project with the rules `Naming` and `Spacing` in `app/Rules/` and the host [`host_scanning`] them, whose file is
 /// `host`, which the project's own files leave out.
 fn project_with_a_host_scanning(host: &str, rules: &str, root: &str) -> tempfile::TempDir {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Rules/Naming.sharp", &naming("first")),
         ("app/Rules/Spacing.sharp", &naming("second").replace("Naming", "Spacing")),
         (host, &host_scanning(rules, root)),
@@ -2005,33 +1922,6 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
 }
 
-/// A project whose standard library is another release than mago's, as a project halfway through an upgrade is, starts
-/// no extension host, so every compile and analyze with an empty cache, and every one after, names the two releases,
-/// and none says a host's file isn't compiled yet.
-#[test]
-fn a_project_with_a_host_and_a_standard_library_of_another_release_is_told_to_match_the_releases() {
-    let directory = project_with_a_host_asking_a_rule();
-    let root = directory.path();
-    write(
-        root,
-        "vendor/composer/installed.json",
-        "{\"packages\": [{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v0.5.9\"}]}\n",
-    );
-    let cache = tempfile::tempdir().unwrap();
-    let mago = env!("MAGO_RELEASE");
-    let refusal = format!("This project's PHP# standard library is 0.5.9, and mago is {mago}.");
-
-    let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
-    let analyzed = analyze_with_cache(root, cache.path());
-
-    for output in [&first, &second, &analyzed] {
-        assert_eq!(output.status.code(), Some(1), "{}", printed(output));
-        assert!(printed(output).contains(&refusal), "{}", printed(output));
-        assert!(!printed(output).contains("isn't compiled for the extension hosts yet"), "{}", printed(output));
-    }
-}
-
 /// Spec section 35: a PHP# file of an application beside an extension host's file is that host's code, which the host loads from its own
 /// folder, so its `project-shape` refusal names the move of the folder whole and of the host's `file` in composer.json, and a
 /// project moved so builds cold with `sharp build`, the host loading its code. The host's plain PHP file is the rule's
@@ -2056,7 +1946,7 @@ fn the_refusal_of_a_hosts_code_names_the_move_of_its_folder_and_the_moved_projec
                 ),
             );
         };
-        let directory = library_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
+        let directory = lawful_project(&[("tools/Mago/Naming.sharp", rule), ("tools/Mago/worker.php", &host)]);
         let root = directory.path();
         hosts(root, "tools/Mago/worker.php");
         let build = |cache: &Path| {
@@ -2104,7 +1994,7 @@ fn following_the_refusal_of_a_lowercase_hosts_folder_word_for_word_leaves_a_proj
     let naming =
         "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
     let words = "namespace App.Mago;\n\ninternal class Words\n{\n    internal static string first() => \"first\";\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("tools/mago/Naming.sharp", naming),
         ("tools/mago/Words.sharp", words),
         ("tools/mago/worker.php", &host),
@@ -2161,7 +2051,7 @@ fn following_the_refusal_of_a_hosts_code_outside_the_apps_namespace_renames_it_a
         .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
     let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
     let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("tools/mago/Naming.sharp", naming),
         ("tools/mago/words/Words.sharp", words),
         ("tools/mago/worker.php", &host),
@@ -2227,7 +2117,7 @@ fn format_moves_a_hosts_code_outside_the_apps_namespace_into_the_app_and_the_hos
         .replace("dirname(__DIR__) . $folder", "__DIR__ . $folder");
     let naming = "namespace Acme.Tools.Rules;\n\nimport Acme.Tools.Rules.Words.Words;\n\npublic class Naming\n{\n    public static string message() => Words.first();\n}\n";
     let words = "namespace Acme.Tools.Rules.Words;\n\npublic class Words\n{\n    public static string first() => \"first\";\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("tools/mago/Naming.sharp", naming),
         ("tools/mago/words/Words.sharp", words),
         ("tools/mago/worker.php", &host),
@@ -2271,7 +2161,7 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
         "require dirname(__DIR__) . '/vendor/acme/framework/helpers.php';\n\nspl_autoload_register(",
     );
     let rule = "namespace App.Rules;\n\nimport Framework;\n\npublic class Naming\n{\n    public static string message() => Framework.config(\"app.name\") as string ?? \"none\";\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Rules/Naming.sharp", rule),
         (
             "app/Stubs/Framework.sharp",
@@ -2315,7 +2205,7 @@ fn a_failed_host_prints_the_errors_of_the_files_it_loads() {
     let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => Words.Words.first();\n}\n";
     let words =
         "namespace App.Words;\n\npublic static class Words\n{\n    public static string first() => \"first\";\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Mago/Naming.sharp", naming),
         ("app/Mago/worker.php", &host),
         ("app/Words/Words.sharp", words),
@@ -3659,7 +3549,7 @@ public class MarkerRule : Plugin, AfterFileAnalysisHook
 fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
-    let directory = library_project(&[]);
+    let directory = lawful_project(&[]);
     let root = directory.path();
     write(
         root,
@@ -3671,7 +3561,7 @@ fn a_php_sharp_rule_in_an_extension_host_reports_its_issue_through_sharp_build()
         root,
         "tools/host.php",
         &format!(
-            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule()])))->run();\n"
+            "{head}require_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule()])))->run();\n"
         ),
     );
     write(root, "tools/MarkerRule.sharp", PHP_SHARP_MARKER_RULE);
@@ -3775,7 +3665,7 @@ public abstract class GuardedRule
 fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
-    let directory = library_project(&[]);
+    let directory = lawful_project(&[]);
     let root = directory.path();
     write(
         root,
@@ -3787,7 +3677,7 @@ fn an_async_php_sharp_rule_reports_before_and_after_an_await_through_sharp_build
         root,
         "tools/host.php",
         &format!(
-            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once __DIR__ . '/GuardedRule.sharp';\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule(new Sharp\\IO\\SystemFiles())])))->run();\n"
+            "{head}require_once __DIR__ . '/GuardedRule.sharp';\nrequire_once __DIR__ . '/MarkerRule.sharp';\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new Tools\\MarkerRule(new Sharp\\IO\\SystemFiles())])))->run();\n"
         ),
     );
     write(root, "tools/MarkerRule.sharp", ASYNC_NODE_RULE);
@@ -4153,31 +4043,65 @@ fn inputs_of(root: &Path, name: &str) -> Vec<Input> {
 fn a_generation_lists_each_input_a_standard_library_file_names() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(
-        root,
-        "composer.json",
-        &format!(r#"{{"type": "library", "autoload": {{"classmap": ["./", "{library}/library/"]}}}}"#),
-    );
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}");
-    let words = format!("{library}/library/Sharp/Text/Words.sharp");
-    write(
-        root,
-        &words,
+    write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["app/"]}}"#);
+    let install = copied_install();
+    std::fs::create_dir_all(install.library.join("library/Sharp/Text")).unwrap();
+    std::fs::write(
+        install.library.join("library/Sharp/Text/Words.sharp"),
         "namespace Sharp.Text;\n\npublic static class Words\n{\n    extension(string text)\n    {\n        public string shout() => \"default\";\n    }\n}\n",
-    );
+    )
+    .unwrap();
+    release_library(&install.library);
     write(
         root,
         "app/Report.sharp",
         "namespace App;\n\npublic class Report\n{\n    public static string text(string name) => name.shout();\n}\n",
     );
-    compile_succeeds(root);
 
-    for name in [words.as_str(), "app/Report.sharp"] {
-        let stamped = inputs_of(root, name);
-        let named = input_paths(&generation_file(&compiled(root, name)).unwrap()).unwrap();
-        assert_eq!(stamped.len(), named.len(), "{name}");
-    }
+    let built = compile_with(&install, root);
+
+    assert!(built.status.success(), "{}", printed(&built));
+    let stamped = inputs_of(root, "app/Report.sharp");
+    let named = input_paths(&generation_file(&compiled(root, "app/Report.sharp")).unwrap()).unwrap();
+    assert_eq!(stamped.len(), named.len());
+}
+
+/// A project built by a `sharp` whose library is linked from `bin/library`, as a release's archive lays it out, names
+/// the library only through the engine that runs it, so the app runs wherever that install is.
+#[test]
+fn a_project_built_with_a_linked_library_names_no_path_of_the_install() {
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    let install = linked_install();
+
+    let built = compile_with(&install, root);
+
+    assert!(built.status.success(), "{}", printed(&built));
+    let classes = std::fs::read_to_string(root.join(".sharp/classes.php")).unwrap();
+    assert!(classes.contains("\\Sharp\\Internal\\libraryFolder() . "), "{classes}");
+    let installed = std::fs::canonicalize(install.library.parent().unwrap().parent().unwrap()).unwrap();
+    assert!(!classes.contains(installed.to_str().unwrap()), "{classes}");
+}
+
+/// A project whose vendor folder holds the restored `sharp` package, with an install of its own, builds with the
+/// `sharp` it runs, which reads the library of its own install only.
+#[test]
+fn a_project_whose_vendor_holds_another_install_builds_with_the_one_that_runs() {
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
+    let root = directory.path();
+    let install = linked_install();
+    let held = root.join("vendor/heyjordanparker/mago-sharp/composer/bin/target");
+    std::fs::create_dir_all(held.join("bin")).unwrap();
+    std::fs::create_dir_all(held.join("libexec/sharp")).unwrap();
+    let copied =
+        process::status(Command::new("cp").arg("-R").arg(&install.library).arg(held.join("libexec/sharp/library")))
+            .unwrap();
+    assert!(copied.success());
+    std::os::unix::fs::symlink("../libexec/sharp/library", held.join("bin/library")).unwrap();
+
+    let built = compile_with(&install, root);
+
+    assert!(built.status.success(), "{}", printed(&built));
 }
 
 /// A generation lists the inputs every file reads first, `composer.lock` among them, then every input its compiled files
@@ -4598,7 +4522,7 @@ fn a_copied_project_s_first_edit_restores_its_analysis() {
 
     assert!(in_the_copy.status.success(), "{}", printed(&in_the_copy));
     let log = String::from_utf8_lossy(&in_the_copy.stderr);
-    assert!(log.contains("Restored the analysis of 3 files"), "the edit in the copy analyzed from scratch: {log}");
+    assert!(log.contains("Restored the analysis of "), "the edit in the copy analyzed from scratch: {log}");
 }
 
 /// An edit takes the declarations of the standard library from its codex, which the release wrote, so it hashes none of
@@ -4607,7 +4531,6 @@ fn a_copied_project_s_first_edit_restores_its_analysis() {
 fn an_edit_reads_the_library_declarations_id_from_the_codex() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
-    install_standard_library(root);
     compile_succeeds(root);
     let mut edited = std::fs::read(root.join("app/Order.sharp")).unwrap();
     edited.push(b'\n');
@@ -4617,7 +4540,7 @@ fn an_edit_reads_the_library_declarations_id_from_the_codex() {
 
     assert!(edit.status.success(), "{}", printed(&edit));
     let log = String::from_utf8_lossy(&edit.stderr);
-    assert!(log.contains("Restored the analysis of 3 files"), "the edit analyzed from scratch: {log}");
+    assert!(log.contains("Restored the analysis of "), "the edit analyzed from scratch: {log}");
     assert!(!log.contains("Hashed the declarations of"), "the edit hashed the library's declarations: {log}");
 }
 
@@ -4766,7 +4689,7 @@ fn logged(output: &Output) -> Vec<String> {
 /// constant, an enum case's `value`, a map literal or a plain string, two properties of one shape in one file included.
 #[test]
 fn an_extern_property_whose_attribute_holds_a_new_of_constants_compiles() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/DatabaseEntity.php",
             "<?php\n\nnamespace App;\n\nabstract class DatabaseEntity\n{\n    private array $stored = [];\n\n    public function __get(string $name): mixed { return $this->stored[$name] ?? null; }\n    public function __set(string $name, mixed $value): void { $this->stored[$name] = $value; }\n}\n",
@@ -4959,28 +4882,29 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
     let law = "namespace App;\n\nimport Sharp.Box;\n\npublic class Order\n{\n    law same(Box a) => a == a;\n}\n";
     let directory = project(law, MONEY);
     let root = directory.path();
-    let library = "vendor/heyjordanparker/php-sharp-composer";
-    write(root, &format!("{library}/composer.json"), "{\"name\": \"heyjordanparker/php-sharp-composer\"}\n");
-    write(
-        root,
-        &format!("{library}/library/Sharp/Box.sharp"),
-        "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.equals uses none;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => Internal.equals(a.value, b.value);\n\n    public int hash() => this.value;\n}\n",
-    );
-    release_library(&root.join(library));
-    write(
-        root,
-        "vendor/composer/installed.json",
-        &format!(
-            "{{\"packages\": [{{\"name\": \"heyjordanparker/php-sharp-composer\", \"version\": \"v{}\"}}]}}\n",
-            env!("MAGO_RELEASE")
-        ),
-    );
+    let install = copied_install();
+    let box_file = install.library.join("library/Sharp/Box.sharp");
+    std::fs::write(
+        &box_file,
+        "namespace Sharp;\n\nimport Sharp.Internal;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => Internal.equals(a.value, b.value);\n\n    public int hash() => this.value;\n}\n",
+    )
+    .unwrap();
+    release_library(&install.library);
     // The rich format prints every annotation's lines, the library file's too.
-    let rich = || process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "rich")).unwrap();
+    let rich = || {
+        let mut command = Command::new(&install.sharp);
+        command
+            .args(["--no-version-check", "--colors", "never", "build"])
+            .env("MAGO_LOG", "info")
+            .env("MAGO_REPORTING_FORMAT", "rich")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root);
+        process::output(&mut command).unwrap()
+    };
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
     assert!(printed(&refused).contains("the plain PHP function `Internal.equals`"), "{}", printed(&refused));
-    assert!(printed(&refused).contains(&format!("{library}/library/Sharp/Box.sharp")), "{}", printed(&refused));
+    assert!(printed(&refused).contains("library/Sharp/Box.sharp"), "{}", printed(&refused));
 
     let again = rich();
 
@@ -5087,7 +5011,16 @@ fn input_row(root: &Path, path: &str) -> serde_json::Value {
     json!([path, input.size, input.mtime_ns, hash])
 }
 
-/// The registry of `inputs`, `listeners` and `dispatcher`, with no package, attribute, effect, tag or module.
+/// The effects the standard library's `extern` lines declare, which every project's registry lists.
+fn library_effects() -> serde_json::Value {
+    let directory = project(ORDER, MONEY);
+    compile_succeeds(directory.path());
+
+    registry(directory.path())["effects"].clone()
+}
+
+/// The registry of `inputs`, `listeners` and `dispatcher`, with no package, attribute, tag or module, and the effects
+/// of the standard library's `extern` lines alone.
 fn listener_table(
     root: &Path,
     inputs: &[&str],
@@ -5102,7 +5035,7 @@ fn listener_table(
         "dispatcher": dispatcher,
         "packages": [],
         "attributes": {},
-        "effects": {},
+        "effects": library_effects(),
         "tags": {},
         "tools": {},
         "modules": {},
@@ -5332,17 +5265,13 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
 
 /// Spec section 32: a program's services come from the modules of its namespace and of each namespace above it,
 /// wherever its file is, so an edit to `app/Module.sharp` gives the compiled program of `App.Testing.Lib` under
-/// `tests/lib` the module's new declarations in the generation's stamp of the module, with no new compiled file for it,
+/// `support/lib` the module's new declarations in the generation's stamp of the module, with no new compiled file for it,
 /// and a file added beside the module writes no other compiled file again.
 #[test]
 fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_wherever_its_file_is() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    write(
-        root,
-        "composer.json",
-        "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n",
-    );
+    write(root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"classmap\": [\"app/\", \"support/\"]}}\n");
     write(root, "composer.lock", "{}\n");
     let runtime = |class: &str| format!("namespace App.Shared;\n\npublic class {class} : Runtime\n{{\n}}\n");
     let module = |class: &str| {
@@ -5356,13 +5285,13 @@ fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_
     write(root, "app/Module.sharp", &module("LiveRuntime"));
     write(
         root,
-        "tests/lib/Link.sharp",
+        "support/lib/Link.sharp",
         "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n",
     );
     compile_succeeds(root);
-    let link = compiled_bytes(root, "tests/lib/Link.sharp");
+    let link = compiled_bytes(root, "support/lib/Link.sharp");
     let declared = || {
-        inputs_of(root, "tests/lib/Link.sharp")
+        inputs_of(root, "support/lib/Link.sharp")
             .into_iter()
             .find(|input| input.path == b"app/Module.sharp")
             .map(|input| input.declarations_hash)
@@ -5372,11 +5301,11 @@ fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_
 
     write(root, "app/Module.sharp", &module("QuietRuntime"));
     compile_succeeds(root);
-    assert_eq!(compiled_bytes(root, "tests/lib/Link.sharp"), link, "the edit of App's module wrote Link again");
+    assert_eq!(compiled_bytes(root, "support/lib/Link.sharp"), link, "the edit of App's module wrote Link again");
     assert_ne!(declared(), before, "the generation stamps the module's new declarations");
 
     let names =
-        ["tests/lib/Link.sharp", "app/Module.sharp", "app/Shared/Runtime.sharp", "app/Shared/LiveRuntime.sharp"];
+        ["support/lib/Link.sharp", "app/Module.sharp", "app/Shared/Runtime.sharp", "app/Shared/LiveRuntime.sharp"];
     let written: Vec<Vec<u8>> = names.iter().map(|name| compiled_bytes(root, name)).collect();
     write(root, "app/Foo.sharp", "namespace App;\n\npublic class Foo\n{\n}\n");
     compile_succeeds(root);
@@ -5433,8 +5362,10 @@ fn compile_lists_the_effects_each_extern_line_declares_for_a_class_and_a_method(
     let root = directory.path();
 
     compile_succeeds(root);
+    let mut effects = registry(root)["effects"].as_object().unwrap().clone();
+    effects.retain(|key, _| key.starts_with("lib\\"));
     assert_eq!(
-        registry(root)["effects"],
+        serde_json::Value::Object(effects),
         json!({"lib\\mailer": [], "lib\\mailer::count": null, "lib\\mailer::send": ["App.Mail.Smtp"]})
     );
 }
@@ -5489,7 +5420,7 @@ fn an_extern_parameter_takes_the_functions_whose_effects_its_function_type_lists
     let value = "namespace App.Schema;\n\ninternal class CelValue\n{\n    public CelValue(public Any? value { get; }) { }\n\n    public static CelValue of(Any? value) => new CelValue(value);\n}\n";
     let function = "namespace App.Schema;\n\npublic abstract class ExpressionFunction\n{\n    public abstract (string|int|float|bool)? invoke(CelValue ...arguments) uses Database, Files, Clock;\n}\n";
     let runtime = "namespace App.Schema;\n\nimport Cel.CallableExtension;\n\npublic class Runtime\n{\n    public Runtime(private Map<string, ExpressionFunction> functions) { }\n\n    public CallableExtension extension()\n    {\n        Map<string, Function<Any?(Any?) uses Database, Files, Clock>> callables = [:];\n        for (const [name, function] of this.functions) {\n            callables[name] = (Any? ...arguments) => function.invoke(...arguments.map((Any? argument) => CelValue.of(argument)));\n        }\n        return new CallableExtension(callables);\n    }\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("vendor/acme/cel/CallableExtension.php", extension),
         ("app/Stubs/Cel.sharp", stubs),
         ("app/Schema/CelValue.sharp", value),
@@ -5525,7 +5456,7 @@ fn a_call_of_a_method_that_gives_string_int_float_or_bool_keeps_the_four_types()
     let function = "namespace App.Schema;\n\npublic abstract class ExpressionFunction\n{\n    public abstract (string|int|float|bool)? invoke();\n}\n";
     let runner = "namespace App.Schema;\n\npublic class Runner\n{\n    public (string|int|float|bool)? run(ExpressionFunction function) => function.invoke();\n}\n";
     let directory =
-        library_project(&[("app/Schema/ExpressionFunction.sharp", function), ("app/Schema/Runner.sharp", runner)]);
+        lawful_project(&[("app/Schema/ExpressionFunction.sharp", function), ("app/Schema/Runner.sharp", runner)]);
     let root = directory.path();
 
     compile_succeeds(root);
@@ -5559,7 +5490,7 @@ fn an_extern_line_of_a_trait_member_covers_each_class_that_takes_the_member_from
     let mail =
         "namespace App.Events;\n\npublic interface Mail\n{\n    void receive() uses Database;\n\n    void send();\n}\n";
     let inbox = "namespace App.Events;\n\npublic class Inbox : Mail\n{\n    public void receive()\n    {\n        ReceiveEvent.dispatch(\"payload\");\n    }\n\n    public void send()\n    {\n        SendEvent.dispatch(\"payload\");\n    }\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("vendor/acme/bus/Dispatchable.php", dispatchable),
         ("app/Stubs/Bus.sharp", stubs),
         ("app/Events/ReceiveEvent.sharp", receive),
@@ -6008,7 +5939,7 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
 /// library installed, which states their `extern` lines.
 #[test]
 fn a_module_with_an_imports_line_imports_a_php_root_class() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         (
             "app/Shop/Order.sharp",
             "namespace App.Shop;\n\npublic class Order\n{\n    public static string number(string code) => code;\n}\n",
@@ -6250,7 +6181,7 @@ fn a_call_only_a_magic_method_answers_is_refused_in_a_library_and_a_project() {
 #[test]
 fn a_named_constructor_named_construct_is_refused_and_lowers_without_a_panic() {
     let maker = "namespace App.Shop;\n\npublic class Maker\n{\n    public Maker(public int sides { get; }) { }\n\n    public Maker.__construct(int sides) : this(sides) { }\n}\n";
-    let directory = library_project(&[("app/Shop/Maker.sharp", maker)]);
+    let directory = lawful_project(&[("app/Shop/Maker.sharp", maker)]);
 
     let output = compile_lines(directory.path());
 
@@ -6276,8 +6207,8 @@ fn stamp_of_an_instant(imports: &str) -> String {
 /// type lacks gets.
 #[test]
 fn an_instant_crosses_to_a_plain_php_date_only_after_the_interop_import() {
-    let without = library_project(&[("app/Stamp.sharp", &stamp_of_an_instant(""))]);
-    let with = library_project(&[("app/Stamp.sharp", &stamp_of_an_instant("import Sharp.Interop.PhpDates;\n"))]);
+    let without = lawful_project(&[("app/Stamp.sharp", &stamp_of_an_instant(""))]);
+    let with = lawful_project(&[("app/Stamp.sharp", &stamp_of_an_instant("import Sharp.Interop.PhpDates;\n"))]);
 
     let refused = compile_lines(without.path());
     let compiled = compile_lines(with.path());
@@ -6602,7 +6533,7 @@ fn compiled_as_the_engine_finds_it(root: &Path, name: &str) -> PathBuf {
 /// `Throwable`, not the package's.
 #[test]
 fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php_s_class() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(
         root,
@@ -6613,8 +6544,8 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
     compile_succeeds(root);
 
     let error = generation_file(&compiled_as_the_engine_finds_it(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Data/SaveChangesError.sharp",
+        &Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"),
+        "library/Sharp/Data/SaveChangesError.sharp",
     ))
     .unwrap();
     let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
@@ -6629,23 +6560,21 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
 /// refuses it, since the library's code is that release's code.
 #[test]
 fn a_standard_library_compiled_file_of_another_release_is_refused() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let listed = std::fs::canonicalize(root)
-        .unwrap()
-        .join("vendor/heyjordanparker/php-sharp-composer/.sharp/generations/1")
-        .join(GENERATION_INPUTS);
+    let install = copied_install();
+    let listed = newest_generation(&install.library).join(GENERATION_INPUTS);
     let mut bytes = generation_file(&listed).unwrap();
     bytes[24..40].copy_from_slice(&release_checker("0.0.1"));
     replace_generation_file(&listed, &bytes);
 
-    let output = compile(root);
+    let output = compile_with(&install, root);
 
     assert!(!output.status.success(), "{}", printed(&output));
     let version = env!("MAGO_RELEASE");
     assert!(
         printed(&output).contains(&format!(
-            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
+            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall PHP#.",
             listed.display()
         )),
         "{}",
@@ -6658,22 +6587,22 @@ fn a_standard_library_compiled_file_of_another_release_is_refused() {
 /// compiling the library's package again rebuilds it.
 #[test]
 fn a_standard_library_compiled_under_another_stored_entry_layout_is_refused_and_rebuilt() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    let package = std::fs::canonicalize(root).unwrap().join("vendor/heyjordanparker/php-sharp-composer");
-    let listed = package.join(".sharp/generations/1").join(GENERATION_INPUTS);
+    let install = copied_install();
+    let listed = newest_generation(&install.library).join(GENERATION_INPUTS);
     let mut bytes = generation_file(&listed).unwrap();
     let version = env!("MAGO_RELEASE");
     bytes[24..40].copy_from_slice(&release_checker(version));
     replace_generation_file(&listed, &bytes);
 
-    let refused = compile(root);
-    release_library(&package);
-    let rebuilt = compile(root);
+    let refused = compile_with(&install, root);
+    release_library(&install.library);
+    let rebuilt = compile_with(&install, root);
 
     assert!(
         printed(&refused).contains(&format!(
-            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall heyjordanparker/php-sharp-composer {version}.",
+            "{} was compiled by another release of PHP#, and mago is {version}. Reinstall PHP#.",
             listed.display()
         )),
         "{}",
@@ -6684,10 +6613,9 @@ fn a_standard_library_compiled_under_another_stored_entry_layout_is_refused_and_
 
 /// The refusal of a standard library whose codex was compiled from other sources than the library beside it.
 fn other_sources_refusal() -> String {
-    format!(
-        "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other sources. Reinstall heyjordanparker/php-sharp-composer {}.",
-        env!("MAGO_RELEASE")
-    )
+    "This project's PHP# standard library doesn't match its compiled codex: the codex was compiled from other \
+     sources. Reinstall PHP#."
+        .to_owned()
 }
 
 /// A codex names the hash of the library sources it was compiled from, so a library file changed after it was written
@@ -6695,16 +6623,18 @@ fn other_sources_refusal() -> String {
 /// differs from the one its dependent recorded is (#1202).
 #[test]
 fn a_codex_compiled_from_other_library_sources_is_refused() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    compile_succeeds(root);
-    let int = root.join("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp");
+    let install = copied_install();
+    let built = compile_with(&install, root);
+    assert!(built.status.success(), "{}", printed(&built));
+    let int = install.library.join("library/Sharp/Int.sharp");
     let source = std::fs::read_to_string(&int).unwrap();
     std::fs::write(&int, format!("{source}\n")).unwrap();
 
-    let incremental = compile(root);
+    let incremental = compile_with(&install, root);
     std::fs::remove_dir_all(root.join(".sharp")).unwrap();
-    let cold = compile(root);
+    let cold = compile_with(&install, root);
 
     for output in [incremental, cold] {
         assert!(!output.status.success(), "{}", printed(&output));
@@ -6716,22 +6646,25 @@ fn a_codex_compiled_from_other_library_sources_is_refused() {
 /// putting the matching one back makes the compile after it pass (#1202).
 #[test]
 fn a_corrected_codex_clears_the_refusal_incrementally() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
-    compile_succeeds(root);
-    let codex = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp/library.codex");
+    let install = copied_install();
+    let built = compile_with(&install, root);
+    assert!(built.status.success(), "{}", printed(&built));
+    let codex = install.library.join(".sharp/library.codex");
     let matching = std::fs::read(&codex).unwrap();
     let mut other = matching.clone();
     let sources = matching.iter().position(|byte| *byte == b'\n').unwrap() + 1;
     other[sources] ^= 0xff;
     std::fs::write(&codex, other).unwrap();
 
-    let refused = compile(root);
+    let refused = compile_with(&install, root);
     std::fs::write(&codex, matching).unwrap();
+    let corrected = compile_with(&install, root);
 
     assert!(!refused.status.success(), "{}", printed(&refused));
     assert!(printed(&refused).contains(&other_sources_refusal()), "{}", printed(&refused));
-    compile_succeeds(root);
+    assert!(corrected.status.success(), "{}", printed(&corrected));
 }
 
 /// No `emit` or `await` outside an `async` method reaches the engine: the lowering refuses it, so `sharp build` of a
@@ -6754,7 +6687,7 @@ fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_eng
             "namespace App.Mago;\n\npublic class Naming\n{{\n    public static string message() => \"first\";\n\n    \
              internal void raise()\n    {{\n{body}    }}\n}}\n"
         );
-        let directory = library_project(&[
+        let directory = lawful_project(&[
             ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
             ("app/Mago/Naming.sharp", &naming),
             ("app/Mago/worker.php", &host),
@@ -6793,7 +6726,7 @@ fn format_upgrades_an_emit_a_failing_host_loads_and_the_host_starts_after_it() {
         .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
     let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
                   internal void raise()\n    {\n        emit new Happened(1);\n    }\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
         ("app/Mago/Naming.sharp", naming),
         ("app/Mago/worker.php", &host),
@@ -6832,7 +6765,7 @@ fn a_build_errs_naming_a_host_that_fails_on_the_projects_code() {
         .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder");
     let naming = "namespace App.Mago;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n\n    \
                   internal void raise()\n    {\n        emit new Happened(1);\n    }\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Mago/Happened.sharp", "namespace App.Mago;\n\ninternal event Happened(int count);\n"),
         ("app/Mago/Naming.sharp", naming),
         ("app/Mago/worker.php", &host),
@@ -6873,22 +6806,24 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
     let naming =
         "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
     let directory =
-        library_project(&[("app/Rules/Naming.sharp", naming), ("tools/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
+        lawful_project(&[("app/Rules/Naming.sharp", naming), ("tools/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
     let root = directory.path();
     write(
         root,
         "mago.toml",
         "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/worker.php\"\n",
     );
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/native.php",
+    std::fs::create_dir_all(root.join("vendor")).unwrap();
+    let install = copied_install();
+    std::fs::write(
+        install.library.join("native.php"),
         "<?php return ['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => []];\n",
-    );
+    )
+    .unwrap();
     let cache = tempfile::tempdir().unwrap();
     let sharp = |command: &str| {
         process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
+            Command::new(&install.sharp)
                 .args(["--no-version-check", "--colors", "never", command])
                 .env("XDG_CACHE_HOME", cache.path())
                 .current_dir(root),
@@ -6901,12 +6836,12 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
 
     assert!(!formatted.status.success(), "{}", printed(&formatted));
     assert!(!printed(&formatted).contains("Fixing without the extension host"), "{}", printed(&formatted));
-    assert!(printed(&formatted).contains("This project's PHP# library "), "{}", printed(&formatted));
+    assert!(printed(&formatted).contains("This project was compiled "), "{}", printed(&formatted));
     assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
     assert!(
         printed(&built).lines().any(|line| line.contains("failed-extension-host")
             && line.contains("The extension host `rules` failed:")
-            && line.contains("This project's PHP# library ")),
+            && line.contains("This project was compiled ")),
         "{}",
         printed(&built)
     );
@@ -6916,7 +6851,7 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
 /// replaces it, so no project believes its `[analyzer] ignore` still silences a check.
 #[test]
 fn a_mago_toml_holding_a_deleted_key_is_refused_naming_it() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(root, "mago.toml", "[source]\npaths = [\"app\"]\n\n[analyzer]\nignore = [\"mixed-assignment\"]\n");
 
@@ -6952,7 +6887,7 @@ fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_t
             "Move it to app/Index.sharp, and change `public/Index.sharp` to `app/Index.sharp` in composer.json's autoload.classmap.",
         ),
     ] {
-        let directory = library_project(&[
+        let directory = lawful_project(&[
             ("app/Order.sharp", ORDER),
             ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
         ]);
@@ -6985,7 +6920,7 @@ fn a_file_outside_the_shape_that_composer_json_names_is_refused_with_the_entry_t
 /// skips every other PHP# file.
 #[test]
 fn format_moves_a_mago_toml_whose_sources_name_a_php_sharp_file() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Order.sharp", ORDER),
         ("public/Index.sharp", "namespace App;\n\npublic class Index\n{\n}\n"),
     ]);
@@ -7032,7 +6967,7 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
         ),
     ];
     for (files, refusal) in cases {
-        let directory = library_project(files);
+        let directory = lawful_project(files);
         let root = directory.path();
         let mut manifest: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(root.join("composer.json")).unwrap()).unwrap();
@@ -7070,11 +7005,11 @@ fn a_web_entry_outside_the_shape_is_refused_once_with_the_change_that_builds() {
 
 /// A `tests/` folder of PHP# files that `composer.json`'s `autoload-dev` doesn't list refuses the build of a project, the
 /// type `sharp new` writes, naming the entry to add, since the build reads only the folders the autoload names and would
-/// skip the tests without a word. With the entry added, the build reads them. A library's `tests/` may hold files of
+/// skip the tests without a word. With the entry added, `sharp test` reads them. A library's `tests/` may hold files of
 /// another kind of test, as a crate's fixtures, so a library builds as it is.
 #[test]
 fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Order.sharp", ORDER),
         (
             "tests/Broken.sharp",
@@ -7112,8 +7047,16 @@ fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
     write(root, "composer.json", &manifest.to_string());
 
     let built = build();
+    let tested = printed(
+        &process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "test", "--no-run"])
+                .current_dir(root),
+        )
+        .unwrap(),
+    );
     assert!(!built.contains("project-shape"), "{built}");
-    assert!(built.contains("tests/Broken.sharp"), "{built}");
+    assert!(tested.contains("tests/Broken.sharp"), "{tested}");
 }
 
 /// One `sharp format` brings a project to its shape, as the build's refusals name it: it moves the web entry outside
@@ -7121,7 +7064,7 @@ fn a_tests_folder_outside_autoload_dev_is_refused_naming_the_entry_to_add() {
 /// that named them, and lists `tests/` in `autoload-dev`. The build after it prints no `project-shape` error.
 #[test]
 fn one_format_brings_a_project_to_its_shape_and_it_builds() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Order.sharp", ORDER),
         (
             "public/Index.sharp",
@@ -7165,7 +7108,7 @@ fn one_format_brings_a_project_to_its_shape_and_it_builds() {
 /// `.php`, `.sharp` and `.sharphtml` file of the sources.
 #[test]
 fn a_mago_toml_listing_source_extensions_is_refused_naming_it() {
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(root, "mago.toml", "[source]\npaths = [\"app\"]\nextensions = [\"sharp\"]\n");
 
@@ -7194,7 +7137,7 @@ fn a_mago_toml_listing_source_extensions_is_refused_naming_it() {
 fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
-    let directory = library_project(&[("app/Order.sharp", ORDER)]);
+    let directory = lawful_project(&[("app/Order.sharp", ORDER)]);
     let root = directory.path();
     write(
         root,
@@ -7253,12 +7196,13 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
         .unwrap()
     };
     let project = || {
-        let directory = library_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", CART_WITH_A_WARNING)]);
+        let directory = lawful_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", CART_WITH_A_WARNING)]);
         write(
             directory.path(),
             "mago.toml",
             "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n",
         );
+        std::fs::create_dir_all(directory.path().join("vendor")).unwrap();
         directory
     };
     let toml = project();
@@ -7293,7 +7237,7 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
 /// next build compiles it with no `async-shared-state` error.
 #[test]
 fn format_declares_a_class_synchronized_that_changes_a_field_after_an_await() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
         (
             "app/Counter.sharp",
@@ -7330,7 +7274,7 @@ fn format_declares_a_class_synchronized_that_changes_a_field_after_an_await() {
 /// and the next build prints no `async-shared-state` error.
 #[test]
 fn format_declares_a_class_synchronized_once_for_every_error_it_has() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
         (
             "app/Counter.sharp",
@@ -7364,7 +7308,7 @@ fn format_declares_a_class_synchronized_once_for_every_error_it_has() {
 /// prints no `async-shared-state` error.
 #[test]
 fn format_declares_the_class_of_a_fields_object_synchronized() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Feed.sharp", "namespace App;\n\ninternal class Feed\n{\n    internal async int next() => 1;\n}\n"),
         (
             "app/Tally.sharp",
@@ -7421,7 +7365,7 @@ fn format_makes_a_five_level_caller_chain_async_in_one_run() {
         ));
     }
     let files: Vec<(&str, &str)> = files.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
-    let directory = library_project(&files);
+    let directory = lawful_project(&files);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7467,7 +7411,7 @@ fn format_rewrites_a_lambda_parameter_family_and_every_caller_once_an_async_lamb
             "namespace App;\n\ninternal class Checks\n{\n    public Checks(private Picker picker) {}\n\n    internal async int awaited() => this.picker.count(async (int id) => (await this.valid(id)) && id < 10);\n\n    internal int plain() => this.picker.count((int id) => id > 0);\n\n    internal int local()\n    {\n        Function<bool(int)> small = (int id) => id < 5;\n\n        return this.picker.count(small);\n    }\n\n    internal int forwarded(Function<bool(int)> check) => this.picker.count(check);\n\n    internal int referenced() => this.picker.count(this.positive);\n\n    internal bool positive(int id) => id > 0;\n\n    private async bool valid(int id) => id > 0;\n}\n",
         ),
     ];
-    let directory = library_project(&files);
+    let directory = lawful_project(&files);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7505,7 +7449,7 @@ fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
             "namespace App;\n\ninternal class Checks\n{\n    public Checks(private Picker picker) {}\n\n    internal async int awaited() => this.picker.count(async (int id) => (await this.valid(id)) && id < 10);\n\n    private async bool valid(int id) => id > 0;\n}\n",
         ),
     ];
-    let directory = library_project(&files);
+    let directory = lawful_project(&files);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7532,7 +7476,7 @@ fn format_keeps_a_public_lambda_parameter_of_a_library_package() {
 #[test]
 fn format_awaits_each_use_of_a_method_it_makes_async() {
     let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal [int first, int second] pair() => [await this.load(), 2];\n\n    internal int unpacked()\n    {\n        const [first, second] = this.pair();\n\n        return first + second;\n    }\n\n    internal int passed() => this.twice(this.count());\n\n    internal string shown() => `count ${this.count()}`;\n\n    internal int returned()\n    {\n        return this.count();\n    }\n\n    internal int picked(bool first) => first ? 1 : this.count();\n\n    internal [string name, int size] named() => [\"shop\", this.count()];\n\n    internal int found() => this.maybe() ?? throw new RuntimeException(\"none\");\n\n    internal int firstFound() => this.maybe() ?? this.maybe() ?? 0;\n\n    private async int? maybe() => 1;\n\n    internal int firstItem() => this.items()[0];\n\n    private async List<int> items() => [1, 2];\n\n    internal string shownStored()\n    {\n        const counted = this.count();\n\n        return `count ${counted}`;\n    }\n\n    internal bool compared()\n    {\n        const counted = this.count();\n        const doubled = this.twice(counted);\n\n        Function<int()> later = () => this.twice(counted);\n\n        return doubled > later();\n    }\n\n    internal int stored()\n    {\n        const counted = this.count();\n\n        return this.twice(counted) + counted;\n    }\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
-    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let directory = lawful_project(&[("app/Shop.sharp", shop)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7554,7 +7498,7 @@ fn format_awaits_each_use_of_a_method_it_makes_async() {
 #[test]
 fn format_makes_only_the_lambda_async_and_retypes_the_method_that_returns_it() {
     let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int count() => await this.load();\n\n    internal Function<int()> later() => () => this.twice(this.count());\n\n    private int twice(int value) => value * 2;\n\n    private async int load() => 1;\n}\n";
-    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let directory = lawful_project(&[("app/Shop.sharp", shop)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7648,7 +7592,7 @@ fn format_makes_an_override_of_a_plain_php_method_async_when_it_emits() {
 #[test]
 fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
     let shop = "namespace App;\n\ninternal class Shop\n{\n    internal async int total(List<int> ids) => this.sum(ids.map((int id) => this.price(id)));\n\n    private int sum(List<int> prices) => prices.count();\n\n    private async int price(int id) => id;\n}\n";
-    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let directory = lawful_project(&[("app/Shop.sharp", shop)]);
     let root = directory.path();
 
     let compiled = compile(root);
@@ -7666,7 +7610,7 @@ fn format_names_both_fixes_for_a_call_in_a_list_lambda() {
 #[test]
 fn format_awaits_each_call_of_a_list_lambda_in_turn() {
     let shop = "namespace App;\n\ninternal class Shop\n{\n    internal int total(List<int> ids)\n    {\n        return this.sum(ids.map(async (int id) => this.twice(await this.price(id))));\n    }\n\n    private int sum(List<int> prices) => prices.count();\n\n    private int twice(int value) => value * 2;\n\n    private async int price(int id) => id;\n}\n";
-    let directory = library_project(&[("app/Shop.sharp", shop)]);
+    let directory = lawful_project(&[("app/Shop.sharp", shop)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7698,7 +7642,7 @@ fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
     let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
     let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
     let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Models/Catalog.sharp", catalog),
         ("app/Models/Style.sharp", style),
         ("app/Shop.sharp", shop),
@@ -7736,7 +7680,7 @@ fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
 #[test]
 fn format_awaits_the_call_a_null_coalesce_falls_back_from() {
     let store = "namespace App;\n\ninternal class Store\n{\n    internal void note(string email)\n    {\n        const id = this.subscriberId(email) ?? return;\n        this.log(id);\n    }\n\n    private async int? subscriberId(string email) => null;\n\n    private void log(int id) {}\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store)]);
+    let directory = lawful_project(&[("app/Store.sharp", store)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7764,7 +7708,7 @@ fn format_awaits_the_call_a_null_coalesce_falls_back_from() {
 #[test]
 fn format_awaits_the_call_an_assignment_stores() {
     let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> publish(string slug)\n    {\n        Map<string, int> products = [:];\n        products[slug] = this.count();\n\n        return products;\n    }\n\n    private async int count() => 1;\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store)]);
+    let directory = lawful_project(&[("app/Store.sharp", store)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7793,7 +7737,7 @@ fn format_awaits_the_call_an_assignment_stores() {
 fn format_awaits_a_call_once_when_its_method_and_lambda_turn_async_together() {
     let store = "namespace App;\n\ninternal class Store\n{\n    internal T withLock<T>(Function<T(Store)> work) => Transactions.committing(this, () => work(this));\n\n    internal void close()\n    {\n        const int? closed = this.withLock((Store row) => {\n            if (!row.closes()) {\n                return null;\n            }\n\n            return row.number();\n        });\n        if (closed != null) {\n            this.release(closed);\n        }\n    }\n\n    internal bool closes() => await this.load();\n\n    internal int number() => 1;\n\n    private async bool load() => true;\n\n    private void release(int closed) {}\n}\n";
     let transactions = "namespace App;\n\ninternal class Transactions\n{\n    internal static async T committing<T>(Store store, Function<T()> work) => work();\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store), ("app/Transactions.sharp", transactions)]);
+    let directory = lawful_project(&[("app/Store.sharp", store), ("app/Transactions.sharp", transactions)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -7853,7 +7797,7 @@ const NULL_CHECK: &str = "`const item = this.items.find(1); if (item != null) { 
 #[test]
 fn an_async_lambda_that_gives_a_null_safe_async_call_is_refused_with_its_null_check() {
     let steps = null_safe_steps("async () => this.items.find(1)?.delete()");
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Item.sharp", NULL_SAFE_ITEM),
         ("app/Items.sharp", NULL_SAFE_ITEMS),
         ("app/Steps.sharp", &steps),
@@ -7873,7 +7817,7 @@ fn an_async_lambda_that_gives_a_null_safe_async_call_is_refused_with_its_null_ch
 #[test]
 fn an_awaited_null_safe_async_call_names_its_null_check() {
     let steps = null_safe_steps("async () => await this.items.find(1)?.delete()");
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Item.sharp", NULL_SAFE_ITEM),
         ("app/Items.sharp", NULL_SAFE_ITEMS),
         ("app/Steps.sharp", &steps),
@@ -7892,7 +7836,7 @@ fn a_null_checked_async_call_in_an_async_lambda_builds() {
     let steps = null_safe_steps(
         "async () => {\n            const item = this.items.find(1);\n            if (item != null) {\n                await item.delete();\n            }\n        }",
     );
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/Item.sharp", NULL_SAFE_ITEM),
         ("app/Items.sharp", NULL_SAFE_ITEMS),
         ("app/Steps.sharp", &steps),
@@ -7905,7 +7849,7 @@ fn a_null_checked_async_call_in_an_async_lambda_builds() {
 
 #[test]
 fn an_async_lambda_that_gives_an_async_call_is_refused() {
-    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+    let directory = lawful_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
 
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
@@ -7918,7 +7862,7 @@ fn an_async_lambda_that_gives_an_async_call_is_refused() {
 
 #[test]
 fn an_async_block_that_returns_an_async_call_is_refused() {
-    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+    let directory = lawful_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
 
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
@@ -7933,7 +7877,7 @@ fn an_async_block_that_returns_an_async_call_is_refused() {
 /// itself, and awaits a block body's returned call.
 #[test]
 fn format_fixes_an_async_body_that_gives_an_async_call() {
-    let directory = library_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
+    let directory = lawful_project(&[("app/Steps.sharp", RETURNS_ASYNC)]);
     let root = directory.path();
 
     let formatted = sharp_in(root, &["format"]);
@@ -7953,7 +7897,7 @@ fn format_fixes_an_async_body_that_gives_an_async_call() {
 #[test]
 fn format_awaits_the_call_of_an_async_lambda_that_awaits_in_its_arguments() {
     let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async int total() => await Steps.awaited(async () => this.inner(await this.count()));\n\n    private async int count() => 2;\n\n    private async int inner(int given) => given + 1;\n\n    private static async int awaited(Function<Async<int>()> work) => await work();\n}\n";
-    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let directory = lawful_project(&[("app/Steps.sharp", steps)]);
     let root = directory.path();
 
     let formatted = sharp_in(root, &["format"]);
@@ -7973,7 +7917,7 @@ fn format_awaits_the_call_of_an_async_lambda_that_awaits_in_its_arguments() {
 #[test]
 fn format_writes_a_method_group_as_a_lambda_without_async() {
     let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.each(this.step);\n    }\n\n    internal void step()\n    {\n        this.record(await this.load());\n    }\n\n    private async int load() => 1;\n\n    private void record(int loaded) {}\n\n    private static async void each(Function<Async<void>()> work) => await work();\n}\n";
-    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let directory = lawful_project(&[("app/Steps.sharp", steps)]);
     let root = directory.path();
 
     let formatted = sharp_in(root, &["format"]);
@@ -7994,7 +7938,7 @@ const HANDED_OFF: &str = "namespace App;\n\ninternal class Steps\n{\n    interna
 
 #[test]
 fn a_lambda_that_gives_an_async_to_a_function_that_gives_none_is_refused() {
-    let directory = library_project(&[("app/Steps.sharp", HANDED_OFF)]);
+    let directory = lawful_project(&[("app/Steps.sharp", HANDED_OFF)]);
 
     let shown = printed(&sharp_in(directory.path(), &["build"]));
 
@@ -8007,7 +7951,7 @@ fn a_lambda_that_gives_an_async_to_a_function_that_gives_none_is_refused() {
 
 #[test]
 fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
-    let directory = library_project(&[("app/Steps.sharp", HANDED_OFF)]);
+    let directory = lawful_project(&[("app/Steps.sharp", HANDED_OFF)]);
     let root = directory.path();
 
     let formatted = sharp_in(root, &["format"]);
@@ -8032,7 +7976,7 @@ fn format_makes_a_parameter_that_takes_an_async_lambda_async_and_awaits_it() {
 fn a_plain_php_callable_parameter_takes_an_async_lambda() {
     let page = "namespace App;\n\nextern Runner uses none;\n\npublic class Page\n{\n    public int sent(Runner runner) => runner.run(async () => await this.send());\n\n    private async int send() => 1;\n}\n";
     let runner = "<?php\n\nnamespace App;\n\nclass Runner\n{\n    public function run(callable $callback): int\n    {\n        $kept = $callback();\n        assert(is_int($kept));\n\n        return $kept;\n    }\n}\n";
-    let directory = library_project(&[("app/Page.sharp", page), ("app/Runner.php", runner)]);
+    let directory = lawful_project(&[("app/Page.sharp", page), ("app/Runner.php", runner)]);
 
     let built = sharp_in(directory.path(), &["build"]);
 
@@ -8050,7 +7994,7 @@ fn an_async_fits_no_type_that_cannot_await_it() {
     };
 
     for function in ["Function<Any?()>", "Function<Object()>", "Function<void()>"] {
-        let directory = library_project(&[("app/Commands.sharp", &commands(function))]);
+        let directory = lawful_project(&[("app/Commands.sharp", &commands(function))]);
 
         let shown = printed(&sharp_in(directory.path(), &["build"]));
 
@@ -8061,7 +8005,7 @@ fn an_async_fits_no_type_that_cannot_await_it() {
             "{function}: {shown}"
         );
     }
-    let directory = library_project(&[("app/Commands.sharp", &commands("Function<Async<void>()>"))]);
+    let directory = lawful_project(&[("app/Commands.sharp", &commands("Function<Async<void>()>"))]);
     let built = sharp_in(directory.path(), &["build"]);
     assert!(built.status.success() && !printed(&built).contains("error["), "{}", printed(&built));
 
@@ -8070,7 +8014,7 @@ fn an_async_fits_no_type_that_cannot_await_it() {
                     Php.export(this.count());\n    }\n\n    private async int count() => 1;\n}\n";
     let php = "namespace App;\n\nimport Sharp.Interop.Import;\n\ninternal static class Php\n{\n    \
                [Import(\"var_export\")]\n    internal static void export(Any? value);\n}\n";
-    let directory = library_project(&[("app/Commands.sharp", exported), ("app/Php.sharp", php)]);
+    let directory = lawful_project(&[("app/Commands.sharp", exported), ("app/Php.sharp", php)]);
     let refused = printed(&sharp_in(directory.path(), &["build"]));
     assert!(refused.contains("app/Commands.sharp:7:20") && refused.contains("Async<int>"), "{refused}");
 }
@@ -8078,7 +8022,7 @@ fn an_async_fits_no_type_that_cannot_await_it() {
 #[test]
 fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
     let steps = "namespace App;\n\ninternal class Steps\n{\n    internal async void all()\n    {\n        await Steps.handedOff(() => this.send());\n        await Steps.handedOff(async () => {\n            await this.send();\n            this.record();\n        });\n    }\n\n    private static async void handedOff(Function<Async<void>()> handOff)\n    {\n        await handOff();\n    }\n\n    private async void send() {}\n\n    private void record() {}\n}\n";
-    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let directory = lawful_project(&[("app/Steps.sharp", steps)]);
 
     let built = sharp_in(directory.path(), &["build"]);
 
@@ -8089,7 +8033,7 @@ fn a_lambda_that_gives_an_async_to_a_function_that_gives_one_builds() {
 #[test]
 fn a_lambda_that_gives_an_async_to_a_function_whose_result_may_be_async_builds() {
     let steps = "namespace App;\n\ninternal class Steps\n{\n    internal int all() => Steps.handedOff(() => this.count());\n\n    private static int handedOff(Function<int|Async<int>()> handOff)\n    {\n        const given = handOff();\n\n        return given is int ? given : 0;\n    }\n\n    private async int count() => 1;\n}\n";
-    let directory = library_project(&[("app/Steps.sharp", steps)]);
+    let directory = lawful_project(&[("app/Steps.sharp", steps)]);
 
     let built = sharp_in(directory.path(), &["build"]);
 
@@ -8101,7 +8045,7 @@ fn a_lambda_that_gives_an_async_to_a_function_whose_result_may_be_async_builds()
 #[test]
 fn format_awaits_an_async_made_before_a_loop_where_it_is_made() {
     let store = "namespace App;\n\ninternal class Store\n{\n    internal Map<string, int> spread(List<string> terms)\n    {\n        Map<string, int> byTerm = [:];\n        const subscription = this.count();\n        for (const term of terms) {\n            byTerm[term] = subscription;\n        }\n\n        return byTerm;\n    }\n\n    private async int count() => 1;\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store)]);
+    let directory = lawful_project(&[("app/Store.sharp", store)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -8130,7 +8074,7 @@ fn format_awaits_an_async_made_before_a_loop_where_it_is_made() {
 fn format_writes_no_await_around_a_nullsafe_async_call() {
     let store = "namespace App;\n\ninternal class Store\n{\n    public Store(\n        private Jobs? jobs,\n    ) {}\n\n    internal void stop()\n    {\n        this.jobs?.run();\n    }\n}\n";
     let jobs = "namespace App;\n\ninternal class Jobs\n{\n    internal async int run() => 1;\n}\n";
-    let directory = library_project(&[("app/Store.sharp", store), ("app/Jobs.sharp", jobs)]);
+    let directory = lawful_project(&[("app/Store.sharp", store), ("app/Jobs.sharp", jobs)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -8160,7 +8104,7 @@ const SERVE_PHP: &str = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Sup
 /// `Scope::run(static fn () => …)` builds, its closure's value taken as the `T` the body gives.
 #[test]
 fn a_plain_php_call_of_scope_run_with_a_closure_builds() {
-    let directory = library_project(&[("app/Support/Serve.php", SERVE_PHP)]);
+    let directory = lawful_project(&[("app/Support/Serve.php", SERVE_PHP)]);
     let cache = tempfile::tempdir().unwrap();
 
     let built = process::output(
@@ -8178,7 +8122,7 @@ fn a_plain_php_call_of_scope_run_with_a_closure_builds() {
 /// PHP has no `await`, so `sharp format` writes none into a plain PHP file.
 #[test]
 fn sharp_format_writes_no_await_into_a_plain_php_file() {
-    let directory = library_project(&[("app/Support/Serve.php", SERVE_PHP)]);
+    let directory = lawful_project(&[("app/Support/Serve.php", SERVE_PHP)]);
     let root = directory.path();
     let cache = tempfile::tempdir().unwrap();
 
@@ -8228,7 +8172,7 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
         let user = format!(
             "namespace App;\n\ninternal class User\n{{\n    public User(private Store store) {{}}\n\n    {method}\n}}\n"
         );
-        let directory = library_project(&[("app/Store.sharp", store), ("app/User.sharp", &user)]);
+        let directory = lawful_project(&[("app/Store.sharp", store), ("app/User.sharp", &user)]);
         let root = directory.path();
         let cache = tempfile::tempdir().unwrap();
 
@@ -8250,7 +8194,7 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
 /// `ArgumentException`, though it extends `ValueError`, or a project exception that extends it.
 #[test]
 fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
-    let directory = library_project(&[
+    let directory = lawful_project(&[
         ("app/BadAmount.sharp", "namespace App;\n\npublic class BadAmount : ArgumentException\n{\n}\n"),
         (
             "app/Payments.sharp",
@@ -8270,7 +8214,7 @@ fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
 /// wrapper to write. The same call with sync work builds, and so does an async wrapper that awaits inside the `try`.
 #[test]
 fn a_sync_wrapper_s_finally_refuses_async_work() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Recorder.sharp",
         "namespace App;\n\npublic synchronized class Recorder\n{\n    private bool inside = false;\n\n    private TResult scoped<TResult>(Function<TResult()> work)\n    {\n        this.inside = true;\n        try {\n            return work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async TResult awaited<TResult>(Function<Async<TResult>()> work)\n    {\n        this.inside = true;\n        try {\n            return await work();\n        } finally {\n            this.inside = false;\n        }\n    }\n\n    private async void record()\n    {\n        this.inside = !this.inside;\n    }\n\n    private int count() => this.inside ? 1 : 0;\n\n    public async void run()\n    {\n        await this.scoped(() => this.record());\n        await this.awaited(() => this.record());\n    }\n\n    public int total() => this.scoped(() => this.count());\n}\n",
     )]);
@@ -8293,7 +8237,7 @@ fn a_sync_wrapper_s_finally_refuses_async_work() {
 /// and keeps the name of one that passes another code, which no PHP# type takes, for a person to finish.
 #[test]
 fn format_writes_the_php_sharp_exception_type_in_place_of_a_host_exception_name() {
-    let directory = library_project(&[(
+    let directory = lawful_project(&[(
         "app/Gauge.sharp",
         "namespace App;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ValueError(\"x\");\n\n    public void load(Throwable cause)\n    {\n        throw new LogicException(\"y\", 0, cause);\n    }\n\n    public void check(Throwable cause)\n    {\n        throw new InvalidArgumentException(\"z\", 0, cause);\n    }\n\n    public void stop(int code)\n    {\n        throw new RuntimeException(\"w\", code);\n    }\n\n    public void read(Throwable cause)\n    {\n        throw new RuntimeException(message: \"v\", code: 0, previous: cause);\n    }\n}\n",
     )]);

@@ -13,6 +13,7 @@ use Mago\Sdk\Internal\Analyzer\Protocol;
 use Mago\Sdk\Internal\HostClient;
 use Mago\Sdk\PHPVersion;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 final class CodebaseReadsTest extends TestCase
 {
@@ -48,7 +49,7 @@ final class CodebaseReadsTest extends TestCase
         $cache = new MetadataCache(1);
         $cache->values[Protocol::GET_METHODS << 4]["App\\Order\0total"] = null;
         $cache->values[Protocol::GET_PROPERTIES << 4]["App\\Order\0id"] = null;
-        $codebase = new Codebase(new HostClient(), $cache, PHPVersion::fromParts(8, 4), [], $reads);
+        $codebase = new Codebase(new HostClient(self::noEngine(...)), $cache, PHPVersion::fromParts(8, 4), [], $reads);
 
         $codebase->getMethod('App\Order', 'total');
         $codebase->getProperty('App\Order', 'id');
@@ -71,10 +72,22 @@ final class CodebaseReadsTest extends TestCase
         $reads = new CodebaseReads();
         $cache = new MetadataCache(1);
         $cache->values[Protocol::GET_FUNCTION_LIKES << 4]["m\0App\Order\0total"] = null;
-        $codebase = new Codebase(new HostClient(), $cache, PHPVersion::fromParts(8, 4), [], $reads);
+        $codebase = new Codebase(new HostClient(self::noEngine(...)), $cache, PHPVersion::fromParts(8, 4), [], $reads);
 
         $codebase->getFunctionLike(new FunctionLikeIdentifier(FunctionLikeKind::Method, 'total', 'App\Order'));
 
         self::assertSame([[Protocol::GET_METHODS, 0, "App\\Order\0total"]], $reads->reads());
+    }
+
+    /**
+     * Mago's engine for a test that asks it nothing.
+     *
+     * @param string|list<null|bool|int|float|string|list<mixed>> $payload
+     *
+     * @return null|list<null|bool|int|float|string|list<mixed>>
+     */
+    private static function noEngine(string $question, string|array $payload): ?array
+    {
+        throw new RuntimeException("The test asked `{$question}` where it asks nothing.");
     }
 }

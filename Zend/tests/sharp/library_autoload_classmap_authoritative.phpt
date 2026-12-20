@@ -102,7 +102,7 @@ var_dump(glob("$root/app/*.php"));
 
 foreach (require "$root/.sharp/classes.php" as $class => $file) {
     if (!str_starts_with($class, 'Sharp\\') || $class === 'Sharp\Text\StringMembers') {
-        echo $class, ' => ', str_replace("$root/.sharp/../", '', $file), "\n";
+        echo $class, ' => ', str_replace(["$root/.sharp/../", library_folder(), Sharp\Internal\libraryFolder()], ['', '<library>', '<library>'], $file), "\n";
     }
 }
 
@@ -135,7 +135,7 @@ Probe\Point => app/Point.sharp
 Probe\Shows => app/Shows.sharp
 Probe\Shows\Defaults => app/Shows.sharp
 Probe\Switched => app/Switched.sharp
-Sharp\Text\StringMembers => vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp
+Sharp\Text\StringMembers => <library>/library/Sharp/Text/StringMembers.sharp
 Probe\Lamp: loads
 Probe\Point: loads
 Probe\Shows: loads

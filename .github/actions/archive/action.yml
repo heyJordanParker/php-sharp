@@ -1,9 +1,10 @@
 name: Assemble the sharp install archive
 description: >-
   Lays out the install one archive unpacks, as the dotnet SDK's archive does: bin/sharp, and beside it in
-  libexec/sharp the engine's php, php-http, a pinned Composer release, and library-code, the standard library's code
-  that every engine executable of the install loads from beside itself. bin/library-code links to it, since sharp's own
-  engine reads the folder beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
+  libexec/sharp the engine's php, php-http, a pinned Composer release, library, the standard library sharp reads, and
+  library-code, the standard library's code
+  that every engine executable of the install loads from beside itself. bin/library-code and bin/library link to them, since sharp's own
+  engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
   unpacks the same layout on a clean machine, so an install is one thing in both.
 
 inputs:
@@ -43,4 +44,6 @@ runs:
         install -m 755 "$PHP" "$FOLDER/libexec/sharp/php"
         install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
         cp -R "$(dirname "$SHARP")/library-code" "$FOLDER/libexec/sharp/library-code"
+        cp -R "$(dirname "$SHARP")/library" "$FOLDER/libexec/sharp/library"
         ln -s ../libexec/sharp/library-code "$FOLDER/bin/library-code"
+        ln -s ../libexec/sharp/library "$FOLDER/bin/library"

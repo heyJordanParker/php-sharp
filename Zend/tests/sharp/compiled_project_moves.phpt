@@ -11,8 +11,6 @@ namespace Moved;
 
 import DomainException;
 
-extern DomainException uses none;
-
 public class Where
 {
     public static Position here() => Position.current();

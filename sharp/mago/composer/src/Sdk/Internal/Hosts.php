@@ -14,6 +14,8 @@ use function count;
 use function enum_exists;
 use function function_exists;
 use function interface_exists;
+use function Mago\Engine\ask;
+use function Mago\Engine\class_count;
 use function trait_exists;
 
 /**
@@ -31,6 +33,38 @@ final class Hosts
     private static ?ClassLoads $classLoads = null;
 
     private static ?SentReads $sentReads = null;
+
+    /** @var null|Closure(string, string|list<null|bool|int|float|string|list<mixed>>): ?list<null|bool|int|float|string|list<mixed>> */
+    private static ?Closure $ask = null;
+
+    /** @var null|Closure(): int */
+    private static ?Closure $classCount = null;
+
+    /**
+     * Has this interpreter's workers call `$ask` and `$classCount` in place of mago's engine's `Mago\Engine\ask()` and
+     * `Mago\Engine\class_count()`, as a test that plays mago does, with a new class log.
+     *
+     * @param Closure(string, string|list<null|bool|int|float|string|list<mixed>>): ?list<null|bool|int|float|string|list<mixed>> $ask
+     * @param Closure(): int $classCount
+     */
+    public static function useEngine(Closure $ask, Closure $classCount): void
+    {
+        self::$ask = $ask;
+        self::$classCount = $classCount;
+        self::$classLoads = null;
+    }
+
+    /** Whether this interpreter runs in mago's engine, or a test plays it. */
+    public static function hasEngine(): bool
+    {
+        return self::$ask !== null || function_exists('Mago\\Engine\\ask');
+    }
+
+    /** A client that asks mago what a hook or provider needs, through mago's engine. */
+    public static function hostClient(): HostClient
+    {
+        return new HostClient(self::$ask ?? ask(...));
+    }
 
     /**
      * Registers the request handler of the worker a host's file runs.
@@ -105,7 +139,7 @@ final class Hosts
     /** The class log of this interpreter, which every worker in it shares. */
     public static function classLoads(): ClassLoads
     {
-        return self::$classLoads ??= new ClassLoads();
+        return self::$classLoads ??= new ClassLoads(self::$classCount ?? class_count(...));
     }
 
     /** The codebase reads this interpreter sent Mago, which every worker in it shares, as it shares the class log. */

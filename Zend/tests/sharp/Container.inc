@@ -23,9 +23,14 @@ function container_project(string $name, array $files = []): string
 // class of Sharp from the library's, and a class of PHPUnit from phpunit/.
 function container_load(string $root): void
 {
-    $library = "$root/vendor/heyjordanparker/php-sharp-composer/library";
+    $library = library_folder() . '/library';
     Sharp\Internal\readModule("$library/Sharp/Module.sharp");
-    $classes = is_file("$root/.sharp/classes.php") ? require "$root/.sharp/classes.php" : [];
+    // The class map names the standard library's classes in the engine's library, which a test's copy stands for.
+    $engine = Sharp\Internal\libraryFolder();
+    $classes = array_map(
+        static fn (string $file): string => str_starts_with($file, "$engine/") ? library_folder() . substr($file, strlen($engine)) : $file,
+        is_file("$root/.sharp/classes.php") ? require "$root/.sharp/classes.php" : [],
+    );
     $find = function (string $class) use ($root, $library, $classes): string {
         if (isset($classes[$class])) {
             return $classes[$class];

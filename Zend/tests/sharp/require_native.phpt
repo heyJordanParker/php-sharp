@@ -15,7 +15,7 @@ foreach (['0.1.0', 'v0.1.0', phpversion('sharp'), ''] as $version) {
 ?>
 --EXPECT--
 NULL
-LogicException: This project's PHP# library is 0.1.0, and the PHP# engine is <engine version>. Install PHP# 0.1.0, or require heyjordanparker/php-sharp-composer <engine version>.
-LogicException: This project's PHP# library is 0.1.0, and the PHP# engine is <engine version>. Install PHP# 0.1.0, or require heyjordanparker/php-sharp-composer <engine version>.
-LogicException: This project's PHP# library and the PHP# engine are both <engine version>, but were built from different sources. Rebuild the PHP# engine, or reinstall heyjordanparker/php-sharp-composer.
-LogicException: This project's PHP# library was built for another PHP# engine than <engine version>. Require heyjordanparker/php-sharp-composer <engine version>, or install the PHP# engine the library was built for.
+LogicException: This project was compiled by PHP# 0.1.0, and this PHP# engine is <engine version>. Run `sharp build` with PHP# <engine version>, or reinstall PHP#.
+LogicException: This project was compiled by PHP# 0.1.0, and this PHP# engine is <engine version>. Run `sharp build` with PHP# <engine version>, or reinstall PHP#.
+LogicException: This project was compiled by PHP# <engine version> from other sources than this engine. Run `sharp build` again, or reinstall PHP#.
+LogicException: This project was compiled for another PHP# engine than <engine version>. Run `sharp build` with this engine's PHP#, or reinstall PHP#.

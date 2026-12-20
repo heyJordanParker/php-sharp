@@ -250,6 +250,17 @@ pub struct Configuration {
     #[schemars(skip)]
     pub host_files: Vec<String>,
 
+    /// The folders `composer.json`'s `autoload-dev` names, the project's tests, which only `sharp test` checks and
+    /// compiles, as only `cargo test` builds a crate's tests.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub test_paths: Vec<String>,
+
+    /// Whether the workspace is the standard library's own package, which builds from its own sources.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub is_standard_library: bool,
+
     /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
     #[serde(default)]
     pub server: ServerConfiguration,
@@ -328,6 +339,7 @@ impl Configuration {
             configuration.source.excludes = list("excludes");
         }
 
+        configuration.read_standard_library();
         configuration.apply_env_overrides(&environment)?;
 
         if cli_overrides.allow_unsupported_php_version && !configuration.allow_unsupported_php_version {
@@ -378,6 +390,33 @@ impl Configuration {
         Ok(configuration)
     }
 
+    /// Reads the standard library from the install of the running `sharp`, spec section 2, as `rustc` reads the std of
+    /// its own toolchain: its folder joins the includes, and a copy a project's `vendor/` holds is never read, whatever
+    /// its version. The library's own package builds from its own sources instead.
+    fn read_standard_library(&mut self) {
+        if self.is_standard_library {
+            return;
+        }
+        let vendor = self.source.includes.first().cloned().unwrap_or_else(|| "vendor".to_owned());
+        self.source.excludes.push(format!("{vendor}/{}", mago_database::loader::STANDARD_LIBRARY_PACKAGE));
+        // Each install of the engine the `heyjordanparker/mago-sharp` package downloads holds the library twice, as
+        // `libexec/sharp/library` and as the link `bin/library`. A run of an install reads the folder it finds, so the
+        // link is a second name for it and the copy of every other install is a second copy of the package.
+        let library = standard_library_folder();
+        let installs = format!("{vendor}/heyjordanparker/mago-sharp/composer/bin");
+        self.source.excludes.push(format!("{installs}/*/bin/library/**"));
+        let found = std::fs::read_dir(self.source.workspace.join(&installs)).into_iter().flatten().flatten();
+        for install in found {
+            let copy = format!("{installs}/{}/libexec/sharp/library", install.file_name().to_string_lossy());
+            if std::fs::canonicalize(self.source.workspace.join(&copy)).ok() != library {
+                self.source.excludes.push(copy);
+            }
+        }
+        if let Some(library) = standard_library_folder() {
+            self.source.includes.push(library.to_string_lossy().into_owned());
+        }
+    }
+
     /// Reads the project's settings from its `composer.json`, as Composer reads them: the PHP version `require.php`
     /// names, each folder and file of `autoload` and `autoload-dev` as the sources, `autoload.exclude-from-classmap` as
     /// what the sources leave out, the vendor folder, when it exists, as code the sources call, even inside a source
@@ -389,10 +428,12 @@ impl Configuration {
             self.php_version = version;
         }
         let mut paths = Vec::new();
+        let mut test_paths = Vec::new();
         for section in ["autoload", "autoload-dev"] {
             let Some(autoload) = manifest.get(section) else {
                 continue;
             };
+            let paths = if section == "autoload" { &mut paths } else { &mut test_paths };
             for standard in ["psr-4", "psr-0"] {
                 for folders in
                     autoload.get(standard).and_then(Value::as_object).into_iter().flat_map(|map| map.values())
@@ -418,15 +459,22 @@ impl Configuration {
                 );
             }
         }
-        if paths.is_empty() {
-            paths = vec!["app".to_owned(), "tests".to_owned()];
+        if paths.is_empty() && test_paths.is_empty() {
+            paths = vec!["app".to_owned()];
+            test_paths = vec!["tests".to_owned()];
         }
-        let found: Vec<String> = paths
-            .iter()
-            .map(|path| path.trim_end_matches('/').to_owned())
-            .filter(|path| !path.is_empty() && workspace.join(path).exists())
-            .collect();
-        self.source.paths = if found.is_empty() { vec!["app".to_owned()] } else { found };
+        let found = |paths: &[String]| -> Vec<String> {
+            paths
+                .iter()
+                .map(|path| path.trim_end_matches('/').to_owned())
+                .filter(|path| !path.is_empty() && workspace.join(path).exists())
+                .collect()
+        };
+        let found_paths = found(&paths);
+        self.source.paths = if found_paths.is_empty() { vec!["app".to_owned()] } else { found_paths };
+        self.test_paths = found(&test_paths).into_iter().filter(|path| !self.source.paths.contains(path)).collect();
+        self.is_standard_library =
+            manifest.get("name").and_then(Value::as_str) == Some(mago_database::loader::STANDARD_LIBRARY_PACKAGE);
         let vendor = manifest.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor");
         self.source.includes = if workspace.join(vendor).is_dir() { vec![vendor.to_owned()] } else { Vec::new() };
         self.source.excludes = manifest
@@ -525,6 +573,8 @@ impl Configuration {
             extension_hosts: BTreeMap::new(),
             parser: ParserConfiguration::default(),
             host_files: Vec::new(),
+            test_paths: Vec::new(),
+            is_standard_library: false,
             server: ServerConfiguration::default(),
             editor_url: None,
             cli_overrides: CliOverrides::default(),
@@ -671,6 +721,14 @@ impl Configuration {
             .collect();
         for file in files {
             self.source.excludes.retain(|excluded| excluded.trim_start_matches("./") != file);
+            // A host's folder may keep its rules' fixtures under an exclude, which are no code of the host.
+            let excluded = self.source.excludes.iter().any(|excluded| {
+                let excluded = excluded.trim_start_matches("./").trim_end_matches('/');
+                file.starts_with(&format!("{excluded}/"))
+            });
+            if excluded {
+                continue;
+            }
             let covered = self.source.paths.iter().any(|path| {
                 let path = path.trim_start_matches("./").trim_end_matches('/');
                 path.is_empty() || path == "." || file == path || file.starts_with(&format!("{path}/"))
@@ -683,6 +741,20 @@ impl Configuration {
 
         Ok(())
     }
+}
+
+/// The standard library that ships with the running `sharp`, as a release lays it out: `library/`, its sources, codex
+/// and compiled files, beside `library-code/` in `libexec/sharp/`, or beside the `sharp` of a build, where
+/// `sharp/bin/build-mago` writes it, which a test binary in the profile's `deps` reads too, as the engine reads its
+/// `library-code`. None when neither holds one.
+pub fn standard_library_folder() -> Option<PathBuf> {
+    let executable = std::env::current_exe().and_then(std::fs::canonicalize).ok()?;
+    let folder = executable.parent()?;
+    let folder = if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
+    [folder.join("library"), folder.parent()?.join("libexec/sharp/library")]
+        .into_iter()
+        .find(|library| library.join("composer.json").is_file())
+        .and_then(|library| std::fs::canonicalize(library).ok())
 }
 
 #[cfg(all(test, not(target_os = "windows")))]
@@ -873,8 +945,8 @@ mod tests {
         assert!(error.to_string().contains("key-path"), "{error}");
     }
 
-    /// The sources are `autoload`'s and `autoload-dev`'s folders and files, less `exclude-from-classmap`, and the PHP
-    /// version is the lowest `require.php` allows.
+    /// The sources are `autoload`'s folders and files, less `exclude-from-classmap`, the tests are `autoload-dev`'s, and
+    /// the PHP version is the lowest `require.php` allows.
     #[test]
     fn the_sources_and_the_php_version_are_composer_json_s() {
         let (_directory, directory) = folder();
@@ -893,9 +965,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(configuration.php_version, "8.3".parse().unwrap());
-        assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php", "tests"]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
-        assert_eq!(configuration.source.excludes, ["legacy/old/"]);
+        assert_eq!(configuration.source.paths, ["app", "lib", "more", "legacy", "helpers.php"]);
+        assert_eq!(configuration.test_paths, ["tests"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
+        assert_eq!(
+            configuration.source.excludes,
+            [
+                "legacy/old/",
+                "vendor/heyjordanparker/php-sharp-composer",
+                "vendor/heyjordanparker/mago-sharp/composer/bin/*/bin/library/**"
+            ]
+        );
     }
 
     /// A class map of the project's own folder holds the vendor folder, which stays code the sources call, as Composer's
@@ -908,12 +988,12 @@ mod tests {
         let configuration = load_manifest(&directory, r#"{"autoload": {"classmap": ["./"]}}"#, false).unwrap();
 
         assert_eq!(configuration.source.paths, ["."]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
     }
 
     /// A project whose `composer.json` names no source builds the project shape: `app` and `tests`, with `vendor`.
     #[test]
-    fn a_project_with_no_autoload_builds_app_and_tests() {
+    fn a_project_with_no_autoload_builds_app_and_tests_tests() {
         let (_directory, directory) = folder();
         for path in ["vendor", "app", "tests"] {
             fs::create_dir(directory.join(path)).unwrap();
@@ -921,8 +1001,9 @@ mod tests {
 
         let configuration = load_manifest(&directory, "{}", false).unwrap();
 
-        assert_eq!(configuration.source.paths, ["app", "tests"]);
-        assert_eq!(configuration.source.includes, ["vendor"]);
+        assert_eq!(configuration.source.paths, ["app"]);
+        assert_eq!(configuration.test_paths, ["tests"]);
+        assert_eq!(configuration.source.includes[0], "vendor");
     }
 }
 

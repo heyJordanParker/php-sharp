@@ -7,8 +7,14 @@ namespace Mago\Tests\Sdk\Unit;
 use Closure;
 use RuntimeException;
 
+use function count;
+use function get_declared_classes;
+use function get_declared_interfaces;
+use function get_declared_traits;
+
 /**
- * Plays mago for a worker these tests call: answers what it asks through `Mago\Engine\ask()`.
+ * Plays mago's engine for a worker these tests call: answers what it asks through `Mago\Engine\ask()`, and counts the
+ * class-likes the interpreter declared as `Mago\Engine\class_count()` does.
  */
 final class Mago
 {
@@ -27,5 +33,13 @@ final class Mago
         $answer = self::$answer ?? throw new RuntimeException("The worker asked `{$question}` where it asks nothing.");
 
         return $answer($question, $payload);
+    }
+
+    /**
+     * How many classes, interfaces, traits and enums PHP has declared, as mago's engine counts its class table.
+     */
+    public static function classCount(): int
+    {
+        return count(get_declared_classes()) + count(get_declared_interfaces()) + count(get_declared_traits());
     }
 }

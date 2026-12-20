@@ -108,7 +108,11 @@ namespace {
         copy("$root/sharp/composer/native.php", "$package/native.php");
     } else {
         $bodies = $native === 'missing' ? ['Sharp.Text.StringMembers.missing', 'Sharp.Text.StringMembers.slugOf'] : ['Sharp.Text.StringMembers.slugOf'];
-        file_put_contents("$package/native.php", '<?php return ' . var_export(['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => $bodies], true) . ';');
+        $native = '<?php return ' . var_export(['fingerprint' => '0123456789abcdef0123456789abcdef', 'bodies' => $bodies], true) . ';';
+        file_put_contents("$package/native.php", $native);
+        // The compile reads the library beside sharp, so a copy of sharp whose library has these native bodies compiles.
+        $copy = copy_library("$project-sharp");
+        file_put_contents("$copy/native.php", $native);
     }
     file_put_contents("$project/src/App/Clock.sharp", "namespace App;\n\npublic class Clock\n{\n    public string now() => \"noon\";\n}\n");
     file_put_contents("$project/src/App/Tick.sharp", "namespace App;\n\npublic enum Tick\n{\n    case Later;\n    case Now(string at);\n}\n");
@@ -162,4 +166,5 @@ namespace {
     }
 
     remove_project($project);
+    isset($copy) && remove_project(dirname($copy));
 }

@@ -1367,9 +1367,9 @@ fi
 
 # The compile runs alone, before the pool, so it takes every slot of the run: on one thread, as MAGO_THREADS gives each
 # test's mago, 11 of the Mac's 12 slots waited for it.
-part "sharp build, built from sharp/mago"
-if ! "$sharp_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" build; then
-  echo "sharp build refused a PHP# test fixture, and the engine runs only compiled files." >&2
+part "sharp test --no-run, built from sharp/mago"
+if ! "$sharp_executable" --no-version-check --colors never --threads "$jobs" --workspace "$root/Zend/tests/sharp" test --no-run; then
+  echo "sharp test --no-run refused a PHP# test fixture, and the engine runs only compiled files." >&2
   exit 1
 fi
 
@@ -1509,6 +1509,7 @@ check_new_project() {
   ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
   ln -s "$php" "$install/libexec/sharp/php"
   ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
+  ln -s "$(dirname "$sharp_executable")/library" "$install/libexec/sharp/library"
   touch "$install/libexec/sharp/composer.phar"
   if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test; then
     failed+=("sharp test in the project sharp new web wrote")
@@ -1522,6 +1523,37 @@ fi
 
 if $phpunit; then
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
+  ready_unit "$unit"
+fi
+
+# The project sharp new console writes runs with nothing installed: in an empty folder, sharp new console hello, then
+# sharp run from a release's layout, bin/sharp beside libexec/sharp/ with the engine and the standard library, reads the
+# library that ships with sharp and prints the template's greeting, with no vendor/ folder and Composer unreachable.
+check_new_console() {
+  local scratch="$TMPDIR/new-console" hello install output
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  hello="$scratch/hello"
+  install="$scratch/install"
+  mkdir -p "$install/bin" "$install/libexec/sharp"
+  ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
+  ln -s "$php" "$install/libexec/sharp/php"
+  ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
+  ln -s "$(dirname "$sharp_executable")/library" "$install/libexec/sharp/library"
+  touch "$install/libexec/sharp/composer.phar"
+  if ! (cd "$scratch" && "$install/bin/sharp" --no-version-check --colors never new console hello); then
+    failed+=("sharp new console hello")
+    return
+  fi
+  output="$(cd "$hello" && "$install/bin/sharp" --no-version-check --colors never run 2>&1)"
+  if [[ -e $hello/vendor || $output != *"Hello from hello."* ]]; then
+    printf '%s\n' "$output" >&2
+    failed+=("sharp run in the project sharp new console wrote, with no vendor/ folder")
+  fi
+}
+
+if $phpunit; then
+  add_unit 1 "sharp new console, then sharp run, with nothing installed" '' "$root" check_new_console
   ready_unit "$unit"
 fi
 

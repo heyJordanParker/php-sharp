@@ -8,7 +8,10 @@ $folder = dirname(PHP_BINARY) . '/library-code';
 $builds = glob("$folder/*", GLOB_ONLYDIR);
 echo count($builds), " build of the engine has library code.\n";
 
-$other = sys_get_temp_dir() . '/sharp-library-code-' . getmypid();
+$install = sys_get_temp_dir() . '/sharp-library-code-' . getmypid();
+$other = "$install/library-code";
+mkdir($install);
+symlink(dirname(PHP_BINARY) . '/library', "$install/library");
 $build = basename($builds[0]);
 mkdir("$other/$build", 0777, true);
 foreach (glob("$builds[0]/*") as $file) {
@@ -32,6 +35,8 @@ foreach (glob("$other/$build/*") as $file) {
 }
 rmdir("$other/$build");
 rmdir($other);
+unlink("$install/library");
+rmdir($install);
 ?>
 --EXPECT--
 1 build of the engine has library code.

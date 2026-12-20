@@ -13,7 +13,6 @@ use effect_classes::EFFECT_CLASSES;
 
 use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_file_with_code;
-use crate::common::compiling::install_standard_library;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::release_library;
 
@@ -527,7 +526,6 @@ fn effects_workspace(report: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", LIBRARY);
-    install_standard_library(root);
     write(
         root,
         "app/Stubs/Libraries.sharp",
@@ -613,9 +611,9 @@ fn write_library(root: &Path) {
     }
 }
 
-/// A library whose `vendor/` holds the standard library's package, beside its `src/App/Page.sharp`.
+/// A library of `src/App/Page.sharp`.
 fn library_workspace(page: &str) -> tempfile::TempDir {
-    workspace_with_library(page, install_standard_library)
+    workspace_with_library(page, |_| {})
 }
 
 /// [`library_workspace`], with the package [`install_library`] compiles in place, for a test of the package's own
@@ -818,7 +816,8 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
     assert!(page.windows(b"mb_ucfirst".len()).any(|window| window == b"mb_ucfirst"), "the form is inlined");
 }
 
-/// Without a `composer.json` that names the package, `library/Sharp/` is project code: its `extern` method is refused.
+/// Without a `composer.json` that names the package, `library/Sharp/` is project code: its namespace of the standard
+/// library is refused.
 #[test]
 fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_library() {
     let directory = tempfile::tempdir().unwrap();
@@ -837,7 +836,7 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
         generation_file(&newest_generation(root).join("app/library/Sharp/Text/StringMembers.sharpc")).is_none(),
         "{printed}"
     );
-    assert!(printed.contains("native-body-outside-library"), "{printed}");
+    assert!(printed.contains("reserved-name-outside-library"), "{printed}");
 }
 
 #[test]
@@ -1030,25 +1029,6 @@ fn only_the_standard_library_is_checked_against_the_engine_s_php_version() {
     assert!(unavailable[0].starts_with("example/last.php:5:12:"), "{stdout}");
 }
 
-/// `list[i] = v` runs the standard library's `set` of a `List`, so a project without the library is refused it, as it
-/// is refused every other member of a `List`, and nothing is left for the lowering to run.
-#[test]
-fn a_list_index_write_without_the_standard_library_is_refused() {
-    let directory = workspace(
-        "namespace Demo;\n\nclass Report\n{\n    public static void reset(List<int> sizes)\n    {\n        sizes[0] = 1;\n        sizes[1] += 2;\n        ++sizes[2];\n    }\n}\n",
-    );
-
-    let output = run(directory.path(), "build", &["--reporting-format", "emacs"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let refused: Vec<&str> = stdout.lines().filter(|line| line.contains("non-existent-method")).collect();
-
-    assert_eq!(refused.len(), 3, "{stdout}");
-    for (line, refusal) in refused.iter().enumerate() {
-        assert!(refusal.starts_with(&format!("src/Demo/Report.sharp:{}:", 7 + line)), "{stdout}");
-        assert!(refusal.contains("`set`"), "{stdout}");
-    }
-}
-
 /// Spec section 23's example: the renamed import leaves the bare `Key` to name the standard attribute.
 #[test]
 fn compile_accepts_a_struct_that_renames_an_import_to_keep_the_short_name_free() {
@@ -1056,11 +1036,6 @@ fn compile_accepts_a_struct_that_renames_an_import_to_keep_the_short_name_free()
     let root = directory.path();
     write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["src/"]}}"#);
     write(root, "src/Cache/Key.php", "<?php\n\nnamespace Cache;\n\nfinal class Key\n{\n}\n");
-    write(
-        root,
-        "src/Sharp/Key.php",
-        "<?php\n\nnamespace Sharp;\n\n#[\\Attribute]\nfinal class Key\n{\n    public function __construct(public string $name)\n    {\n    }\n}\n",
-    );
 
     write(
         root,
@@ -1382,7 +1357,6 @@ fn extern_workspace(stripe: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", "{\n    \"name\": \"acme/app\"\n}\n");
-    install_standard_library(root);
     write(root, "app/Stubs/Stripe.sharp", stripe);
     write(
         root,
@@ -1424,7 +1398,6 @@ fn compile_takes_a_function_value_for_an_extern_callable_parameter_and_refuses_c
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", "{\n    \"name\": \"acme/hooks\",\n    \"type\": \"library\"\n}\n");
-    install_standard_library(root);
     write(
         root,
         "app/Lib/Hooks/functions.php",
@@ -1498,7 +1471,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void third()\n    {{\n        for (const item of Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }}\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else if (Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }} else {{\n            Stop.say(\"never either\");\n        }}\n    }}\n\n    public static void third()\n    {{\n        for (const item of Stop.halt(1)) {{\n            Stop.say(\"never\");\n        }}\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1518,7 +1491,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else Stop.halt(1);\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else Stop.halt(1);\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1533,7 +1506,7 @@ fn compile_accepts_the_code_the_help_for_a_condition_that_never_finishes_names()
         root,
         "app/Shop/Stop.sharp",
         &format!(
-            "namespace App.Shop;\n\nimport BadMethodCallException;\n\nextern BadMethodCallException uses none;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else {{ Stop.halt(1); }}\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
+            "namespace App.Shop;\n\nimport BadMethodCallException;\n\npublic class Stop\n{{\n    public static void first()\n    {{\n        Stop.halt(1);\n    }}\n\n    public static void second(bool up)\n    {{\n        if (up) {{\n            Stop.say(\"up\");\n        }} else {{ Stop.halt(1); }}\n    }}\n\n    public static void third()\n    {{\n        Stop.halt(1);\n    }}\n{STOP_MEMBERS}}}\n"
         ),
     );
 
@@ -1627,7 +1600,6 @@ fn compile_writes_a_list_property_whose_set_empties_and_refills_it() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", LIBRARY);
-    install_standard_library(root);
     write(
         root,
         "app/Store/Product.sharp",
