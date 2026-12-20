@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<phpunit bootstrap="../vendor/heyjordanparker/php-sharp-composer/require-engine.php" colors="true">
-    <testsuites>
-        <testsuite name="app">
-            <directory suffix="Test.sharp">.</directory>
-        </testsuite>
-    </testsuites>
-</phpunit>

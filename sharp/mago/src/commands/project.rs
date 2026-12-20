@@ -5,6 +5,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -34,9 +38,7 @@ pub const WEB: &[(&str, &[u8])] = &[
     ("app/Web.sharp", include_bytes!("../../templates/web/app/Web.sharp")),
     ("composer.json", include_bytes!("../../templates/web/composer.json")),
     ("public/favicon.ico", include_bytes!("../../templates/web/public/favicon.ico")),
-    ("tests/Home/HomeTest.sharp", include_bytes!("../../templates/web/tests/Home/HomeTest.sharp")),
-    ("tests/PHPUnit.sharp", include_bytes!("../../templates/web/tests/PHPUnit.sharp")),
-    ("tests/phpunit.xml", include_bytes!("../../templates/web/tests/phpunit.xml")),
+    ("tests/Home/HomeTests.sharp", include_bytes!("../../templates/web/tests/Home/HomeTests.sharp")),
 ];
 
 /// The files `sharp new console` writes, each as its path in the project and its template's bytes.
@@ -48,9 +50,7 @@ pub const CONSOLE: &[(&str, &[u8])] = &[
     ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
     ("composer.json", include_bytes!("../../templates/console/composer.json")),
-    ("tests/CommandsTest.sharp", include_bytes!("../../templates/console/tests/CommandsTest.sharp")),
-    ("tests/PHPUnit.sharp", include_bytes!("../../templates/console/tests/PHPUnit.sharp")),
-    ("tests/phpunit.xml", include_bytes!("../../templates/console/tests/phpunit.xml")),
+    ("tests/CommandsTests.sharp", include_bytes!("../../templates/console/tests/CommandsTests.sharp")),
 ];
 
 /// Creates a project in a folder of the name it is given.
@@ -383,17 +383,24 @@ impl TestCommand {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        // A project restores its packages only to test, as PHPUnit is the one package it needs to run its tests.
+        // A project with PHPUnit tests restores its packages to run them, as PHPUnit is the one package they need.
         let phpunit = root.join("vendor/bin/phpunit");
-        if !phpunit.exists() && install.composer(&root, &["install"]) != ExitCode::SUCCESS {
+        let has_phpunit_tests = root.join("tests/phpunit.xml").is_file();
+        if has_phpunit_tests && !phpunit.exists() && install.composer(&root, &["install"]) != ExitCode::SUCCESS {
             return Ok(ExitCode::FAILURE);
         }
-        if !configuration.source.includes.iter().any(|include| include == "vendor") {
+        if root.join("vendor").is_dir() && !configuration.source.includes.iter().any(|include| include == "vendor") {
             configuration.source.includes.insert(0, "vendor".to_owned());
         }
+        let threads = configuration.threads.max(1);
         let outcome = BuildCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome.exit_code);
+        }
+
+        let mut result = run_test_methods(&install, &root, self.filter.as_deref(), threads, !has_phpunit_tests);
+        if !has_phpunit_tests {
+            return Ok(result);
         }
 
         // PHPUnit's script starts with a shebang that runs it on the `php` the user's PATH names, so the install's engine
@@ -405,15 +412,136 @@ impl TestCommand {
         }
 
         match process::status(&mut command) {
-            Ok(status) if status.success() => Ok(ExitCode::SUCCESS),
-            Ok(_) => Ok(ExitCode::FAILURE),
+            Ok(status) if status.success() => {}
+            Ok(_) => result = ExitCode::FAILURE,
             Err(error) => {
                 eprintln!("error: vendor/bin/phpunit could not run: {error}.");
 
-                Ok(ExitCode::FAILURE)
+                result = ExitCode::FAILURE;
             }
         }
+
+        Ok(result)
     }
+}
+
+/// One run of one `[Test]` method: `class` and `method` name it, `index` is the position of its argument in
+/// `[Test(arguments: [...])]`, and `label` is how a report names it.
+struct TestCase {
+    class: String,
+    method: String,
+    index: String,
+    label: String,
+}
+
+/// The script that lists and runs the project's `[Test]` methods, written to the project's compiled folder, from where
+/// the engine finds the project's extensions.
+const TEST_RUNNER: &str = include_str!("tests.php");
+
+/// Runs each `[Test]` method of the project's `autoload-dev` folders, each case in a process of the install's engine
+/// host on a fresh object, `threads` at once, and prints what failed and how the run ended. `report_empty` says whether
+/// a run that found no test prints its ending too. Succeeds when every case did.
+fn run_test_methods(
+    install: &Install,
+    root: &Path,
+    filter: Option<&str>,
+    threads: usize,
+    report_empty: bool,
+) -> ExitCode {
+    let runner = root.join(".sharp/tests.php");
+    if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
+        && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
+    {
+        eprintln!("error: sharp can't write {}: {error}.", runner.display());
+
+        return ExitCode::FAILURE;
+    }
+    let started = std::time::Instant::now();
+    let mut listing = install.program();
+    listing.current_dir(root).arg(&runner).arg("list");
+    if let Some(filter) = filter {
+        listing.arg(filter);
+    }
+    let listed = match process::output(&mut listing) {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Ok(output) => {
+            eprintln!("error: the tests could not be listed:\n{}", String::from_utf8_lossy(&output.stdout));
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("error: sharp can't run the tests: {error}.");
+
+            return ExitCode::FAILURE;
+        }
+    };
+    let cases: Vec<TestCase> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\t');
+
+            Some(TestCase {
+                class: fields.next()?.to_owned(),
+                method: fields.next()?.to_owned(),
+                index: fields.next()?.to_owned(),
+                label: fields.next()?.to_owned(),
+            })
+        })
+        .collect();
+    if cases.is_empty() && !report_empty {
+        return ExitCode::SUCCESS;
+    }
+
+    let next = AtomicUsize::new(0);
+    let failures: Mutex<Vec<Option<String>>> = Mutex::new(vec![None; cases.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(cases.len()) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(at) else { break };
+                    let mut command = install.program();
+                    command.current_dir(root).arg(&runner).args(["run", &case.class, &case.method, &case.index]);
+                    let failure = match process::output(&mut command) {
+                        Ok(output) if output.status.success() => None,
+                        Ok(output) => Some(
+                            format!(
+                                "{}{}",
+                                String::from_utf8_lossy(&output.stdout),
+                                String::from_utf8_lossy(&output.stderr)
+                            )
+                            .trim_end()
+                            .to_owned(),
+                        ),
+                        Err(error) => Some(format!("{}: {error}", root.display())),
+                    };
+                    failures.lock().unwrap_or_else(PoisonError::into_inner)[at] = failure;
+                }
+            });
+        }
+    });
+
+    let failures = failures.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut issues = 0;
+    for (case, failure) in cases.iter().zip(&failures) {
+        if let Some(failure) = failure {
+            issues += 1;
+            println!("✘ Test {} recorded an issue at {failure}", case.label);
+        }
+    }
+    let count = cases.len();
+    let tests = if count == 1 { "1 test".to_owned() } else { format!("{count} tests") };
+    let seconds = started.elapsed().as_secs_f64();
+    if issues == 0 {
+        println!("✔ Test run with {tests} passed after {seconds:.3} seconds.");
+
+        return ExitCode::SUCCESS;
+    }
+    let found = if issues == 1 { "1 issue".to_owned() } else { format!("{issues} issues") };
+    println!("✘ Test run with {tests} failed after {seconds:.3} seconds with {found}.");
+
+    ExitCode::FAILURE
 }
 
 #[cfg(test)]
