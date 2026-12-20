@@ -2889,7 +2889,7 @@ fn a_new_host_configuration_compiles_every_file_into_a_hosts_folder_of_its_own()
 
     let manifest: serde_json::Value = serde_json::from_str(&read(root, "composer.json")).unwrap();
     let mut manifest = manifest;
-    manifest["require"]["php"] = serde_json::json!(">=8.3");
+    manifest["require"]["php"] = serde_json::json!(">=8.4");
     write(root, "composer.json", &manifest.to_string());
     let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     let folders = hosts_folders(cache.path());
