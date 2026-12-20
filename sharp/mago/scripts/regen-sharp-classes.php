@@ -77,8 +77,34 @@ function code_of(string $source): string
     );
 }
 
-$files = glob("{$library}/Sharp/*.sharp");
-if ($files === false || $files === []) {
+/**
+ * The `.sharp` files of `Sharp` that git tracks, so the output is a function of the commit, not of the tree it runs in.
+ *
+ * @return list<string>
+ */
+function tracked_sharp_files(string $library): array
+{
+    $listing = shell_exec('git -C ' . escapeshellarg($library) . ' ls-files -z -- Sharp');
+    if (!is_string($listing)) {
+        throw new RuntimeException("Unable to list the files git tracks in {$library}/Sharp.");
+    }
+
+    $files = [];
+    foreach (explode("\0", $listing) as $relative) {
+        if (str_ends_with($relative, '.sharp')) {
+            $files[] = "{$library}/{$relative}";
+        }
+    }
+
+    return $files;
+}
+
+$tracked = tracked_sharp_files($library);
+$files = array_values(array_filter(
+    $tracked,
+    static fn(string $file): bool => substr_count($file, '/', strlen($library) + 1) === 1,
+));
+if ($files === []) {
     throw new RuntimeException("Unable to find the standard library's files in {$library}/Sharp.");
 }
 
@@ -141,14 +167,7 @@ $reachedFunctions = [];
 $reachedConstants = [];
 $reachedImports = [];
 $reachedBare = [];
-$sources = new RecursiveIteratorIterator(
-    new RecursiveDirectoryIterator("{$library}/Sharp", FilesystemIterator::SKIP_DOTS),
-);
-foreach ($sources as $entry) {
-    if (!$entry instanceof SplFileInfo || $entry->getExtension() !== 'sharp') {
-        continue;
-    }
-    $path = $entry->getPathname();
+foreach ($tracked as $path) {
     $source = read($path);
     $own = [];
     preg_match_all('/\b(?:class|struct|enum|interface|machine|trait|record|union|type)\s+(\w+)/', $source, $own);
