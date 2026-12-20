@@ -49,17 +49,11 @@ pub fn sharp_settings(root: &Path, sharp: &str) {
         .unwrap_or_else(|_| serde_json::json!({}));
     manifest["extra"]["sharp"] = serde_json::from_str(sharp).unwrap();
     write(root, "composer.json", &manifest.to_string());
-    if sharp.contains("extension-hosts") {
-        install_analysis_sdk(root);
-    }
 }
 
 /// `sharp build` in `root`, which prints its issues in the medium format wherever it runs: sharp would pick another
 /// one under GitHub Actions or GitLab CI.
 pub fn command(root: &Path, colors: &str) -> Command {
-    if std::fs::read_to_string(root.join("composer.json")).is_ok_and(|manifest| manifest.contains("extension-hosts")) {
-        install_analysis_sdk(root);
-    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
     command
         .args(["--no-version-check", "--colors", colors, "build"])
@@ -91,8 +85,17 @@ pub fn copied_install() -> CopiedInstall {
     let copied =
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
     assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+    copy_code_beside(built, &sharp);
 
     CopiedInstall { _folder: folder, sharp, library }
+}
+
+/// Links the library's and the analysis SDK's compiled code that sit beside `built` to beside `copy`, where the engine
+/// of `copy` reads them.
+fn copy_code_beside(built: &Path, copy: &Path) {
+    for folder in ["library-code", "analysis-code"] {
+        std::os::unix::fs::symlink(built.with_file_name(folder), copy.with_file_name(folder)).unwrap();
+    }
 }
 
 /// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in
@@ -109,6 +112,7 @@ pub fn linked_install() -> CopiedInstall {
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
     assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
     std::os::unix::fs::symlink("../libexec/sharp/library", folder.path().join("bin/library")).unwrap();
+    copy_code_beside(built, &sharp);
 
     CopiedInstall { _folder: folder, sharp, library }
 }
@@ -136,6 +140,7 @@ pub fn release_library(package: &Path) {
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
         .unwrap_or_else(|_| serde_json::json!({"name": "heyjordanparker/php-sharp-composer"}));
     manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
+    manifest["config"] = serde_json::json!({"vendor-dir": "vendor"});
     write(package, "composer.json", &manifest.to_string());
     // The package requires psr/container and psr/event-dispatcher, whose interfaces its PSR adapters implement, so its
     // compile reads them from its vendor folder.
@@ -313,53 +318,6 @@ pub fn lawful_project(files: &[(&str, &str)]) -> tempfile::TempDir {
         write(root, name, contents);
     }
     directory
-}
-
-/// A project that installs the whole standard library, as every project does, holding `files`.
-pub fn library_project(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let directory = lawful_project(files);
-    install_standard_library(directory.path());
-
-    directory
-}
-
-/// Installs php-sharp-composer in the project at `root`, as every project holds it, unless it is there, and gives the
-/// project a Composer autoloader that requires the repository's, which loads the package's classes, so the project's
-/// extension hosts reach `Sharp.Analysis`.
-pub fn install_analysis_sdk(root: &Path) {
-    if !root.join("vendor/heyjordanparker/php-sharp-composer").exists() {
-        install_standard_library(root);
-    }
-    if !root.join("vendor/autoload.php").exists() {
-        let autoload = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/autoload.php");
-        write(root, "vendor/autoload.php", &format!("<?php\n\nrequire {autoload:?};\n"));
-    }
-}
-
-/// Installs the whole standard library in `vendor/` of the project at `root`: its sources, and its compiled files and
-/// codex, which `sharp/bin/build-mago` compiles into `sharp/composer/.sharp` as a release does.
-pub fn install_standard_library(root: &Path) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../composer");
-    write(
-        root,
-        "vendor/heyjordanparker/php-sharp-composer/composer.json",
-        "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n",
-    );
-    for file in files_under(&package.join("library")) {
-        let source = std::fs::read_to_string(package.join("library").join(&file)).unwrap();
-        write(root, &format!("vendor/heyjordanparker/php-sharp-composer/library/{}", file.display()), &source);
-    }
-    // A release ships the `.sharp` folder's store, its newest generation as the first, and the library's codex.
-    let compiled = package.join(".sharp");
-    let installed = root.join("vendor/heyjordanparker/php-sharp-composer/.sharp");
-    for file in files_under(&compiled.join(sharp::OBJECTS)) {
-        let target = installed.join(sharp::OBJECTS).join(&file);
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::copy(compiled.join(sharp::OBJECTS).join(&file), target).unwrap();
-    }
-    std::fs::create_dir_all(installed.join("generations")).unwrap();
-    std::fs::copy(newest_generation(&package), installed.join("generations/1")).unwrap();
-    std::fs::copy(compiled.join("library.codex"), installed.join("library.codex")).unwrap();
 }
 
 /// `Money` with a second class `Wallet` of the same shape, each with its law in its own file.
