@@ -39,7 +39,7 @@ Sharp\ArgumentOutOfRangeException: `slice` takes a range inside the bytes, and t
 {"url":"https://example.com/a","name":"école","total":1}
 {"url":"https:\/\/example.com\/a","name":"école","total":1.0}
 {"a":[1,2.5,null]}
-array(8) {
+array(10) {
   [0]=>
   bool(true)
   [1]=>
@@ -55,6 +55,10 @@ array(8) {
   [6]=>
   bool(true)
   [7]=>
+  bool(false)
+  [8]=>
+  bool(true)
+  [9]=>
   bool(false)
 }
 array(1) {
