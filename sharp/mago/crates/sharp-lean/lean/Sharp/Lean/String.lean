@@ -27,4 +27,8 @@ def int.text (n : int) : string := (toString n.toInt).toUTF8.toList
 #guard join [44] [[97], [98], [99]] = [97, 44, 98, 44, 99]
 #guard join [44] [] = []
 
+/-- A plain PHP function whose `extern` line says `uses none`, applied to its arguments: Lean knows only that equal
+arguments give equal results, so a law reasons about a call of it by congruence. Each function is named by its PHP name. -/
+opaque php {α β : Type} [Inhabited β] (name : String) : α → β
+
 end Sharp

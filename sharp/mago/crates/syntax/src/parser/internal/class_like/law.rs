@@ -1,4 +1,9 @@
+use mago_allocator::Arena;
+use mago_span::Position;
+
 use crate::T;
+use crate::cst::cst::BinaryOperator;
+use crate::cst::cst::ClassLikeMember;
 use crate::cst::cst::Law;
 use crate::cst::cst::LawCondition;
 use crate::cst::cst::LawProof;
@@ -42,5 +47,56 @@ impl<'arena> Parser<'_, 'arena> {
         };
 
         Ok(Law { law, name, parameter_list, condition, arrow, claim, proof })
+    }
+}
+
+/// The laws a class-like that declares `operator ==` owes, spec section 19, as PHP# text with `{T}` the type: `==` is
+/// reflexive, symmetric and transitive, and equal values hash equally.
+const EQUALITY_LAWS: [&str; 4] = [
+    "law equalityIsReflexive({T} a) => a == a;",
+    "law equalityIsSymmetric({T} a, {T} b) => (a == b) == (b == a);",
+    "law equalityIsTransitive({T} a, {T} b, {T} c) when a == b && b == c => a == c;",
+    "law hashFollowsEquality({T} a, {T} b) when a == b => a.hash() == b.hash();",
+];
+
+/// The law a class-like that declares `operator ==` and `operator <=>` owes besides: equal values are in no order.
+const ORDERING_LAW: &str = "law orderingFollowsEquality({T} a, {T} b) when a == b => !(a < b) && !(b < a);";
+
+impl<'arena> Parser<'_, 'arena> {
+    /// The laws the class-like whose `members` the parser has read owes, spec section 19, read from PHP# text at
+    /// positions past the file's source, so each node of a law has a position of its own.
+    pub(crate) fn owed_laws(&mut self, members: &[ClassLikeMember<'arena>]) -> Vec<ClassLikeMember<'arena>> {
+        let mut owed = Vec::new();
+        if !self.dialect.is_sharp() || !matches!(self.state.members_of, "A class" | "A struct") {
+            return owed;
+        }
+        let Some(name) = self.state.members_name else {
+            return owed;
+        };
+        let declares = |wanted: fn(&BinaryOperator<'arena>) -> bool| {
+            members
+                .iter()
+                .any(|member| matches!(member, ClassLikeMember::Operator(operator) if wanted(&operator.symbol)))
+        };
+        if !declares(|symbol| matches!(symbol, BinaryOperator::Equal(_))) {
+            return owed;
+        }
+
+        let arguments = self.state.type_parameters_of.map_or_else(String::new, |names| format!("<{names}>"));
+        let r#type = format!("{}{arguments}", String::from_utf8_lossy(name));
+        let ordering = declares(|symbol| matches!(symbol, BinaryOperator::Spaceship(_)));
+        for law in EQUALITY_LAWS.into_iter().chain(ordering.then_some(ORDERING_LAW)) {
+            let text = self.arena.alloc_slice_copy(law.replace("{T}", &r#type).as_bytes());
+            let anchor = self.state.owed_end.max(self.source.len() as u32);
+            self.state.owed_end = anchor + text.len() as u32 + 1;
+            let mut parser = self.anchored(text, Position::new(anchor));
+            match parser.parse_classlike_member() {
+                Ok(member) => owed.push(member),
+                Err(error) => self.errors.push(error),
+            }
+            self.errors.extend(parser.errors.drain(..));
+        }
+
+        owed
     }
 }

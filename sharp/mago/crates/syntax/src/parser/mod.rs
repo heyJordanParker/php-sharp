@@ -51,6 +51,9 @@ pub struct State<'arena> {
     /// The type parameter names of the class whose members the parser reads, as `T` or `TKey, TValue`, or `None` when
     /// it declares none.
     pub type_parameters_of: Option<&'arena str>,
+    /// The first position past the file's source no node holds, where the next law a class-like owes is read from, so
+    /// that no two nodes share a position.
+    pub owed_end: u32,
 }
 
 /// The main parser for PHP source code.
@@ -103,6 +106,27 @@ impl<'input, 'arena> Parser<'input, 'arena> {
         let stream = TokenStream::new(arena, lexer);
 
         Self { arena, dialect, source: content, state: State::default(), stream, errors: Vec::new_in(arena) }
+    }
+
+    /// A parser of `content`, PHP# text the file does not hold, whose first byte sits at `anchor`.
+    pub(crate) fn anchored(&self, content: &'arena [u8], anchor: Position) -> Parser<'arena, 'arena> {
+        let input = Input::anchored_at(self.stream.file_id(), content, anchor);
+        let stream = TokenStream::new(self.arena, Lexer::sharp(input, ParserSettings::default().lexer));
+        let state = State {
+            members_of: self.state.members_of,
+            members_name: self.state.members_name,
+            type_parameters_of: self.state.type_parameters_of,
+            ..State::default()
+        };
+
+        Parser {
+            arena: self.arena,
+            dialect: Dialect::Sharp,
+            source: content,
+            state,
+            stream,
+            errors: Vec::new_in(self.arena),
+        }
     }
 
     /// Creates a new parser for the given file, in the dialect its name selects.

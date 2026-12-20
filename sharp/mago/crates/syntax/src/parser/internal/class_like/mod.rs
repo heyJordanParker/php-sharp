@@ -80,6 +80,9 @@ impl<'arena> Parser<'_, 'arena> {
             }
         }
 
+        let owed = self.owed_laws(&members);
+        members.extend(owed);
+
         Ok(Sequence::new(members))
     }
 

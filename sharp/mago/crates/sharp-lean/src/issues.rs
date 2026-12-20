@@ -67,6 +67,12 @@ pub(crate) const LAW_MATCH: &str =
 pub(crate) const SELF_HOLDING: &str = "A law reasons about a class only when its properties hold a value of the class \
                                       itself inside a `List`, a `Map`'s values or a nullable, and nowhere else.";
 
+/// Why a law cannot call the method `method`, which a subclass can override: its class can be extended, so its `==` is one
+/// any subclass can break.
+pub(crate) fn overridable_method(method: &str) -> String {
+    format!("{OVERRIDABLE} Make {method}() non-virtual, or the class sealed.")
+}
+
 /// Why a law cannot test which class a value of the interface `interface`, which is not sealed, is: its implementers
 /// are open.
 pub(crate) fn open_interface(interface: &str) -> String {

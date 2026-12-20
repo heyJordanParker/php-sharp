@@ -4301,6 +4301,31 @@ twice == twice;                  // compile error: a function has no ==
 - **Strings compare byte by byte.** `<`, `>` and `sort` put `"10"` before `"9"` and capitals before lowercase, so `"10" < "9"` is true and `"Zebra" < "apple"` is true. The order agrees with `==`. `compareTo` gives -1, 0 or 1 in the same order, so `"b".compareTo("a")` is 1.
 - **`==` and `hash()` go together:** declaring `==` without `hash()` is a compile error, because `Set` needs both.
 
+**A class or a struct that declares `==` owes five laws, which the checker proves on every build** (section 28), each a law of the type that takes its values as parameters: `equalityIsReflexive` (`a == a`), `equalityIsSymmetric` (`(a == b) == (b == a)`), `equalityIsTransitive` (`a == b` and `b == c` give `a == c`), `hashFollowsEquality` (`a == b` gives `a.hash() == b.hash()`), and, when it declares `<=>` too, `orderingFollowsEquality` (`a == b` leaves neither `a < b` nor `b < a`). A struct with the `==` it gets with no code, and the standard library's types, owe none. A law the type cannot keep is the error `law-unproven` on the type's name, and names the values that break it:
+
+<!-- example owed-equality-laws -->
+```csharp
+// app/Point.sharp
+namespace App;
+
+public struct Point   // compile error: law hashFollowsEquality is not proven
+{
+    public Point(public int x { get; }, public int z { get; }) { }
+
+    public static bool operator ==(Point a, Point b) => a.x == b.x;
+
+    public int hash() => this.x + this.z;
+}
+```
+
+```text
+error[law-unproven]: law hashFollowsEquality is not proven
+  still to show: a.x + a.z == b.x + b.z
+  fails for: a = new Point(0, 0), b = new Point(0, 1)
+```
+
+An `==` or `hash()` that calls a method a subclass can override is refused through the same laws, since a subclass can break it: make the method non-virtual, or the class sealed.
+
 An enum orders its cases only when it declares `<=>`:
 
 <!-- example enum-operators -->
@@ -8750,6 +8775,8 @@ module
 ```
 
 A law the checker cannot prove is a compile error that names it (section 27).
+
+**A class or a struct that declares `==` states the laws `==` and `hash()` owe,** as laws of its own that the checker proves like any it states (section 19). A user's law calls them as it calls any law.
 
 **An interface states laws that each PHP# class implementing it proves,** with no body of its own (section 22). Each class that implements the interface and is not abstract proves each law with the interface's values read as its own, so a call of the interface's method in the claim runs the class's method. A proof that breaks is `law-unproven` on the class, and names each of its methods the law calls: "`MemoryLedger.credit` breaks `Ledger.creditAdds`." A law over the interface's values takes the interface's laws as facts, and knows its methods only through them. A plain PHP class that implements an interface with laws is the error `interface-law-implementer`: "`App.Books.FileLedger` is plain PHP, which can't prove `Ledger.creditAdds`. Write it in PHP#."
 

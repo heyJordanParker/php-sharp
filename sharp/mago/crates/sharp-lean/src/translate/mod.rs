@@ -1509,7 +1509,15 @@ impl Translator<'_, '_> {
         let name = String::from_utf8_lossy(law.name.value).into_owned();
         let key = names::member(lean, law.name.value);
         let place = format!("{short}.{name}");
-        let span = Span::between(law.law.span(), law.name.span);
+        let written = Span::between(law.law.span(), law.name.span);
+        // A law the parser added for a class-like that declares `operator ==`, spec section 19, sits past the end of
+        // the file's source, so its errors stand at the class-like's name.
+        let span = match self.codebase.get_class_like(full) {
+            Some(declared) if written.start.offset as usize >= self.checked.file().contents().len() => {
+                declared.name_span.unwrap_or(declared.span)
+            }
+            _ => written,
+        };
         // Spec sections 22 and 28: an interface's law states what each PHP# implementer proves, and has no proof of
         // its own.
         if self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface {

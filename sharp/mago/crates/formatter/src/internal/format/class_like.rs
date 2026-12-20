@@ -1,3 +1,4 @@
+use mago_allocator::Arena;
 use mago_allocator::LocalArena;
 use mago_allocator::vec_in;
 use std::cmp::Ordering;
@@ -55,6 +56,7 @@ pub fn print_class_like_body<'arena>(
     right_brace: &'arena Span,
     anonymous_class_signature_id: Option<GroupIdentifier>,
 ) -> Document<'arena> {
+    let class_like_members = without_owed_laws(f, class_like_members);
     let is_body_empty = block_is_empty(f, left_brace, right_brace);
     let should_inline = is_body_empty
         && if anonymous_class_signature_id.is_some() {
@@ -290,6 +292,23 @@ pub fn print_class_like_body<'arena>(
         },
         class_like_members,
     ]))
+}
+
+/// `members` without the laws the parser added for a class-like that declares `operator ==`, spec section 19, which sit
+/// past the end of the file's source and which the file never wrote.
+fn without_owed_laws<'arena>(
+    f: &FormatterState<'_, 'arena>,
+    members: &'arena Sequence<'arena, ClassLikeMember<'arena>>,
+) -> &'arena Sequence<'arena, ClassLikeMember<'arena>> {
+    let owed = |member: &ClassLikeMember<'arena>| matches!(member, ClassLikeMember::Law(law) if law.span().start.offset as usize >= f.source_text.len());
+    if !members.iter().any(owed) {
+        return members;
+    }
+
+    let mut kept = Vec::new_in(f.arena);
+    kept.extend(members.iter().filter(|member| !owed(member)).cloned());
+
+    f.arena.alloc(Sequence::new(kept))
 }
 
 #[inline]
