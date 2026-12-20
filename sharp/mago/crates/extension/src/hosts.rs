@@ -1,6 +1,6 @@
 //! Runs the extension hosts inside mago, on the PHP# engine linked into the binary.
 //!
-//! Each thread that asks a host something owns one interpreter, which loads mago's own SDK, then every host's file once, and then serves that
+//! Each thread that asks a host something owns one interpreter, which loads mago's preload, then every host's file once, and then serves that
 //! thread's requests as calls. All hosts share each interpreter, as a PHP analyzer loads every extension into one
 //! process.
 
@@ -32,18 +32,21 @@ use mago_hash::HashMap;
 
 use crate::reduction;
 
-include!(concat!(env!("OUT_DIR"), "/sdk.rs"));
+/// The script each interpreter runs before a host's file: the standard streams a php process gives a host's file, which
+/// may write its log to STDERR, as the CLI defines them. The analysis SDK the hosts run on is the standard library's
+/// `Sharp.Analysis`, whose code the engine reads from `analysis-code` beside mago.
+const PRELOAD: &str = "<?php\n\ndeclare(strict_types=1);\n\nif (!defined('STDIN')) {\n    define('STDIN', fopen('php://stdin', 'rb'));\n    define('STDOUT', fopen('php://stdout', 'wb'));\n    define('STDERR', fopen('php://stderr', 'wb'));\n}\n";
 
 /// The SDK's entry that serves one request with a host's worker, as `[true, response]` or `[false, message]`. A
 /// request and its response are both a list of values, or both a string of bytes.
-const HANDLE: &str = "Mago\\Sdk\\Internal\\Hosts::handle";
+const HANDLE: &str = "Sharp\\Analysis\\Hosts::handle";
 /// The SDK's entry that runs a host's file, which registers the host's worker.
-const LOAD: &str = "Mago\\Sdk\\Internal\\Hosts::load";
+const LOAD: &str = "Sharp\\Analysis\\Hosts::load";
 
 /// The class of the worker a host's file runs, whose code calls each hook.
-const WORKER: &str = "Mago\\Sdk\\Worker";
+const WORKER: &str = "Sharp\\Analysis\\Worker";
 /// The SDK's entry that finds the host whose file declares a class-like.
-const DECLARER: &str = "Mago\\Sdk\\Internal\\Hosts::declarer";
+const DECLARER: &str = "Sharp\\Analysis\\Hosts::declarer";
 /// The CPU time an interpreter may take to move to the configuration's directory.
 const CHDIR: Duration = Duration::from_secs(1);
 
@@ -123,9 +126,10 @@ pub struct Host {
 
 impl Hosts {
     /// Starts the engine for `hosts`, whose interpreters each start in `directory`, the configuration's directory, and
-    /// writes mago's own SDK to `cache`, where each interpreter loads it from. Each interpreter then runs `library`, the
+    /// writes the preload to `cache`, where each interpreter loads it from. Each interpreter then runs `library`, the
     /// autoloader of the standard library that ships with sharp, when there is one, so a host's code reaches the
-    /// library as a program's does.
+    /// library as a program's does, then `autoload`, the project's Composer autoloader, which reaches the project's
+    /// classes before any host's file runs.
     ///
     /// # Errors
     ///
@@ -136,6 +140,7 @@ impl Hosts {
         directory: PathBuf,
         cache: &Path,
         library: Option<PathBuf>,
+        autoload: Option<PathBuf>,
     ) -> Result<Arc<Self>, WorkerError> {
         let id = NEXT_HOSTS.fetch_add(1, Ordering::Relaxed);
         let variables = shared(&hosts, Shared::Variable)?;
@@ -145,8 +150,13 @@ impl Hosts {
         // for `opcache.revalidate_freq` seconds. Set last, so no host's setting undoes it.
         settings.retain(|(name, _)| name.as_bytes() != b"opcache.revalidate_freq");
         settings.push((c"opcache.revalidate_freq".to_owned(), c"0".to_owned()));
-        let preload = write_sdk(cache, id).map_err(WorkerError::Sdk)?;
-        let scripts = std::iter::once(preload).chain(library).collect();
+        if !settings.iter().any(|(name, _)| name.as_bytes() == b"sharp.analysis_code")
+            && let Some(code) = analysis_code()
+        {
+            settings.push((c"sharp.analysis_code".to_owned(), code));
+        }
+        let preload = write_preload(cache, id).map_err(WorkerError::Sdk)?;
+        let scripts = std::iter::once(preload).chain(library).chain(autoload).collect();
         let engine = Engine::new(scripts, variables, settings).map_err(|error| WorkerError::Start(Box::new(error)))?;
         let reducing = hosts.iter().map(|_| AtomicBool::new(false)).collect();
 
@@ -546,39 +556,38 @@ fn shared(hosts: &[HostFile], kind: Shared) -> Result<Vec<(CString, CString)>, W
         .collect()
 }
 
-/// The folder of `cache` that holds mago's SDK, the one each host's interpreter loads, written there unless it is, so
-/// the analysis reads the SDK the hosts run on.
-///
-/// # Errors
-///
-/// Returns the error of writing the SDK.
-pub fn sdk_folder(cache: &Path) -> std::io::Result<PathBuf> {
-    let preload = write_sdk(cache, NEXT_HOSTS.fetch_add(1, Ordering::Relaxed))?;
+/// The folder `analysis-code` beside the running mago, which holds the analysis SDK's code, as a PHP setting's value.
+fn analysis_code() -> Option<CString> {
+    let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let folder = executable.parent()?.join("analysis-code");
 
-    Ok(preload.parent().map_or_else(|| cache.to_path_buf(), Path::to_path_buf))
+    CString::new(folder.into_os_string().into_encoded_bytes()).ok()
 }
 
-/// Writes mago's SDK into the folder of `cache` the SDK's hash names, unless it is there, and returns its preload
-/// script. A folder is written beside it, named by the process and by `hosts`, the id of the [`Hosts`] that writes
-/// it, and renamed into place, so a run that starts meanwhile never reads half of one, and two that start together
-/// never write into one. Once the SDK is in place, every other folder of `cache` but one whose name starts with the
-/// SDK's hash, as another run's half-written one does, is deleted, so the cache holds the SDK of this mago alone, as
-/// the law checker's builds keep only the current one. A folder it can't delete stays for the next start, since the
-/// clean is housekeeping and the hosts start from the current SDK whatever is left beside it.
-fn write_sdk(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
-    let name = format!("{SDK_HASH:016x}");
+/// A hash of the preload, which names the folder mago writes it to.
+fn preload_hash() -> u64 {
+    use std::hash::Hash as _;
+    use std::hash::Hasher as _;
+
+    let mut hasher = std::hash::DefaultHasher::new();
+    PRELOAD.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Writes the preload into the folder of `cache` its hash names, unless it is there, and returns its path. A folder is
+/// written beside it, named by the process and by `hosts`, the id of the [`Hosts`] that writes it, and renamed into
+/// place, so a run that starts meanwhile never reads half of one, and two that start together never write into one.
+/// Once the preload is in place, every other folder of `cache` but one whose name starts with its hash, as another
+/// run's half-written one does, is deleted, so the cache holds the preload of this mago alone. A folder it can't delete
+/// stays for the next start, since the clean is housekeeping.
+fn write_preload(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
+    let name = format!("{:016x}", preload_hash());
     let folder = cache.join(&name);
     let preload = folder.join("preload.php");
     if !preload.is_file() {
         let partial = cache.join(format!("{name}.{}.{hosts}", std::process::id()));
-        for (path, contents) in SDK_FILES {
-            let file = partial.join(path);
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(file, contents)?;
-        }
-        std::fs::write(partial.join("preload.php"), SDK_PRELOAD)?;
+        std::fs::create_dir_all(&partial)?;
+        std::fs::write(partial.join("preload.php"), PRELOAD)?;
         if let Err(error) = std::fs::rename(&partial, &folder) {
             std::fs::remove_dir_all(&partial)?;
             if !preload.is_file() {
@@ -592,7 +601,7 @@ fn write_sdk(cache: &Path, hosts: u64) -> std::io::Result<PathBuf> {
             && !current
             && let Err(error) = std::fs::remove_dir_all(&old)
         {
-            tracing::debug!("The SDK folder {} of another mago stays: {error}.", old.display());
+            tracing::debug!("The preload folder {} of another mago stays: {error}.", old.display());
         }
     }
 
@@ -665,10 +674,11 @@ mod tests {
             })
             .collect();
 
-        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None).unwrap()
+        Hosts::new(hosts, directory.clone(), &directory.join("sdk"), None, None).unwrap()
     }
 
-    const WORKER: &str = "(new Mago\\Sdk\\Worker(new Mago\\Sdk\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
+    const WORKER: &str =
+        "(new Sharp\\Analysis\\Worker(new Sharp\\Analysis\\Extension('acme/tools', 'Tools', '1.0.0')))->run();";
 
     #[test]
     fn two_hosts_that_declare_one_class_are_refused_naming_both_and_the_class() {
@@ -708,7 +718,7 @@ mod tests {
                 ("error_log".to_owned(), "host-errors.log".to_owned()),
             ]),
         };
-        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None).unwrap();
+        let hosts = Hosts::new(vec![host], directory.clone(), &directory.join("sdk"), None, None).unwrap();
 
         let served = hosts.hosts()[0].broadcast(&[Value::String(b"describe".to_vec())]);
 
@@ -724,7 +734,7 @@ mod tests {
         let error = hosts.hosts()[0].broadcast(&[Value::String(b"describe".to_vec())]).unwrap_err().to_string();
 
         assert!(error.starts_with("extension host `routes` could not load: "), "{error}");
-        assert!(error.contains("must call Mago\\Sdk\\Worker::run() once"), "{error}");
+        assert!(error.contains("must call Sharp.Analysis.Worker.run() once"), "{error}");
     }
 
     #[test]
@@ -784,25 +794,25 @@ mod tests {
     /// The SDK cache keeps this mago's SDK alone: the folder another version wrote goes, and the half-written folder of
     /// this version's SDK that another run is filling stays.
     #[test]
-    fn writing_the_sdk_deletes_the_other_versions() {
+    fn writing_the_preload_deletes_the_other_versions() {
         let cache = std::env::temp_dir().join(format!("mago-sdk-versions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
-        let other = format!("{:016x}", SDK_HASH ^ 1);
-        let partial = format!("{SDK_HASH:016x}.1.2");
+        let other = format!("{:016x}", preload_hash() ^ 1);
+        let partial = format!("{:016x}.1.2", preload_hash());
         for folder in [&other, &partial] {
             std::fs::create_dir_all(cache.join(folder)).unwrap();
             std::fs::write(cache.join(folder).join("preload.php"), "<?php\n").unwrap();
         }
 
-        let preload = write_sdk(&cache, 3).unwrap();
+        let preload = write_preload(&cache, 3).unwrap();
 
         let mut kept: Vec<String> = std::fs::read_dir(&cache)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         kept.sort();
-        assert_eq!(kept, [format!("{SDK_HASH:016x}"), partial]);
-        assert_eq!(preload, cache.join(format!("{SDK_HASH:016x}")).join("preload.php"));
+        assert_eq!(kept, [format!("{:016x}", preload_hash()), partial]);
+        assert_eq!(preload, cache.join(format!("{:016x}", preload_hash())).join("preload.php"));
         assert!(preload.is_file());
         std::fs::remove_dir_all(&cache).unwrap();
     }
@@ -811,23 +821,23 @@ mod tests {
     /// folder with no write permission, stays, and the hosts still get the current SDK.
     #[cfg(unix)]
     #[test]
-    fn writing_the_sdk_keeps_working_when_an_old_version_cant_be_deleted() {
+    fn writing_the_preload_keeps_working_when_an_old_version_cant_be_deleted() {
         use std::os::unix::fs::PermissionsExt;
 
         let cache = std::env::temp_dir().join(format!("mago-sdk-undeletable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
-        let other = cache.join(format!("{:016x}", SDK_HASH ^ 1));
+        let other = cache.join(format!("{:016x}", preload_hash() ^ 1));
         let held = other.join("held");
         std::fs::create_dir_all(&held).unwrap();
         std::fs::write(held.join("preload.php"), "<?php\n").unwrap();
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-        let preload = write_sdk(&cache, 4);
+        let preload = write_preload(&cache, 4);
 
         let still_there = held.join("preload.php").is_file();
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::remove_dir_all(&cache).unwrap();
-        assert_eq!(preload.unwrap(), cache.join(format!("{SDK_HASH:016x}")).join("preload.php"));
+        assert_eq!(preload.unwrap(), cache.join(format!("{:016x}", preload_hash())).join("preload.php"));
         assert!(still_there, "the old version's folder stays");
     }
 }

@@ -518,7 +518,7 @@ fn method_projection(
                 object(
                     sdk_class!("Analyzer\\Metadata\\MemberIdentifier"),
                     vec![
-                        ("class", string(class_like.original_name.as_bytes())),
+                        ("className", string(class_like.original_name.as_bytes())),
                         // The name the class answers to, so a trait's method under an alias is the alias.
                         (
                             "member",
@@ -599,9 +599,9 @@ fn method_projection(
                 },
             ),
             ("visibility", details.map_or(Value::Null, |method| visibility(method.visibility))),
-            ("final", detail(|method| method.is_final)),
-            ("abstract", detail(|method| method.is_abstract)),
-            ("static", detail(|method| method.is_static)),
+            ("isFinal", detail(|method| method.is_final)),
+            ("isAbstract", detail(|method| method.is_abstract)),
+            ("isStatic", detail(|method| method.is_static)),
             ("constructor", detail(|method| method.is_constructor)),
             (
                 "whereConstraints",
@@ -923,10 +923,10 @@ pub(super) fn class_like(
 ) -> Result<Value, ExternalAnalyzerError> {
     let dialect = session.dialect(metadata.span);
     let kind = match metadata.kind {
-        SymbolKind::Class => "Class_",
-        SymbolKind::Enum => "Enum",
-        SymbolKind::Trait => "Trait",
-        SymbolKind::Interface => "Interface",
+        SymbolKind::Class => "ClassDeclaration",
+        SymbolKind::Enum => "EnumDeclaration",
+        SymbolKind::Trait => "TraitDeclaration",
+        SymbolKind::Interface => "InterfaceDeclaration",
     };
 
     Ok(object(
@@ -1044,7 +1044,7 @@ fn function_like(
     let dialect = session.dialect(metadata.span);
     let method = metadata.method_metadata.as_ref();
     let kind = match metadata.kind {
-        FunctionLikeKind::Function => "Function_",
+        FunctionLikeKind::Function => "Function",
         FunctionLikeKind::Method => "Method",
         FunctionLikeKind::Closure => "Closure",
         FunctionLikeKind::ArrowFunction => "ArrowFunction",
@@ -1077,9 +1077,9 @@ fn function_like(
             ("flags", flags(metadata.flags)),
             ("availableVersions", version_ranges(&metadata.version_constraint)),
             ("visibility", method.map_or(Value::Null, |method| visibility(method.visibility))),
-            ("final", Value::Bool(method.is_some_and(|method| method.is_final))),
-            ("abstract", Value::Bool(method.is_some_and(|method| method.is_abstract))),
-            ("static", Value::Bool(method.is_some_and(|method| method.is_static))),
+            ("isFinal", Value::Bool(method.is_some_and(|method| method.is_final))),
+            ("isAbstract", Value::Bool(method.is_some_and(|method| method.is_abstract))),
+            ("isStatic", Value::Bool(method.is_some_and(|method| method.is_static))),
             ("constructor", Value::Bool(method.is_some_and(|method| method.is_constructor))),
             ("whereConstraints", where_constraints(method, codebase, session)?),
             ("isGenerated", Value::Bool(metadata.flags.contains(MetadataFlags::GENERATED))),
@@ -1269,12 +1269,8 @@ fn array_key(key: &ArrayKey) -> Value {
     };
 
     object(
-        sdk_class!("Analyzer\\Type\\ArrayKey"),
-        vec![
-            ("kind", case(sdk_class!("Analyzer\\Type\\ArrayKeyKind"), kind)),
-            ("value", value),
-            ("constant", constant),
-        ],
+        sdk_class!("Types\\ArrayKey"),
+        vec![("kind", case(sdk_class!("Types\\ArrayKeyKind"), kind)), ("value", value), ("constant", constant)],
     )
 }
 
@@ -1378,7 +1374,7 @@ fn property_hooks(
                             .unwrap_or(Value::Null),
                     ),
                     ("returnsByReference", Value::Bool(hook.returns_by_ref)),
-                    ("abstract", Value::Bool(hook.is_abstract)),
+                    ("isAbstract", Value::Bool(hook.is_abstract)),
                     ("attributes", attributes(&hook.attributes, codebase, session)?),
                     ("returnType", optional_type_metadata(hook.return_type_metadata.as_ref(), codebase, session)?),
                     ("hasDocblock", Value::Bool(hook.has_docblock)),
@@ -1700,7 +1696,7 @@ fn constant_expression(
                     Ok(Value::List(vec![key, constant_expression(value, false, codebase, session)?]))
                 })
                 .collect::<Result<_, ExternalAnalyzerError>>()?;
-            built("Array_", Value::Null, Value::Null, Value::List(items), Value::List(Vec::new()), Value::Null)
+            built("Array", Value::Null, Value::Null, Value::List(items), Value::List(Vec::new()), Value::Null)
         }
         ConstantExpression::ClassName(class) => named("ClassName", string(class.as_bytes())),
         ConstantExpression::ClassConstant(class, constant) => built(
@@ -1723,7 +1719,7 @@ fn constant_expression(
                 })
                 .collect::<Result<_, ExternalAnalyzerError>>()?;
             built(
-                "New_",
+                "New",
                 string(class.as_bytes()),
                 Value::Null,
                 Value::List(Vec::new()),
@@ -1784,8 +1780,8 @@ fn templates(
                             .transpose()?
                             .unwrap_or(Value::Null),
                     ),
-                    ("variance", case(sdk_class!("Analyzer\\Type\\Variance"), variance)),
-                    ("readonly", Value::Bool(readonly.is_some_and(|names| names.contains(name)))),
+                    ("variance", case(sdk_class!("Types\\Variance"), variance)),
+                    ("isReadOnly", Value::Bool(readonly.is_some_and(|names| names.contains(name)))),
                 ],
             ))
         })
@@ -1855,7 +1851,7 @@ fn flags(flags: MetadataFlags) -> Value {
 
 fn visibility(visibility: Visibility) -> Value {
     case(
-        sdk_class!("Analyzer\\Type\\Visibility"),
+        "Sharp\\Visibility",
         match visibility {
             Visibility::Public => "Public",
             Visibility::Protected => "Protected",

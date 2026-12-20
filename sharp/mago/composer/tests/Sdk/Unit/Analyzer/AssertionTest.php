@@ -2,26 +2,26 @@
 
 declare(strict_types=1);
 
-namespace Mago\Tests\Sdk\Unit\Analyzer;
+namespace Sharp\Analysis\Tests\Unit\Analyzer;
 
-use Mago\Sdk\Analyzer\Assertion\ArrayKeyAssertion;
-use Mago\Sdk\Analyzer\Assertion\ArrayKeyAssertionKind;
-use Mago\Sdk\Analyzer\Assertion\CountabilityAssertion;
-use Mago\Sdk\Analyzer\Assertion\CountabilityAssertionKind;
-use Mago\Sdk\Analyzer\Assertion\IntegerAssertion;
-use Mago\Sdk\Analyzer\Assertion\IntegerAssertionKind;
-use Mago\Sdk\Analyzer\Assertion\SimpleAssertion;
-use Mago\Sdk\Analyzer\Assertion\SimpleAssertionKind;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertion;
-use Mago\Sdk\Analyzer\Assertion\TypeAssertionKind;
-use Mago\Sdk\Analyzer\Assertion\VariableAssertion;
-use Mago\Sdk\Analyzer\Assertion\VariableAssertionKind;
-use Mago\Sdk\Analyzer\InvocationAssertions;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ArrayKey;
-use Mago\Sdk\Analyzer\Type\ArrayKeyKind;
-use Mago\Sdk\Exception\InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Sharp\Analysis\Analyzer\Assertion\ArrayKeyAssertion;
+use Sharp\Analysis\Analyzer\Assertion\ArrayKeyAssertionKind;
+use Sharp\Analysis\Analyzer\Assertion\CountabilityAssertion;
+use Sharp\Analysis\Analyzer\Assertion\CountabilityAssertionKind;
+use Sharp\Analysis\Analyzer\Assertion\IntegerAssertion;
+use Sharp\Analysis\Analyzer\Assertion\IntegerAssertionKind;
+use Sharp\Analysis\Analyzer\Assertion\SimpleAssertion;
+use Sharp\Analysis\Analyzer\Assertion\SimpleAssertionKind;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertion;
+use Sharp\Analysis\Analyzer\Assertion\TypeAssertionKind;
+use Sharp\Analysis\Analyzer\Assertion\VariableAssertion;
+use Sharp\Analysis\Analyzer\Assertion\VariableAssertionKind;
+use Sharp\Analysis\Analyzer\InvocationAssertions;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ArrayKey;
+use Sharp\Analysis\Types\ArrayKeyKind;
+use Sharp\ArgumentException;
 
 final class AssertionTest extends TestCase
 {
@@ -49,14 +49,14 @@ final class AssertionTest extends TestCase
 
     public function testCountAssertionsRejectNegativeValues(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new IntegerAssertion(IntegerAssertionKind::HasExactCount, -1);
     }
 
     public function testVariableAssertionsRejectEmptyNames(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new VariableAssertion(VariableAssertionKind::IsGreaterThan, '');
     }
@@ -84,7 +84,7 @@ final class AssertionTest extends TestCase
 
     public function testInvocationAssertionsRejectEmptyFactLists(): void
     {
-        $this->expectException(InvalidArgumentException::class);
+        $this->expectException(ArgumentException::class);
 
         new InvocationAssertions(assertions: ['$value' => []]);
     }

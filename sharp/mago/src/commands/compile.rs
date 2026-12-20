@@ -5518,34 +5518,34 @@ mod tests {
 
 declare(strict_types=1);
 
-use Mago\Sdk\Analyzer\MethodReturnTypeProvider;
-use Mago\Sdk\Analyzer\MethodTarget;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\ReturnTypeProviderContext;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\MethodReturnTypeProvider;
+use Sharp\Analysis\Analyzer\MethodTarget;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Analyzer\ReturnTypeProviderContext;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 final class Boxes implements Plugin, MethodReturnTypeProvider
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('boxes', 'Boxes', 'Types the value of a box.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
         $registry->registerMethodReturnTypeProvider($this);
     }
 
-    public function getTargets(): array
+    public array $targets { get
     {
         return [MethodTarget::allMethods('App\\Box')];
-    }
+    } }
 
-    public function getReturnType(ReturnTypeProviderContext $context): ?Type
+    public function returnType(ReturnTypeProviderContext $context): ?Type
     {
         return $context->invocation->name === 'value' ? Type::string() : null;
     }

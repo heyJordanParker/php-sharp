@@ -5,27 +5,26 @@ declare(strict_types=1);
 namespace Mago\Tests\Sdk\Fixtures;
 
 use Closure;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\Codebase;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Analyzer\Type;
-use Mago\Sdk\Analyzer\Type\ClassLikeStringKind;
-use Mago\Sdk\Analyzer\Type\ClassLikeStringType;
-use Mago\Sdk\Analyzer\Type\ClassLikeStringVariant;
-use Mago\Sdk\Analyzer\Type\EnumType;
-use Mago\Sdk\Analyzer\Type\NamedObjectType;
-use Mago\Sdk\Analyzer\Type\ObjectProperty;
-use Mago\Sdk\Analyzer\Type\ObjectShapeType;
-use Mago\Sdk\Analyzer\Type\ScalarType;
-use Mago\Sdk\Analyzer\Type\ScalarTypeKind;
-use Mago\Sdk\Analyzer\TypeComparison;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Internal\Hosts;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\Codebase;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Type;
+use Sharp\Analysis\Types\ClassLikeStringKind;
+use Sharp\Analysis\Types\ClassLikeStringType;
+use Sharp\Analysis\Types\ClassLikeStringVariant;
+use Sharp\Analysis\Types\EnumType;
+use Sharp\Analysis\Types\NamedObjectType;
+use Sharp\Analysis\Types\ObjectProperty;
+use Sharp\Analysis\Types\ObjectShapeType;
+use Sharp\Analysis\Types\ScalarType;
+use Sharp\Analysis\Types\ScalarTypeKind;
+use Sharp\Analysis\Analyzer\TypeComparison;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 use ReflectionMethod;
 
 use function array_slice;
@@ -46,10 +45,10 @@ final class OwnerListingHook implements AfterFileAnalysisHook
 
     private static int $queries = 0;
 
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [];
-    }
+    } }
 
     /**
      * A type that names class-likes only inside an intersection, a class string, an enum and an object shape.
@@ -75,14 +74,14 @@ final class OwnerListingHook implements AfterFileAnalysisHook
             $classString(
                 new ClassLikeStringType(
                     ClassLikeStringVariant::OfType,
-                    ClassLikeStringKind::Class_,
+                    ClassLikeStringKind::ClassString,
                     constraint: $named('Invoice'),
                 ),
             ),
             $classString(
                 new ClassLikeStringType(
                     ClassLikeStringVariant::Literal,
-                    ClassLikeStringKind::Class_,
+                    ClassLikeStringKind::ClassString,
                     literal: 'Shipment',
                 ),
             ),
@@ -145,14 +144,14 @@ final class OwnerListingHook implements AfterFileAnalysisHook
 
 final class OwnerListingPlugin implements Plugin
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition(
             'reads-proof',
             'Reads proof',
             'Lists every method that carries #[Owner] after each file.',
         );
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {
@@ -167,40 +166,4 @@ $worker = new Worker(new Extension(
     analyzerPlugins: [new OwnerListingPlugin()],
 ));
 
-/**
- * The worker's response to a request, cut short or naming a file mago did not analyze when the environment asks.
- *
- * @param list<null|bool|int|float|string|list<mixed>> $response
- *
- * @return list<null|bool|int|float|string|list<mixed>>
- */
-function corrupt_reads_response(array $response): array
-{
-    if (($response[1] ?? null) !== 0x8009) {
-        return $response;
-    }
-
-    if (getenv('MAGO_READS_SHORT') === '1') {
-        return array_slice($response, 0, -1);
-    }
-
-    $corrupted = [];
-    foreach ($response as $value) {
-        $corrupted[] = $value === 'src/A.php' ? 'src/b.php' : $value;
-    }
-
-    return $corrupted;
-}
-
-$corrupt_reads = getenv('MAGO_READS_SHORT') === '1' || getenv('MAGO_READS_UNKNOWN') === '1';
-if ($corrupt_reads) {
-    /** @var Closure(list<null|bool|int|float|string|list<mixed>>): list<null|bool|int|float|string|list<mixed>> $handle */
-    $handle = (new ReflectionMethod($worker, 'handleRequest'))->getClosure($worker);
-    Hosts::register(static fn(array $payload): array => \Mago\Tests\Sdk\Fixtures\corrupt_reads_response($handle(
-        $payload,
-    )));
-}
-
-if (!$corrupt_reads) {
-    $worker->run();
-}
+$worker->run();

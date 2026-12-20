@@ -4,19 +4,19 @@ declare(strict_types=1);
 
 namespace Mago\Tests\Sdk\Fixtures;
 
-use Mago\Sdk\Analyzer\AfterAnalysisContext;
-use Mago\Sdk\Analyzer\AfterAnalysisHook;
-use Mago\Sdk\Analyzer\AfterFileAnalysisContext;
-use Mago\Sdk\Analyzer\AfterFileAnalysisHook;
-use Mago\Sdk\Analyzer\FileAnalysisRequirement;
-use Mago\Sdk\Analyzer\Metadata\MemberIdentifier;
-use Mago\Sdk\Analyzer\Metadata\MethodFields;
-use Mago\Sdk\Analyzer\Metadata\MethodMetadataProjection;
-use Mago\Sdk\Analyzer\Plugin;
-use Mago\Sdk\Analyzer\PluginDefinition;
-use Mago\Sdk\Analyzer\PluginRegistry;
-use Mago\Sdk\Extension;
-use Mago\Sdk\Worker;
+use Sharp\Analysis\Analyzer\AfterAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterAnalysisHook;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
+use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
+use Sharp\Analysis\Analyzer\FileAnalysisRequirement;
+use Sharp\Analysis\Analyzer\Metadata\MemberIdentifier;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Metadata\MethodMetadataProjection;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
 
 use function array_map;
 use function array_unique;
@@ -35,10 +35,10 @@ require_once dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 final class QueriesHook implements AfterFileAnalysisHook
 {
-    public function getRequirements(): array
+    public array $requirements { get
     {
         return [FileAnalysisRequirement::ExpressionTypes];
-    }
+    } }
 
     public function afterFileAnalysis(AfterFileAnalysisContext $context): void
     {
@@ -51,8 +51,8 @@ final class QueriesHook implements AfterFileAnalysisHook
                 (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
                 'file '
                 . json_encode([
-                    'expressions' => $strings($context->analysis->getAllExpressionTypes()),
-                    'returns' => $strings($context->analysis->getInferredReturnTypes()),
+                    'expressions' => $strings($context->analysis->allExpressionTypes()),
+                    'returns' => $strings($context->analysis->inferredReturnTypes()),
                 ])
                 . "\n",
                 FILE_APPEND | LOCK_EX,
@@ -71,15 +71,15 @@ final class QueriesHook implements AfterFileAnalysisHook
          */
         $names = static fn(array $methods): array => array_map(
             static fn(MethodMetadataProjection $method): string => (
-                $method->method->class . '::' . $method->method->member
+                $method->method->className . '::' . $method->method->member
             ),
             $methods,
         );
         $answers = [];
         foreach (['App\Shelf::counts', 'Lib\Sink::take'] as $method) {
             [$class, $name] = explode('::', $method);
-            $metadata = $codebase->getMethod($class, $name);
-            $found = $codebase->findMethods(class: $class, name: $name, fields: MethodFields::ALL);
+            $metadata = $codebase->method($class, $name);
+            $found = $codebase->findMethods(className: $class, name: $name, fields: MethodFields::ALL);
             $answers[$method] = [
                 'return' => (string) $metadata?->returnType?->type,
                 'parameters' => array_map(
@@ -89,7 +89,7 @@ final class QueriesHook implements AfterFileAnalysisHook
                 'found' => array_map(static fn($method): string => (string) $method->returnType?->type, $found),
             ];
         }
-        $answers['property'] = (string) $codebase->getProperty('App\Shelf', '$stock')?->type?->type;
+        $answers['property'] = (string) $codebase->property('App\Shelf', '$stock')?->type?->type;
         $answers['missing'] = $codebase->checkMultipleClassLikesExist(['MissingB', 'App\Shelf', 'MissingA']);
         $answers['descendants'] = $names($codebase->findMethods(
             descendantsOf: 'Base',
@@ -109,7 +109,7 @@ final class QueriesHook implements AfterFileAnalysisHook
         ];
 
         if (getenv('MAGO_QUERIES_EXTRA') === '1') {
-            $attribute = $codebase->getClass('App\Crate')?->attributes[0] ?? null;
+            $attribute = $codebase->class('App\Crate')?->attributes[0] ?? null;
             $argument = $attribute?->arguments[0] ?? null;
             $answers = ['attribute' => $argument?->value?->value];
         }
@@ -129,20 +129,20 @@ final class ReferencesHook implements AfterAnalysisHook
         $references = $context->analysis->references;
         $count = static fn(array $found): int => count($found);
         $answers = [
-            'from sharp' => $count($references->getReferencesFrom(new MemberIdentifier('App\Shelf', 'counts'))),
-            'from sharp in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+            'from sharp' => $count($references->referencesFrom(new MemberIdentifier('App\Shelf', 'counts'))),
+            'from sharp in another case' => $count($references->referencesFrom(new MemberIdentifier(
                 'APP\SHELF',
                 'COUNTS',
             ))),
-            'from plain in another case' => $count($references->getReferencesFrom(new MemberIdentifier(
+            'from plain in another case' => $count($references->referencesFrom(new MemberIdentifier(
                 'LIB\CALLER',
                 'RUN',
             ))),
-            'to plain in another case' => $count($references->getReferencesTo(new MemberIdentifier(
+            'to plain in another case' => $count($references->referencesTo(new MemberIdentifier(
                 'lib\sink',
                 'TAKE',
             ))),
-            'to sharp' => $count($references->getReferencesTo(new MemberIdentifier('App\Shelf', '$stock'))),
+            'to sharp' => $count($references->referencesTo(new MemberIdentifier('App\Shelf', '$stock'))),
         ];
         file_put_contents(
             (string) getenv('MAGO_INVOCATION_AUDIT_LOG'),
@@ -154,10 +154,10 @@ final class ReferencesHook implements AfterAnalysisHook
 
 final class QueriesPlugin implements Plugin
 {
-    public function getDefinition(): PluginDefinition
+    public PluginDefinition $definition { get
     {
         return new PluginDefinition('queries-proof', 'Queries proof', 'Logs the answers of metadata queries.');
-    }
+    } }
 
     public function register(PluginRegistry $registry): void
     {

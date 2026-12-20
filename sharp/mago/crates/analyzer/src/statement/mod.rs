@@ -201,6 +201,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
                                 module::check_import_cycle(context, item.name.span());
                             }
                             use_statement::check_internal_import(context, &item.name);
+                            use_statement::check_analysis_import(context, &item.name);
                             let imported_name = item
                                 .alias
                                 .as_ref()

@@ -85,8 +85,17 @@ pub fn copied_install() -> CopiedInstall {
     let copied =
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
     assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
+    copy_code_beside(built, &sharp);
 
     CopiedInstall { _folder: folder, sharp, library }
+}
+
+/// Links the library's and the analysis SDK's compiled code that sit beside `built` to beside `copy`, where the engine
+/// of `copy` reads them.
+fn copy_code_beside(built: &Path, copy: &Path) {
+    for folder in ["library-code", "analysis-code"] {
+        std::os::unix::fs::symlink(built.with_file_name(folder), copy.with_file_name(folder)).unwrap();
+    }
 }
 
 /// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in
@@ -103,6 +112,7 @@ pub fn linked_install() -> CopiedInstall {
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
     assert!(copied.success(), "cp -R of the library beside {} failed", built.display());
     std::os::unix::fs::symlink("../libexec/sharp/library", folder.path().join("bin/library")).unwrap();
+    copy_code_beside(built, &sharp);
 
     CopiedInstall { _folder: folder, sharp, library }
 }
@@ -130,7 +140,17 @@ pub fn release_library(package: &Path) {
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
         .unwrap_or_else(|_| serde_json::json!({"name": "heyjordanparker/php-sharp-composer"}));
     manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
+    manifest["config"] = serde_json::json!({"vendor-dir": "vendor"});
     write(package, "composer.json", &manifest.to_string());
+    // The package requires psr/container and psr/event-dispatcher, whose interfaces its PSR adapters implement, so its
+    // compile reads them from its vendor folder.
+    let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/Psr");
+    for (folder, psr) in [("Container", "container"), ("EventDispatcher", "event-dispatcher")] {
+        for file in files_under(&harness.join(folder)) {
+            let source = std::fs::read_to_string(harness.join(folder).join(&file)).unwrap();
+            write(package, &format!("vendor/psr/{psr}/src/{}", file.display()), &source);
+        }
+    }
     compile_succeeds(package);
 }
 

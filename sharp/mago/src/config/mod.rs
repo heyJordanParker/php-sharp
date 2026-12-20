@@ -381,7 +381,7 @@ impl Configuration {
         configuration.environment = environment;
         // A run with no extension host reads the same sources, the hosts' files and their SDK, as a run with them, so
         // the two analyze and compile one project.
-        configuration.read_hosts_code()?;
+        configuration.read_hosts_code();
         if cli_overrides.no_extensions {
             configuration.extension_hosts.clear();
         }
@@ -691,19 +691,12 @@ impl Configuration {
     /// Reads the code of each enabled extension host, spec section 5. The project runs a host's file and each PHP# file
     /// of its code folder, which the host's file requires, so each is a source of the analysis whatever `excludes` or
     /// `[source] paths` say: its calls are uses, and its issues report as any source's do, and a PHP# one compiles for
-    /// the hosts before they start. The linter, the formatter and the guard leave them out. The analysis scans the SDK the hosts run on,
-    /// the one mago writes to its cache, as vendored files, so a host's file finds `Mago\Sdk` with no Composer package.
-    ///
-    /// # Errors
-    ///
-    /// Returns the error of finding mago's cache or writing the SDK to it.
-    fn read_hosts_code(&mut self) -> Result<(), Error> {
+    /// the hosts before they start. The linter, the formatter and the guard leave them out. A host's code finds the
+    /// analysis SDK, `Sharp.Analysis`, in the standard library.
+    fn read_hosts_code(&mut self) {
         if !self.extension_hosts.values().any(|host| host.enabled) {
-            return Ok(());
+            return;
         }
-        let cache = mago_sharp_lean::cache_root(&self.environment).map_err(Error::Sdk)?.join("sdk");
-        let sdk = mago_extension::sdk_folder(&cache).map_err(Error::Sdk)?;
-        self.source.includes.push(sdk.to_string_lossy().into_owned());
 
         let workspace = self.source.workspace.clone();
         let files: Vec<String> = self
@@ -738,8 +731,6 @@ impl Configuration {
             }
             self.host_files.push(file);
         }
-
-        Ok(())
     }
 }
 
