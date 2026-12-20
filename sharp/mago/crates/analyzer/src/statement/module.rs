@@ -1401,6 +1401,16 @@ fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: 
         if binding.binds_dispatcher(context.codebase) {
             return;
         }
+        let Some(replaced) =
+            context.codebase.modules.iter().filter(|module| module.kind != ModuleKind::Test).find(|module| {
+                module
+                    .bindings
+                    .iter()
+                    .any(|base| base.service_id == binding.service_id && base.target == binding.target)
+            })
+        else {
+            return;
+        };
         let mut effects: Vec<String> = context
             .codebase
             .class_likes
@@ -1412,9 +1422,12 @@ fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: 
         let served_name = display_class_like_name(context, served.original_name);
         context.collector.report_with_code(
             IssueCode::TestReplacesNonEffect,
-            Issue::error(format!("A test replaces only an effect, and `{served_name}` is no effect."))
-                .with_annotation(Annotation::primary(binding.span).with_message("Replaces a class that is no effect."))
-                .with_help(format!("Bind a fake of one of the effects: {}.", effects.join(", "))),
+            Issue::error(format!(
+                "A test replaces only an effect, and `{served_name}` is no effect: `{}` binds it.",
+                replaced.file
+            ))
+            .with_annotation(Annotation::primary(binding.span).with_message("Replaces a class that is no effect."))
+            .with_help(format!("Bind a fake of one of the effects: {}.", effects.join(", "))),
         );
         return;
     }

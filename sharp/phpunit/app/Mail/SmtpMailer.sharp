@@ -2,5 +2,5 @@ namespace App.Mail;
 
 public class SmtpMailer : Mailer
 {
-    public string name() => "smtp";
+    public override string name() => "smtp";
 }

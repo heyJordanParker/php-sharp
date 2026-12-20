@@ -60,9 +60,9 @@ const CONTAINER_APP = [
     'app/Mail/Mailer.sharp' => <<<'SHARP'
 namespace App.Mail;
 
-public interface Mailer
+public effect abstract class Mailer
 {
-    string name();
+    public abstract string name();
 }
 SHARP,
     'app/Mail/SmtpMailer.sharp' => <<<'SHARP'
@@ -70,7 +70,7 @@ namespace App.Mail;
 
 public class SmtpMailer : Mailer
 {
-    public string name() => "smtp";
+    public override string name() => "smtp";
 }
 SHARP,
     'app/Mail/QueueMailer.sharp' => <<<'SHARP'
@@ -78,7 +78,7 @@ namespace App.Mail;
 
 public class QueueMailer : Mailer
 {
-    public string name() => "queue";
+    public override string name() => "queue";
 }
 SHARP,
     'app/Mail/LogMailer.sharp' => <<<'SHARP'
@@ -86,7 +86,7 @@ namespace App.Mail;
 
 public class LogMailer : Mailer
 {
-    public string name() => "log";
+    public override string name() => "log";
 }
 SHARP,
     'app/Pricing/PriceRule.sharp' => <<<'SHARP'

@@ -1,6 +1,6 @@
 namespace App.Mail;
 
-public interface Mailer
+public effect abstract class Mailer
 {
-    string name();
+    public abstract string name();
 }

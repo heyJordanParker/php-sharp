@@ -5,9 +5,9 @@ A test class takes its services in its main constructor, filled from its file's 
 require __DIR__ . '/Container.inc';
 
 $root = container_project('container-phpunit-services', [
-    'app/Billing/Mailer.sharp' => "namespace App.Billing;\n\npublic interface Mailer\n{\n    void send(string to);\n}\n",
-    'app/Billing/NullMailer.sharp' => "namespace App.Billing;\n\npublic class NullMailer : Mailer\n{\n    public void send(string to) { }\n}\n",
-    'app/Billing/FakeMailer.sharp' => "namespace App.Billing;\n\npublic class FakeMailer : Mailer\n{\n    public List<string> sent { get; private set; } = [];\n\n    public void send(string to)\n    {\n        this.sent.add(to);\n    }\n}\n",
+    'app/Billing/Mailer.sharp' => "namespace App.Billing;\n\npublic effect abstract class Mailer\n{\n    public abstract void send(string to);\n}\n",
+    'app/Billing/NullMailer.sharp' => "namespace App.Billing;\n\npublic class NullMailer : Mailer\n{\n    public override void send(string to) { }\n}\n",
+    'app/Billing/FakeMailer.sharp' => "namespace App.Billing;\n\npublic class FakeMailer : Mailer\n{\n    public List<string> sent { get; private set; } = [];\n\n    public override void send(string to)\n    {\n        this.sent.add(to);\n    }\n}\n",
     'app/Billing/Checkout.sharp' => "namespace App.Billing;\n\npublic class Checkout\n{\n    public Checkout(private Mailer mailer) { }\n\n    public void pay(string to)\n    {\n        this.mailer.send(to);\n    }\n}\n",
     'app/Billing/Module.sharp' => "namespace App.Billing;\n\nmodule\n{\n    singleton Mailer = NullMailer;\n    transient Checkout = Checkout;\n}\n",
     'tests/Billing/CheckoutTest.sharp' => <<<'SHARP'

@@ -12,16 +12,19 @@ sharp_install($scratch);
 
 sharp($scratch, 'new console hello');
 $hello = "$scratch/hello";
-file_put_contents("$hello/tests/Mailbox.sharp", "namespace Tests;\n\npublic class Mailbox\n{\n    internal int size() => 3;\n}\n");
+mkdir("$hello/app/Mail", 0777, true);
+file_put_contents("$hello/app/Mail/Mailbox.sharp", "namespace App.Mail;\n\npublic class Mailbox\n{\n    internal int size() => 3;\n}\n");
+file_put_contents("$hello/app/Mail/Module.sharp", "namespace App.Mail;\n\nmodule\n{\n    singleton Mailbox = Mailbox;\n}\n");
+file_put_contents("$hello/tests/FakeMailbox.sharp", "namespace App.Mail;\n\npublic class FakeMailbox : Mailbox\n{\n}\n");
 file_put_contents("$hello/tests/MailTests.sharp", <<<'SHARP'
-namespace Tests;
+namespace App.Mail;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 
-module : Tests
+module : App.Mail
 {
-    singleton Mailbox = Mailbox;
+    singleton Mailbox = FakeMailbox;
 }
 
 public class MailTests
@@ -44,5 +47,5 @@ remove_install($scratch);
 remove_project($scratch);
 ?>
 --EXPECT--
-tests/MailTests.sharp:8:5:error - test-replaces-non-effect: A test replaces only an effect, and `Mailbox` is no effect.
+tests/MailTests.sharp:8:5:error - test-replaces-non-effect: A test replaces only an effect, and `Mailbox` is no effect: `app/Mail/Module.sharp` binds it.
 exit 1
