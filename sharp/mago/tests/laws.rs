@@ -2483,6 +2483,40 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     );
 }
 
+/// A law a package's interface states is proved by each class of the project that implements it, so a project class
+/// that breaks it is refused with the law's name.
+#[test]
+fn build_refuses_a_project_class_that_breaks_a_law_a_package_interface_states() {
+    let build = |value: &str| {
+        let directory = lawful_project(&[
+            (
+                "vendor/acme/pay/composer.json",
+                "{\n    \"autoload\": {\n        \"psr-4\": {\n            \"Acme\\\\\": \"src/\"\n        }\n    }\n}\n",
+            ),
+            (
+                "vendor/acme/pay/src/Priced.sharp",
+                "namespace Acme;\n\npublic interface Priced\n{\n    int cents { get; }\n\n    law neverNegative(Priced p) => p.cents >= 0;\n}\n",
+            ),
+            (
+                "app/Shared/Fee.sharp",
+                &format!(
+                    "namespace App.Shared;\n\nimport Acme.Priced;\n\npublic class Fee : Priced\n{{\n    public int cents => {value};\n}}\n"
+                ),
+            ),
+        ]);
+        let output = analyze(directory.path());
+
+        (directory, output)
+    };
+
+    let (_directory, lawful) = build("5");
+    assert_eq!(lawful.status.code(), Some(0), "{}", printed(&lawful));
+
+    let (_directory, broken) = build("-5");
+    assert_eq!(broken.status.code(), Some(1), "{}", printed(&broken));
+    assert!(printed(&broken).contains("neverNegative"), "{}", printed(&broken));
+}
+
 /// `sharp build` refuses a law that reaches a package's PHP# file with an error for that file's errors, and reports the
 /// compile's refusal of the package's file once.
 #[test]
