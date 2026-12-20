@@ -1106,6 +1106,7 @@ jobs:
             /sharp/docker/closure.lean
             /sharp/mago/
             /sharp/composer/
+            /sharp/harness/Psr/
             /Zend/tests/sharp/Generics/Catalog.sharp
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
