@@ -50,8 +50,17 @@ impl Install {
 
     /// Runs the install's Composer on the project in `workspace` with the install's engine, and exits as Composer does.
     pub fn composer(&self, workspace: &Path, arguments: &[&str]) -> ExitCode {
+        let bootstrap = match composer_bootstrap() {
+            Ok(bootstrap) => bootstrap,
+            Err(error) => {
+                eprintln!("error: sharp can't write Composer's start script: {error}.");
+
+                return ExitCode::FAILURE;
+            }
+        };
         let status = mago_database::process::status(
             self.program()
+                .arg(bootstrap)
                 .arg(&self.composer)
                 .args(arguments)
                 .arg("--no-interaction")
@@ -68,6 +77,21 @@ impl Install {
             }
         }
     }
+}
+
+/// The script that starts Composer's console application from the phar it is given as its first argument, as the phar's
+/// `bin/composer` does, written to mago's cache folder when the file there differs.
+fn composer_bootstrap() -> std::io::Result<PathBuf> {
+    const SCRIPT: &str = include_str!("composer.php");
+    let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())?.join("composer");
+    let script = cache.join("start.php");
+    if std::fs::read_to_string(&script).is_ok_and(|current| current == SCRIPT) {
+        return Ok(script);
+    }
+    std::fs::create_dir_all(&cache)?;
+    std::fs::write(&script, SCRIPT)?;
+
+    Ok(script)
 }
 
 /// Installs the project's packages from its `composer.lock`, with the Composer and the engine the install holds.
