@@ -7514,8 +7514,8 @@ fn a_call_of_a_case_s_name_never_runs_the_name_as_a_function() {
     assert_eq!(
         refusals(("src/App/Shop.sharp", sharp), &[INTERACTION, POPUP_INTERACTION, level]),
         [
-            "5:73 ambiguous-object-method-access `audience.name()` calls a method on `Interaction` but a function in a property on `Level`, so PHP# cannot tell how to call it. | Narrow `audience` to one class first, as in `if (audience is Interaction interaction)`.",
-            "7:54 non-existent-method Method `Level.name` does not exist. | Ensure the method `Level.name` is defined.",
+            "5:73 ambiguous-object-method-access `audience.name()` calls a method on `Interaction` but a function in a property on `App.Level`, so PHP# cannot tell how to call it. | Narrow `audience` to one class first, as in `if (audience is Interaction interaction)`.",
+            "7:54 non-existent-method Method `App.Level.name` does not exist. | Ensure the method `App.Level.name` is defined.",
         ]
     );
 }
@@ -11984,7 +11984,7 @@ fn to_string_is_an_instance_method_with_no_required_parameter_that_returns_strin
                 "5:13 incompatible-return-type `Labelled.toString()` returns `string?`, and PHP# shows a value as text by the `string` its `toString()` returns. | Declared here. | {help}"
             ),
             format!(
-                "7:16 incompatible-return-type `Level.toString()` returns `int`, and PHP# shows a value as text by the `string` its `toString()` returns. | Declared here. | {help}"
+                "7:16 incompatible-return-type `Demo.Level.toString()` returns `int`, and PHP# shows a value as text by the `string` its `toString()` returns. | Declared here. | {help}"
             ),
             "11:51 invalid-operand A template shows `Legacy` by the text its `toString()` returns, and its `toString()` is not `string toString()`. | This is `Legacy`. | Show a value taken from it instead, such as a property or the result of a method.".to_owned(),
         ]
@@ -19414,10 +19414,10 @@ fn calling_a_stored_method_value_keeps_the_self_of_its_receiver() {
     assert_eq!(
         messages(("src/Demo/Node.sharp", sharp), &[tree]),
         [
-            "Method `Node.called` is declared to return `bool` but possibly returns a nullable value (inferred as `Node?`).",
-            "Invalid return type for method `Node.called`: expected `bool`, but found `Node?`.",
-            "Nothing fixes the type argument `T` of the method value `Node.pick`.",
-            "Invalid return type for method `Node.picked`: expected `bool`, but found `int`.",
+            "Method `Demo.Node.called` is declared to return `bool` but possibly returns a nullable value (inferred as `Demo.Node?`).",
+            "Invalid return type for method `Demo.Node.called`: expected `bool`, but found `Demo.Node?`.",
+            "Nothing fixes the type argument `T` of the method value `Demo.Node.pick`.",
+            "Invalid return type for method `Demo.Node.picked`: expected `bool`, but found `int`.",
         ]
     );
 }
@@ -21972,7 +21972,7 @@ fn an_on_clause_lists_events_or_interfaces_an_event_implements() {
             format!("9:29 invalid-event `int` is not an event. | Listed here. | {note}"),
             format!("9:34 invalid-event `string` is not an event. | Listed here. | {note}"),
             format!("11:26 invalid-event `Any` is not an event. | Listed here. | {note}"),
-            format!("13:28 invalid-event `Level` is not an event. | Listed here. | {note}"),
+            format!("13:28 invalid-event `App.Shop.Level` is not an event. | Listed here. | {note}"),
         ]
     );
 }
@@ -24268,10 +24268,10 @@ fn reflection_gives_each_member_fact_its_type() {
         [
             "declaring: Class<Object>",
             "shared: bool",
-            "visibility: Sharp.Visibility",
+            "visibility: Visibility",
             "result: Class<Any?>",
             "owner: Class<Object>",
-            "reach: Sharp.Visibility",
+            "reach: Visibility",
             "held: Class<Any?>",
             "given: Class<Any?>",
             "optional: bool",
@@ -27033,7 +27033,7 @@ fn scope_run_returns_what_its_body_returns_and_has_its_effects() {
     assert_eq!(
         effect_issues(&[worker, counts, SCOPE]),
         [
-            "app/Jobs/Worker.sharp:12:63 incompatible-effects: `Worker.home` calls `Environment.require`, which has the effect `Environment`, so `uses none` on `Counts.home` cannot accept it.",
+            "app/Jobs/Worker.sharp:12:63 incompatible-effects: `App.Jobs.Worker.home` calls `Environment.require`, which has the effect `Environment`, so `uses none` on `Counts.home` cannot accept it.",
         ]
     );
 }
