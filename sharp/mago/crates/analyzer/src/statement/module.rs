@@ -1295,7 +1295,7 @@ pub(crate) fn is_binding_value(codebase: &CodebaseMetadata, function_like: &Func
 }
 
 /// The real implementation `class` is, as `SystemHttp` is `Http`'s: the class itself or the first of its parents that is
-/// an `effect` class and not abstract, named `System<Effect>`.
+/// an `effect` class and not abstract, declared outside `Sharp.Testing` and the project's tests.
 fn real_effect<'ctx>(
     codebase: &'ctx CodebaseMetadata,
     class: &'ctx ClassLikeMetadata,
@@ -1305,12 +1305,8 @@ fn real_effect<'ctx>(
         .find(|candidate| {
             candidate.flags.is_effect_class()
                 && !candidate.flags.is_abstract()
-                && candidate
-                    .original_name
-                    .as_bytes()
-                    .rsplit(|byte| *byte == b'\\')
-                    .next()
-                    .is_some_and(|name| name.starts_with(b"System"))
+                && !codebase.is_test_file(candidate.span.file_id)
+                && !candidate.name.as_bytes().starts_with(b"sharp\\testing\\")
         })
 }
 

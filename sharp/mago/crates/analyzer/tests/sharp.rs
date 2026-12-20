@@ -5979,12 +5979,6 @@ fn equality_with_null_tests_for_null_with_no_operand_issue() {
 }
 
 /// Each issue in `analyzed`, analyzed together with `others`, as `line:column code message | help`.
-/// `found` without the refusal of a test module that replaces a class that is no effect, for a test of what a test
-/// module's bindings do, whose fixtures bind plain classes.
-fn without_replacements(found: Vec<String>) -> Vec<String> {
-    found.into_iter().filter(|issue| !issue.contains("test-replaces-non-effect")).collect()
-}
-
 fn refusals(analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]) -> Vec<String> {
     analyze(&PLUGIN_REGISTRY, settings(), analyzed, others)
         .iter()
@@ -26779,13 +26773,14 @@ fn a_test_class_declares_a_main_constructor_beside_a_final_test_case_constructor
         "vendor/phpunit/phpunit/src/Framework/TestCase.php",
         "<?php\n\nnamespace PHPUnit\\Framework;\n\nabstract class TestCase\n{\n    final public function __construct(string $name)\n    {\n    }\n}\n",
     );
-    let checkout = ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic class Checkout\n{\n}\n");
+    let checkout = ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic effect abstract class Checkout\n{\n}\n");
+    let fake = ("tests/Shop/FakeCheckout.sharp", "namespace App.Shop;\n\npublic class FakeCheckout : Checkout\n{\n}\n");
     let test = (
         "tests/Shop/CheckoutTest.sharp",
-        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = Checkout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n",
+        "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = FakeCheckout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n",
     );
 
-    assert_eq!(without_replacements(issues(test, &[test_case, checkout])), Vec::<String>::new());
+    assert_eq!(issues(test, &[test_case, checkout, fake]), Vec::<String>::new());
 }
 
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
@@ -27507,28 +27502,29 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
         )
     };
     let shop = ("app/Shop/Module.sharp", "namespace App.Shop;\n\nmodule\n{\n}\n");
-    let mailer = ("app/Shop/Mailer.sharp", "namespace App.Shop;\n\npublic class Mailer\n{\n}\n");
+    let mailer = ("app/Shop/Mailer.sharp", "namespace App.Shop;\n\npublic effect abstract class Mailer\n{\n}\n");
+    let fake = ("tests/Shop/FakeMailer.sharp", "namespace App.Shop;\n\npublic class FakeMailer : Mailer\n{\n}\n");
     let clock = ("app/Shop/Clock.sharp", "namespace App.Shop;\n\npublic class Clock\n{\n}\n");
     let test = |body: &str| {
         (
             "tests/Shop/CheckoutTest.sharp",
             leak(format!(
-                "namespace App.Shop;\n\nimport PHPUnit.Framework.Attributes.Before;\nimport PHPUnit.Framework.Attributes.Test;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{{\n    singleton Mailer = Mailer;\n}}\n\npublic class CheckoutTest : TestCase\n{{\n{body}\n}}\n"
+                "namespace App.Shop;\n\nimport PHPUnit.Framework.Attributes.Before;\nimport PHPUnit.Framework.Attributes.Test;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{{\n    singleton Mailer = FakeMailer;\n}}\n\npublic class CheckoutTest : TestCase\n{{\n{body}\n}}\n"
             )),
         )
     };
-    let others = [test_case, attribute("Test"), attribute("Before"), shop, mailer, clock];
+    let others = [test_case, attribute("Test"), attribute("Before"), shop, mailer, fake, clock];
 
     let takes = test(
         "    public CheckoutTest(private Mailer mailer) { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
     );
-    assert_eq!(without_replacements(refusals(takes, &others)), Vec::<String>::new());
+    assert_eq!(refusals(takes, &others), Vec::<String>::new());
 
     let calls_super = test(
         "    public CheckoutTest(private Mailer mailer) : super(\"sends\") { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
     );
     assert_eq!(
-        without_replacements(refusals(calls_super, &others)),
+        refusals(calls_super, &others),
         [
             "14:48 test-class-super-call PHPUnit names each test, so a test class's constructor calls no super. | Remove `: super(…)`, and take the class's services as the constructor's parameters."
         ]
@@ -27537,7 +27533,7 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
     let unbound =
         test("    public CheckoutTest(private Clock clock) { }\n\n    [Test]\n    public Clock sends() => this.clock;");
     assert_eq!(
-        without_replacements(refusals(unbound, &others)),
+        refusals(unbound, &others),
         [
             "14:25 missing-service `CheckoutTest` needs an `App.Shop.Clock`, and no module binds one: the container can't build `CheckoutTest`. | Bind `App.Shop.Clock` in a module of `CheckoutTest`'s namespace or one above it, as in `transient App.Shop.Clock = App.Shop.Clock;`."
         ]
@@ -27548,7 +27544,7 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
     );
     let refused = "A test method takes only its data provider's values: take services in the test class's constructor. | Move the parameter to the test class's constructor, and read it from `this`.";
     assert_eq!(
-        without_replacements(refusals(with_parameters, &others)),
+        refusals(with_parameters, &others),
         [format!("15:25 test-method-parameter {refused}"), format!("18:25 test-method-parameter {refused}")]
     );
 }
@@ -27672,25 +27668,51 @@ fn an_environment_or_test_module_is_checked_with_the_base_bindings_it_changes() 
         "namespace App;\n\nimport App.Features.Flags;\nimport App.Mail.Mailer;\nimport App.Mail.Wrapper;\nimport App.Mail.FlaggedMailer;\n\nmodule\n{\n    singleton Mailer = Wrapper;\n    singleton Flags = Flags;\n    transient FlaggedMailer = FlaggedMailer;\n}\n",
     );
     let others: Vec<_> = BOUND_SERVICES.iter().copied().chain([looping, flagged, wrapper, base, TEST_CASE]).collect();
-    let captive = "11:5 captive-service The singleton `Mailer` holds the scoped `Flags`, which would outlive the scope it belongs to. | Make `Mailer` scoped too, or make `Flags` a singleton.";
-    let cycle = "11:5 service-cycle `Mailer` needs itself through `LoopMailer`, so the container can never build it. | Break the cycle: one of these services must not take the next one.";
+    let captive = "10:5 captive-service The singleton `Mailer` holds the scoped `Flags`, which would outlive the scope it belongs to. | Make `Mailer` scoped too, or make `Flags` a singleton.";
+    let cycle = "10:5 service-cycle `Mailer` needs itself through `LoopMailer`, so the container can never build it. | Break the cycle: one of these services must not take the next one.";
 
     for (path, members, expected) in [
         ("app/Module.Production.sharp", "    singleton Flags = Flags;", vec![]),
         ("app/Module.Production.sharp", "    scoped Flags = Flags;", vec![captive]),
         ("app/Module.Production.sharp", "    scoped Flags = Flags;\n    transient Mailer = SmtpMailer;", vec![]),
         ("app/Module.Production.sharp", "    transient Mailer = LoopMailer;", vec![cycle]),
-        ("tests/Mail/WrapperTest.sharp", "    scoped Flags = Flags;", vec![captive]),
     ] {
-        let test = if path.starts_with("tests/") { "\npublic class WrapperTest : TestCase\n{\n}\n" } else { "" };
         let module = (
             path,
             leak(format!(
-                "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App\n{{\n{members}\n}}\n{test}"
+                "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\n\nmodule : App\n{{\n{members}\n}}\n"
             )),
         );
-        assert_eq!(without_replacements(refusals(module, &others)), expected, "{path}: {members}");
+        assert_eq!(refusals(module, &others), expected, "{path}: {members}");
     }
+
+    let effect_flags = (
+        "app/Features/Flags.sharp",
+        "namespace App.Features;\n\npublic effect abstract class Flags\n{\n    public abstract bool enabled(string name);\n}\n",
+    );
+    let real_flags = (
+        "app/Features/RealFlags.sharp",
+        "namespace App.Features;\n\npublic effect class RealFlags : Flags\n{\n    public override bool enabled(string name) => name == \"queue\";\n}\n",
+    );
+    let fake_flags = (
+        "tests/Mail/FakeFlags.sharp",
+        "namespace App.Features;\n\npublic class FakeFlags : Flags\n{\n    public override bool enabled(string name) => true;\n}\n",
+    );
+    let flags_base = (
+        "app/Module.sharp",
+        "namespace App;\n\nimport App.Features.Flags;\nimport App.Features.RealFlags;\nimport App.Mail.Mailer;\nimport App.Mail.Wrapper;\nimport App.Mail.FlaggedMailer;\n\nmodule\n{\n    singleton Mailer = Wrapper;\n    singleton Flags = RealFlags;\n    transient FlaggedMailer = FlaggedMailer;\n}\n",
+    );
+    let flags_test = (
+        "tests/Mail/WrapperTest.sharp",
+        "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\nimport App.Features.FakeFlags;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App\n{\n    scoped Flags = FakeFlags;\n}\n\npublic class WrapperTest : TestCase\n{\n}\n",
+    );
+    let flags_others: Vec<_> = BOUND_SERVICES
+        .iter()
+        .copied()
+        .filter(|file| file.0 != "app/Features/Flags.sharp")
+        .chain([looping, flagged, wrapper, flags_base, effect_flags, real_flags, fake_flags, TEST_CASE])
+        .collect();
+    assert_eq!(refusals(flags_test, &flags_others), [captive.replace("10:5", "12:5")], "{}", flags_test.0);
 
     // The container applies every `Module.<SHARP_ENV>.sharp` of a class's namespace and those above it at once, so an
     // environment is checked as one set: the base modules under all of its modules. `QueueMailer` in `App.Mail` takes
@@ -29094,10 +29116,15 @@ fn a_test_modules_store_of_the_same_tenant_type_builds() {
     );
     let test = (
         "tests/Shop/StoresTest.sharp",
-        "namespace Shop;\n\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = Stores;\n}\n\npublic class StoresTest : TestCase\n{\n}\n",
+        "namespace Shop;\n\nimport PHPUnit.Framework.TestCase;\nimport Sharp.Net.TenantStore;\n\nmodule : Shop\n{\n    singleton TenantStore<Tenant> = FakeStores;\n}\n\npublic class StoresTest : TestCase\n{\n}\n",
     );
 
-    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, TEST_CASE]), Vec::<String>::new());
+    let fake = (
+        "tests/Shop/FakeStores.sharp",
+        "namespace Shop;\n\nimport Sharp.Net.TenantStore;\n\npublic class FakeStores : TenantStore<Tenant>\n{\n    public override async Tenant? find(string host) => new Tenant(host);\n}\n",
+    );
+
+    assert_eq!(messages(test, &[base, SHOP_TENANT, SHOP_STORE, fake, TEST_CASE]), Vec::<String>::new());
 }
 
 /// A PHP# file keeps every async rule a plain PHP file drops: a `Scope.run` call it drops is refused.
