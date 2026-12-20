@@ -21,6 +21,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::scanner::get_union_from_hint;
 use mago_codex::ttype::resolution::TypeResolutionContext;
 use mago_database::file::FileId;
+use mago_names::binding::Binding;
 use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;
@@ -52,6 +53,7 @@ use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Module;
 use mago_syntax::cst::ModuleMember;
 use mago_syntax::cst::NamespaceBody;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Operator;
 use mago_syntax::cst::PartialArgument;
 use mago_syntax::cst::Property;
@@ -1584,6 +1586,35 @@ impl Translator<'_, '_> {
         String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
     }
 
+    fn with_argument(&self, condition: &Expression, bound: Option<(&FunctionLikeParameter, &Expression)>) -> String {
+        let span = condition.span();
+        let mut source = self.written(span);
+        let Some((parameter, value)) = bound else {
+            return source;
+        };
+        let argument = self.written(value.span());
+        let names = self.checked.names();
+        let mut reads: Vec<Span> = Node::Expression(condition).filter_map(|node| match node {
+            Node::ConstantAccess(access)
+                if matches!(
+                    names.binding(&access.name),
+                    Some(Binding::Local(local)) if local.declaration == parameter.variable.span
+                ) =>
+            {
+                Some(access.span())
+            }
+            _ => None,
+        });
+        reads.sort_by_key(|read| std::cmp::Reverse(read.start.offset));
+        for read in reads {
+            let (start, end) =
+                ((read.start.offset - span.start.offset) as usize, (read.end.offset - span.start.offset) as usize);
+            source.replace_range(start..end, &argument);
+        }
+
+        source
+    }
+
     fn test(&mut self, full: Word, method: &Method) {
         let MethodBody::Concrete(block) = &method.body else {
             return;
@@ -1644,25 +1675,12 @@ impl Translator<'_, '_> {
             let claim = conditions
                 .iter()
                 .map(|condition| {
-                    let source = self.written(condition.span());
+                    let source = self.with_argument(condition, *bound);
                     if conditions.len() > 1 { format!("({source})") } else { source }
                 })
                 .collect::<Vec<_>>()
                 .join(" && ");
-            written.push(match bound {
-                Some((parameter, value)) => {
-                    let hint = parameter.hint.as_ref().map(|hint| self.written(hint.span())).unwrap_or_default();
-                    let variable = String::from_utf8_lossy(
-                        parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name),
-                    )
-                    .into_owned();
-                    format!(
-                        "law {law}({hint} {variable}) when {variable} == {} => {claim};",
-                        self.written(value.span())
-                    )
-                }
-                None => format!("law {law}() => {claim};"),
-            });
+            written.push(format!("law {law}() => {claim};"));
             for condition in &conditions {
                 laws.push((law.clone(), *bound, *condition));
             }

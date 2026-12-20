@@ -4708,6 +4708,36 @@ fn compile_refuses_a_test_whose_every_case_a_law_proves_and_writes_a_law_for_eac
 
     let printed = printed(&output);
     assert!(!output.status.success(), "{printed}");
-    assert!(printed.contains("law checksCase1(int code) when code == 7 => Codes.checkDigit(code) == 0;"), "{printed}");
-    assert!(printed.contains("law checksCase2(int code) when code == 14 => Codes.checkDigit(code) == 0;"), "{printed}");
+    assert!(printed.contains("law checksCase1() => Codes.checkDigit(7) == 0;"), "{printed}");
+    assert!(printed.contains("law checksCase2() => Codes.checkDigit(14) == 0;"), "{printed}");
+}
+
+#[test]
+fn compile_checks_a_refused_test_again_when_a_method_it_calls_changes() {
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("app/Access/Codes.sharp", CODES),
+        (
+            "app/Access/Format.php",
+            "<?php\n\nnamespace App\\Access;\n\nfinal class Format\n{\n    public static function double(int $code): int\n    {\n        return $code * 2;\n    }\n}\n",
+        ),
+        ("app/Access/Format.sharp", "namespace App.Access;\n\nextern Format uses none;\n"),
+        (
+            "tests/CodesTests.sharp",
+            "namespace Tests;\n\nimport App.Access.Codes;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void checks()\n    {\n        Expect.that(Codes.checkDigit(123456) == 4);\n    }\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+
+    let refused = compile_tests(root);
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    write(
+        root,
+        "app/Access/Codes.sharp",
+        "namespace App.Access;\n\npublic class Codes\n{\n    public static int checkDigit(int code) => Format.double(code);\n}\n",
+    );
+
+    let output = compile_tests(root);
+
+    assert!(output.status.success(), "{}", printed(&output));
 }
