@@ -38,6 +38,7 @@ use mago_reporting::IssueCollection;
 use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
+use mago_sharp_lean::Lean;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
 use mago_word::Word;
@@ -365,20 +366,25 @@ impl Server {
         self.service.compile(folder, hosts, stamp, check, standard_library, refusing).map_err(ServerError::from)
     }
 
-    /// The issues that refuse the laws of the last analysis before any proof, as `mago compile` reports them, in the
-    /// files the scope holds.
-    ///
-    /// No Lean process starts, so `mago analyze` reports every refusal of a law but its proof.
+    /// The issues that refuse the laws of the last analysis, as `mago compile` reports them: the refusals of each law
+    /// file that `in_scope` holds or whose laws reach a file it holds, with each proof `lean` judges for them.
     ///
     /// # Errors
     ///
-    /// Returns [`ServerError`] when no analysis ran yet, or when re-analyzing a file fails.
-    pub fn law_refusals(&mut self) -> Result<IssueCollection, ServerError> {
-        let refused = self.service.law_refusals()?;
-        let in_scope =
-            |file_id: &FileId| self.scope.as_ref().is_none_or(|scope| self.database.get_ref(file_id).is_ok_and(scope));
+    /// Returns [`ServerError`] when no analysis ran yet, when re-analyzing a file fails, or when the laws cannot be
+    /// checked.
+    pub fn law_refusals(
+        &mut self,
+        lean: &Lean,
+        in_scope: impl Fn(&File) -> bool,
+    ) -> Result<IssueCollection, ServerError> {
+        let database = &self.database;
+        let refused = self.service.law_refusals(
+            |file_id| database.get_ref(&file_id).is_ok_and(&in_scope),
+            |translations, reach, errored| lean.check(translations, reach, errored).map(|checked| checked.issues),
+        )?;
 
-        Ok(refused.into_iter().filter(|(file_id, _)| in_scope(file_id)).flat_map(|(_, issues)| issues).collect())
+        Ok(refused.into_values().flatten().collect())
     }
 
     /// The standard library's inline forms, which `mago convert` reads to find the library member that runs a PHP

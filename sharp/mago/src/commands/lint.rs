@@ -580,22 +580,21 @@ fn wrap_and_prefix(text: &str, prefix: &str, width: usize) -> String {
 }
 
 /// Each of `paths` but its PHP# files, for a run that names the files it lints, with a warning for each PHP# file it
-/// leaves out, as ESLint warns about a file it was named and ignores. `mago lint` checks plain PHP, and `mago analyze`
-/// checks PHP# code, so a scan skips a `.sharp` file without a word, see [`skip_sharp_files`].
+/// leaves out when it lints others beside them, as ESLint warns about a file it was named and ignores. `mago lint`
+/// checks plain PHP, and `mago analyze` checks PHP# code, so a run that names only PHP# files has nothing to lint and
+/// says nothing, and a scan skips a `.sharp` file without a word, see [`skip_sharp_files`].
 fn without_sharp_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    paths
-        .into_iter()
-        .filter(|path| {
-            let sharp =
-                path.extension().is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION);
-            if sharp {
-                tracing::warn!(
-                    "skipped {}: `mago lint` checks plain PHP, and `mago analyze` checks PHP# code.",
-                    path.display()
-                );
-            }
+    let (sharp, plain): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|path| {
+        path.extension().is_some_and(|extension| extension == SHARP_EXTENSION || extension == MARKUP_EXTENSION)
+    });
+    if !plain.is_empty() {
+        for path in &sharp {
+            tracing::warn!(
+                "skipped {}: `mago lint` checks plain PHP, and `mago analyze` checks PHP# code.",
+                path.display()
+            );
+        }
+    }
 
-            !sharp
-        })
-        .collect()
+    plain
 }

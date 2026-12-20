@@ -80,7 +80,6 @@ use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::with_inputs;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
-use mago_sharp_lean::refusals;
 use mago_sharp_lean::translate;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::error::PARSE_ERROR_CODE;
@@ -3058,18 +3057,26 @@ impl IncrementalAnalysisService {
         Ok(lowered.into_iter().filter_map(Result::ok).flat_map(|(lowered, _)| lowered.forms).collect())
     }
 
-    /// The issues that refuse the laws of the last analysis before any proof, as [`Self::compile`]'s `check` reports them.
+    /// The issues that refuse the laws of the last analysis, as [`Self::compile`]'s `check` reports them.
     ///
-    /// They are the [`refusals`] of the laws of the workspace's own files, each in the file that states its law, and no
-    /// Lean process starts. A law file's last check holds until it or a file its laws reach is analyzed again, so only
-    /// the law files with no check that holds are checked: each PHP# file their laws reach is translated, a package's
-    /// too, as `compile` translates it, but a file with an error the analysis reported, as `compile` leaves a file its
-    /// errors refuse, so a law that reaches one is refused for it.
+    /// They are what `check` reports of the laws of the workspace's own files, each in the file that states its law.
+    /// A law file's last check holds until it or a file its laws reach is analyzed again, so only the law files with no
+    /// check that holds, and that `in_scope` holds or whose laws reach a file it holds, are checked: each PHP# file
+    /// their laws reach is translated, a package's too, as `compile` translates it, but a file with an error the
+    /// analysis reported, as `compile` leaves a file its errors refuse, so a law that reaches one is refused for it.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError`] when no analysis ran yet, or when re-analyzing a file fails.
-    pub fn law_refusals(&mut self) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
+    pub fn law_refusals(
+        &mut self,
+        in_scope: impl Fn(FileId) -> bool,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+    ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before law_refusals()".to_string()));
         }
@@ -3080,8 +3087,11 @@ impl IncrementalAnalysisService {
         let before = self.checked_laws.held.len();
         self.checked_laws.held.retain(|law_file, _| law_files.contains(law_file));
         let held = law_files.len();
-        let unchecked: Vec<FileId> =
-            law_files.into_iter().filter(|law_file| !self.checked_laws.held.contains_key(law_file)).collect();
+        let unchecked: Vec<FileId> = law_files
+            .into_iter()
+            .filter(|law_file| !self.checked_laws.held.contains_key(law_file))
+            .filter(|law_file| in_scope(*law_file) || reach.files(*law_file).iter().any(|file| in_scope(*file)))
+            .collect();
         if !unchecked.is_empty() || self.checked_laws.held.len() != before {
             self.checked_laws.reach = None;
         }
@@ -3116,7 +3126,8 @@ impl IncrementalAnalysisService {
                 .map(Arc::new)
                 .chain(self.codex_translations()?)
                 .collect();
-            let mut refused = refusals(&translations, &errored);
+            let mut refused = check(translations, &reach, &errored)
+                .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
             for law_file in unchecked {
                 let refusals = refused.remove(&law_file).unwrap_or_default();
                 self.checked_laws.held.insert(law_file, CheckedLaw::new(refusals, &reach, law_file));

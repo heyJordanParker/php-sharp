@@ -2964,7 +2964,14 @@ fn a_restored_analysis_keeps_the_law_checks_an_edit_leaves_alone() {
     let figure = ("app/Shared/Figure.sharp", "namespace App.Shared;\n\npublic interface Figure\n{\n}\n");
     let base = lawful_project_with(&[("app/Order.sharp", ORDER), shape, figure]);
     let mut first = analyzed(&base);
-    let refused = messages(&first.law_refusals().expect("the laws are checked").into_values().flatten().collect());
+    let refused = messages(
+        &first
+            .law_refusals(|_| true, |translations, _, errored| Ok(refusals(&translations, errored)))
+            .expect("the laws are checked")
+            .into_values()
+            .flatten()
+            .collect(),
+    );
     assert_eq!(refused.len(), 1, "{refused:?}");
     let store = tempfile::tempdir().unwrap();
     let objects = mago_objects::Objects::at(store.path());
@@ -2973,7 +2980,9 @@ fn a_restored_analysis_keeps_the_law_checks_an_edit_leaves_alone() {
 
     let mut later = restored(&first, &objects, &edited);
     later.analyze_incremental(None).expect("the recheck runs");
-    let refusals = later.law_refusals().expect("the laws are checked");
+    let refusals = later
+        .law_refusals(|_| true, |translations, _, errored| Ok(refusals(&translations, errored)))
+        .expect("the laws are checked");
 
     assert_eq!(messages(&refusals.into_values().flatten().collect()), refused);
     assert_eq!(later.work().checked_law_files, HashSet::default());
@@ -2988,7 +2997,9 @@ fn a_compile_keeps_the_lowering_inputs_of_the_files_a_law_reaches_alone() {
 
     compile(&mut service, empty_stamp);
     assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
-    service.law_refusals().expect("the laws are translated");
+    service
+        .law_refusals(|_| true, |translations, _, errored| Ok(refusals(&translations, errored)))
+        .expect("the laws are translated");
 
     assert_eq!(analyzed_to_lower(&service), BTreeSet::new());
 }

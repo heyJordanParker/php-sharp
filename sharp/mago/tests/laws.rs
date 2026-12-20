@@ -4762,3 +4762,57 @@ fn compile_refuses_a_test_of_cases_whose_conditions_a_law_proves() {
     assert!(printed(&output).contains("test-a-law-proves"), "{}", printed(&output));
     assert!(printed(&output).contains("law isUnderFourCase1() => 1 < 4;"), "{}", printed(&output));
 }
+
+const POINT: &str = "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x;\n\n    public int hash() => this.x + this.z;\n}\n";
+
+fn build_named(root: &Path, file: &str) -> std::process::Output {
+    process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "build", file])
+            .env("MAGO_REPORTING_FORMAT", "medium")
+            .env("MAGO_LOG", "debug")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap()
+}
+
+/// A build that names a file refuses it for a law of it that fails its proof, as a build of every file does, with no
+/// build of every file before it.
+#[test]
+fn a_named_build_refuses_its_file_for_a_law_that_fails_its_proof() {
+    let directory = lawful_project(&[("app/Point.sharp", POINT)]);
+
+    let named = build_named(directory.path(), "app/Point.sharp");
+
+    assert_eq!(named.status.code(), Some(1), "{}", printed(&named));
+    assert!(
+        printed(&named).contains("app/Point.sharp:3:15: error[law-unproven]: law hashFollowsEquality is not proven\n"),
+        "{}",
+        printed(&named)
+    );
+}
+
+/// A build that names a file no law reaches proves nothing, so no law's proof starts.
+#[test]
+fn a_named_build_of_a_file_no_law_reaches_proves_no_law() {
+    let plain = "namespace App;\n\npublic class Plain\n{\n    public int one() => 1;\n}\n";
+    let directory = lawful_project(&[("app/Point.sharp", POINT), ("app/Plain.sharp", plain)]);
+
+    let named = build_named(directory.path(), "app/Plain.sharp");
+
+    assert!(named.status.success(), "{}", printed(&named));
+    assert!(!printed(&named).contains("laws keep the outcome of their proof"), "{}", printed(&named));
+}
+
+/// A build that names only PHP# files has no plain PHP to lint, so it prints no line that says it skipped them.
+#[test]
+fn a_named_build_of_only_php_sharp_files_prints_no_lint_skip() {
+    let plain = "namespace App;\n\npublic class Plain\n{\n    public int one() => 1;\n}\n";
+    let directory = lawful_project(&[("app/Plain.sharp", plain)]);
+
+    let named = build_named(directory.path(), "app/Plain.sharp");
+
+    assert!(named.status.success(), "{}", printed(&named));
+    assert!(!printed(&named).contains("mago lint checks plain PHP"), "{}", printed(&named));
+}

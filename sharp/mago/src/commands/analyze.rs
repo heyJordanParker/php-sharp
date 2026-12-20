@@ -76,6 +76,7 @@ use mago_reporting::IssueCollection;
 use mago_reporting::Level;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
+use mago_sharp_lean::Lean;
 use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
@@ -492,7 +493,7 @@ impl AnalyzeCommand {
         // A whole project's compile ran the law checks, whose refusals its outcome holds below, so only a run with no
         // compile of its own checks the laws here.
         if compiled.is_none() {
-            issues.extend(server.law_refusals()?);
+            issues.extend(server.law_refusals(&lean_of(&configuration)?, in_scope(scope.as_ref()))?);
         }
         let report = Phase::start("report");
         // Each issue that refused a file of the compile and that the analysis did not report, as a law left unproven. A
@@ -674,7 +675,8 @@ impl AnalyzeCommand {
         tracing::info!("Running initial analysis...");
 
         let mut issues = server.analyze()?.issues;
-        issues.extend(server.law_refusals()?);
+        let lean = lean_of(configuration)?;
+        issues.extend(server.law_refusals(&lean, in_scope(scope.as_ref()))?);
 
         let processor = self.reporting.get_processor(
             color_choice,
@@ -721,7 +723,7 @@ impl AnalyzeCommand {
             *server.database_mut() = watcher.database().clone().into_static();
             let read = server.reload_classes(changed)?;
             let mut issues = server.analyze_incremental(&[changed_file_ids, read].concat())?.issues;
-            issues.extend(server.law_refusals()?);
+            issues.extend(server.law_refusals(&lean, in_scope(scope.as_ref()))?);
 
             report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
 
@@ -732,6 +734,21 @@ impl AnalyzeCommand {
 
 /// The classes `codebase` declares in each file `in_file` accepts, each by its lowercase name, as a worker's class loads
 /// name them.
+fn in_scope(scope: Option<&WorkspaceMatcher>) -> impl Fn(&File) -> bool + '_ {
+    move |file| {
+        scope.is_none_or(|scope| {
+            file.path.as_deref().is_some_and(|path| scope.contains(path, &CanonicalFolders::default()))
+        })
+    }
+}
+
+fn lean_of(configuration: &Configuration) -> Result<Lean, Error> {
+    let workspace = &configuration.source.workspace;
+    let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
+
+    Ok(Lean::new(&root, configuration.threads, &configuration.environment))
+}
+
 fn declared_classes(codebase: &CodebaseMetadata, in_file: impl Fn(FileId) -> bool) -> Vec<Word> {
     codebase
         .class_likes
