@@ -2261,7 +2261,7 @@ impl SnapshotObjects {
                     3 => Some("Private"),
                     tag => return Err(Self::unknown("properties-of visibility", tag)),
                 };
-                visibility = kind.map_or(Value::Null, |kind| case(sdk_class!("Types\\Visibility"), kind));
+                visibility = kind.map_or(Value::Null, |kind| case("Sharp\\Visibility", kind));
                 ("PropertiesOf", vec![self.nested()?])
             }
             6 => ("IndexAccess", vec![self.nested()?, self.nested()?]),
