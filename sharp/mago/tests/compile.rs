@@ -3953,6 +3953,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("exports.php"),
+            Path::new("generations/extensions.json"),
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
@@ -4011,6 +4012,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
+            Path::new("generations/extensions.json"),
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
@@ -4787,6 +4789,163 @@ fn a_server_only_edit_publishes_a_new_server_json_and_compiles_nothing() {
     assert_eq!(settings()["max-request-line-size"], 8192);
     assert_eq!(settings()["request-timeout"], serde_json::Value::Null);
     assert_eq!(compiled_bytes(root, "app/Order.sharp"), written, "the compile compiled nothing");
+}
+
+/// The extensions the build tells php-http to load, which `extensions.json` of the newest generation lists.
+fn extensions_to_load(root: &Path) -> Vec<String> {
+    let bytes =
+        generation_file(&newest_generation(root).join("extensions.json")).expect("the build wrote extensions.json");
+    let table: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    table["load"].as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_string()).collect()
+}
+
+fn with_a_package_file(name: &str, contents: &str) -> tempfile::TempDir {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "vendor/composer/autoload_psr4.php",
+        "<?php\n\n$vendorDir = dirname(__DIR__);\n\nreturn array(\n    'Acme\\\\Thumbs\\\\' => array($vendorDir . '/acme/thumbs/src'),\n);\n",
+    );
+    write(root, name, contents);
+    directory
+}
+
+/// An app that calls none of the five optional extensions loads none of them, so a php-http process holds none of
+/// their libraries.
+#[test]
+fn an_app_that_uses_no_optional_extension_loads_none() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), Vec::<String>::new());
+}
+
+/// An app whose own code calls a function gd owns loads gd, and loads no other optional extension.
+#[test]
+fn an_app_whose_own_code_calls_a_gd_function_loads_gd() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Thumb.php",
+        "<?php\n\nnamespace App;\n\nfinal class Thumb\n{\n    public function make(): mixed\n    {\n        return imagecreatetruecolor(1, 1);\n    }\n}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["gd"]);
+}
+
+/// A package's call into gd, which the package never declares in its requires, still loads gd, as a call in the app's
+/// own code does.
+#[test]
+fn an_app_whose_only_gd_call_is_in_a_package_that_requires_no_extension_loads_gd() {
+    let directory = with_a_package_file(
+        "vendor/acme/thumbs/src/Thumb.php",
+        "<?php\n\nnamespace Acme\\Thumbs;\n\nfinal class Thumb\n{\n    public function make(): mixed\n    {\n        return \\imagecreatetruecolor(1, 1);\n    }\n}\n",
+    );
+    let root = directory.path();
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["gd"]);
+}
+
+/// A function a package names in a string, and calls by that name, counts as a use as a call does.
+#[test]
+fn an_app_whose_only_gd_use_is_a_function_name_in_a_string_in_a_package_loads_gd() {
+    let directory = with_a_package_file(
+        "vendor/acme/thumbs/src/Thumb.php",
+        "<?php\n\nnamespace Acme\\Thumbs;\n\nfinal class Thumb\n{\n    public function make(): mixed\n    {\n        return call_user_func('imagecreatetruecolor', 1, 1);\n    }\n}\n",
+    );
+    let root = directory.path();
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["gd"]);
+}
+
+/// A class named in a string and the extension named in a check for it count as uses too.
+#[test]
+fn an_app_that_names_a_class_or_an_extension_in_a_string_loads_that_extension() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Probe.php",
+        "<?php\n\nnamespace App;\n\nfinal class Probe\n{\n    public function make(): mixed\n    {\n        $class = 'Imagick';\n        return extension_loaded(\"redis\") ? new $class() : null;\n    }\n}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["imagick", "redis"]);
+}
+
+/// A constant an extension owns, written in a package, counts as a use as a call does.
+#[test]
+fn an_app_that_reads_a_pgsql_constant_loads_pgsql() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Rows.php",
+        "<?php\n\nnamespace App;\n\nfinal class Rows\n{\n    public const MODE = PGSQL_ASSOC;\n}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["pgsql"]);
+}
+
+/// The PHP# package lists every builtin function, so its own files name every extension and count as no use.
+#[test]
+fn the_php_sharp_package_that_lists_every_builtin_function_loads_no_extension() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "vendor/heyjordanparker/php-sharp-composer/library/Builtins.sharp",
+        "namespace Sharp;\n\n// imagecreatetruecolor pg_connect\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), Vec::<String>::new());
+}
+
+/// A class an extension owns, built in the app's own code, loads it.
+#[test]
+fn an_app_that_builds_a_redis_object_loads_redis_and_the_igbinary_it_needs() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "app/Cache.php",
+        "<?php\n\nnamespace App;\n\nfinal class Cache\n{\n    public function make(): mixed\n    {\n        return new \\Redis();\n    }\n}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["redis"]);
+}
+
+/// A package in composer.lock that requires an extension loads it, as Composer reads the lock.
+#[test]
+fn a_package_in_the_lock_that_requires_an_extension_loads_it() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(
+        root,
+        "composer.lock",
+        "{\"packages\": [{\"name\": \"acme/cache\", \"version\": \"1.0.0\", \"require\": {\"php\": \"^8.4\", \"ext-pgsql\": \"*\"}}]}\n",
+    );
+
+    compile_succeeds(root);
+
+    assert_eq!(extensions_to_load(root), ["pgsql"]);
 }
 
 /// Another build of the checker lowers to other code, so a record another build wrote makes the compile run and

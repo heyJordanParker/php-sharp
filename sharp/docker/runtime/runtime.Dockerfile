@@ -308,7 +308,6 @@ RUN --mount=type=bind,from=tools,source=/runtime/igbinary,target=/usr/src/igbina
 	fi; \
 	for name in gd pgsql igbinary imagick redis; do \
 		cp "$extension_dir/$name.so" "/extensions/common/files$extension_dir/"; \
-		cp "$PHP_INI_DIR/conf.d/docker-php-ext-$name.ini" "/extensions/common/files$PHP_INI_DIR/conf.d/"; \
 	done; \
 	build dev /usr/src/excimer; \
 	mv /tmp/dev-packages /extensions/dev/packages; \

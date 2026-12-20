@@ -160,11 +160,8 @@ exif
 fileinfo
 filter
 ftp
-gd
 hash
 iconv
-igbinary
-imagick
 intl
 json
 lexbor
@@ -178,12 +175,10 @@ PDO
 pdo_mysql
 pdo_pgsql
 pdo_sqlite
-pgsql
 Phar
 posix
 random
 readline
-redis
 Reflection
 session
 sharp
@@ -215,6 +210,8 @@ Beside the extensions PHP builds by default, the image holds the ones an app's i
 - every extension of PHP's own source that links no outside library: `bcmath`, `calendar`, `exif`, `ftp`, `pcntl`, `shmop`, `sockets`, `sysvmsg`, `sysvsem` and `sysvshm`, with `intl` and `zip`, which the standard library runs on
 - the database drivers `pdo_mysql`, `pdo_pgsql` and `pgsql`
 - `gd`, `imagick`, and `redis` with `igbinary` as its serializer, which Laravel Sail's and serversideup's images ship
+
+php-http loads `gd`, `igbinary`, `imagick`, `pgsql` and `redis` only when the app uses them, so an app that uses none starts with their libraries unloaded. `vendor/bin/sharp build` lists the ones an app uses in `.sharp/generations/<n>/extensions.json`: each one whose function, class, constant or name appears in a file of the project or of a package in `vendor/`, in code or in a string, and each `ext-<name>` that `composer.json` or `composer.lock` requires. php-http loads that list at startup, each extension after the ones it requires, and loads all five when a build wrote no list. The image's `php` command loads none of the five: its `php -m` lists them once a line `extension=gd.so` is in an ini file.
 
 The app's image installs every other extension it needs with [`install-php-extensions`](https://github.com/mlocati/docker-php-extension-installer), which the image ships, such as `xsl`, `gettext`, `ffi`, or a development extension such as `xdebug` or `pcov`. The `-dev` image also holds `excimer`. A line that installs an extension the image holds builds nothing: `install-php-extensions` says "Module already installed" for it.
 

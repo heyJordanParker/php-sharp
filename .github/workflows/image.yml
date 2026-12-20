@@ -301,13 +301,19 @@ jobs:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS is a list of extensions.
-          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS
+          docker run --rm --volume "$PWD:/src" --workdir /src --env EXTENSIONS="$EXTENSIONS" "$IMAGE" sh -c \
+            'mkdir /tmp/extensions; folder=$(php -n -r "echo ini_get(\"extension_dir\");"); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" php sharp/bin/php-extensions $EXTENSIONS'
       - name: Check that the -dev image's php -m lists each extension and the ones it adds, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
         run: |
           # shellcheck disable=SC2086 # EXTENSIONS and DEV_EXTENSIONS are lists of extensions.
-          docker run --rm --volume "$PWD:/src" --workdir /src "$IMAGE" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS
+          docker run --rm --volume "$PWD:/src" --workdir /src --env EXTENSIONS="$EXTENSIONS" --env DEV_EXTENSIONS="$DEV_EXTENSIONS" "$IMAGE" sh -c \
+            'mkdir /tmp/extensions; folder=$(php -n -r "echo ini_get(\"extension_dir\");"); for name in $EXTENSIONS; do if [ -f "$folder/$name.so" ]; then echo "extension=$name.so" > "/tmp/extensions/$name.ini"; fi; done; PHP_INI_SCAN_DIR="$PHP_INI_DIR/conf.d:/tmp/extensions" php sharp/bin/php-extensions $EXTENSIONS $DEV_EXTENSIONS'
+      - name: Check that php-http loads gd for each app that uses it and for none that does not
+        env:
+          DEV: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
+        run: sharp/bin/extension-apps "$DEV"
       # The image installs the release archive's layout: sharp, php and the scripts an app's image runs to add an extension
       # are on the PATH, and php-http, Composer and the standard library's code sit in /usr/local/libexec/sharp.
       - name: Check the image's PATH holds sharp, php, install-php-extensions and docker-php-ext-install, and not php-http

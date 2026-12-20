@@ -18,6 +18,8 @@
 #include <rfc1867.h>
 #include <pthread.h>
 #include <sapi/embed/php_embed.h>
+#include <dlfcn.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -289,8 +291,72 @@ static zend_module_entry http_module = {
     STANDARD_MODULE_HEADER, "php-http", http_functions, NULL, NULL, NULL, NULL, NULL, PHP_VERSION,
     STANDARD_MODULE_PROPERTIES};
 
-/* The embed SAPI's startup, with php-http's module beside the engine's, as FPM's php_cgi_startup starts with its own. */
-static int http_startup(sapi_module_struct *module) { return php_module_startup(module, &http_module); }
+/* The extensions the build's extensions.json lists, which http_extensions sets before the engine starts. */
+static const char *const *http_extension_names = NULL;
+static size_t http_extension_count = 0;
+
+void http_extensions(const char *const *names, size_t count) {
+  http_extension_names = names;
+  http_extension_count = count;
+}
+
+static bool http_extension_file(const char *name, char *path, size_t size) {
+  int length = snprintf(path, size, "%s/%s.so", PHP_EXTENSION_DIR, name);
+  return length > 0 && (size_t)length < size && access(path, R_OK) == 0;
+}
+
+static bool http_extension_listed(char **lines, size_t lines_count, const char *name) {
+  for (size_t index = 0; index < lines_count; index++) {
+    if (strcmp(lines[index], name) == 0) return true;
+  }
+  return false;
+}
+
+/* Adds `name` to `lines` after each extension it requires, as ld orders a library after its DT_NEEDED: the required
+ * modules `name`'s own .so lists, read from its get_module() entry, that are .so files of the extension folder too. */
+static void http_extension_add(char **lines, size_t *lines_count, size_t capacity, const char *name) {
+  char path[PATH_MAX];
+  if (http_extension_listed(lines, *lines_count, name) || !http_extension_file(name, path, sizeof(path))) return;
+  void *library = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+  if (library == NULL) {
+    fprintf(stderr, "php-http: %s: %s\n", path, dlerror());
+    return;
+  }
+  zend_module_entry *(*get_module)(void) = (zend_module_entry * (*)(void)) dlsym(library, "get_module");
+  const zend_module_dep *dependency = get_module == NULL ? NULL : get_module()->deps;
+  for (; dependency != NULL && dependency->name != NULL; dependency++) {
+    if (dependency->type == MODULE_DEP_REQUIRED) http_extension_add(lines, lines_count, capacity, dependency->name);
+  }
+  dlclose(library);
+  if (*lines_count < capacity && !http_extension_listed(lines, *lines_count, name)) lines[(*lines_count)++] = strdup(name);
+}
+
+/* The embed SAPI's startup, with php-http's module beside the engine's, as FPM's php_cgi_startup starts with its own.
+ * The extensions the build lists load through the module's ini entries, each as an `extension=<name>.so` line, as an ini
+ * file of conf.d loads them. */
+static int http_startup(sapi_module_struct *module) {
+  size_t capacity = http_extension_count * 4 + 1;
+  char **lines = calloc(capacity, sizeof(char *));
+  size_t lines_count = 0;
+  for (size_t index = 0; index < http_extension_count; index++) {
+    http_extension_add(lines, &lines_count, capacity, http_extension_names[index]);
+  }
+  size_t base = strlen(module->ini_entries);
+  size_t size = base + 1;
+  for (size_t index = 0; index < lines_count; index++) size += strlen("extension=.so\n") + strlen(lines[index]);
+  char *entries = malloc(size);
+  memcpy(entries, module->ini_entries, base);
+  char *end = entries + base;
+  for (size_t index = 0; index < lines_count; index++) {
+    end += sprintf(end, "extension=%s.so\n", lines[index]);
+    free(lines[index]);
+  }
+  *end = '\0';
+  free(lines);
+  module->ini_entries = entries;
+
+  return php_module_startup(module, &http_module);
+}
 
 /* The cookie string waits for the first superglobal built: see build_request_strings. */
 static char *http_read_cookies(void) { return NULL; }

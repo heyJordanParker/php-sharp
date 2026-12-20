@@ -644,6 +644,7 @@ unsafe extern "C" {
     fn php_embed_init(argc: c_int, argv: *mut *mut c_char) -> c_int;
     fn php_embed_shutdown();
     fn http_sapi_init(script: *const c_char) -> c_int;
+    fn http_extensions(names: *const *const c_char, count: usize);
     fn http_engine_init(heap_hard_limit: usize);
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start(timeout_seconds: i64) -> bool;
@@ -2273,6 +2274,27 @@ async fn http2_stream(
     respond(Output::Http2(Http2Stream { response, body: None }), &incoming, &peer, received);
 }
 
+/// The extensions `extensions.json` of the build at `generation` lists, which php-http loads, or the five the image
+/// holds when the build wrote none.
+fn load_extensions(generation: &Path) -> Vec<CString> {
+    #[derive(serde::Deserialize)]
+    struct Extensions {
+        load: Vec<String>,
+    }
+    let names = match sharp::generation_file(generation, Path::new("extensions.json")) {
+        Ok(Some(bytes)) => match serde_json::from_slice::<Extensions>(&bytes) {
+            Ok(extensions) => extensions.load,
+            Err(error) => {
+                eprintln!("php-http: {}: extensions.json: {error}", generation.display());
+                Vec::new()
+            }
+        },
+        _ => ["gd", "igbinary", "imagick", "pgsql", "redis"].map(str::to_owned).to_vec(),
+    };
+
+    names.into_iter().filter_map(|name| CString::new(name).ok()).collect()
+}
+
 /// The newest build of a project's `.sharp/generations` folder, `generations`: the highest number among its refs, and
 /// the path of that ref below the `.sharp` folder. None while the folder holds no ref.
 fn newest_build(generations: &Path) -> Option<(u64, PathBuf)> {
@@ -2459,6 +2481,10 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+    let extensions = load_extensions(&newest);
+    let names: Vec<*const c_char> = extensions.iter().map(|name| name.as_ptr()).collect();
+    // SAFETY: the names live until main returns, past the engine's startup, which copies what it keeps.
+    unsafe { http_extensions(names.as_ptr(), names.len()) };
     // SAFETY: the engine starts on the main thread, once, before any worker.
     unsafe {
         if php_embed_init(1, argv.as_mut_ptr()) != 0 {

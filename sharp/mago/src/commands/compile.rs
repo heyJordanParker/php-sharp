@@ -138,6 +138,7 @@ use crate::commands::analyze::analyze_the_whole_workspace_without_paths;
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
+use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::project_shape;
 use crate::config::Configuration;
@@ -2556,7 +2557,12 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
     let current = unit::newest_generation(compiled_folder);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
-    if read_ref(&current).is_none() || read_in_generation(&current, &path)?.as_deref() == Some(settings.as_slice()) {
+    let extensions = extension_list::extensions_json(compiled_folder.parent().unwrap_or(compiled_folder))?;
+    let list = current.join(extension_list::EXTENSIONS);
+    if read_ref(&current).is_none()
+        || (read_in_generation(&current, &path)?.as_deref() == Some(settings.as_slice())
+            && read_in_generation(&current, &list)?.as_deref() == Some(extensions.as_slice()))
+    {
         return Ok(());
     }
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
@@ -2566,6 +2572,7 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
         return Ok(());
     };
     generation.write(&path, &settings)?;
+    generation.write(&list, &extensions)?;
     generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
 
     Ok(())
@@ -3700,6 +3707,7 @@ fn compiled(
     if let Some(generation) = generation {
         let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
+        generation.write(&current.join(extension_list::EXTENSIONS), &extension_list::extensions_json(&root)?)?;
         if !refused.is_empty() {
             let report = current.join(REPORT);
             let bytes = refusal_report(read_database, refused.clone())?;
