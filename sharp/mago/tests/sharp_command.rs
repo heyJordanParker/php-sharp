@@ -251,9 +251,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "app/Web.sharp",
             "composer.json",
             "public/favicon.ico",
-            "tests/Home/HomeTest.sharp",
-            "tests/PHPUnit.sharp",
-            "tests/phpunit.xml",
+            "tests/Home/HomeTests.sharp",
         ]
     );
     let composer = std::fs::read_to_string(shop.join("composer.json")).unwrap();
@@ -270,7 +268,7 @@ fn new_console_writes_the_console_project_in_the_one_shape() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let files = files_under(&directory.path().join("tool"));
     assert!(files.contains(&"app/Commands.sharp".to_owned()), "{files:?}");
-    assert!(files.contains(&"tests/CommandsTest.sharp".to_owned()), "{files:?}");
+    assert!(files.contains(&"tests/CommandsTests.sharp".to_owned()), "{files:?}");
     assert!(!files.iter().any(|file| file.starts_with("public/")), "{files:?}");
 }
 
