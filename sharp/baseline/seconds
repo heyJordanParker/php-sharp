@@ -155,7 +155,7 @@
 6	sharp/mago/tests/laws.rs::a_law_reads_a_nullable_int_with_coalesce_and_equality_as_the_integer_it_holds
 6	sharp/mago/tests/laws.rs::a_law_s_call_shows_that_each_instant_it_passes_keeps_instant_s_checks
 6	sharp/mago/tests/laws.rs::a_law_testing_the_identity_of_objects_is_refused
-6	sharp/mago/tests/laws.rs::a_law_that_reads_into_a_value_it_cannot_read_is_refused
+1	sharp/mago/tests/laws.rs::a_law_that_reads_into_a_value_of_the_type_any_is_not_proven
 6	sharp/mago/tests/laws.rs::a_list_s_is_empty_proves_what_its_count_proves
 6	sharp/mago/tests/laws.rs::a_struct_states_a_law
 6	sharp/mago/tests/laws.rs::analyze_proves_a_law_that_reaches_the_standard_library
