@@ -776,6 +776,12 @@ impl ListedFolder {
     pub fn status(&self) -> Status {
         self.status
     }
+
+    /// The name and kind of each entry the folder held, in the order the folder gave them.
+    #[must_use]
+    pub fn entries(&self) -> &[(String, EntryKind)] {
+        &self.entries
+    }
 }
 
 /// What an entry of a folder is, as the folder lists it: a link is a link, whatever it points to, so a walk that keeps

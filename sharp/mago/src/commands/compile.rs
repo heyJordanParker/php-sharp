@@ -2557,15 +2557,27 @@ fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
 /// # Errors
 ///
 /// Returns the error of serializing the settings, of reading the current generation, or of publishing the new one.
-fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration) -> Result<(), Error> {
+fn publish_server_settings(
+    compiled_folder: &Path,
+    configuration: &Configuration,
+    folders: &ListedFolders,
+) -> Result<(), Error> {
     let current = unit::newest_generation(compiled_folder);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
-    let extensions = extension_list::extensions_json(compiled_folder.parent().unwrap_or(compiled_folder))?;
+    let scan_path = current.join(extension_list::SCAN);
+    let last_scan = read_in_generation(&current, &scan_path)?;
+    let extensions = extension_list::extensions_json(
+        compiled_folder.parent().unwrap_or(compiled_folder),
+        folders,
+        last_scan.as_deref(),
+        BUILD_ID,
+    )?;
     let list = current.join(extension_list::EXTENSIONS);
     if read_ref(&current).is_none()
         || (read_in_generation(&current, &path)?.as_deref() == Some(settings.as_slice())
-            && read_in_generation(&current, &list)?.as_deref() == Some(extensions.as_slice()))
+            && read_in_generation(&current, &list)?.as_deref() == Some(extensions.json.as_slice())
+            && last_scan.as_deref() == Some(extensions.scan.as_slice()))
     {
         return Ok(());
     }
@@ -2576,7 +2588,8 @@ fn publish_server_settings(compiled_folder: &Path, configuration: &Configuration
         return Ok(());
     };
     generation.write(&path, &settings)?;
-    generation.write(&list, &extensions)?;
+    generation.write(&list, &extensions.json)?;
+    generation.write(&scan_path, &extensions.scan)?;
     generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
 
     Ok(())
@@ -3255,7 +3268,7 @@ fn compiled(
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
-            publish_server_settings(&compiled_folder, configuration)?;
+            publish_server_settings(&compiled_folder, configuration, listing.folders())?;
             collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
@@ -3703,7 +3716,15 @@ fn compiled(
     if let Some(generation) = generation {
         let settings = current.join(SERVER_SETTINGS);
         generation.write(&settings, &server_json(configuration)?)?;
-        generation.write(&current.join(extension_list::EXTENSIONS), &extension_list::extensions_json(&root)?)?;
+        let scan_path = current.join(extension_list::SCAN);
+        let last_scan = read_in_generation(&current, &scan_path)?;
+        let extensions = extension_list::extensions_json(&root, listing.folders(), last_scan.as_deref(), BUILD_ID)?;
+        generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
+        if last_scan.as_deref() == Some(extensions.scan.as_slice()) {
+            generation.keep(&scan_path)?;
+        } else {
+            generation.write(&scan_path, &extensions.scan)?;
+        }
         if !refused.is_empty() {
             let report = current.join(REPORT);
             let bytes = refusal_report(read_database, refused.clone())?;

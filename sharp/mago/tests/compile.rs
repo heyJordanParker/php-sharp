@@ -4070,6 +4070,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("classes.php"),
             Path::new("compiled.bin"),
             Path::new("exports.php"),
+            Path::new("generations/extension-scan"),
             Path::new("generations/extensions.json"),
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
@@ -4129,6 +4130,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
+            Path::new("generations/extension-scan"),
             Path::new("generations/extensions.json"),
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
@@ -4914,6 +4916,33 @@ fn extensions_to_load(root: &Path) -> Vec<String> {
         generation_file(&newest_generation(root).join("extensions.json")).expect("the build wrote extensions.json");
     let table: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     table["load"].as_array().unwrap().iter().map(|name| name.as_str().unwrap().to_string()).collect()
+}
+
+/// An edit build lists the extensions the files use as they are now: an extension a file starts to use joins the list,
+/// in a file the build parses and in one it never parses, and leaves it when the use is removed.
+#[test]
+fn an_edit_build_lists_an_extension_when_a_file_starts_to_use_it_and_drops_it_when_the_use_goes() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    assert_eq!(extensions_to_load(root), Vec::<String>::new());
+
+    write(
+        root,
+        "app/Thumb.php",
+        "<?php\n\nnamespace App;\n\nfinal class Thumb\n{\n    public function make(): mixed\n    {\n        return imagecreatetruecolor(1, 1);\n    }\n}\n",
+    );
+    write(root, "app/legacy/view.phtml", "<?php\n$cache = new Redis();\n");
+    compile_succeeds(root);
+    assert_eq!(extensions_to_load(root), ["gd", "redis"]);
+
+    write(root, "app/Thumb.php", "<?php\n\nnamespace App;\n\nfinal class Thumb\n{\n}\n");
+    compile_succeeds(root);
+    assert_eq!(extensions_to_load(root), ["redis"]);
+
+    write(root, "app/legacy/view.phtml", "<?php\necho 'plain';\n\n");
+    compile_succeeds(root);
+    assert_eq!(extensions_to_load(root), Vec::<String>::new());
 }
 
 fn with_a_package_file(name: &str, contents: &str) -> tempfile::TempDir {
