@@ -2790,6 +2790,123 @@ fn the_hosts_compile_keeps_its_record_whatever_its_worker_threads_log() {
     );
 }
 
+/// A project whose host reads `app/Word.sharp` compiled, built with a cache of its own, and the folder that cache keeps
+/// the hosts' compile in.
+fn hosts_project(word: &str, cache: &Path) -> (tempfile::TempDir, PathBuf) {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "app/Word.sharp", word);
+    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
+    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache)).unwrap();
+    assert!(output.status.success(), "{}", printed(&output));
+
+    (directory, hosts_folders(cache).remove(0))
+}
+
+/// The folders the hosts' compiles of the projects built with `cache` keep.
+fn hosts_folders(cache: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = std::fs::read_dir(cache.join("mago/hosts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+
+    folders
+}
+
+/// The compiled files of the hosts' folder `folder`, by name, with their bytes.
+fn hosts_files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    generation_files(&mago_sharp_bridge::unit::newest_generation(folder))
+}
+
+/// The word of `app/Word.sharp` with `word` as the string `text` gives.
+fn word_returning(word: &str) -> String {
+    format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
+}
+
+/// An edit of a class the host reads rewrites its compiled file in the hosts' folder, and the host reads the new word.
+#[test]
+fn an_edit_rewrites_the_class_the_host_reads_in_the_hosts_folder() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let cache = tempfile::tempdir().unwrap();
+    let (directory, folder) = hosts_project(&word_returning("first"), cache.path());
+    let root = directory.path();
+    let before = hosts_files(&folder);
+
+    write(root, "app/Word.sharp", &word_returning("second"));
+    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let after = hosts_files(&folder);
+    let word = |files: &[(PathBuf, Vec<u8>)]| {
+        files.iter().find(|(name, _)| name.ends_with("app/Word.sharpc")).map(|(_, bytes)| bytes.clone()).unwrap()
+    };
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_ne!(word(&after), word(&before));
+    assert_eq!(read(root, "host.log"), "first\nsecond\n");
+}
+
+/// An edit leaves every other compiled file of the hosts' folder with the bytes it had.
+#[test]
+fn an_edit_leaves_the_other_compiled_files_of_the_hosts_folder_as_they_were() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let cache = tempfile::tempdir().unwrap();
+    let (directory, folder) = hosts_project(&word_returning("first"), cache.path());
+    let root = directory.path();
+    let before = hosts_files(&folder);
+
+    write(root, "app/Word.sharp", &word_returning("second"));
+    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let after = hosts_files(&folder);
+    let others = |files: &[(PathBuf, Vec<u8>)]| {
+        files
+            .iter()
+            .filter(|(name, _)| name.extension().is_some_and(|extension| extension == "sharpc"))
+            .filter(|(name, _)| !name.ends_with("app/Word.sharpc"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(others(&before).iter().any(|(name, _)| name.ends_with("app/Order.sharpc")), "{:?}", others(&before));
+    let (after, before) = (others(&after), others(&before));
+    let changed: Vec<&PathBuf> = after.iter().filter(|file| !before.contains(file)).map(|(name, _)| name).collect();
+    assert!(changed.is_empty() && after.len() == before.len(), "{changed:?}");
+}
+
+/// A configuration the extension hosts run under that differs keeps a hosts' folder of its own, which holds every
+/// compiled file again.
+#[test]
+fn a_new_host_configuration_compiles_every_file_into_a_hosts_folder_of_its_own() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let cache = tempfile::tempdir().unwrap();
+    let (directory, first) = hosts_project(&word_returning("first"), cache.path());
+    let root = directory.path();
+
+    let manifest: serde_json::Value = serde_json::from_str(&read(root, "composer.json")).unwrap();
+    let mut manifest = manifest;
+    manifest["require"]["php"] = serde_json::json!(">=8.3");
+    write(root, "composer.json", &manifest.to_string());
+    let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
+    let folders = hosts_folders(cache.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(folders.len(), 2, "{folders:?}");
+    let second = folders.iter().find(|folder| **folder != first).unwrap();
+    let names = |files: Vec<(PathBuf, Vec<u8>)>| {
+        files
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| name.extension().is_some_and(|e| e == "sharpc"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(hosts_files(second)), names(hosts_files(&first)));
+}
+
 /// An extension host whose linter rule appends the word the compiled `app/Word.sharp` holds to `host.log` as it lints
 /// a class, as a rule that instantiates a project's attributes loads that file.
 const LINT_HOST_READING_THE_COMPILED_FILE: &str = r#"<?php
