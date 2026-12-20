@@ -1060,7 +1060,12 @@ impl IncrementalAnalysisService {
             Vec::new(),
             || {
                 self.count(|work| work.reach_walks += 1);
-                Reach::new(&self.codebase, &self.native_symbol_references)
+                let mut reach = Reach::new(&self.codebase, &self.native_symbol_references);
+                reach.retain_law_files(|file_id| {
+                    self.database.get_ref(&file_id).is_ok_and(|file| file.file_type == FileType::Host)
+                });
+
+                reach
             },
         );
         let reach = Arc::clone(&held.answer);
