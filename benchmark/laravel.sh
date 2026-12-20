@@ -62,26 +62,27 @@ if missing "$oha_image"; then
     printf 'FROM debian:stable-slim\nCOPY oha /oha\n' | docker build -q -t "$oha_image" -f - "$work/oha" >/dev/null
 fi
 
-php_version=$(docker run --rm "$image" php -r 'echo PHP_VERSION;')
+php_version=$(docker run --rm "$image" printenv PHP_VERSION)
+composer="/usr/local/libexec/sharp/php-http run /tmp/composer.php /usr/local/libexec/sharp/composer.phar"
 
 files_hash=$(cd "$here/laravel" && find . -type f | LC_ALL=C sort | xargs cat | git hash-object --stdin)
 app_image=php-sharp-laravel:$version-$files_hash
 if missing "$app_image"; then
-    docker create --name "$name-build" -w /app "$image-dev" sh -c "
-        php -r 'copy(\"https://getcomposer.org/download/latest-stable/composer.phar\", \"/tmp/composer.phar\");' &&
-        php /tmp/composer.phar create-project --quiet --no-interaction --no-scripts laravel/laravel /tmp/app &&
+    docker create --name "$name-build" -w /app --env COMPOSER_ALLOW_SUPERUSER=1 "$image-dev" sh -c "
+        $composer create-project --quiet --no-interaction --no-scripts laravel/laravel /tmp/app &&
         cp -R /tmp/laravel/. /tmp/app/ && cp -R /tmp/app/. /app/ && cp .env.example .env &&
-        php /tmp/composer.phar config platform-check false &&
-        php /tmp/composer.phar config allow-plugins.heyjordanparker/php-sharp-composer true &&
-        php /tmp/composer.phar config allow-plugins.heyjordanparker/mago-sharp true &&
-        php /tmp/composer.phar require --quiet --no-interaction laravel/framework:13.45.0 laravel/octane:2.26.0 \
+        $composer config platform-check false &&
+        $composer config allow-plugins.heyjordanparker/php-sharp-composer true &&
+        $composer config allow-plugins.heyjordanparker/mago-sharp true &&
+        $composer require --quiet --no-interaction laravel/framework:13.45.0 laravel/octane:2.26.0 \
             heyjordanparker/php-sharp-composer:$version heyjordanparker/mago-sharp:$version &&
         sed -i -e 's/^APP_ENV=.*/APP_ENV=production/' -e 's/^APP_DEBUG=.*/APP_DEBUG=false/' .env &&
-        php artisan key:generate --quiet && touch database/database.sqlite && php artisan migrate --quiet --force &&
+        sharp run artisan key:generate --quiet && touch database/database.sqlite && sharp run artisan migrate --quiet --force &&
         vendor/bin/sharp --threads 4 build &&
-        php /tmp/composer.phar dump-autoload --quiet --classmap-authoritative &&
-        php artisan optimize --quiet &&
+        $composer dump-autoload --quiet --classmap-authoritative &&
+        sharp run artisan optimize --quiet &&
         chmod -R a+rwX storage bootstrap/cache database" >/dev/null
+    docker cp -q "$here/../sharp/mago/src/commands/composer.php" "$name-build:/tmp/composer.php"
     docker cp -q "$here/laravel/." "$name-build:/tmp/laravel"
     docker start -a "$name-build" >&2
     docker commit "$name-build" "$app_image" >/dev/null

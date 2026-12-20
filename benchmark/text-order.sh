@@ -40,10 +40,10 @@ curl -sSfL -o "$work/oha/oha" "https://github.com/hatoo/oha/releases/download/v1
 chmod +x "$work/oha/oha"
 printf 'FROM debian:stable-slim\nCOPY oha /oha\n' | docker build -q -t "$server-oha" -f - "$work/oha" >/dev/null
 
-docker create --name "$server-compile" -w /app "$image-dev" sh -c "
-    php -r 'copy(\"https://getcomposer.org/download/latest-stable/composer.phar\", \"/tmp/composer.phar\");' &&
-    php /tmp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version &&
+docker create --name "$server-compile" -w /app --env COMPOSER_ALLOW_SUPERUSER=1 "$image-dev" sh -c "
+    /usr/local/libexec/sharp/php-http run /tmp/composer.php /usr/local/libexec/sharp/composer.phar require --quiet --no-interaction heyjordanparker/php-sharp-composer:$version &&
     sharp build" >/dev/null
+docker cp -q "$here/../sharp/mago/src/commands/composer.php" "$server-compile:/tmp/composer.php"
 docker cp -q "$here/runtime/." "$server-compile:/app"
 docker start -a "$server-compile" >&2
 docker cp -q "$server-compile:/app/." "$work/project"

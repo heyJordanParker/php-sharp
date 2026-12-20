@@ -13,8 +13,7 @@ set -euo pipefail
 if [ "${1:-}" = --inside ]; then
     checkout=/src
     work=$(mktemp -d)
-    curl --fail --silent --show-error --location https://getcomposer.org/download/latest-stable/composer.phar --output /tmp/composer.phar
-    composer() { /usr/local/libexec/sharp/php-http run "$checkout/sharp/mago/src/commands/composer.php" /tmp/composer.phar "$@"; }
+    composer() { /usr/local/libexec/sharp/php-http run "$checkout/sharp/mago/src/commands/composer.php" /usr/local/libexec/sharp/composer.phar "$@"; }
     failed=0
     app() {
         local name=$1 expected=$2
