@@ -33,9 +33,25 @@ pub struct Program<'arena> {
     pub trivia: Sequence<'arena, Trivia<'arena>>,
     pub statements: Sequence<'arena, Statement<'arena>>,
     pub errors: &'arena [ParseError<'arena>],
+    /// The text of each law a class-like owes, as the parser read it at positions past `source_text`, with the position
+    /// it starts at, as `rustc`'s source map holds the text of a macro's expansion.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub owed_texts: &'arena [(u32, &'arena [u8])],
 }
 
 impl Program<'_> {
+    /// The text `span` covers when it lies in the text of a law a class-like owes, which the parser read past the end of
+    /// the source, or none when it lies in no such text.
+    #[must_use]
+    pub fn owed_text(&self, span: Span) -> Option<&[u8]> {
+        self.owed_texts.iter().find_map(|(from, text)| {
+            let start = span.start.offset.checked_sub(*from)? as usize;
+            let end = span.end.offset.checked_sub(*from)? as usize;
+
+            text.get(start..end)
+        })
+    }
+
     /// Returns `true` if the program contains any parsing errors.
     #[inline]
     #[must_use]

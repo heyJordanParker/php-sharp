@@ -2374,6 +2374,45 @@ fn a_hash_that_reads_a_field_its_equality_ignores_is_refused() {
     assert!(printed(&built).contains("fails for: a = new Point(0, 0), b = new Point(0, 1)"), "{}", printed(&built));
 }
 
+/// The refusal of a law a type owes names the law's `when` clause, as the refusal of a law the file writes does.
+#[test]
+fn the_refusal_of_a_law_a_type_owes_names_its_when_clause() {
+    let directory = lawful_project(&[(
+        "app/Point.sharp",
+        "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x;\n\n    public int hash() => this.x + this.z;\n}\n",
+    )]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains(
+            "error[law-unproven]: law hashFollowsEquality is not proven\n = when a == b, still to show: a.x + a.z == b.x + b.z\n"
+        ),
+        "{}",
+        printed(&built)
+    );
+}
+
+/// The refusal of a law the file writes with a `when` clause names the clause.
+#[test]
+fn the_refusal_of_a_written_law_names_its_when_clause() {
+    let money = "namespace App.Shared;\n\npublic final class Money\n{\n    public Money(public int amount { get; }) { }\n\n    public static int operator <=>(Money a, Money b) => a.amount <=> b.amount;\n}\n";
+    let till = "namespace App.Shared;\n\npublic final class Till\n{\n    law ordersByAmount(int low, int high) when low < high => new Money(high) < new Money(low);\n}\n";
+    let directory = lawful_project(&[("app/Shared/Money.sharp", money), ("app/Shared/Till.sharp", till)]);
+
+    let built = analyze(directory.path());
+
+    assert_eq!(built.status.code(), Some(1), "{}", printed(&built));
+    assert!(
+        printed(&built).contains(
+            "error[law-unproven]: law ordersByAmount is not proven\n = when low < high, still to show: (high < low ? -1 : high > low ? 1 : 0) < 0\n"
+        ),
+        "{}",
+        printed(&built)
+    );
+}
+
 /// A `==` that changes state is refused by each law it owes, at the name of the class that declares it, as a refusal of
 /// a law written in the class stands, so no error points past the end of the file.
 #[test]

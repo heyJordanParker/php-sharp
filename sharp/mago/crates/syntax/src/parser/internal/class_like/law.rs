@@ -114,6 +114,7 @@ impl<'arena> Parser<'_, 'arena> {
             let text = self.arena.alloc_slice_copy(law.replace("{T}", &r#type).as_bytes());
             let anchor = self.state.owed_end.max(self.source.len() as u32);
             self.state.owed_end = anchor + text.len() as u32 + 1;
+            self.state.owed_texts.push((anchor, text));
             let mut parser = self.anchored(text, Position::new(anchor));
             match parser.parse_classlike_member() {
                 Ok(member) => owed.push(member),

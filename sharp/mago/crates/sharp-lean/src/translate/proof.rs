@@ -112,18 +112,26 @@ impl Proof {
     }
 }
 
+/// The text `span` covers: in the file, or in the text of a law a type owes, which the parser read past the file's end.
+/// A span of neither is a bug, which fails in a debug build.
+fn written(checked: &CheckedProgram<'_>, span: Span) -> String {
+    let (start, end) = (span.start.offset as usize, span.end.offset as usize);
+    let text = checked.file().contents().get(start..end).or_else(|| checked.program().owed_text(span));
+    debug_assert!(text.is_some(), "no text holds the span {start}..{end}");
+
+    text.map_or_else(String::new, |text| String::from_utf8_lossy(text).into_owned())
+}
+
 impl Proof {
     pub(crate) fn closed(statement: &str, checked: &CheckedProgram<'_>, claim: &Expression<'_>) -> Proof {
         let close = "sharp_prove 1 []".to_owned();
         let header = format!("theorem {statement}.proof  : {statement} := by\n  unfold {statement}");
-        let span = claim.span();
-        let written = checked.file().contents().get(span.start.offset as usize..span.end.offset as usize);
 
         Proof {
             text: format!("{header}\n  {close}"),
             opening: Some(format!("{header}\n  ")),
             closes: vec![close],
-            claim: String::from_utf8_lossy(written.unwrap_or_default()).into_owned(),
+            claim: written(checked, claim.span()),
             shape: claim_shape(checked, claim),
             cases: vec![Case::default()],
             ..Proof::default()
@@ -723,10 +731,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
     }
 
     fn source(&self, span: Span) -> String {
-        let contents = self.checked.file().contents();
-        let text = contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default();
-
-        String::from_utf8_lossy(text).into_owned()
+        written(self.checked, span)
     }
 }
 

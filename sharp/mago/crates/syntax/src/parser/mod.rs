@@ -65,6 +65,8 @@ pub struct State<'arena> {
     /// The first position past the file's source no node holds, where the next law a class-like owes is read from, so
     /// that no two nodes share a position.
     pub owed_end: u32,
+    /// The text of each law a class-like owes, with the position it was read at.
+    pub owed_texts: std::vec::Vec<(u32, &'arena [u8])>,
 }
 
 /// The main parser for PHP source code.
@@ -236,6 +238,7 @@ impl<'input, 'arena> Parser<'input, 'arena> {
             statements: Sequence::new(statements),
             trivia: self.stream.get_trivia(),
             errors: self.errors.leak(),
+            owed_texts: self.arena.alloc_slice_copy(&self.state.owed_texts),
         })
     }
 
