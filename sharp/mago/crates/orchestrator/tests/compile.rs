@@ -3108,7 +3108,7 @@ fn a_law_reaches_no_attribute_of_what_it_reaches_and_every_class_its_code_builds
 #[test]
 fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_services_through() {
     let database = project(&[
-        ("app/Mail/Mailer.sharp", "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n"),
+        ("app/Mail/Mailer.sharp", "namespace App.Mail;\n\npublic effect abstract class Mailer\n{\n}\n"),
         ("app/Mail/SmtpMailer.sharp", "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n"),
         (
             "app/Shop/Admin/Panel.sharp",

@@ -1,3 +1,6 @@
 namespace App.Mail;
 
-public class QueueMailer : Mailer {}
+public class QueueMailer : Mailer
+{
+    public override List<string> sent { get; set; } = [];
+}

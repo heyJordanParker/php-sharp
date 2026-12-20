@@ -10095,13 +10095,12 @@ import Tests.Fakes.FakeMailer;
 
 module : App.Shop
 {
-    singleton FakeMailer = FakeMailer;
-    singleton Mailer(FakeMailer fake) = fake;                                  // the tests in this file get a FakeMailer
+    singleton Mailer = FakeMailer;                                             // the tests in this file get a FakeMailer
 }
 
 public class CheckoutTest : TestCase
 {
-    public CheckoutTest(private Checkout checkout, private FakeMailer mailer) { }
+    public CheckoutTest(private Checkout checkout, private Mailer mailer) { }
 
     [Test]
     public void sendsTheReceipt()

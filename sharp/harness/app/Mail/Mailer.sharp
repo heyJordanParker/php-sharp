@@ -1,3 +1,6 @@
 namespace App.Mail;
 
-public interface Mailer {}
+public effect abstract class Mailer
+{
+    public abstract List<string> sent { get; set; }
+}
