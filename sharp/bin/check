@@ -1064,7 +1064,7 @@ land_patch_reaches_a_release_commit_beyond_a_shallow_fetch() {
   git -C "$folder/source" -c user.name=check -c user.email=check@example.com commit -q \
     -m 'release: 0.0.1' -m 'Version: 0.0.1'
   release=$(git -C "$folder/source" rev-parse HEAD)
-  awk 'BEGIN { for (i = 1; i <= 92; i++) printf "commit refs/heads/master\ncommitter check <check@example.com> %d +0000\ndata 4\nold\n%s\n", i + 1, i == 1 ? "from refs/heads/master^0\n" : "" }' \
+  awk 'BEGIN { for (i = 1; i <= 92; i++) printf "commit refs/heads/master\ncommitter check <check@example.com> %d +0000\ndata 4\nold\n%s\n", i + 1, (i == 1 ? "from refs/heads/master^0\n" : "") }' \
     | git -C "$folder/source" fast-import --quiet
   git -C "$folder/source" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
     -m 'release: 0.0.2' -m 'Version: 0.0.2'
@@ -1586,12 +1586,16 @@ text_order() {
   fi
 }
 text_order_fails_on_a_symbol_the_binary_lacks() {
-  local folder="$TMPDIR/text-order" output
+  local folder="$TMPDIR/text-order" output prefix=
   mkdir -p "$folder"
+  # A Mach-O symbol table names each C function with a leading underscore, as nm prints it.
+  if [[ $(uname -s) == Darwin ]]; then
+    prefix=_
+  fi
   printf 'int present(void) { return 0; }\nint main(void) { return present(); }\n' > "$folder/main.c"
   cc -o "$folder/binary" "$folder/main.c"
-  printf 'present\nmain\n' > "$folder/matching"
-  printf 'present\nmade_up_symbol\nmain\n' > "$folder/stale"
+  printf '%spresent\n%smain\n' "$prefix" "$prefix" > "$folder/matching"
+  printf '%spresent\n%smade_up_symbol\n%smain\n' "$prefix" "$prefix" "$prefix" > "$folder/stale"
   text_order "$folder/binary" "$folder/matching"
   if output="$(text_order "$folder/binary" "$folder/stale" 2>&1)"; then
     echo "text_order passed a list that names made_up_symbol, which the binary lacks." >&2
