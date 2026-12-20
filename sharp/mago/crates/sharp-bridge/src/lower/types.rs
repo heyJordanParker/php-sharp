@@ -89,6 +89,7 @@ use mago_syntax::cst::NullSafeFunctionCall;
 use mago_syntax::cst::NullSafePropertyAccess;
 use mago_syntax::cst::PropertyAccess;
 use mago_word::Word;
+use mago_word::empty_word;
 use mago_word::word;
 use xxhash_rust::xxh3::Xxh3;
 
@@ -2373,6 +2374,17 @@ impl<'analysis> Types<'analysis> {
         };
 
         Some(self.codebase.get_function(*function).map_or(*function, |metadata| metadata.original_name))
+    }
+
+    /// The plain PHP function the call `call` runs when its `extern` line says `uses none`, spec section 29, with the
+    /// name its declaration writes. None for any other call: a function with effects, one `uses any`, or one no
+    /// `extern` line declares.
+    #[must_use]
+    pub fn pure_plain_function(&self, call: &Expression) -> Option<Word> {
+        let name = self.namespace_function(call)?;
+        let declared = self.codebase.extern_of(empty_word(), word(name.as_bytes().to_ascii_lowercase()))?;
+
+        (declared.effects.is_empty() && !declared.uses_any).then_some(name)
     }
 
     /// The interface the call `call` runs the `parse` of, a family's, spec section 10. An interface holds no static
