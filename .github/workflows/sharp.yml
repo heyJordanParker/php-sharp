@@ -47,6 +47,9 @@ jobs:
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
+    # 3 times its longest green run among the last 50 land runs, 35 s, 105 s, so a step that never ends fails the job
+    # in 2 minutes where GitHub's default of 360 held #531's land run in it for an hour and every job after it.
+    timeout-minutes: 2
     permissions:
       actions: read
       checks: read
