@@ -345,7 +345,7 @@ FROM php-build AS install
 RUN set -eux; \
 	mkdir /install/; \
 	tar -C /usr/local --exclude='./bin/*' --exclude=./libexec/sharp/php -cf - . | tar -C /install -xf -; \
-	mkdir /install/bin; \
+	mkdir -p /install/bin; \
 	cp -a /usr/local/bin/sharp /usr/local/bin/library /usr/local/bin/library-code /install/bin/
 
 # PHP#: the runtime image: the fixed layers, then what each release's build writes, the install, the extensions and
