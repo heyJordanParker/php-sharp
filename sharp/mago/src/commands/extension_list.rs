@@ -33,11 +33,24 @@ impl Owners {
         for (symbol, extension) in FUNCTIONS.iter().chain(CLASSES).chain(CONSTANTS) {
             symbols.insert(*symbol, *extension);
         }
-        for extension in OPTIONAL {
-            symbols.insert(extension, extension);
-        }
 
         Self { symbols }
+    }
+
+    fn note(&self, used: &mut BTreeSet<&'static str>, word: &[u8], in_string: bool) {
+        let Ok(word) = std::str::from_utf8(word) else {
+            return;
+        };
+        let word = word.strip_prefix('\\').unwrap_or(word);
+        let name = word.to_ascii_lowercase();
+        if let Some(extension) = self.symbols.get(name.as_str()) {
+            let capitalized = word.starts_with(|first: char| first.is_ascii_uppercase());
+            if in_string || capitalized || !OPTIONAL.contains(&name.as_str()) {
+                used.insert(*extension);
+            }
+        } else if in_string && let Some(extension) = OPTIONAL.iter().find(|optional| **optional == name) {
+            used.insert(*extension);
+        }
     }
 }
 
@@ -62,37 +75,39 @@ fn without_declarations(source: &[u8]) -> Vec<u8> {
     kept
 }
 
+fn skip_to(source: &[u8], from: usize, end: &[u8]) -> usize {
+    source[from..].windows(end.len()).position(|window| window == end).map_or(source.len(), |at| from + at + end.len())
+}
+
 fn used_in(owners: &Owners, source: &[u8]) -> BTreeSet<&'static str> {
     let source = &without_declarations(source)[..];
     let mut used = BTreeSet::new();
-    let mut lowered = Vec::new();
-    let mut start = 0;
-    while start < source.len() {
-        if !is_identifier_byte(source[start]) {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < source.len() && is_identifier_byte(source[end]) {
-            end += 1;
-        }
-        lowered.clear();
-        lowered.extend(source[start..end].iter().map(u8::to_ascii_lowercase));
-        let name = lowered.strip_prefix(b"\\").unwrap_or(&lowered);
-        if let Ok(name) = std::str::from_utf8(name)
-            && let Some(extension) = owners.symbols.get(name)
-        {
-            let first = source[start..end].iter().find(|byte| **byte != b'\\');
-            let own_name = OPTIONAL.contains(&name) && !first.is_some_and(u8::is_ascii_uppercase);
-            let quoted = start > 0
-                && end < source.len()
-                && matches!(source[start - 1], b'\'' | b'"')
-                && source[start - 1] == source[end];
-            if !own_name || quoted {
-                used.insert(*extension);
+    let mut index = 0;
+    while index < source.len() {
+        let byte = source[index];
+        let next = source.get(index + 1).copied();
+        if (byte == b'/' && next == Some(b'/')) || (byte == b'#' && next != Some(b'[')) {
+            index = skip_to(source, index, b"\n");
+        } else if byte == b'/' && next == Some(b'*') {
+            index = skip_to(source, index + 2, b"*/");
+        } else if matches!(byte, b'\'' | b'"' | b'`') {
+            let mut close = index + 1;
+            while close < source.len() && source[close] != byte {
+                close += if source[close] == b'\\' { 2 } else { 1 };
             }
+            let content = source.get(index + 1..close.min(source.len())).unwrap_or_default();
+            owners.note(&mut used, content, true);
+            index = close + 1;
+        } else if is_identifier_byte(byte) {
+            let mut end = index;
+            while end < source.len() && is_identifier_byte(source[end]) {
+                end += 1;
+            }
+            owners.note(&mut used, &source[index..end], false);
+            index = end;
+        } else {
+            index += 1;
         }
-        start = end;
     }
 
     used
@@ -199,5 +214,18 @@ mod tests {
             b"<?php\n\nextern global.imagecreate uses none;\n\nfunction make() { return imagecreate(1, 1); }\n";
 
         assert_eq!(used_in(&Owners::new(), source), BTreeSet::from(["gd"]));
+    }
+
+    #[test]
+    fn a_comment_and_a_sentence_in_a_string_use_no_extension() {
+        let source = b"// Redis' reply, imagecreate\n/* pg_connect */\nthrow new IOException(`Redis: cannot connect`);\nimport Pdo.Pgsql;\nthis.redis.command();\n";
+
+        assert!(used_in(&Owners::new(), source).is_empty());
+    }
+
+    #[test]
+    fn a_class_name_and_a_whole_string_name_use_their_extension() {
+        assert_eq!(used_in(&Owners::new(), b"new \\Redis();"), BTreeSet::from(["redis"]));
+        assert_eq!(used_in(&Owners::new(), b"extension_loaded('imagick');"), BTreeSet::from(["imagick"]));
     }
 }

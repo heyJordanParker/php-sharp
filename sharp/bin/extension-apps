@@ -36,9 +36,11 @@ public class Web
 {
     public void main(HttpContext context)
     {
-        const name = Query.values(context.request.url.split("?", 2).getOrNull(1) ?? "")["name"];
-        context.response.write(name is string extension && Php.loaded(extension) ? "loaded" : "absent");
+        context.response.write(Web.loaded(context.request.url, "name") ? "loaded" : "absent");
     }
+
+    private static bool loaded(string url, string key) =>
+        Query.values(url.split("?", 2).getOrNull(1) ?? "")[key] is string extension && Php.loaded(extension);
 }
 SHARP
         cat > "$app/app/Php.sharp" <<'SHARP'
@@ -55,7 +57,7 @@ SHARP
             cat >> "$app/app/Php.sharp" <<'SHARP'
 
     [Import("imagecreatetruecolor")]
-    internal static object|false image(int width, int height);
+    internal static int|bool image(int width, int height);
 SHARP
         fi
         printf '}\n' >> "$app/app/Php.sharp"
