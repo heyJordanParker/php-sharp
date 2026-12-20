@@ -4649,6 +4649,27 @@ fn compile_refuses_a_test_a_law_proves_and_writes_the_law() {
 }
 
 #[test]
+fn fix_moves_a_test_a_law_proves_into_a_law_beside_its_class() {
+    let directory = codes_with_test("Expect.that(Codes.checkDigit(123456) == 4);");
+    let root = directory.path();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    command
+        .args(["--no-version-check", "--colors", "never", "format"])
+        .env("MAGO_LOG", "info")
+        .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+        .current_dir(root);
+    let fixed = process::output(&mut command).unwrap();
+
+    let codes = std::fs::read_to_string(root.join("app/Access/Codes.sharp")).unwrap();
+    let tests = std::fs::read_to_string(root.join("tests/CodesTests.sharp")).unwrap();
+    assert!(codes.contains("law checks() => Codes.checkDigit(123456) == 4;"), "{codes}\n{}", printed(&fixed));
+    assert!(!tests.contains("checks"), "{tests}");
+    let output = compile_tests(root);
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
 fn compile_accepts_a_test_of_plain_php() {
     let tests = "namespace Tests;\n\nimport App.Access.Format;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void formats()\n    {\n        Expect.that(Format.double(7) == 14);\n    }\n}\n";
     let directory = lawful_project(&[

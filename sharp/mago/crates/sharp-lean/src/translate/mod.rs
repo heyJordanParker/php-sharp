@@ -148,6 +148,10 @@ pub(crate) struct TestClaim {
     pub(crate) claims: usize,
     pub(crate) span: Span,
     pub(crate) written: Vec<String>,
+    /// The whole test method, which the fix deletes.
+    pub(crate) method: Span,
+    /// The file and offset of the closing brace of the class the claim calls, where the fix writes the laws.
+    pub(crate) target: Option<(FileId, u32)>,
 }
 
 /// A law's search for the small values that break it, spec section 28: the Lean text of `<statement>.«$claim»` and
@@ -1615,6 +1619,26 @@ impl Translator<'_, '_> {
         source
     }
 
+    /// The file and the closing brace of the class the first static call of `conditions` names, where a law of the
+    /// claim goes.
+    fn called_class(&self, conditions: &[&Expression]) -> Option<(FileId, u32)> {
+        let names = self.checked.names();
+        let called = conditions.iter().find_map(|condition| {
+            Node::Expression(condition)
+                .filter_map(|node| match node {
+                    Node::MethodCall(call) => {
+                        names.static_call_class(call).map(|class| names.get(&class.name).to_vec())
+                    }
+                    _ => None,
+                })
+                .into_iter()
+                .next()
+        })?;
+        let class = self.codebase.get_class_like(mago_word::word(&called))?;
+
+        Some((class.span.file_id, class.span.end.offset.checked_sub(1)?))
+    }
+
     fn test(&mut self, full: Word, method: &Method) {
         let MethodBody::Concrete(block) = &method.body else {
             return;
@@ -1686,6 +1710,7 @@ impl Translator<'_, '_> {
             }
         }
         let claims = laws.len();
+        let target = self.called_class(&conditions);
         for (index, (law, bound, condition)) in laws.into_iter().enumerate() {
             let key = names::member(&lean, format!("{name}$check{}", index + 1).as_bytes());
             let place = format!("{short}.{law}");
@@ -1701,7 +1726,14 @@ impl Translator<'_, '_> {
                 indented(&lines, 4).collect::<Vec<_>>().join("\n")
             );
             let proof = Proof::closed(&key, self.checked, condition);
-            let claim = TestClaim { test: group.clone(), claims, span, written: written.clone() };
+            let claim = TestClaim {
+                test: group.clone(),
+                claims,
+                span,
+                written: written.clone(),
+                method: method.span(),
+                target,
+            };
             self.translation.laws.push(Law {
                 name: law,
                 statement: key.clone(),

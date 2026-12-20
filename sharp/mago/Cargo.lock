@@ -2328,6 +2328,7 @@ dependencies = [
  "mago-sharp-bridge",
  "mago-span",
  "mago-syntax",
+ "mago-text-edit",
  "mago-word",
  "serde",
  "serde_json",

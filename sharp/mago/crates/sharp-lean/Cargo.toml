@@ -23,6 +23,7 @@ mago-reporting = { workspace = true }
 mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true, features = ["serde"] }
 mago-syntax = { workspace = true }
+mago-text-edit = { workspace = true }
 mago-word = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

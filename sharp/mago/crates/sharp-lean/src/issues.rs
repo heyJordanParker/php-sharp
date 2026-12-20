@@ -4,6 +4,7 @@ use mago_analyzer::code::IssueCode;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::Span;
+use mago_text_edit::TextEdit;
 
 use crate::library;
 use crate::library::Stop;
@@ -221,13 +222,21 @@ pub(crate) fn theorem_out_of_time(law: &Law) -> Issue {
 }
 
 pub(crate) fn test_a_law_proves(test: &TestClaim) -> Issue {
-    Issue::error("a law proves this test")
+    let mut issue = Issue::error("a law proves this test")
         .with_code(IssueCode::TestALawProves.as_str())
         .with_annotation(Annotation::primary(test.span).with_message("The checker proves every check of this test."))
         .with_help(format!(
             "Write the law beside the class it tests, and delete the test:\n{}",
             test.written.join("\n")
-        ))
+        ));
+    if let Some((file, closing)) = test.target {
+        let laws = format!("\n    {}\n", test.written.join("\n\n    "));
+        issue = issue
+            .with_edit(file, TextEdit::insert(closing, laws))
+            .with_edit(test.method.file_id, TextEdit::delete(test.method.start.offset..test.method.end.offset));
+    }
+
+    issue
 }
 
 /// A law whose proof calls the law `called` states, which is not proven.

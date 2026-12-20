@@ -1,9 +1,8 @@
 //! A PHPUnit test class raised into the `[Test]` form, as Apple's XCTest to Swift Testing migration guide maps it: a
 //! test method is marked `[Test]`, each assertion is one `Expect` check, and what has no form there stays plain PHP.
 
-use std::collections::HashMap;
-
 use mago_codex::metadata::class_like::ClassLikeMetadata;
+use mago_hash::HashMap;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::Access;
@@ -493,7 +492,7 @@ fn is_assertion(name: &[u8]) -> bool {
 /// The name of a test method in PHP#: PHPUnit's `test` prefix goes, and the rest starts in lowercase.
 fn test_name(name: &[u8]) -> String {
     let text = String::from_utf8_lossy(name).into_owned();
-    let stripped = if text.len() > 4 && text[..4].eq_ignore_ascii_case("test") { &text[4..] } else { &text[..] };
+    let stripped = if text.len() > 4 && text[..4].eq_ignore_ascii_case("test") { &text[4..] } else { &*text };
     let mut parts = stripped.trim_start_matches('_').split('_').filter(|part| !part.is_empty());
     let mut written = String::new();
     if let Some(first) = parts.next() {
