@@ -556,12 +556,14 @@ fn shared(hosts: &[HostFile], kind: Shared) -> Result<Vec<(CString, CString)>, W
         .collect()
 }
 
-/// The folder `analysis-code` beside the running mago, which holds the analysis SDK's code, as a PHP setting's value.
+/// The folder `analysis-code` beside the running mago, or beside the profile's folder for a test, which cargo builds into
+/// its `deps`, as `library-code` lies. It holds the analysis SDK's code, as a PHP setting's value.
 fn analysis_code() -> Option<CString> {
     let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let folder = executable.parent()?.join("analysis-code");
+    let folder = executable.parent()?;
+    let folder = if folder.file_name().is_some_and(|name| name == "deps") { folder.parent()? } else { folder };
 
-    CString::new(folder.into_os_string().into_encoded_bytes()).ok()
+    CString::new(folder.join("analysis-code").into_os_string().into_encoded_bytes()).ok()
 }
 
 /// A hash of the preload, which names the folder mago writes it to.
