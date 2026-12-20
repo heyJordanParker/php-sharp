@@ -4591,3 +4591,17 @@ fn a_law_over_one_case_costs_the_same_proof_work_at_twenty_variants_as_at_two() 
 
     assert!(twenty * 10 <= two * 11, "{twenty} thousand heartbeats at 20 variants, {two} at 2");
 }
+
+/// A law with no parameters is proved by computing its claim, so a claim that calls an int method on a literal holds
+/// without a value to quantify over.
+#[test]
+fn compile_proves_a_law_with_no_parameters_by_computing_a_call_on_a_literal() {
+    let codes = "namespace App.Access;\n\npublic class Codes\n{\n    public static int checkDigit(int code) => code % 7;\n\n    law checkDigitOf123456() => Codes.checkDigit(123456) == 4;\n}\n";
+    let directory = lawful_project(&[("app/Access/Codes.sharp", codes)]);
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Access/Codes.sharp");
+}
