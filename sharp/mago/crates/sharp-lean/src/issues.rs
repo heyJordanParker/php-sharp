@@ -44,7 +44,7 @@ pub(crate) const ELSE_IF: &str = "Write `else if`.";
 pub(crate) const STATEMENT: &str = "Write the method with the statements a law reaches: `let` and `const`, assignments to locals, `if`, `match`, `return`, and loops that only count or sum.";
 pub(crate) const LOCAL_ASSIGNMENT: &str = "Assign the value to a local declared with `let`.";
 pub(crate) const UPDATE: &str = "Update an int with `+=`, `-=`, `*=`, `/=` or `%=`, or a string with `+=`.";
-pub(crate) const OPERATOR: &str = "Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints and on those values, `== !=`, `! && ||` and `??`.";
+pub(crate) const OPERATOR: &str = "Write it with the operators a law reaches: `+ - * / %` on ints, `+` on strings, `< <= > >=` on ints, on strings and on two values of a class that declares `<=>`, `<=>` on ints, on strings and on those values, `== !=`, `! && ||` and `??`.";
 pub(crate) const CLASS_OPERATOR: &str = "Compare the values the objects hold, such as their properties.";
 pub(crate) const TEMPLATE: &str = "Join the strings with `+`.";
 pub(crate) const NESTED_ASSIGNMENT: &str =

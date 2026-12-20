@@ -32,6 +32,15 @@ pub mod stream;
 /// PHP# file the parser accepts.
 pub(crate) const MAX_RECURSION_DEPTH: u16 = 512;
 
+/// The names of the laws a class-like owes, spec section 19, which the parser adds when it declares `operator ==`.
+pub const OWED_LAW_NAMES: [&str; 5] = [
+    "equalityIsReflexive",
+    "equalityIsSymmetric",
+    "equalityIsTransitive",
+    "hashFollowsEquality",
+    "orderingFollowsEquality",
+];
+
 #[derive(Debug, Default)]
 pub struct State<'arena> {
     pub within_string_interpolation: bool,

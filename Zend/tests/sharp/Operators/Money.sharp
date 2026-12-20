@@ -2,11 +2,6 @@ namespace Billing;
 
 public class Money
 {
-    public static int equalityRuns {
-        get;
-        private set;
-    } = 0;
-
     public int cents { get; }
     public string currency { get; }
 
@@ -18,7 +13,10 @@ public class Money
 
     public static bool operator ==(Money a, Money b)
     {
-        Money.equalityRuns += 1;
+        if (a.cents == -1 || b.cents == -1) {
+            throw new InvalidOperationException("The operator ran.");
+        }
+
         return a.cents == b.cents && a.currency == b.currency;
     }
 

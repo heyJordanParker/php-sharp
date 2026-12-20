@@ -4,12 +4,28 @@ use mago_span::Position;
 use crate::T;
 use crate::cst::cst::BinaryOperator;
 use crate::cst::cst::ClassLikeMember;
+use crate::cst::cst::Hint;
 use crate::cst::cst::Law;
 use crate::cst::cst::LawCondition;
 use crate::cst::cst::LawProof;
+use crate::cst::cst::Operator;
 use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Precedence;
+
+/// Whether `operator` takes two values of the class-like called `name`, as `Money` or `self`, which is the one `==` and
+/// `<=>` its laws compare: an operator that takes a `Money` and an `int` owes none.
+fn takes_two_of(operator: &Operator<'_>, name: &[u8]) -> bool {
+    let of_name = |parameter: &crate::cst::cst::FunctionLikeParameter<'_>| match &parameter.hint {
+        Some(Hint::Self_(_)) => true,
+        Some(Hint::Identifier(identifier)) => identifier.value().rsplit(|&byte| byte == b'\\').next() == Some(name),
+        Some(Hint::Generic(generic)) => generic.name.value == name,
+        _ => false,
+    };
+    let parameters = &operator.parameter_list.parameters;
+
+    parameters.len() == 2 && parameters.iter().all(of_name)
+}
 
 impl<'arena> Parser<'_, 'arena> {
     /// Whether a PHP# class member starts a law: `law`, a name and `(`. Everywhere else `law` is a name, such as a
@@ -74,9 +90,10 @@ impl<'arena> Parser<'_, 'arena> {
             return owed;
         };
         let declares = |wanted: fn(&BinaryOperator<'arena>) -> bool| {
-            members
-                .iter()
-                .any(|member| matches!(member, ClassLikeMember::Operator(operator) if wanted(&operator.symbol)))
+            members.iter().any(|member| {
+                matches!(member, ClassLikeMember::Operator(operator)
+                    if wanted(&operator.symbol) && takes_two_of(operator, name))
+            })
         };
         if !declares(|symbol| matches!(symbol, BinaryOperator::Equal(_))) {
             return owed;
