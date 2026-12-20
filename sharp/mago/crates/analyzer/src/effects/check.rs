@@ -145,6 +145,7 @@ pub(crate) fn values_have_no_effects(effects: &Effects, codebase: &CodebaseMetad
 
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
+            let span = law_span(codebase, class, member, impurity.span);
             let member = display_sharp_member(class_name(value_class), member);
             let has = match impurity.effect?.named() {
                 Some(effect) => format!("has the effect `{}`", effect_name(effect)),
@@ -154,7 +155,7 @@ pub(crate) fn values_have_no_effects(effects: &Effects, codebase: &CodebaseMetad
             Some(
                 Issue::error(format!("`{member}` {has}, and {kind} has no effects."))
                     .with_code(IssueCode::IncompatibleEffects.as_str())
-                    .with_annotation(Annotation::primary(impurity.span).with_message("The effect comes from here."))
+                    .with_annotation(Annotation::primary(span).with_message("The effect comes from here."))
                     .with_note(format!("`{member}` {}.", impurity.describe(&class_name, &effect_name)))
                     .with_help("Do the work in a class that takes the value, and keep the value's members pure."),
             )
@@ -240,6 +241,18 @@ fn created_attribute(codebase: &CodebaseMetadata, declaring: &ClassLikeMetadata,
     descendants.first().map(|attribute| attribute.original_name)
 }
 
+/// Where a refusal that reaches into the law `member` of `class` stands: a law the class owes, spec section 19, is read
+/// from text past the file's end, so its refusal stands at the class's name, as the refusal of a law written there does.
+fn law_span(codebase: &CodebaseMetadata, class: Word, member: Word, span: Span) -> Span {
+    let owed =
+        mago_syntax::parser::OWED_LAW_NAMES.iter().any(|name| member.as_bytes().eq_ignore_ascii_case(name.as_bytes()));
+
+    match codebase.get_class_like(class) {
+        Some(declared) if owed => declared.name_span.unwrap_or(declared.span),
+        _ => span,
+    }
+}
+
 /// Spec section 28: a law holds only over pure code, which is the code Lean reads.
 pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
@@ -248,12 +261,17 @@ pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) 
             matches!(body, Body::Method(class, method)
                 if codebase.get_class_like(*class).is_some_and(|class| class.laws.contains_key(method)))
         })
-        .map(|(_, member, imports, scope, impurity)| {
+        .map(|(body, member, imports, scope, impurity)| {
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
             let code_class_name = |class| sharp_code_class_name(codebase, imports, scope, class);
             let file = impurity.span.file_id;
             let missing_import = |class| sharp_missing_imports(codebase, file, imports, scope, [class]);
+
+            let span = match body {
+                Body::Method(class, _) => law_span(codebase, class, member, impurity.span),
+                _ => impurity.span,
+            };
 
             // A change has no effect, so its law is refused for the change, spec section 28.
             let holds = if impurity.effect.is_some() { "pure code" } else { "code that changes nothing" };
@@ -264,7 +282,7 @@ pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) 
                     "Law `{member}` {}. Laws hold only over {holds}.",
                     impurity.describe(&class_name, &effect_name)
                 ),
-                impurity.span,
+                span,
                 "law",
                 &impurity,
                 &[],
