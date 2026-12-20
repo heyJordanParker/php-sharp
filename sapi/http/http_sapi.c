@@ -1256,7 +1256,7 @@ void http_program_init(const char *compiled) {
 
 /* Runs the file at `file` as the engine's one request and returns its exit status. */
 int http_program_run(const char *file) {
-  int status = 0;
+  volatile int status = 0;
   program_script = file;
   zend_first_try {
     zend_file_handle handle;
