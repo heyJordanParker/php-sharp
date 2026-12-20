@@ -6831,6 +6831,44 @@ fn php_keeps_its_match_of_conditions() {
     assert!(matches!(statement.expression, Expression::Match(_)), "{statement:#?}");
 }
 
+/// A class or struct that declares `==` owes the laws spec section 19 names, as members the parser adds past the end of
+/// its source, and one that declares `<=>` too owes the ordering law besides. An `==` that takes another type owes none.
+#[test]
+fn a_class_that_declares_equality_owes_the_laws_of_section_19() {
+    fn owed(code: &'static str) -> Vec<String> {
+        let arena = LocalArena::new();
+        let program = parse(&arena, "src/Money.sharp", code);
+        assert!(program.errors.is_empty(), "{:#?}", program.errors);
+
+        class_members(program)
+            .iter()
+            .filter_map(|member| match member {
+                ClassLikeMember::Law(law) => Some(String::from_utf8_lossy(law.name.value).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+    let equality = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n}\n";
+    let ordered = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public static int operator <=>(Money a, Money b) => a.cents <=> b.cents;\n}\n";
+    let other = "class Coin\n{\n    public static bool operator ==(Coin a, int b) => a.cents == b;\n}\n";
+
+    assert_eq!(
+        owed(equality),
+        ["equalityIsReflexive", "equalityIsSymmetric", "equalityIsTransitive", "hashFollowsEquality"]
+    );
+    assert_eq!(
+        owed(ordered),
+        [
+            "equalityIsReflexive",
+            "equalityIsSymmetric",
+            "equalityIsTransitive",
+            "hashFollowsEquality",
+            "orderingFollowsEquality"
+        ]
+    );
+    assert!(owed(other).is_empty());
+}
+
 #[test]
 fn an_operator_is_its_return_type_operator_its_symbol_its_parameters_and_its_body() {
     const CODE: &str = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public static int operator <=>(Money a, Money b)\n    {\n        return a.cents - b.cents;\n    }\n\n    public static Money operator +(Money a, Money b) => a;\n\n    public static Money operator -(Money a, Money b) => a;\n\n    public static Money operator *(Money a, int b) => a;\n\n    public static Money operator /(Money a, int b) => a;\n\n    public static Money operator %(Money a, int b) => a;\n\n    public static Money operator **(Money a, int b) => a;\n\n    public static Money operator -(Money a) => a;\n}\n";
@@ -6840,6 +6878,7 @@ fn an_operator_is_its_return_type_operator_its_symbol_its_parameters_and_its_bod
     assert!(program.errors.is_empty(), "{:#?}", program.errors);
     let operators: Vec<_> = class_members(program)
         .iter()
+        .filter(|member| !matches!(member, ClassLikeMember::Law(_)))
         .map(|member| {
             let ClassLikeMember::Operator(operator) = member else {
                 panic!("expected an operator, got {member:#?}");
