@@ -4683,7 +4683,12 @@ fn compile_accepts_a_test_that_reads_its_class_state() {
 #[test]
 fn compile_accepts_a_test_taking_a_fake_clock() {
     let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.FakeClock;\nimport Sharp.Testing.Test;\n\npublic class ClockTests\n{\n    public ClockTests(private FakeClock clock) { }\n\n    [Test]\n    public void reads()\n    {\n        Expect.that(this.clock.now() == this.clock.now());\n    }\n}\n";
-    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/ClockTests.sharp", tests)]);
+    let module = "namespace Tests;\n\nimport Sharp.Testing.FakeClock;\nimport Sharp.Time.Instant;\n\nmodule\n{\n    transient FakeClock() = new FakeClock(new Instant(0));\n}\n";
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("tests/Module.sharp", module),
+        ("tests/ClockTests.sharp", tests),
+    ]);
 
     let output = compile_tests(directory.path());
 
