@@ -33,7 +33,6 @@ fn workspace(repository: &Path) -> tempfile::TempDir {
     .expect("composer.json");
     std::fs::write(directory.path().join("src/First.php"), FIRST).expect("first file");
     std::fs::write(directory.path().join("src/Second.php"), SECOND).expect("second file");
-    common::compiling::install_analysis_sdk(directory.path());
     directory
 }
 
@@ -167,7 +166,6 @@ fn host_workspace(host: &str) -> tempfile::TempDir {
     std::fs::write(directory.path().join("src/Total.php"), "<?php\n\nfunction total(): int { return 1; }\n")
         .expect("the source file");
     std::fs::write(directory.path().join("tools/host.php"), format!("<?php\n\n{host}\n")).expect("the host's file");
-    common::compiling::install_analysis_sdk(directory.path());
     directory
 }
 
