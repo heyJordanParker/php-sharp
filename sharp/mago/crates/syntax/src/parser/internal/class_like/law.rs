@@ -102,7 +102,15 @@ impl<'arena> Parser<'_, 'arena> {
         let arguments = self.state.type_parameters_of.map_or_else(String::new, |names| format!("<{names}>"));
         let r#type = format!("{}{arguments}", String::from_utf8_lossy(name));
         let ordering = declares(|symbol| matches!(symbol, BinaryOperator::Spaceship(_)));
-        for law in EQUALITY_LAWS.into_iter().chain(ordering.then_some(ORDERING_LAW)) {
+        let hashes = self.state.extends_a_class
+            || members.iter().any(|member| {
+                matches!(member, ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(b"hash"))
+            });
+        for law in EQUALITY_LAWS
+            .into_iter()
+            .filter(|law| hashes || !law.starts_with("law hashFollowsEquality"))
+            .chain(ordering.then_some(ORDERING_LAW))
+        {
             let text = self.arena.alloc_slice_copy(law.replace("{T}", &r#type).as_bytes());
             let anchor = self.state.owed_end.max(self.source.len() as u32);
             self.state.owed_end = anchor + text.len() as u32 + 1;

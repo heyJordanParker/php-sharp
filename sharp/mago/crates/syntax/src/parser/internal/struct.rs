@@ -34,6 +34,7 @@ impl<'arena> Parser<'_, 'arena> {
         let type_parameters = self.parse_optional_type_parameter_list()?;
         let type_parameter_names = self.type_parameter_names(type_parameters.as_ref());
         let (backing_type_hint, inheritance) = self.parse_enum_header()?;
+        self.state.extends_a_class = false;
 
         Ok(Struct {
             attribute_lists: attributes,

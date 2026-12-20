@@ -190,6 +190,10 @@ impl<'arena> Parser<'_, 'arena> {
         let name = self.parse_local_identifier()?;
         let type_parameters = self.parse_optional_type_parameter_list()?;
         let type_parameter_names = self.type_parameter_names(type_parameters.as_ref());
+        let extends = self.parse_optional_extends()?;
+        let implements = self.parse_optional_implements()?;
+        let inheritance = self.parse_optional_inheritance()?;
+        self.state.extends_a_class = extends.is_some() || inheritance.is_some();
 
         Ok(Class {
             attribute_lists: attributes,
@@ -197,9 +201,9 @@ impl<'arena> Parser<'_, 'arena> {
             class,
             name,
             type_parameters,
-            extends: self.parse_optional_extends()?,
-            implements: self.parse_optional_implements()?,
-            inheritance: self.parse_optional_inheritance()?,
+            extends,
+            implements,
+            inheritance,
             left_brace: self.stream.eat_span(T!["{"])?,
             members: self.parse_class_like_members("A class", Some(&name), type_parameter_names)?,
             right_brace: self.stream.eat_span(T!["}"])?,

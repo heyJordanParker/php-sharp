@@ -57,6 +57,8 @@ pub struct State<'arena> {
     /// The name of the class-like whose members the parser reads, which its constructor writes, or `None` for an
     /// anonymous class, a module and an extension.
     pub members_name: Option<&'arena [u8]>,
+    /// Whether the class whose members the parser reads has a parent or an interface, which may declare the `hash()` it lacks.
+    pub extends_a_class: bool,
     /// The type parameter names of the class whose members the parser reads, as `T` or `TKey, TValue`, or `None` when
     /// it declares none.
     pub type_parameters_of: Option<&'arena str>,
@@ -124,6 +126,7 @@ impl<'input, 'arena> Parser<'input, 'arena> {
         let state = State {
             members_of: self.state.members_of,
             members_name: self.state.members_name,
+            extends_a_class: self.state.extends_a_class,
             type_parameters_of: self.state.type_parameters_of,
             ..State::default()
         };

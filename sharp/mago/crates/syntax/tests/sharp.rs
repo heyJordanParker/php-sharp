@@ -6848,8 +6848,8 @@ fn a_class_that_declares_equality_owes_the_laws_of_section_19() {
             })
             .collect()
     }
-    let equality = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n}\n";
-    let ordered = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public static int operator <=>(Money a, Money b) => a.cents <=> b.cents;\n}\n";
+    let equality = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n    public int hash() => this.cents;\n}\n";
+    let ordered = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n\n    public static int operator <=>(Money a, Money b) => a.cents <=> b.cents;\n    public int hash() => this.cents;\n}\n";
     let other = "class Coin\n{\n    public static bool operator ==(Coin a, int b) => a.cents == b;\n}\n";
 
     assert_eq!(
@@ -6867,6 +6867,11 @@ fn a_class_that_declares_equality_owes_the_laws_of_section_19() {
         ]
     );
     assert!(owed(other).is_empty());
+    let unhashed = "class Money\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n}\n";
+    let inherited =
+        "class Money : Cash\n{\n    public static bool operator ==(Money a, Money b) => a.cents == b.cents;\n}\n";
+    assert_eq!(owed(unhashed), ["equalityIsReflexive", "equalityIsSymmetric", "equalityIsTransitive"]);
+    assert_eq!(owed(inherited).len(), 4);
 }
 
 #[test]
