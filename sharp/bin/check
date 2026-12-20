@@ -1812,7 +1812,10 @@ workspace_hack() {
     echo "MAGO_CHECKS keeps the workspace-hack crate current with cargo-hakari 0.9.39. Install its release binary, or: cargo install --locked cargo-hakari@0.9.39" >&2
     return 1
   fi
-  rustup run "$rust" "$hakari" hakari generate --diff && rustup run "$rust" "$hakari" hakari manage-deps --dry-run
+  if ! rustup run "$rust" "$hakari" hakari generate --diff || ! rustup run "$rust" "$hakari" hakari manage-deps --dry-run; then
+    echo "The workspace-hack crate is stale: the diff above is what cargo hakari would change. Run (cd sharp/mago && cargo hakari generate && cargo hakari manage-deps), commit what changed, and land again." >&2
+    return 1
+  fi
 }
 # sharp/bin/land, on a commit whose Rust cargo fmt would change, refuses before it pushes and names the command that
 # formats the tree, since MAGO_CHECKS' format check would cancel the land run after its other jobs started (#3103). The
