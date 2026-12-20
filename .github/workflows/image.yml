@@ -382,11 +382,6 @@ jobs:
           name: digest-dev-${{ strategy.job-index }}
           path: ${{ runner.temp }}/dev-digests/*
           if-no-files-found: error
-      # A called workflow's job runs on its caller's event. A land push's run can no longer land once this fails, so
-      # it cancels, as sharp.yml's jobs do.
-      - name: Cancel the run, which can no longer pass
-        if: failure() && github.event_name == 'push'
-        uses: ./.github/actions/cancel-failed-run
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
