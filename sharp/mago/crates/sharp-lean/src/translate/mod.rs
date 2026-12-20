@@ -28,7 +28,10 @@ use mago_sharp_bridge::DeclarationKind;
 use mago_span::HasSpan;
 use mago_span::Span;
 
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Enum;
 use mago_syntax::cst::EnumCaseItem;
@@ -50,6 +53,7 @@ use mago_syntax::cst::Module;
 use mago_syntax::cst::ModuleMember;
 use mago_syntax::cst::NamespaceBody;
 use mago_syntax::cst::Operator;
+use mago_syntax::cst::PartialArgument;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
@@ -133,6 +137,15 @@ pub(crate) struct Law {
     /// For a PHP# implementer's proof of an interface's law, spec sections 22 and 28, what an open proof reports on the
     /// implementer: "`MemoryLedger.credit` breaks `Ledger.creditAdds`.". None for any other law.
     pub(crate) broken: Option<String>,
+    pub(crate) test: Option<TestClaim>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TestClaim {
+    pub(crate) test: String,
+    pub(crate) claims: usize,
+    pub(crate) span: Span,
+    pub(crate) written: Vec<String>,
 }
 
 /// A law's search for the small values that break it, spec section 28: the Lean text of `<statement>.«$claim»` and
@@ -302,6 +315,8 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
 
     translator.translation
 }
+
+const TEST: &[u8] = b"Sharp\\Testing\\Test";
 
 /// The instances each translated class, enum and sealed interface derives for the translated code and the library's
 /// lemmas. No `Repr`, which only prints a value, and no proof prints one.
@@ -541,6 +556,7 @@ impl Translator<'_, '_> {
     ) {
         let full = word(self.checked.names().get(name));
         self.name_module(full, name.span);
+        self.tests(full, members);
         if !self.states_laws(members) && !self.reach.reaches(full, b"") {
             return;
         }
@@ -1540,8 +1556,154 @@ impl Translator<'_, '_> {
         statement.uses.append(&mut proof.uses);
         statement.unmodeled.append(&mut proof.unmodeled);
         let breaking = self.breaking(full, lean, short, law);
-        self.translation.laws.push(Law { name, statement: key.clone(), span, proof, breaking, broken: None });
+        self.translation.laws.push(Law {
+            name,
+            statement: key.clone(),
+            span,
+            proof,
+            breaking,
+            broken: None,
+            test: None,
+        });
         self.push_statement(key, span, statement);
+    }
+
+    fn tests(&mut self, full: Word, members: &Sequence<'_, ClassLikeMember<'_>>) {
+        for member in members {
+            if let ClassLikeMember::Method(method) = member
+                && self.codebase.get_method(full, word(method.name.value)).is_some_and(|metadata| metadata.closed_test)
+            {
+                self.test(full, method);
+            }
+        }
+    }
+
+    fn written(&self, span: Span) -> String {
+        let text = self.checked.file().contents().get(span.start.offset as usize..span.end.offset as usize);
+
+        String::from_utf8_lossy(text.unwrap_or_default()).into_owned()
+    }
+
+    fn test(&mut self, full: Word, method: &Method) {
+        let MethodBody::Concrete(block) = &method.body else {
+            return;
+        };
+        let conditions: Vec<&Expression> = block
+            .statements
+            .iter()
+            .filter_map(|statement| {
+                let Statement::Expression(statement) = statement else {
+                    return None;
+                };
+                let Expression::Call(Call::Method(call)) = statement.expression.unparenthesized() else {
+                    return None;
+                };
+                match call.argument_list.arguments.as_slice() {
+                    [Argument::Positional(condition)] => Some(condition.value),
+                    _ => None,
+                }
+            })
+            .collect();
+        let cases: Vec<Option<(&FunctionLikeParameter, &Expression)>> =
+            match method.parameter_list.parameters.as_slice() {
+                [] => vec![None],
+                [parameter] => method
+                    .attribute_lists
+                    .iter()
+                    .flat_map(|list| list.attributes.iter())
+                    .filter(|attribute| self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST))
+                    .flat_map(|attribute| attribute.argument_list.iter().flat_map(|list| list.arguments.iter()))
+                    .filter_map(|argument| match argument {
+                        PartialArgument::Named(named) if named.name.value == b"arguments" => Some(named.value),
+                        _ => None,
+                    })
+                    .flat_map(|value| match value.unparenthesized() {
+                        Expression::Array(array) => array.elements.iter().collect(),
+                        _ => Vec::new(),
+                    })
+                    .filter_map(|element| match element {
+                        ArrayElement::Value(element) => Some(Some((parameter, element.value))),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => return,
+            };
+        if conditions.is_empty() || cases.is_empty() {
+            return;
+        }
+
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
+        let name = String::from_utf8_lossy(method.name.value).into_owned();
+        let numbered = method.parameter_list.parameters.len() == 1;
+        let (group, span) = (names::member(&lean, method.name.value), method.name.span);
+        let mut written = Vec::new();
+        let mut laws = Vec::new();
+        for (case, bound) in cases.iter().enumerate() {
+            let law = if numbered { format!("{name}Case{}", case + 1) } else { name.clone() };
+            let claim = conditions
+                .iter()
+                .map(|condition| {
+                    let source = self.written(condition.span());
+                    if conditions.len() > 1 { format!("({source})") } else { source }
+                })
+                .collect::<Vec<_>>()
+                .join(" && ");
+            written.push(match bound {
+                Some((parameter, value)) => {
+                    let hint = parameter.hint.as_ref().map(|hint| self.written(hint.span())).unwrap_or_default();
+                    let variable = String::from_utf8_lossy(
+                        parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name),
+                    )
+                    .into_owned();
+                    format!(
+                        "law {law}({hint} {variable}) when {variable} == {} => {claim};",
+                        self.written(value.span())
+                    )
+                }
+                None => format!("law {law}() => {claim};"),
+            });
+            for condition in &conditions {
+                laws.push((law.clone(), *bound, *condition));
+            }
+        }
+        let claims = laws.len();
+        for (index, (law, bound, condition)) in laws.into_iter().enumerate() {
+            let key = names::member(&lean, format!("{name}$check{}", index + 1).as_bytes());
+            let place = format!("{short}.{law}");
+            let mut body = Body::new(self.checked, self.reach, full, place);
+            if let Some((parameter, value)) = bound {
+                body.takes([parameter]);
+                body.declare_parameter(parameter, value);
+            }
+            body.computes_exactly();
+            let (lines, uses, unmodeled) = body.expression_body(condition);
+            let definition = format!(
+                "protected def {key} : Prop :=\n  holds do\n{}",
+                indented(&lines, 4).collect::<Vec<_>>().join("\n")
+            );
+            let proof = Proof::closed(&key, self.checked, condition);
+            let claim = TestClaim { test: group.clone(), claims, span, written: written.clone() };
+            self.translation.laws.push(Law {
+                name: law,
+                statement: key.clone(),
+                span,
+                proof,
+                breaking: None,
+                broken: None,
+                test: Some(claim),
+            });
+            self.translation.declarations.push(Declaration {
+                key,
+                span,
+                text: definition,
+                uses,
+                unmodeled,
+                role: Role::Definition,
+                measure: None,
+                opaque: None,
+            });
+        }
     }
 
     /// The proof that the PHP# class `implementer` keeps `law`, a law of the interface `full`, spec sections 22 and 28:
@@ -1585,6 +1747,7 @@ impl Translator<'_, '_> {
             proof,
             breaking: None,
             broken: Some(broken),
+            test: None,
         });
         self.push_statement(key, span, statement);
     }
@@ -1839,7 +2002,7 @@ fn binder(body: &mut Body<'_, '_>, parameter: &FunctionLikeParameter) -> String 
 }
 
 /// `parameter`'s name as Lean writes it.
-fn parameter_name(parameter: &FunctionLikeParameter) -> String {
+pub(crate) fn parameter_name(parameter: &FunctionLikeParameter) -> String {
     names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name))
 }
 

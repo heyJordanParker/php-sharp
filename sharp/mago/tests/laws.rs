@@ -9,6 +9,7 @@ mod common;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::Output;
 
 use mago_database::process;
 use mago_sharp_lean::PACKAGE_FOLDER;
@@ -4604,4 +4605,104 @@ fn compile_proves_a_law_with_no_parameters_by_computing_a_call_on_a_literal() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert_file_proven(root, &output, "app/Access/Codes.sharp");
+}
+
+const CODES_COMPOSER: &str = "{\n    \"type\": \"library\",\n    \"autoload\": {\n        \"psr-4\": {\n            \"App\\\\\": \"app/\"\n        }\n    },\n    \"autoload-dev\": {\n        \"psr-4\": {\n            \"Tests\\\\\": \"tests/\"\n        }\n    }\n}\n";
+
+const CODES: &str =
+    "namespace App.Access;\n\npublic class Codes\n{\n    public static int checkDigit(int code) => code % 7;\n}\n";
+
+fn compile_tests(root: &Path) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    command
+        .args(["--no-version-check", "--colors", "never", "test", "--no-run"])
+        .env("MAGO_LOG", "info")
+        .env("MAGO_REPORTING_FORMAT", "medium")
+        .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+        .current_dir(root);
+
+    process::output(&mut command).unwrap()
+}
+
+fn codes_with_test(test: &str) -> tempfile::TempDir {
+    let tests = format!(
+        "namespace Tests;\n\nimport App.Access.Codes;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{{\n    [Test]\n    public void checks()\n    {{\n        {test}\n    }}\n}}\n"
+    );
+
+    lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("app/Access/Codes.sharp", CODES),
+        ("tests/CodesTests.sharp", &tests),
+    ])
+}
+
+#[test]
+fn compile_refuses_a_test_a_law_proves_and_writes_the_law() {
+    let directory = codes_with_test("Expect.that(Codes.checkDigit(123456) == 4);");
+
+    let output = compile_tests(directory.path());
+
+    let printed = printed(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("test-a-law-proves"), "{printed}");
+    assert!(printed.contains("law checks() => Codes.checkDigit(123456) == 4;"), "{printed}");
+}
+
+#[test]
+fn compile_accepts_a_test_of_plain_php() {
+    let tests = "namespace Tests;\n\nimport App.Access.Format;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void formats()\n    {\n        Expect.that(Format.double(7) == 14);\n    }\n}\n";
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        (
+            "app/Access/Format.php",
+            "<?php\n\nnamespace App\\Access;\n\nfinal class Format\n{\n    public static function double(int $code): int\n    {\n        return $code * 2;\n    }\n}\n",
+        ),
+        ("app/Access/Format.sharp", "namespace App.Access;\n\nextern Format uses none;\n"),
+        ("tests/CodesTests.sharp", tests),
+    ]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_accepts_a_test_that_reads_its_class_state() {
+    let tests = "namespace Tests;\n\nimport App.Access.Codes;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    private int digit = 4;\n\n    [Test]\n    public void checks()\n    {\n        Expect.that(Codes.checkDigit(123456) == this.digit);\n    }\n}\n";
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("app/Access/Codes.sharp", CODES),
+        ("tests/CodesTests.sharp", tests),
+    ]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_accepts_a_test_taking_a_fake_clock() {
+    let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.FakeClock;\nimport Sharp.Testing.Test;\n\npublic class ClockTests\n{\n    public ClockTests(private FakeClock clock) { }\n\n    [Test]\n    public void reads()\n    {\n        Expect.that(this.clock.now() == this.clock.now());\n    }\n}\n";
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/ClockTests.sharp", tests)]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_refuses_a_test_whose_every_case_a_law_proves_and_writes_a_law_for_each() {
+    let tests = "namespace Tests;\n\nimport App.Access.Codes;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test(arguments: [7, 14])]\n    public void checks(int code)\n    {\n        Expect.that(Codes.checkDigit(code) == 0);\n    }\n}\n";
+    let directory = lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        ("app/Access/Codes.sharp", CODES),
+        ("tests/CodesTests.sharp", tests),
+    ]);
+
+    let output = compile_tests(directory.path());
+
+    let printed = printed(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("law checksCase1(int code) when code == 7 => Codes.checkDigit(code) == 0;"), "{printed}");
+    assert!(printed.contains("law checksCase2(int code) when code == 14 => Codes.checkDigit(code) == 0;"), "{printed}");
 }

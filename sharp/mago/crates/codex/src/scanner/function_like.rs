@@ -120,6 +120,7 @@ pub fn scan_method<'arena>(
         let keeps = super::kept_result::keeps(method.body, context);
         metadata.kept_result = keeps.kept_result;
         metadata.writes_this = keeps.writes_this;
+        metadata.closed_test = super::closed_test::closed_test(method, context);
     }
     metadata.attributes =
         scan_attribute_lists(method.attribute_lists, context, scope, Some(class_like_metadata.original_name));

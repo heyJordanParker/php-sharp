@@ -11,6 +11,7 @@ use crate::package::Refusal;
 use crate::package::place_of;
 use crate::runner::Search;
 use crate::translate::Law;
+use crate::translate::TestClaim;
 use crate::translate::Unmodeled;
 use crate::translate::proof::Case;
 use crate::translate::proof::LawCall;
@@ -217,6 +218,16 @@ pub(crate) fn out_of_time(issue: Issue) -> Issue {
 /// A law whose theorem ran out of its time budget outside the steps of its proof.
 pub(crate) fn theorem_out_of_time(law: &Law) -> Issue {
     unproven(law, format!("Law {} is not proven: its proof ran out of time before it finished.", law.name))
+}
+
+pub(crate) fn test_a_law_proves(test: &TestClaim) -> Issue {
+    Issue::error("a law proves this test")
+        .with_code(IssueCode::TestALawProves.as_str())
+        .with_annotation(Annotation::primary(test.span).with_message("The checker proves every check of this test."))
+        .with_help(format!(
+            "Write the law beside the class it tests, and delete the test:\n{}",
+            test.written.join("\n")
+        ))
 }
 
 /// A law whose proof calls the law `called` states, which is not proven.

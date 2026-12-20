@@ -2523,6 +2523,7 @@ fn create_static_method(
         is_async: false,
         kept_result: None,
         writes_this: false,
+        closed_test: false,
         flags: MetadataFlags::POPULATED,
         version_constraint: crate::metadata::version_constraint::VersionConstraint::unconstrained(),
     }

@@ -141,6 +141,7 @@ use crate::ttype::error::TypeError;
 mod class_alias;
 mod class_like;
 mod class_like_constant;
+mod closed_test;
 mod constant;
 mod docblock;
 mod enum_case;

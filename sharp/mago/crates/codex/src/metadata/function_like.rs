@@ -206,6 +206,8 @@ pub struct FunctionLikeMetadata {
     /// object.
     pub writes_this: bool,
 
+    pub closed_test: bool,
+
     pub flags: MetadataFlags,
 
     /// PHP version range in which this function-like is available, derived
@@ -284,6 +286,7 @@ impl FunctionLikeMetadata {
             is_async: false,
             kept_result: None,
             writes_this: false,
+            closed_test: false,
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),
         }

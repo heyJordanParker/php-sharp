@@ -112,6 +112,25 @@ impl Proof {
     }
 }
 
+impl Proof {
+    pub(crate) fn closed(statement: &str, checked: &CheckedProgram<'_>, claim: &Expression<'_>) -> Proof {
+        let close = "sharp_prove 1 []".to_owned();
+        let header = format!("theorem {statement}.proof  : {statement} := by\n  unfold {statement}");
+        let span = claim.span();
+        let written = checked.file().contents().get(span.start.offset as usize..span.end.offset as usize);
+
+        Proof {
+            text: format!("{header}\n  {close}"),
+            opening: Some(format!("{header}\n  ")),
+            closes: vec![close],
+            claim: String::from_utf8_lossy(written.unwrap_or_default()).into_owned(),
+            shape: claim_shape(checked, claim),
+            cases: vec![Case::default()],
+            ..Proof::default()
+        }
+    }
+}
+
 /// A law of an interface that a law over the interface's values takes as a fact, spec section 28: each PHP# implementer
 /// proves it, so the law's statement assumes it, `(∀ «$a1» «$a2», App.Books.Ledger.«creditAdds» «$a1» «$a2») →`, and
 /// a call of it in the body is that hypothesis.

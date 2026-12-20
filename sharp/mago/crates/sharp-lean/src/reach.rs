@@ -21,6 +21,8 @@ use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
 
+const TEST: &str = "Sharp\\Testing\\Test";
+
 /// What the analysis knows about a class a law reaches, from outside the class's own file. It holds no position in a
 /// source, which an edit of a body moves, so a stored reach stands while the declarations and the reference edges do.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -199,14 +201,29 @@ impl Reach {
             }
         }
 
+        let mut tests: HashMap<Word, Vec<SymbolIdentifier>> = HashMap::default();
+        for method in codebase.methods_with_attribute(word(TEST)).into_iter().flatten() {
+            let (class, name) = (method.get_class_name(), method.get_method_name());
+            if codebase.get_method(class, name).is_some_and(|metadata| metadata.closed_test) {
+                tests.entry(codebase.class_key(class)).or_default().push(keyed(codebase, (class, name)));
+            }
+        }
         for (_, class) in codebase
-            .class_likes_where(|row| row.has_laws || whole(row.file_id))
-            .filter(|(_, class)| !class.laws.is_empty() || whole(class.span.file_id))
+            .class_likes_where(|row| {
+                row.has_laws || whole(row.file_id) || tests.contains_key(&codebase.class_key(row.name))
+            })
+            .filter(|(_, class)| {
+                !class.laws.is_empty()
+                    || whole(class.span.file_id)
+                    || tests.contains_key(&codebase.class_key(class.name))
+            })
         {
             let law_file = class.span.file_id;
             let mut reached: HashSet<SymbolIdentifier> = HashSet::default();
             let mut pending: Vec<SymbolIdentifier> =
                 class.laws.keys().map(|law| keyed(codebase, (class.name, *law))).collect();
+            let testing = tests.get(&codebase.class_key(class.name));
+            pending.extend(testing.into_iter().flatten().filter_map(|test| edges.get(test)).flatten().copied());
             if whole(law_file) {
                 let key = codebase.class_key(class.name);
                 pending.push((key, empty_word()));
@@ -344,7 +361,7 @@ impl Reach {
                 }
             }
 
-            if !class.laws.is_empty() {
+            if !class.laws.is_empty() || testing.is_some() {
                 let entry = reach.files.entry(law_file).or_default();
                 entry.extend(files);
                 entry.sort_unstable();

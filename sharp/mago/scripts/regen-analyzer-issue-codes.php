@@ -421,6 +421,7 @@ final class AnalyzerCodeModuleGenerator
         'test-early-return',
         'real-effect-in-test',
         'test-replaces-non-effect',
+        'test-a-law-proves',
         'discarded-result',
         'invalid-parse',
         'php-exception-name',

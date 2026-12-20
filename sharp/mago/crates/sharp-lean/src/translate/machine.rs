@@ -252,6 +252,7 @@ impl Translator<'_, '_> {
                 proof: Proof::invariant(&key, &trace, after, claim_text),
                 breaking: None,
                 broken: None,
+                test: None,
             });
             self.translation.declarations.push(Declaration {
                 key,

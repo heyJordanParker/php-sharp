@@ -45,6 +45,7 @@ use crate::runner::Check;
 use crate::runner::Judgment;
 use crate::runner::Theorem;
 use crate::translate::Law;
+use crate::translate::TestClaim;
 use crate::translate::Translation;
 use crate::translate::names;
 use crate::translate::proof::Proof;
@@ -328,25 +329,31 @@ impl Lean {
             reach.sealed().map(|interface| names::unescaped(&names::full_name(interface.as_bytes()))).collect();
         let names = Names { receivers: &receivers, declared: &declared, sealed: &sealed, arguments: &[] };
         let mut keys: HashMap<&str, String> = HashMap::default();
+        let mut claimed = ProvedTests::default();
         let mut work: Vec<(&Translation, Vec<&Law>)> = Vec::new();
         for translation in translations.iter().filter(|translation| !translation.laws.is_empty()) {
             let mut proving = Vec::new();
             for law in &translation.laws {
                 let refusals = refused(law, &program, &laws, errored);
                 if !refusals.is_empty() {
-                    for issue in refusals {
-                        report(&mut issues, translation, issue);
+                    if law.test.is_none() {
+                        for issue in refusals {
+                            report(&mut issues, translation, issue);
+                        }
                     }
                     continue;
                 }
 
                 let key = proof_key(law, &program, &laws, &scripts, &settings);
                 match record.proofs.get(&key) {
-                    Some(recorded) => {
-                        for issue in judged(law, recorded.judgment.clone(), &names) {
-                            report(&mut issues, translation, issue);
+                    Some(recorded) => match &law.test {
+                        Some(claim) => claimed.add(claim, &recorded.judgment),
+                        None => {
+                            for issue in judged(law, recorded.judgment.clone(), &names) {
+                                report(&mut issues, translation, issue);
+                            }
                         }
-                    }
+                    },
                     None => proving.push(law),
                 }
                 keys.insert(law.statement.as_str(), key);
@@ -364,6 +371,7 @@ impl Lean {
         );
         if work.is_empty() {
             record.write(&record_path)?;
+            claimed.report(&mut issues);
 
             return Ok(Checked { issues, outcomes_kept: true });
         }
@@ -377,9 +385,9 @@ impl Lean {
             None => match library::toolchain(&self.environment) {
                 Toolchain::Ready(lake) => library::build(&self.environment, &lake)?,
                 toolchain => {
-                    for (translation, span) in
-                        work.iter().filter_map(|(translation, _)| Some((*translation, translation.laws.first()?.span)))
-                    {
+                    for (translation, span) in work.iter().filter_map(|(translation, laws)| {
+                        Some((*translation, laws.iter().find(|law| law.test.is_none())?.span))
+                    }) {
                         let issue = match &toolchain {
                             Toolchain::Failed(failure) => issues::uninstalled_checker(span, failure),
                             _ => issues::uninstallable_lean(span),
@@ -428,8 +436,13 @@ impl Lean {
                     continue;
                 }
             };
-            for issue in judged(law, judgment.clone(), &names) {
-                report(&mut issues, translation, issue);
+            match &law.test {
+                Some(claim) => claimed.add(claim, &judgment),
+                None => {
+                    for issue in judged(law, judgment.clone(), &names) {
+                        report(&mut issues, translation, issue);
+                    }
+                }
             }
             if let Some(key) = keys.get(law.statement.as_str()) {
                 record.proofs.insert(
@@ -443,8 +456,30 @@ impl Lean {
             }
         }
         record.write(&record_path)?;
+        claimed.report(&mut issues);
 
         Ok(Checked { issues, outcomes_kept })
+    }
+}
+
+#[derive(Default)]
+struct ProvedTests<'tests> {
+    groups: HashMap<(FileId, &'tests str), (&'tests TestClaim, usize)>,
+}
+
+impl<'tests> ProvedTests<'tests> {
+    fn add(&mut self, claim: &'tests TestClaim, judgment: &Judgment) {
+        if matches!(judgment, Judgment::Proved) {
+            self.groups.entry((claim.span.file_id, claim.test.as_str())).or_insert((claim, 0)).1 += 1;
+        }
+    }
+
+    fn report(self, reported: &mut HashMap<FileId, IssueCollection>) {
+        for (claim, proved) in self.groups.into_values() {
+            if proved == claim.claims {
+                reported.entry(claim.span.file_id).or_default().push(issues::test_a_law_proves(claim));
+            }
+        }
     }
 }
 
@@ -931,7 +966,7 @@ pub fn refusals(translations: &[Arc<Translation>], errored: &HashSet<FileId>) ->
     let laws = Laws::new(translations);
     let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
     for translation in translations {
-        for law in &translation.laws {
+        for law in translation.laws.iter().filter(|law| law.test.is_none()) {
             for issue in refused(law, &program, &laws, errored) {
                 report(&mut issues, translation, issue);
             }
@@ -1010,6 +1045,7 @@ mod tests {
             proof: crate::translate::proof::Proof::default(),
             breaking: None,
             broken: None,
+            test: None,
         }
     }
 

@@ -79,6 +79,7 @@ use crate::reach::Reach;
 use crate::translate::Unmodeled;
 use crate::translate::Use;
 use crate::translate::names;
+use crate::translate::parameter_name;
 use crate::translate::pattern::Choice;
 use crate::translate::pattern::Test;
 use crate::translate::pattern::choice;
@@ -220,6 +221,12 @@ impl<'body, 'program> Body<'body, 'program> {
         body.recurse_on(law.parameter_list.parameters.iter());
 
         body
+    }
+
+    pub(crate) fn declare_parameter(&mut self, parameter: &FunctionLikeParameter, value: &Expression) {
+        let r#type = self.declared_type(parameter.hint.as_ref(), parameter.span());
+        let value = self.value(value);
+        self.lines.push(format!("let {} : {type} := {value}", parameter_name(parameter)));
     }
 
     /// Reads each of `parameters` whose type takes `null` as Lean's `Option`, and as its value where the analysis
