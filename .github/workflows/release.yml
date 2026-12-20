@@ -315,11 +315,18 @@ jobs:
       # A Linux archive ships the release sharp the land run built, with the standard library's code it wrote, which the
       # platform's runtime image holds too: the binary the tests ran is the one every user gets, as Continuous Delivery's
       # "build once" asks (#2825). BUILD_RELEASE packs each, stripped, in the tar
-      # the platform's runtime image copies its sharp from as it is. The Mac has no land-run build, so it builds its own.
-      - name: build
+      # the platform's runtime image copies its sharp from as it is. The Mac has no land-run build, so it builds its own
+      # once, with the sharp/bin/build-mago --release that BUILD_RELEASE runs, which writes the standard library's code
+      # for the engine it links beside the sharp it builds, so the binary and its library are one build. A compiled file
+      # is one engine build's op arrays, and the release's binary reads the library from beside itself. The engine is
+      # the one the step above built, whose build id is the release binary's.
+      - name: Build sharp and write the standard library's code for this build's engine
         if: runner.os == 'macOS'
         shell: bash
-        run: cargo build --locked --release --target=${{ matrix.job.target }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --release
 
       - name: Download the sharp the land run tested for this platform
         if: runner.os == 'Linux'
@@ -345,7 +352,7 @@ jobs:
             BIN_PATH="$RUNNER_TEMP/tested/bin/${BIN_NAME}"
             chmod 755 "$BIN_PATH"
           else
-            BIN_PATH="$CARGO_TARGET_DIR/${{ matrix.job.target }}/release/${BIN_NAME}"
+            BIN_PATH="$GITHUB_WORKSPACE/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/mago/release/${BIN_NAME}"
           fi
 
           echo "BIN_PATH=${BIN_PATH}" >> "$GITHUB_OUTPUT"
@@ -392,22 +399,6 @@ jobs:
           }
           SHARP
           "$sharp" build
-
-      # A compiled file is one engine build's op arrays, so the standard library's code ships per platform, beside the
-      # binary whose engine wrote it. sharp/bin/build-mago writes it for the engine it links, as sharp.yml's BUILD_RELEASE
-      # and MAC_TESTS write it, beside the sharp it builds, and the release's binary reads it from beside itself, so the
-      # step copies it there. The engine is the one the step above built, whose build id is the release binary's.
-      - name: Write the standard library's code for this build's engine
-        if: runner.os == 'macOS'
-        shell: bash
-        working-directory: ${{ github.workspace }}
-        env:
-          SHARP: ${{ steps.bin.outputs.BIN_PATH }}
-        run: |
-          platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-          MAGO_ENGINE="$GITHUB_WORKSPACE/sharp/build/$platform-engine/install" sharp/bin/build-mago --release
-          cp -R "sharp/build/$platform/mago/release/library-code" "$(dirname "$SHARP")/library-code"
-          cp -R "sharp/build/$platform/mago/release/library" "$(dirname "$SHARP")/library"
 
       # sharp/bin/check plain-php on the Mac's Homebrew PHP, with the release binary, in the folder that check reads the
       # release sharp from, as sharp.yml's MAC_TESTS runs it with the dev build and PLAIN_PHP with Linux's release build.
