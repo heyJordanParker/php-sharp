@@ -23,7 +23,7 @@ You own orchestration and the Architecture.
 - CI has one Mac runner. Cancel a land run master has left with `gh api -X POST repos/{owner}/{repo}/actions/runs/<id>/force-cancel`, and never rerun a run: fix a red one forward at its root.
 - Every master commit ends in a release commit, and `release.yml` publishes it. After a release, check its six assets, its two runtime images and its mirror tag, rerun each shipped thread's repro on the released `sharp`, and complete the thread naming `v<version>`.
 - The test host is `$SHARP_HOST` in `.claude/settings.local.json`'s env. Builders build and measure there. Its Docker mounts only the home folder, and every `docker run` bounds itself with a timeout inside the container.
-- Keep 60 GB free on both machines, counted with `df -H`. Delete the images, caches and scratch folders your work made once no build uses them, and empty the Trash.
+- Keep 60 GB free on both machines at every moment, a CI job's VM included, counted with `df -H`. Delete the images, caches and scratch folders PHP#'s work made once no process uses them, the test host's /private/tmp first, where builders' scratch collects, and empty the Trash. The language owner's own files are never touched.
 - Builds run under `taskpolicy -c utility` with a timeout of at most 300 s, and every mago run names its threads.
 - A consuming project's code is never read, and it is never named in the repository, the tracker or a reply. Its problem is planned for every project. The frozen project, `$SHARP_FROZEN`, is run, never read.
 - A change to how PHP# works lands from its own `worktrees/chore-<name>`, removed once landed. The main checkout only fast-forwards to `origin/master`.
