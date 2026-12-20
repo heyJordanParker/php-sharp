@@ -2059,14 +2059,14 @@ generated_without_build_output() {
   step local_sources
   step fuzz_lock_versions
   step unchanged_by cargo_lock_files
+  step unchanged_by php_src_generated
   # sharp/bin/native is PHP, which can't hand itself to the recorder, so its run is recorded here.
   step unchanged_by sharp/bin/record sharp/bin/native -- sharp/docker/run sharp/bin/native
   step unchanged_by builtins
+  step sharp_kinds
 }
 gate_generated() {
   generated_without_build_output
-  step unchanged_by php_src_generated
-  step sharp_kinds
   step sharp_unit_header
 }
 
