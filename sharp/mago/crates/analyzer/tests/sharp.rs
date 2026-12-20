@@ -5979,6 +5979,12 @@ fn equality_with_null_tests_for_null_with_no_operand_issue() {
 }
 
 /// Each issue in `analyzed`, analyzed together with `others`, as `line:column code message | help`.
+/// `found` without the refusal of a test module that replaces a class that is no effect, for a test of what a test
+/// module's bindings do, whose fixtures bind plain classes.
+fn without_replacements(found: Vec<String>) -> Vec<String> {
+    found.into_iter().filter(|issue| !issue.contains("test-replaces-non-effect")).collect()
+}
+
 fn refusals(analyzed: (&'static str, &'static str), others: &[(&'static str, &'static str)]) -> Vec<String> {
     analyze(&PLUGIN_REGISTRY, settings(), analyzed, others)
         .iter()
@@ -26779,7 +26785,7 @@ fn a_test_class_declares_a_main_constructor_beside_a_final_test_case_constructor
         "namespace App.Shop;\n\nimport PHPUnit.Framework.TestCase;\n\nmodule : App.Shop\n{\n    transient Checkout = Checkout;\n}\n\npublic class CheckoutTest : TestCase\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    public Checkout used() => this.checkout;\n}\n",
     );
 
-    assert_eq!(issues(test, &[test_case, checkout]), Vec::<String>::new());
+    assert_eq!(without_replacements(issues(test, &[test_case, checkout])), Vec::<String>::new());
 }
 
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
@@ -27516,13 +27522,13 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
     let takes = test(
         "    public CheckoutTest(private Mailer mailer) { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
     );
-    assert_eq!(refusals(takes, &others), Vec::<String>::new());
+    assert_eq!(without_replacements(refusals(takes, &others)), Vec::<String>::new());
 
     let calls_super = test(
         "    public CheckoutTest(private Mailer mailer) : super(\"sends\") { }\n\n    [Test]\n    public Mailer sends() => this.mailer;",
     );
     assert_eq!(
-        refusals(calls_super, &others),
+        without_replacements(refusals(calls_super, &others)),
         [
             "14:48 test-class-super-call PHPUnit names each test, so a test class's constructor calls no super. | Remove `: super(…)`, and take the class's services as the constructor's parameters."
         ]
@@ -27531,7 +27537,7 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
     let unbound =
         test("    public CheckoutTest(private Clock clock) { }\n\n    [Test]\n    public Clock sends() => this.clock;");
     assert_eq!(
-        refusals(unbound, &others),
+        without_replacements(refusals(unbound, &others)),
         [
             "14:25 missing-service `CheckoutTest` needs an `App.Shop.Clock`, and no module binds one: the container can't build `CheckoutTest`. | Bind `App.Shop.Clock` in a module of `CheckoutTest`'s namespace or one above it, as in `transient App.Shop.Clock = App.Shop.Clock;`."
         ]
@@ -27542,7 +27548,7 @@ fn a_test_class_takes_its_services_in_its_constructor_and_its_test_methods_take_
     );
     let refused = "A test method takes only its data provider's values: take services in the test class's constructor. | Move the parameter to the test class's constructor, and read it from `this`.";
     assert_eq!(
-        refusals(with_parameters, &others),
+        without_replacements(refusals(with_parameters, &others)),
         [format!("15:25 test-method-parameter {refused}"), format!("18:25 test-method-parameter {refused}")]
     );
 }
@@ -27683,7 +27689,7 @@ fn an_environment_or_test_module_is_checked_with_the_base_bindings_it_changes() 
                 "namespace App;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\nimport App.Mail.LoopMailer;\nimport App.Features.Flags;\nimport PHPUnit.Framework.TestCase;\n\nmodule : App\n{{\n{members}\n}}\n{test}"
             )),
         );
-        assert_eq!(refusals(module, &others), expected, "{path}: {members}");
+        assert_eq!(without_replacements(refusals(module, &others)), expected, "{path}: {members}");
     }
 
     // The container applies every `Module.<SHARP_ENV>.sharp` of a class's namespace and those above it at once, so an

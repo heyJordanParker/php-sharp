@@ -118,6 +118,7 @@ use crate::statement::function_like::report_union_for_a_class_bound;
 use crate::statement::function_like::written_type;
 use crate::statement::module::check_filled_services;
 use crate::statement::module::check_program_services;
+use crate::statement::module::check_real_effects_of_test_class;
 use crate::statement::refuses_standard_library_namespace;
 use crate::utils::missing_type_hints;
 use crate::utils::names::and_list;
@@ -150,6 +151,7 @@ pub mod property;
 pub(crate) mod routes_chain;
 pub mod shape;
 pub mod r#struct;
+pub(crate) mod test_method;
 pub mod unused_members;
 
 /// Reports a duplicate definition issue for class-like types, naming the class-like as the analyzed file writes it.
@@ -745,6 +747,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Class<'arena> {
         // Spec section 32: PHPUnit creates a test class and an extension, and the container fills their services.
         if context.dialect.is_sharp() {
             check_filled_services(context, class_like_metadata);
+            check_real_effects_of_test_class(context, class_like_metadata);
         }
 
         let should_check_unused = 'check_unused: {
@@ -1395,6 +1398,7 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
     if context.dialect.is_sharp() && has_complete_hierarchy && class_like_metadata.kind.is_class() {
         method::check_super_call(context, class_like_metadata, members, name_span.unwrap_or(declaration_span));
         method::check_test_method_parameters(context, class_like_metadata, members);
+        test_method::check_test_methods(context, members);
         method::check_own_parse(context, class_like_metadata, members);
     }
 

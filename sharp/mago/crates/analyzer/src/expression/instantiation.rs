@@ -489,6 +489,7 @@ fn analyze_class_instantiation<'ctx, 'arena>(
 
     crate::utils::availability::check_class_like_availability(context, metadata, &classname_str, class_expression_span);
     check_effect_object_outside_module(context, metadata, &classname_str, instantiation_span, class_expression_span);
+    crate::statement::module::check_real_effect_in_test(context, metadata, classname_str, class_expression_span);
 
     if metadata.kind.is_interface() && !classname.is_from_class_string() {
         context.collector.report_with_code(

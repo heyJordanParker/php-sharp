@@ -108,6 +108,10 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
             continue;
         };
 
+        if metadata.kind == ModuleKind::Test {
+            check_test_binding(context, service, binding_metadata);
+        }
+
         if is_list_of_migrations(service) {
             context.collector.report_with_code(
                 IssueCode::ProjectShape,
@@ -1290,6 +1294,149 @@ pub(crate) fn is_binding_value(codebase: &CodebaseMetadata, function_like: &Func
         )
 }
 
+/// The real implementation `class` is, as `SystemHttp` is `Http`'s: the class itself or the first of its parents that is
+/// an `effect` class and not abstract, named `System<Effect>`.
+fn real_effect<'ctx>(
+    codebase: &'ctx CodebaseMetadata,
+    class: &'ctx ClassLikeMetadata,
+) -> Option<&'ctx ClassLikeMetadata> {
+    std::iter::once(class)
+        .chain(class.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
+        .find(|candidate| {
+            candidate.flags.is_effect_class()
+                && !candidate.flags.is_abstract()
+                && candidate
+                    .original_name
+                    .as_bytes()
+                    .rsplit(|byte| *byte == b'\\')
+                    .next()
+                    .is_some_and(|name| name.starts_with(b"System"))
+        })
+}
+
+/// The fake a test binds in place of the real effect `real`: `FakeHttp` for `SystemHttp`.
+fn fake_of(context: &Context<'_, '_>, real: &ClassLikeMetadata) -> String {
+    let name = display_class_like_name(context, real.original_name);
+    let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+    let short = name.rsplit(['.', '\\']).next().unwrap_or(&name);
+    format!("Fake{}", short.strip_prefix("System").unwrap_or(short))
+}
+
+/// Reports a `new` of a real effect in a test file, since a test gets its effects from fakes: a test module binds
+/// `new FakeClock(instant)`, never `new SystemClock()`.
+pub(crate) fn check_real_effect_in_test(
+    context: &mut Context<'_, '_>,
+    class: &ClassLikeMetadata,
+    name: Word,
+    span: Span,
+) {
+    if !context.dialect.is_sharp() || !context.codebase.is_test_file(context.source_file.id) {
+        return;
+    }
+    let Some(real) = real_effect(context.codebase, class) else {
+        return;
+    };
+    let fake = fake_of(context, real);
+    context.collector.report_with_code(
+        IssueCode::RealEffectInTest,
+        Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
+            .with_annotation(Annotation::primary(span).with_message("A real effect."))
+            .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
+    );
+}
+
+/// Reports each effect a `[Test]` class takes in its main constructor that its file's test module, or else the base
+/// modules, bind to a real implementation, since a test runs on fakes.
+pub(crate) fn check_real_effects_of_test_class(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
+    let codebase = context.codebase;
+    if !is_buildable(class) || !has_test_method(context, class) {
+        return;
+    }
+    let Some(constructor) = codebase.get_declaring_method(class.name, word("__construct")) else {
+        return;
+    };
+    let overrides = codebase
+        .modules
+        .iter()
+        .filter(|module| module.kind == ModuleKind::Test && module.span.file_id == class.span.file_id)
+        .collect();
+    let services = Services::reading(codebase, overrides);
+    let namespace = namespace_of(class.name);
+    for parameter in &constructor.parameters {
+        let Some(service) = parameter_service(parameter) else {
+            continue;
+        };
+        if !single_class(codebase, service).is_some_and(|served| served.flags.is_abstract_effect()) {
+            continue;
+        }
+        let Some((module, binding)) = services.binding_for(&namespace, service_id(service, codebase), Some(class.name))
+        else {
+            continue;
+        };
+        if module.kind == ModuleKind::Test {
+            continue;
+        }
+        let BindingValueMetadata::Class(bound, _) = binding.value else {
+            continue;
+        };
+        let Some(real) = codebase.get_class_like(bound).and_then(|bound| real_effect(codebase, bound)) else {
+            continue;
+        };
+        let fake = fake_of(context, real);
+        let name = display_class_like_name(context, real.original_name);
+        context.collector.report_with_code(
+            IssueCode::RealEffectInTest,
+            Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
+                .with_annotation(
+                    Annotation::primary(parameter.span).with_message("The test module or the base module binds it."),
+                )
+                .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
+        );
+    }
+}
+
+/// Reports a test module binding that replaces a service that is no effect, or binds a real effect, as spec section 32
+/// lets a test replace only effects, each with a fake.
+fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: &BindingMetadata) {
+    let Some(served) = single_class(context.codebase, service) else {
+        return;
+    };
+    if !served.flags.is_abstract_effect() {
+        if binding.binds_dispatcher(context.codebase) {
+            return;
+        }
+        let mut effects: Vec<String> = context
+            .codebase
+            .class_likes
+            .values()
+            .filter(|class| class.flags.is_abstract_effect())
+            .map(|class| display_class_like_name(context, class.original_name).to_string())
+            .collect();
+        effects.sort();
+        let served_name = display_class_like_name(context, served.original_name);
+        context.collector.report_with_code(
+            IssueCode::TestReplacesNonEffect,
+            Issue::error(format!("A test replaces only an effect, and `{served_name}` is no effect."))
+                .with_annotation(Annotation::primary(binding.span).with_message("Replaces a class that is no effect."))
+                .with_help(format!("Bind a fake of one of the effects: {}.", effects.join(", "))),
+        );
+        return;
+    }
+    if let BindingValueMetadata::Class(class, span) = binding.value
+        && let Some(real) =
+            context.codebase.get_class_like(class).and_then(|class| real_effect(context.codebase, class))
+    {
+        let fake = fake_of(context, real);
+        let name = display_class_like_name(context, real.original_name);
+        context.collector.report_with_code(
+            IssueCode::RealEffectInTest,
+            Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
+                .with_annotation(Annotation::primary(span).with_message("A real effect."))
+                .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
+        );
+    }
+}
+
 /// A populated type, or nothing when it names a class no file declares.
 fn service_type(written: &TUnion) -> Option<&TUnion> {
     written
@@ -1350,8 +1497,20 @@ fn holds_test(context: &Context<'_, '_>, module: &ModuleMetadata) -> bool {
         && context.codebase.class_likes.values().any(|class| {
             class.span.file_id == module.span.file_id
                 && is_buildable(class)
-                && context.codebase.class_extends(class.name, word(TEST_CASE))
+                && (context.codebase.class_extends(class.name, word(TEST_CASE)) || has_test_method(context, class))
         })
+}
+
+/// Whether `class` declares a method marked `[Test]`, the standard library's `Sharp.Testing.Test`.
+fn has_test_method(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> bool {
+    class.methods.iter().any(|method| {
+        context.codebase.get_method(class.name, *method).is_some_and(|method| {
+            method
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Testing\\Test"))
+        })
+    })
 }
 
 /// The namespace of `class`, in lowercase, as modules name theirs.
