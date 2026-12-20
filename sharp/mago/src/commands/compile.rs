@@ -990,10 +990,11 @@ fn compile_into(
     // A record that holds in all but the source files, written with the `.sharp` folder's marker, names the analysis the
     // compile of both folders left, which this compile restores and rechecks the changed files from, as the project's
     // own compile does.
+    let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let restored = last_record
         .as_ref()
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps))
-        .and_then(|record| Some((stored_analysis(&root.join(unit::COMPILED_FOLDER))?, record.marker)));
+        .and_then(|_| Some((stored_analysis(&compiled_folder)?, stored_marker(&compiled_folder)?)));
     let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
     // The last compile's outputs, which this one deletes when it no longer writes them.
     let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
@@ -3374,8 +3375,6 @@ fn compiled(
         let hashes = FolderHashes::default();
         // A record the compile can't delete is in a folder it then fails to write its compiled files to.
         let _ = std::fs::remove_file(&record_path);
-        // The record takes the `.sharp` folder's marker, so a compile into the hosts' folder alone restores the analysis
-        // the compile of both folders keeps under that marker.
         let record = Record::start(
             configuration,
             &root,
@@ -3384,13 +3383,7 @@ fn compiled(
             &hosts.folder,
             autoloader.as_deref(),
             &stamps,
-        )
-        .map(|mut hosts_record| {
-            if let Some(record) = &record {
-                hosts_record.marker = record.marker;
-            }
-            hosts_record
-        });
+        );
 
         ((hosts, previous, record, hashes), last)
     });
@@ -4654,6 +4647,19 @@ fn the_source_is_current(
     })
 }
 
+/// The marker of the record the `.sharp` folder `compiled_folder` holds, which keys the analysis it stores, or none when
+/// it holds no record the compile reads.
+fn stored_marker(compiled_folder: &Path) -> Option<i64> {
+    #[derive(Deserialize)]
+    struct Marked {
+        marker: i64,
+    }
+
+    serde_json::from_slice::<Marked>(&std::fs::read(compiled_folder.join(INPUTS)).ok()?)
+        .ok()
+        .map(|marked| marked.marker)
+}
+
 /// The key of the analysis a compile with `configuration` writes beside its record, whose marker is `marker`: this
 /// checker build, the configuration's hash and the marker, so the analysis stands only for the compile whose record
 /// holds, whose other inputs' stamps that record checks.
@@ -5828,6 +5834,35 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
 
         assert_eq!(second.marker, stored.marker, "the second hosts' compile names no stored analysis");
+    }
+
+    /// A hosts' folder that is gone and compiled again beside a current `.sharp` folder holds a record of its own, so a
+    /// hosts' compile after an edit still restores the analysis the `.sharp` folder stores, and every one after it.
+    #[test]
+    fn a_hosts_compile_restores_the_stored_analysis_after_its_folder_is_gone() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        let counted = |count: u32| {
+            format!("namespace App;\n\npublic class Counted\n{{\n    public int count() => {count};\n}}\n")
+        };
+        write(&root, "app/Counted.sharp", &counted(1));
+        compile(&configuration, ColorChoice::Never).unwrap();
+        let stored =
+            Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        release_hosts_folders();
+        std::fs::remove_dir_all(&hosts).unwrap();
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        write(&root, "app/Counted.sharp", &counted(2));
+        compile_for_hosts(&configuration).unwrap();
+        release_hosts_folders();
+        write(&root, "app/Counted.sharp", &counted(3));
+        compile_for_hosts(&configuration).unwrap();
+        release_hosts_folders();
+        let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
+
+        assert_eq!(second.marker, stored.marker, "the hosts' compile names no stored analysis");
     }
 
     /// Two configurations of one project keep a hosts' compile each: a compile with the first, after the second's
