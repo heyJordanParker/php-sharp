@@ -10363,16 +10363,11 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.operator_call(line, extension.class, extension.name.as_bytes(), &values)
     }
 
-    /// Spec section 27: the position `at` starts at, a new `Position` of the file, the line and byte column, and the
-    /// function, as `new \Sharp\Position(__FILE__, 9, 22, 'App.Tenant.Report.run')`. `Position.current()` in a body is
-    /// the position of its `Position`, and a parameter's default of it is the position of its own `Position` too, which
-    /// a plain PHP caller gets. A PHP# call passes its own start instead, as [`Self::sharp_arguments`] says. The engine
-    /// compiles the file under its source's absolute path, which `__FILE__` reads where the file runs, so the compiled
-    /// file holds no path.
-    /// `Expect.that(left operator right)` of a comparison as `Expect.compared(left operator right, "left", left, "operator",
-    /// "right", right)`, where each operand that is not a literal is evaluated once, into a hidden variable that the
-    /// call passes, so a failed expectation prints its value, as Swift Testing's `#expect` does. A literal passes its
-    /// own value with no source, which the call prints as it is. `None` when the argument is no comparison.
+    /// `Expect.that(left operator right)` of a comparison as `\Sharp\Internal\compared(left operator right, "left",
+    /// left, "operator", "right", right)`, where each operand that is not a literal is evaluated once, into a hidden
+    /// variable that the call passes, so a failed expectation prints its value, as Swift Testing's `#expect` does. A
+    /// literal passes its own value with no source, which the call prints as it is. `None` when the argument is no
+    /// comparison.
     fn expectation(&mut self, call: &MethodCall) -> Option<u32> {
         let Some(Argument::Positional(argument)) = call.argument_list.arguments.first() else {
             return None;
@@ -10426,13 +10421,16 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             arguments.push(source);
             arguments.push(value);
         }
-        let class = self.string(ZEND_NAME_FQ, line, b"Sharp\\Testing\\Expect");
-        let method = self.string(0, line, b"compared");
-        let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &arguments);
 
-        Some(self.node(SHARP_AST_STATIC_CALL, 0, line, &[class, method, arguments]))
+        Some(self.global_call(line, b"Sharp\\Internal\\compared", &arguments))
     }
 
+    /// Spec section 27: the position `at` starts at, a new `Position` of the file, the line and byte column, and the
+    /// function, as `new \Sharp\Position(__FILE__, 9, 22, 'App.Tenant.Report.run')`. `Position.current()` in a body is
+    /// the position of its `Position`, and a parameter's default of it is the position of its own `Position` too, which
+    /// a plain PHP caller gets. A PHP# call passes its own start instead, as [`Self::sharp_arguments`] says. The engine
+    /// compiles the file under its source's absolute path, which `__FILE__` reads where the file runs, so the compiled
+    /// file holds no path.
     fn position(&mut self, at: Span) -> u32 {
         let (line, column) = self.lines.line_and_column(at.start.offset);
         let name = self.string(ZEND_NAME_FQ, line, b"Sharp\\Position");

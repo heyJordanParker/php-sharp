@@ -78,7 +78,7 @@ if ($mode === 'run') {
             $method->invokeArgs(new $class(), $values);
         } catch (Throwable $thrown) {
             $expected = $thrown instanceof Sharp\Testing\ExpectationFailed;
-            $frame = $expected ? ($thrown->getTrace()[0] ?? []) : [];
+            $frame = $expected ? (array_values(array_filter($thrown->getTrace(), fn ($step) => isset($step['file'])))[0] ?? []) : [];
             $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': '
                 . ($expected ? $thrown->getMessage() : $thrown::class . ': ' . $thrown->getMessage());
         }

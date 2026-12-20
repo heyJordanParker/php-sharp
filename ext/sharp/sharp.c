@@ -12722,6 +12722,37 @@ ZEND_FUNCTION(Sharp_Internal_arrayOf)
 	sharp_array_of(return_value, value);
 }
 
+/* The standard library's Sharp\Internal\Expectations::compared, which the compiler's `Expect.that(left == right)`
+ * lowers to as `\Sharp\Internal\compared($condition, $left, $leftValue, $symbol, $right, $rightValue)`, called with
+ * the arguments it was given: user code can't call an `internal` method, so the engine does, as sharp_emitted does. */
+ZEND_FUNCTION(Sharp_Internal_compared)
+{
+	zval *arguments, result;
+	int count;
+	zend_string *name;
+	zend_class_entry *ce;
+	zend_function *function;
+
+	ZEND_PARSE_PARAMETERS_START(0, -1)
+		Z_PARAM_VARIADIC('*', arguments, count)
+	ZEND_PARSE_PARAMETERS_END();
+
+	name = zend_string_init("Sharp\\Internal\\Expectations", sizeof("Sharp\\Internal\\Expectations") - 1, 0);
+	ce = zend_lookup_class(name);
+	zend_string_release(name);
+	if (!ce) {
+		if (!EG(exception)) {
+			sharp_throw_invalid_operation("Sharp\\Internal\\Expectations is missing: install the standard library.");
+		}
+		return;
+	}
+	function = zend_hash_str_find_ptr_lc(&ce->function_table, "compared", sizeof("compared") - 1);
+	ZEND_ASSERT(function != NULL && "Expectations has compared");
+	ZVAL_UNDEF(&result);
+	zend_call_known_function(function, NULL, ce, &result, count, arguments, NULL);
+	zval_ptr_dtor(&result);
+}
+
 static bool sharp_type_verified(const sharp_type *type, const sharp_type *shown, zval *value, const char *target);
 
 /* Spec section 22: PHP# reads the result of each call whose implementation may be plain PHP, as a test double's or an
