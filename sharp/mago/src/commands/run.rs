@@ -13,10 +13,13 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_database::process;
+use mago_sharp_bridge::unit;
 
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
+use crate::config::CliOverrides;
 use crate::config::Configuration;
+use crate::config::Environment;
 use crate::error::Error;
 
 /// What `sharp run` prints when the project holds nothing to run and the command line names no program.
@@ -38,6 +41,7 @@ enum Program {
 pub struct App {
     install: Install,
     root: PathBuf,
+    directory: PathBuf,
     program: Program,
     listen: Option<String>,
     environment: Vec<(String, String)>,
@@ -65,14 +69,27 @@ impl App {
         let install = Install::find()?;
         let environment = if read_environment { read_environment_file(&root.join(".env"))? } else { Vec::new() };
 
-        Ok(Self { install, root: root.to_path_buf(), program, listen, environment })
+        Ok(Self { install, root: root.to_path_buf(), directory: root.to_path_buf(), program, listen, environment })
     }
 
     fn script(install: Install, root: &Path, file: &str) -> Self {
         Self {
             install,
             root: root.to_path_buf(),
+            directory: root.to_path_buf(),
             program: Program::Script(file.to_owned()),
+            listen: None,
+            environment: Vec::new(),
+        }
+    }
+
+    /// The app of a lone program `file` in the implicit project at `root`, which runs in `directory` with `arguments`.
+    fn lone(install: Install, root: &Path, directory: &Path, file: &Path, arguments: &[String]) -> Self {
+        Self {
+            install,
+            root: root.to_path_buf(),
+            directory: directory.to_path_buf(),
+            program: Program::File { file: file.to_string_lossy().into_owned(), arguments: arguments.to_vec() },
             listen: None,
             environment: Vec::new(),
         }
@@ -101,7 +118,7 @@ impl App {
             }
         };
 
-        command.current_dir(&self.root).envs(self.environment.iter().map(|(name, value)| (name, value)));
+        command.current_dir(&self.directory).envs(self.environment.iter().map(|(name, value)| (name, value)));
 
         command
     }
@@ -153,6 +170,69 @@ fn environment_line(line: &str) -> Option<(String, String)> {
     Some((name.to_owned(), unquoted.to_owned()))
 }
 
+/// The program file `sharp run` is given outside any project: a `.sharp` file that exists, with no `composer.json` or
+/// `sharp.toml` in its working folder or any folder above it.
+fn lone_file(workspace: &Path, arguments: &[String]) -> Option<PathBuf> {
+    let file = workspace.join(arguments.first()?);
+    if file.extension()? != "sharp" || !file.is_file() {
+        return None;
+    }
+    let marks_a_project = |folder: &Path| folder.join("composer.json").is_file() || folder.join("sharp.toml").is_file();
+
+    (!workspace.ancestors().any(marks_a_project)).then_some(file)
+}
+
+/// The namespace a PHP# file declares, as its `namespace` line writes it.
+fn declared_namespace(source: &str) -> Option<&str> {
+    let line = source.lines().find_map(|line| line.trim().strip_prefix("namespace "))?;
+    let namespace = line.trim_end_matches(';').trim();
+
+    (!namespace.is_empty()).then_some(namespace)
+}
+
+/// Writes `contents` to `path` unless the file already holds them, so a project built again finds its files as it left
+/// them.
+fn write_when_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(());
+    }
+
+    std::fs::write(path, contents)
+}
+
+/// The implicit console project of a lone program `file`, in a folder of mago's cache named by the file's path, as the
+/// extension hosts' folders are: a `composer.json` that serves the file's namespace from `app/`, and a copy of the
+/// file there. Returns the project's folder, or what `sharp` prints when the file can't be run.
+fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, String> {
+    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let unreadable = |error: std::io::Error| format!("error: {} could not be read: {error}.", file.display());
+    let source = std::fs::read_to_string(file).map_err(unreadable)?;
+    let Some(namespace) = declared_namespace(&source) else {
+        return Err(format!("error: {name} declares no namespace. Write `namespace App;` as its first line."));
+    };
+    if !source.contains(" main(") {
+        return Err(format!(
+            "error: {name} has no class with a `main` method. Write one: `public ExitCode main()` in the program's class."
+        ));
+    }
+    let path = std::fs::canonicalize(file).map_err(unreadable)?;
+    let hash: String =
+        unit::source_hash(path.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let cache = mago_sharp_lean::cache_root(environment).map_err(|error| format!("error: no cache: {error}."))?;
+    let root = cache.join("run").join(hash);
+    let manifest = serde_json::json!({
+        "name": "sharp/run",
+        "type": "project",
+        "autoload": {"psr-4": {format!("{}\\", namespace.replace('.', "\\")): "app/"}},
+    });
+    let written = std::fs::create_dir_all(root.join("app"))
+        .and_then(|()| write_when_changed(&root.join("composer.json"), manifest.to_string().as_bytes()))
+        .and_then(|()| write_when_changed(&root.join("app").join(&name), source.as_bytes()));
+    written.map_err(|error| format!("error: {} could not be written: {error}.", root.display()))?;
+
+    Ok(root)
+}
+
 /// Builds the project, then runs `app/Web.sharp` under `php-http`, or a program file of the project.
 #[derive(Parser, Debug)]
 #[command(name = "run", about = "Build the project and run it")]
@@ -173,8 +253,31 @@ pub struct RunCommand {
 
 impl RunCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let root = configuration.source.workspace.clone();
-        let app = match App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build) {
+        let mut configuration = configuration;
+        let mut root = configuration.source.workspace.clone();
+        let directory = root.clone();
+        let lone = lone_file(&root, &self.arguments);
+        if let Some(file) = &lone {
+            let project = match lone_project(&configuration.environment, file) {
+                Ok(project) => project,
+                Err(message) => {
+                    eprintln!("{message}");
+
+                    return Ok(ExitCode::FAILURE);
+                }
+            };
+            let overrides = CliOverrides { workspace: Some(project.clone()), ..configuration.cli_overrides.clone() };
+            configuration = Configuration::load(overrides, configuration.environment.clone())?;
+            root = project;
+        }
+        let resolved = match (&lone, Install::find()) {
+            (Some(file), Ok(install)) => {
+                let copy = root.join("app").join(file.file_name().unwrap_or_default());
+                Ok(App::lone(install, &root, &directory, &copy, &self.arguments[1..]))
+            }
+            _ => App::resolve(&root, &self.arguments, self.urls.as_deref(), !self.no_build),
+        };
+        let app = match resolved {
             Ok(app) => app,
             Err(message) => {
                 eprintln!("{message}");
