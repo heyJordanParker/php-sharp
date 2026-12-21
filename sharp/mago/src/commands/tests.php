@@ -19,7 +19,10 @@ function test_classes(string $root): array
             foreach ($files as $file) {
                 if ($file->getExtension() === 'sharp') {
                     $relative = substr($file->getPathname(), strlen($base) + 1, -strlen('.sharp'));
-                    $classes[] = $prefix . str_replace('/', '\\', $relative);
+                    $declared = preg_match('/^namespace\s+([\w.]+)\s*;/m', file_get_contents($file->getPathname()), $namespace) === 1
+                        ? str_replace('.', '\\', $namespace[1]) . '\\' . basename($relative)
+                        : $prefix . str_replace('/', '\\', $relative);
+                    $classes[] = $declared;
                 }
             }
         }
