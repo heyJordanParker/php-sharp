@@ -22,14 +22,11 @@ function template_files(string $kind): array
 
 foreach (['web', 'console'] as $kind) {
     $files = template_files($kind);
-    $files += [
-        'composer.json' => '{"type": "project", "autoload": {"psr-4": {"App\\\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\\\": "tests/"}}}' . "\n",
-    ];
     $root = program_project("template-$kind", 'vendor', $files);
     echo $kind, ": ", count(array_filter(array_keys($files), fn ($name) => !str_starts_with($name, 'vendor/'))), " files compile\n";
     remove_project($root);
 }
 ?>
 --EXPECT--
-web: 11 files compile
-console: 7 files compile
+web: 12 files compile
+console: 8 files compile

@@ -7,9 +7,12 @@ const TEST = 'Sharp\Testing\Test';
 
 function test_classes(string $root): array
 {
-    $composer = json_decode(file_get_contents("$root/composer.json"), true);
+    // A sharp.toml project's tests are tests/, in the namespace Tests, with no map.
+    $folders_of = is_file("$root/sharp.toml")
+        ? ['Tests\\' => 'tests/']
+        : (json_decode(file_get_contents("$root/composer.json"), true)['autoload-dev']['psr-4'] ?? []);
     $classes = [];
-    foreach ($composer['autoload-dev']['psr-4'] ?? [] as $prefix => $folders) {
+    foreach ($folders_of as $prefix => $folders) {
         foreach ((array) $folders as $folder) {
             $base = "$root/" . rtrim($folder, '/');
             if (!is_dir($base)) {
