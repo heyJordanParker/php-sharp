@@ -21,6 +21,54 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # When master moves, the land runs it made stale stop, as GitHub's merge queue and GitLab's merge trains drop and
+  # restart an entry whose base changed: a land run whose base is not master's new tip can never be pushed, and the
+  # one Mac and the hosted runners it holds run it on to its end, 11 and 12 minutes past the move in runs 50732453563
+  # and 50730496319. A run whose base is the new tip is left alone, as is the run that landed.
+  CANCEL_STALE_LANDS:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: git checkout
+        id: checkout
+        timeout-minutes: 1 # its longest: 2 s
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &stale-lands-checkout
+          sparse-checkout: |
+            sharp/bin
+          sparse-checkout-cone-mode: false
+      - name: git checkout, again after a failed first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *stale-lands-checkout
+      # A land head is behind master's new tip when its base is an older master, since the head holds every commit
+      # of its base and the new tip's commits are not among them.
+      - name: Cancel each land run in progress or queued whose base is not master's new tip
+        run: |
+          runs=$(
+            for status in in_progress queued; do
+              sharp/bin/network gh api "repos/$GH_REPO/actions/workflows/sharp.yml/runs?event=push&status=$status&per_page=100" \
+                --jq '.workflow_runs[] | select(.head_branch | startswith("land/")) | [.id, .head_branch, .head_sha] | @tsv'
+            done
+          )
+          while IFS=$'\t' read -r id branch sha; do
+            [[ -n $id ]] || continue
+            behind=$(sharp/bin/network gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$sha" --jq .behind_by)
+            if [[ $behind -eq 0 ]]; then
+              echo "Left run $id on $branch: its base is $GITHUB_SHA."
+            else
+              sharp/bin/network gh api --method POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
+              echo "Cancelled run $id on $branch: it lacks $behind commits of $GITHUB_SHA."
+            fi
+          done <<< "$runs"
   RELEASE:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
