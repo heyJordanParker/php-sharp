@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use mago_composer::AutoloadPsr4value;
 use mago_composer::ComposerPackage;
+use mago_composer::ComposerPackageAutoloadDevPsr4value;
 use mago_converter::is_reserved_alias;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
@@ -26,20 +27,55 @@ pub(crate) struct Externs {
 }
 
 /// Each PSR-4 folder of `composer.json`'s `autoload`, relative to the workspace, with its namespace, as `App` for
-/// `App\`, in the order `composer.json` lists them. A test under `autoload-dev` stays out, since a test runner loads a
-/// test only from the file it lists (spec section 27).
+/// `App\`, in the order `composer.json` lists them.
 pub(crate) fn psr4_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    roots(workspace, |composer| {
+        composer
+            .autoload
+            .map(|autoload| {
+                autoload
+                    .psr_4
+                    .into_iter()
+                    .map(|(namespace, value)| match value {
+                        AutoloadPsr4value::String(folder) => (namespace, vec![folder]),
+                        AutoloadPsr4value::Array(folders) => (namespace, folders),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Each PSR-4 folder of `composer.json`'s `autoload-dev`, as [`psr4_roots`] gives `autoload`'s.
+pub(crate) fn psr4_dev_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
+    roots(workspace, |composer| {
+        composer
+            .autoload_dev
+            .map(|autoload| {
+                autoload
+                    .psr_4
+                    .into_iter()
+                    .map(|(namespace, value)| match value {
+                        ComposerPackageAutoloadDevPsr4value::String(folder) => (namespace, vec![folder]),
+                        ComposerPackageAutoloadDevPsr4value::Array(folders) => (namespace, folders),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn roots(
+    workspace: &Path,
+    folders_of: impl FnOnce(ComposerPackage) -> Vec<(String, Vec<String>)>,
+) -> Result<Vec<(String, PathBuf)>, Error> {
     let path = workspace.join("composer.json");
     let Ok(contents) = std::fs::read_to_string(&path) else {
         return Ok(Vec::new());
     };
     let composer: ComposerPackage = contents.parse()?;
     let mut roots = Vec::new();
-    for (namespace, value) in composer.autoload.map(|autoload| autoload.psr_4).unwrap_or_default() {
-        let folders = match value {
-            AutoloadPsr4value::String(folder) => vec![folder],
-            AutoloadPsr4value::Array(folders) => folders,
-        };
+    for (namespace, folders) in folders_of(composer) {
         let namespace = namespace.trim_matches('\\');
         roots.extend(folders.iter().map(|folder| (namespace.to_owned(), PathBuf::from(folder.trim_end_matches('/')))));
     }

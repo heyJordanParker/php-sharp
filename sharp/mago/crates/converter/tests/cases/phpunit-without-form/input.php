@@ -10,6 +10,6 @@ final class CodesTest extends TestCase
 {
     public function testTheCodeHasADigit(): void
     {
-        $this->assertStringContainsString('4', (string) Codes::checkDigit(123456));
+        $this->assertStringStartsWith('1', (string) Codes::checkDigit(123456));
     }
 }

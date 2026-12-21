@@ -263,7 +263,7 @@ impl Converter<'_, '_> {
         if !is_assertion(lower.as_bytes()) {
             return false;
         }
-        if lower == "expectexception" {
+        if matches!(lower.as_str(), "expectexception" | "expectexceptionmessage") {
             return true;
         }
         let values: Vec<&Expression<'_>> = arguments
@@ -275,8 +275,14 @@ impl Converter<'_, '_> {
             })
             .collect();
         let wanted = match lower.as_str() {
-            "asserttrue" | "assertfalse" | "assertnull" | "assertnotnull" => 1,
-            "assertsame" | "assertequals" | "assertnotsame" | "assertnotequals" | "assertcount" => 2,
+            "asserttrue" | "assertfalse" | "assertnull" | "assertnotnull" | "assertisstring" => 1,
+            "assertsame"
+            | "assertequals"
+            | "assertnotsame"
+            | "assertnotequals"
+            | "assertcount"
+            | "assertinstanceof"
+            | "assertstringcontainsstring" => 2,
             _ => {
                 let shown = String::from_utf8_lossy(name.value);
                 self.refuse(name.span, format!("`{shown}` has no `Expect` form, and stays as written"));
@@ -291,10 +297,27 @@ impl Converter<'_, '_> {
             );
             return true;
         }
-        for value in &values {
+        let instance = lower == "assertinstanceof";
+        let class = if instance {
+            let Some(class) = self.class_constant_name(values[0]) else {
+                self.refuse(values[0].span(), "`assertInstanceOf` takes `Foo::class`, and stays as written");
+                return true;
+            };
+            Some(class)
+        } else {
+            None
+        };
+        for value in values.iter().skip(usize::from(instance)) {
             self.expression(value, None);
         }
-        let rendered: Vec<String> = values.iter().map(|value| self.render(value)).collect();
+        let rendered: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| match (&class, index) {
+                (Some(class), 0) => class.clone(),
+                _ => self.render(value),
+            })
+            .collect();
         let operands: Vec<String> =
             values.iter().zip(&rendered).map(|(value, rendered)| operand(value, rendered)).collect();
         let expect = self.imports.import(EXPECT);
@@ -305,11 +328,31 @@ impl Converter<'_, '_> {
             "assertnotnull" => format!("{expect}.require({})", rendered[0]),
             "assertsame" | "assertequals" => format!("{expect}.that({} == {})", operands[1], operands[0]),
             "assertnotsame" | "assertnotequals" => format!("{expect}.that({} != {})", operands[1], operands[0]),
+            "assertinstanceof" => format!("{expect}.that({} is {})", operands[1], rendered[0]),
+            "assertisstring" => format!("{expect}.that({} is string)", operands[0]),
+            "assertstringcontainsstring" => format!("{expect}.that({}.contains({}))", operands[1], rendered[0]),
             _ => format!("{expect}.that({}.count() == {})", operands[1], operands[0]),
         };
         self.edits.replace(call.span(), text);
 
         true
+    }
+
+    /// The PHP# name of the class `value`, as `Foo::class`, names.
+    fn class_constant_name(&mut self, value: &Expression<'_>) -> Option<String> {
+        let Expression::Access(Access::ClassConstant(constant)) = value else {
+            return None;
+        };
+        let (Expression::Identifier(identifier), ClassLikeConstantSelector::Identifier(class)) =
+            (constant.class, &constant.constant)
+        else {
+            return None;
+        };
+        if !class.value.eq_ignore_ascii_case(b"class") {
+            return None;
+        }
+
+        self.class_name(identifier)
     }
 
     /// `$this->createMock(Effect::class)` as `new FakeEffect()`, the effect's fake, or a refusal for a class no fake stands
@@ -434,13 +477,63 @@ impl Converter<'_, '_> {
                 return;
             };
             let expect = self.imports.import(EXPECT);
+            let Some(message) = self.expected_message(block, statement.span()) else {
+                return;
+            };
             let span = statement.span();
             self.edits.render(self.source, span.start.offset, span.end.offset);
-            self.edits.replace(span, format!("{expect}.throws<{thrown}>(() => {{"));
-            self.edits.insert(block.right_brace.start.offset, "});\n");
+            match message {
+                Some(message) => {
+                    self.edits.replace(span, format!("const thrown = {expect}.throws<{thrown}>(() => {{"));
+                    self.edits.insert(
+                        block.right_brace.start.offset,
+                        format!("}});\n{expect}.that(thrown.getMessage() == {message});\n"),
+                    );
+                }
+                None => {
+                    self.edits.replace(span, format!("{expect}.throws<{thrown}>(() => {{"));
+                    self.edits.insert(block.right_brace.start.offset, "});\n");
+                }
+            }
 
             return;
         }
+    }
+
+    /// The text of the message `$this->expectExceptionMessage(…)` expects, a statement of `block` after `thrown`, the
+    /// statement of `expectException`, which it deletes. `Some(None)` when the block has none, and `None` after a
+    /// refusal.
+    fn expected_message(&mut self, block: &Block<'_>, thrown: Span) -> Option<Option<String>> {
+        for statement in &block.statements {
+            let Statement::Expression(statement) = statement else {
+                continue;
+            };
+            let Expression::Call(Call::Method(call)) = statement.expression else {
+                continue;
+            };
+            let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+                continue;
+            };
+            if !name.value.eq_ignore_ascii_case(b"expectExceptionMessage")
+                || !matches!(call.object, Expression::Variable(Variable::Direct(this)) if this.name == b"$this")
+                || statement.span().start.offset < thrown.end.offset
+            {
+                continue;
+            }
+            let [Argument::Positional(argument)] = call.argument_list.arguments.as_slice() else {
+                self.refuse(call.span(), "`expectExceptionMessage` takes the message alone");
+                return None;
+            };
+            self.expression(argument.value, None);
+            let message = self.render(argument.value);
+            let span = statement.span();
+            self.edits.render(self.source, span.start.offset, span.end.offset);
+            self.edits.delete(span.start.offset, span.end.offset);
+
+            return Some(Some(message));
+        }
+
+        Some(None)
     }
 }
 

@@ -112,3 +112,39 @@ fn a_script_stays_plain_php_without_git() {
     let reason = "  src/helpers.php: it declares no class, interface or enum, so it is a script";
     assert!(logged(&output, "WARN", reason), "{}", printed(&output));
 }
+
+/// A class under a PSR-4 folder of `autoload-dev`, whatever the folder is named, is a file the converter takes, as one
+/// under `autoload`'s is, so it reaches git, which holds no commit of it here. A class under neither PSR-4 map, as
+/// one `autoload` lists by classmap, stays plain PHP, and the reason names both maps.
+#[test]
+fn a_class_under_an_autoload_dev_folder_converts_and_one_under_no_map_stays_plain_php() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"require": {"php": "^8.5"}, "autoload": {"psr-4": {"Generated\\": "src/"}, "classmap": ["loose/"]}, "autoload-dev": {"psr-4": {"Specs\\": "specs/"}}}"#,
+    )
+    .unwrap();
+    for folder in ["src", "specs", "loose"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("specs/Clean.php"), CLASS).unwrap();
+    std::fs::write(root.join("loose/Loose.php"), CLASS).unwrap();
+    let init = process::output(Command::new("git").args(["init", "--quiet"]).current_dir(root)).unwrap();
+    assert!(init.status.success());
+
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never", "convert", "--dry-run", "specs", "loose"])
+            .env("MAGO_LOG", "info")
+            .current_dir(root),
+    )
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
+    let held = "  specs/Clean.php: git holds no commit of it as it is, so git, which undoes a conversion, can't give back its plain PHP";
+    assert!(logged(&output, "WARN", held), "{}", printed(&output));
+    let loose =
+        "  loose/Loose.php: it is under no PSR-4 folder of composer.json's autoload or autoload-dev, so it is a script";
+    assert!(logged(&output, "WARN", loose), "{}", printed(&output));
+}

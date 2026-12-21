@@ -1,1 +1,1 @@
-13:16: `assertStringContainsString` has no `Expect` form, and stays as written
+13:16: `assertStringStartsWith` has no `Expect` form, and stays as written

@@ -105,6 +105,7 @@ use crate::extensions::start_external_analyzer;
 use crate::externs::Externs;
 use crate::externs::Line;
 use crate::externs::imported;
+use crate::externs::psr4_dev_roots;
 use crate::externs::psr4_roots;
 use crate::externs::put_line;
 use crate::utils::git;
@@ -220,6 +221,10 @@ struct Outcome {
 
 impl ConvertCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        let mut configuration = configuration;
+        let tests = std::mem::take(&mut configuration.test_paths);
+        configuration.source.paths.extend(tests);
+
         Ok(self.run(configuration, color_choice)?.0.into())
     }
 
@@ -236,7 +241,8 @@ impl ConvertCommand {
     fn check(&self, configuration: &Configuration, color_choice: ColorChoice) -> Result<(Outcome, Checked), Error> {
         let workspace = &configuration.source.workspace;
         let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
-        let roots = psr4_roots(workspace)?;
+        let mut roots = psr4_roots(workspace)?;
+        roots.extend(psr4_dev_roots(workspace)?);
         let mut named: Vec<PathBuf> = self.paths.iter().map(|path| relative(workspace, path)).collect();
         let mut outcome = Outcome::default();
         // Another repository holds the files of a nested checkout, a git submodule among them, so a path in one is
@@ -1031,11 +1037,13 @@ fn keys(server: &Server, issues: IssueCollection) -> Issues {
 }
 
 /// Whether `file` is one the converter takes: one class-like, named like the file, under a PSR-4 folder of
-/// `composer.json`'s `autoload` (spec section 27). The reason it is not, otherwise.
+/// `composer.json`'s `autoload` or `autoload-dev` (spec section 27). The reason it is not, otherwise.
 fn shape(file: &File, roots: &[(String, PathBuf)]) -> Result<(), String> {
     let name = display(&file.name);
     if !roots.iter().any(|(_, folder)| Path::new(&name).starts_with(folder)) {
-        return Err("it is under no PSR-4 folder of composer.json's autoload, so it is a script or a test".to_owned());
+        return Err(
+            "it is under no PSR-4 folder of composer.json's autoload or autoload-dev, so it is a script".to_owned()
+        );
     }
 
     let arena = LocalArena::new();

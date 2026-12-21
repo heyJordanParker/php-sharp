@@ -1,0 +1,6 @@
+namespace App;
+
+public static class Codes
+{
+    public static string format(int code) => "x";
+}
