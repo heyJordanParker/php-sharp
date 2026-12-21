@@ -319,7 +319,7 @@ jobs:
             "$build/sapi/cli/php" "$build/sapi/phpdbg/phpdbg" "$build/install" "$build/sapi/http/php-http-tests" \
             "$build/sapi/http/php-http-unit-tests" "$build/sapi/cli/library-code" "$build/sapi/phpdbg/library-code" \
             "$build/sapi/http/library-code" "$build/sapi/cli/library" "$build/sapi/phpdbg/library" \
-            "$build/sapi/http/library" "$build/mago/debug/sharp" "$build/mago/debug/library" sharp/composer/.sharp
+            "$build/sapi/http/library" "$build/mago/debug/sharp" "$build/mago/debug/library" "$build/mago/debug/analysis-code" sharp/composer/.sharp
       - name: Upload the engine and mago for the suites
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
