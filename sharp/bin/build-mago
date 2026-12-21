@@ -1711,6 +1711,10 @@ lay_out_standard_library() {
     ln -sfn ../../install/bin/library-code "$engine_folder/sapi/$sapi/library-code"
     ln -sfn ../../install/bin/library "$engine_folder/sapi/$sapi/library"
   done
+  # What this function laid beside sharp, one path per line relative to that folder, as CMake's install_manifest.txt
+  # lists what its install step wrote: CI packs the folder's files by reading it, so a folder added above joins the
+  # list here and no workflow names it.
+  printf '%s\n' sharp library library-code analysis-code > "$(dirname "$built")/layout"
 }
 case $mode in
   tests | bin) lay_out_standard_library debug ;;
