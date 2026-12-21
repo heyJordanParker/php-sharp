@@ -48,5 +48,5 @@ remove_install($scratch);
 remove_project($scratch);
 ?>
 --EXPECT--
-✔ Test run with 1 test passed after N seconds.
+✔ Test run with 2 tests passed after N seconds.
 exit 0

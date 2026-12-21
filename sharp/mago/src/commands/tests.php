@@ -19,31 +19,38 @@ function test_classes(string $root): array
             foreach ($files as $file) {
                 if ($file->getExtension() === 'sharp') {
                     $relative = substr($file->getPathname(), strlen($base) + 1, -strlen('.sharp'));
-                    $declared = preg_match('/^namespace\s+([\w.]+)\s*;/m', file_get_contents($file->getPathname()), $namespace) === 1
-                        ? str_replace('.', '\\', $namespace[1]) . '\\' . basename($relative)
-                        : $prefix . str_replace('/', '\\', $relative);
-                    $classes[] = $declared;
+                    $names = [$prefix . str_replace('/', '\\', $relative)];
+                    if (preg_match('/^namespace\s+([\w.]+)\s*;/m', file_get_contents($file->getPathname()), $namespace) === 1) {
+                        $names[] = str_replace('.', '\\', $namespace[1]) . '\\' . basename($relative);
+                    }
+                    $classes[$names[0]] = $names;
                 }
             }
         }
     }
-    sort($classes);
+    ksort($classes);
 
-    return $classes;
+    return array_values($classes);
 }
 
 function test_cases(string $root, string $filter): array
 {
     $cases = [];
-    foreach (test_classes($root) as $class) {
-        try {
-            if (!class_exists($class)) {
-                continue;
+    foreach (test_classes($root) as $names) {
+        $reflection = null;
+        foreach ($names as $name) {
+            try {
+                if (class_exists($name)) {
+                    $reflection = new ReflectionClass($name);
+                    break;
+                }
+            } catch (Throwable) {
             }
-            $reflection = new ReflectionClass($class);
-        } catch (Throwable) {
+        }
+        if ($reflection === null) {
             continue;
         }
+        $class = $reflection->getName();
         foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             $attributes = $method->getAttributes(TEST);
             if ($attributes === [] || ($filter !== '' && !str_contains("$class::{$method->getName()}", $filter))) {
