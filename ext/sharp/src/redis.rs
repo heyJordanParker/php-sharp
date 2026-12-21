@@ -11,7 +11,9 @@ use std::io::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use ::redis::AsyncConnectionConfig;
 use ::redis::Value;
 use ::redis::aio::MultiplexedConnection;
 
@@ -125,11 +127,27 @@ fn field<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], String> {
     Ok(value)
 }
 
-/// `open`: the URL, `redis://` or `rediss://`, with its password and database number.
+/// A field of whole milliseconds.
+fn milliseconds(rest: &mut &[u8]) -> Result<Duration, String> {
+    String::from_utf8_lossy(field(rest)?)
+        .parse()
+        .map(Duration::from_millis)
+        .map_err(|_| "a timeout is no number of milliseconds".to_owned())
+}
+
+/// `open`: the URL, `redis://` or `rediss://`, with its password and database number, then the milliseconds a command
+/// waits for its reply and the milliseconds the connection waits to open.
 async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let url = String::from_utf8_lossy(field(&mut rest)?).into_owned();
+    let response_timeout = milliseconds(&mut rest)?;
+    let connection_timeout = milliseconds(&mut rest)?;
     let client = ::redis::Client::open(url)?;
-    let opened = client.get_multiplexed_async_connection().await?;
+    let configuration = AsyncConnectionConfig::new()
+        .set_response_timeout(Some(response_timeout))
+        .set_connection_timeout(Some(connection_timeout));
+    let opened = client
+        .get_multiplexed_async_connection_with_config(&configuration)
+        .await?;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     connections(|open| open.insert(id, opened));
 
