@@ -14,7 +14,7 @@ $folder = sys_get_temp_dir() . '/sharp-effect-classes-preload-' . getmypid();
 is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
-// Every class of the standard library, loaded by its name through the library's autoload.php, which loads each class
+// Every class of the standard library but Sharp.Analysis, whose code only mago's hosts load, and Sharp.Psr, whose interfaces Composer installs, loaded by its name through the library's autoload.php, which loads each class
 // after the classes it extends.
 // A test requires this file, and a test that preloads it finds the classes already declared, so it skips the loads.
 if (!class_exists(Sharp\Time\Clock::class, false)) {
@@ -25,7 +25,10 @@ if (!class_exists(Sharp\Time\Clock::class, false)) {
     $loader->register();
     require "$package/autoload.php";
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/library/Sharp", FilesystemIterator::SKIP_DOTS)) as $file) {
-        class_exists('Sharp\\' . strtr(substr($file->getPathname(), strlen("$package/library/Sharp/"), -strlen('.sharp')), '/', '\\'));
+        $name = substr($file->getPathname(), strlen("$package/library/Sharp/"), -strlen('.sharp'));
+        if (!str_starts_with($name, 'Analysis/') && !str_starts_with($name, 'Psr/')) {
+            class_exists('Sharp\\' . strtr($name, '/', '\\'));
+        }
     }
 }
 SCRIPT);
