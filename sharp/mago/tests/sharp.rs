@@ -15,6 +15,7 @@ use crate::common::compiling::generation_file;
 use crate::common::compiling::generation_file_with_code;
 use crate::common::compiling::newest_generation;
 use crate::common::compiling::release_library;
+use crate::common::compiling::write_psr_interfaces;
 
 const REPORT: &str = include_str!("fixtures/sharp/Report.sharp");
 
@@ -594,6 +595,7 @@ fn effects_passes_a_report_whose_lines_list_every_effect_their_calls_ran() {
 fn install_library(root: &Path) {
     let package = root.join("vendor/heyjordanparker/php-sharp-composer");
     write_library(&package);
+    write_psr_interfaces(&package);
     let output = run(&package, "build", &[]);
     assert!(
         output.status.success(),

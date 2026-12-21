@@ -142,8 +142,13 @@ pub fn release_library(package: &Path) {
     manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
     manifest["config"] = serde_json::json!({"vendor-dir": "vendor"});
     write(package, "composer.json", &manifest.to_string());
-    // The package requires psr/container and psr/event-dispatcher, whose interfaces its PSR adapters implement, so its
-    // compile reads them from its vendor folder.
+    write_psr_interfaces(package);
+    compile_succeeds(package);
+}
+
+/// Writes the interfaces of psr/container and psr/event-dispatcher into the vendor folder of the standard library's
+/// package at `package`, since its PSR adapters implement them, so its compile reads them there.
+pub fn write_psr_interfaces(package: &Path) {
     let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/Psr");
     for (folder, psr) in [("Container", "container"), ("EventDispatcher", "event-dispatcher")] {
         let files = files_under(&harness.join(folder));
@@ -153,7 +158,6 @@ pub fn release_library(package: &Path) {
             write(package, &format!("vendor/psr/{psr}/src/{}", file.display()), &source);
         }
     }
-    compile_succeeds(package);
 }
 
 /// Compiles `root`, and fails the test with the printed output unless the compile succeeds.
