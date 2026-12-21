@@ -1466,7 +1466,8 @@ fi
 
 # The project sharp new web writes passes its own test: in an empty folder, sharp new web shop, the PHP# package from
 # this tree installed as a path repository in place of the release its composer.json names, then sharp test, which
-# builds the project and runs its HomeTests on the built engine.
+# builds the project and runs its HomeTests on the built engine. A failing test that declares another namespace than its
+# folder's must fail the run too.
 check_new_project() {
   local scratch="$TMPDIR/new-project" shop repository install
   rm -rf "$scratch"
@@ -1483,6 +1484,13 @@ check_new_project() {
   install=$(lay_out_install "$scratch/install")
   if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test; then
     failed+=("sharp test in the project sharp new web wrote")
+  fi
+  mkdir -p "$shop/tests/Access"
+  printf '%s\n' 'namespace App.Access;' '' 'import Sharp.Testing.Expect;' 'import Sharp.Testing.Test;' '' \
+    'public class AccessTests' '{' '    [Test]' '    public void failsInTheNamespaceItTests()' '    {' '        Expect.that(false);' '    }' '}' \
+    > "$shop/tests/Access/AccessTests.sharp"
+  if "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test > /dev/null 2>&1; then
+    failed+=("sharp test passed a project whose test declares the namespace it tests and fails")
   fi
 }
 
