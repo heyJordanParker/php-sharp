@@ -62,9 +62,9 @@ fix:
 test:
     cargo test --workspace --locked --all-targets
 
-# Runs the PHP SDK test suite.
+# Runs the SDK's PHP# tests.
 test-sdk:
-    vendor/bin/phpunit --configuration composer/phpunit.xml
+    cargo run -- --workspace ../composer test
 
 # Fuzz the PHP lexer. Seeds are drawn from the syntax/analyzer/formatter PHP fixtures.
 fuzz-php-lexer:
