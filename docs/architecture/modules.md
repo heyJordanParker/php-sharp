@@ -132,7 +132,7 @@ final class ContainerError extends \Error { }                  // a failure of t
 public static T run<T>(Function<T()> body) => Internal.runScoped(body);
 ```
 
-**Tests.** A test file's module applies while a test of a class the file declares runs. The test needs no code, and `phpunit.xml` only lists the PHP# test files, as `<directory suffix="Test.sharp">tests</directory>`. The class's `__sharpStartTest` calls `Sharp\Internal\startTest($class)` before PHPUnit sets a test up, and its `__sharpEndTest` calls `Sharp\Internal\endTest()` after the test finishes, in PHPUnit's own process and in the child process of `#[RunInSeparateProcess]` or `processIsolation`. While a test runs, its module comes before the base modules and the environment modules don't apply, even with `SHARP_ENV` set, so a test runs exactly the set of services the checker checks. Each test builds its services again. `sharp/phpunit/` is a Composer project whose PHP# test class runs under the PHPUnit version its `composer.lock` pins, and CI runs it with `sharp/bin/test --phpunit`. That check compiles the project from nothing compiled, through a mago extension host that loads `vendor/autoload.php` on the engine.
+**Tests.** A test file's module applies while a test of a class the file declares runs. The test needs no code, and `sharp test` finds each class with a method marked `[Test]` in a folder `composer.json` lists under `autoload-dev`. `sharp test` calls `Sharp\Internal\startTest($class)` before it sets a test up and `Sharp\Internal\endTest()` after the test finishes. While a test runs, its module comes before the base modules and the environment modules don't apply, even with `SHARP_ENV` set, so a test runs exactly the set of services the checker checks. Each test builds its services again. The `[Test]` fixtures under `Zend/tests/sharp/` and `sharp/composer/tests/` check it, and CI runs them with `sharp test`.
 
 **PSR-11.** `Sharp\Psr\Container` implements `Psr\Container\ContainerInterface` over `Sharp\Container`. It throws `Sharp\Psr\NotFoundException` for an id no module binds, and `Sharp\Psr\ContainerException`, with the engine's `Sharp\ContainerError` as its previous, for a service the container can't build. A constructor's own exception passes through unchanged. The engine can't implement an interface Composer loads after it starts, so the adapter is PHP, and the Composer package requires `psr/container`.
 
@@ -169,10 +169,6 @@ sharp/composer/
 ├── src/Psr/Container.php               new: Sharp\Psr\Container, PSR-11 over Sharp\Container
 ├── src/Psr/ContainerException.php      new: PSR-11's error for a service the container can't build
 └── src/Psr/NotFoundException.php       new: PSR-11's not-found error
-sharp/phpunit/                          new: a PHP# test class under real PHPUnit, in one process, in a separate
-                                        process and with process isolation, which sharp/bin/test --phpunit runs;
-                                        extension-host.php loads vendor/autoload.php in mago's extension host
-sharp/bin/test                          --phpunit, which compiles sharp/phpunit from nothing compiled
 sharp/docker/                           the image installs composer, php-xml and unzip
 Zend/tests/sharp/
 ├── Container.inc                       the app the container tests build, with the library's module

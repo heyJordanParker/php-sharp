@@ -6203,6 +6203,32 @@ fn a_test_in_an_autoload_dev_folder_and_production_code_of_a_required_package_co
     }
 }
 
+/// A string comparison compiles in a file of a folder `composer.json` lists under `autoload-dev`, whatever the folder is
+/// named, and the same file in a folder it doesn't list is the `invalid-operand` error of a string fixed at compile
+/// time.
+#[test]
+fn a_string_comparison_compiles_in_the_folder_autoload_dev_lists_and_nowhere_else() {
+    let comparison = "namespace Spec;\n\ninternal class Labels\n{\n    internal bool paid(string status) => status == \"paid\";\n}\n";
+    let project = |manifest: &str, file: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        write(directory.path(), "composer.json", manifest);
+        write(directory.path(), file, comparison);
+
+        directory
+    };
+    let listed = project(
+        "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \"autoload-dev\": {\"psr-4\": {\"Spec\\\\\": \"spec/\"}}}\n",
+        "spec/Labels.sharp",
+    );
+    let unlisted =
+        project("{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n", "app/Labels.sharp");
+
+    let output = compile_lines(listed.path());
+    assert!(!printed(&output).contains("invalid-operand"), "{}", printed(&output));
+    let output = compile_lines(unlisted.path());
+    assert!(printed(&output).contains("a string fixed at compile time"), "{}", printed(&output));
+}
+
 #[test]
 fn compile_needs_no_lean_for_a_project_with_no_law() {
     let directory = project(ORDER, MONEY);

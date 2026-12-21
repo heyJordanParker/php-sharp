@@ -264,7 +264,6 @@ Each rule gets one test, with each form as a row, watched failing before its cod
   - `final override` against a plain PHP subclass
   - preload and the inheritance cache
 - **Inputs:** an edit that turns a header trait into an interface makes the PHP# file stale.
-- **Plain PHP:** `mago analyze` on `sharp/phpunit/vendor` prints the same issues before and after.
 - **Spec:** `sharp/bin/spec` passes every section 22 example, and `sharp/bin/spec --completes` passes on `Completes: §22`.
 
 # The PR

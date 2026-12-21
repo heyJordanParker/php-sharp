@@ -174,7 +174,8 @@ fn sharp_file(path: &Path, folder: &Path) -> File {
 }
 
 /// The files of the case at `folder`: its own PHP# classes, which a plain PHP project holds beside its PHP, as a
-/// generic one, and its `.php` files, with `converted`'s text in place of `input.php`, and the file of its lines.
+/// generic one, and its `.php` files, with `converted`'s text in place of `input.php`, and the file of its lines. A case
+/// holding an `autoload-dev` file has `input.php` in an `autoload-dev` folder, so its conversion is a test file.
 fn case_files(folder: &Path, converted: Option<&Converted>) -> Vec<File> {
     let mut sources = Vec::new();
     files_of(folder, "sharp", &mut sources);
@@ -224,6 +225,9 @@ fn case_files(folder: &Path, converted: Option<&Converted>) -> Vec<File> {
                 let name = Cow::Owned(format!("app/{name}").into_bytes());
                 let mut file = File::new(name, FileType::Host, Some(path), Cow::Owned(converted.text.clone()));
                 mark_sharp_file(&mut file, folder);
+                if folder.join("autoload-dev").exists() {
+                    file.folder_namespace = Some(FolderNamespace::Test);
+                }
                 file
             }
             _ => File::new(Cow::Owned(name.into_bytes()), FileType::Host, Some(path), Cow::Owned(contents)),

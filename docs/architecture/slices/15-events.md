@@ -298,7 +298,7 @@ A plain PHP bootstrap writes the same, `new EventDispatcher(new \Sharp\Psr\Liste
 - **`sharp/bin/spec` checks the example against harness stand-ins:** psr/event-dispatcher 1.0's two interfaces in `sharp/harness/Psr/EventDispatcher/`, `Acme\Events\EventDispatcher`, a PSR-14 dispatcher in `sharp/harness/Acme/Events/`, and a copy of `ListenerProvider.php` in `sharp/harness/Sharp/Psr/`. The copy is there because `write_project` in `sharp/bin/spec` copies only `sharp/composer/library/` into an example's project, and `sharp/bin/spec` is guarded, so this pull request can't change it. Without the copy the example fails with "Class `ListenerProvider` not found.", and with a dispatcher that takes `Countable` it fails with "expected `Countable`, but possibly received `ListenerProvider`".
 
 - **The class is `Sharp\Psr\ListenerProvider`, a plain PHP adapter beside `Sharp\Psr\Container`,** for the reason that one gives: the engine can't implement an interface Composer loads after the engine starts. It has no constructor parameter, so a framework's container builds it with no configuration.
-- **`sharp/composer/composer.json` requires `psr/event-dispatcher` `^1.0`,** beside `psr/container` `^2.0`. `sharp/phpunit/composer.lock` locks `psr/event-dispatcher` 1.0.0, its only release.
+- **`sharp/composer/composer.json` requires `psr/event-dispatcher` `^1.0`,** beside `psr/container` `^2.0`.
 - **`Sharp\Internal\listenersFor(object $event): array` returns the listeners `emit` would hand the dispatcher,** in the same order: the table's, then the scoped ones in the order they started. `sharp_listeners_for` in `ext/sharp/sharp.c` builds both lists, so `emit` and the provider find listeners one way.
 - **Each function takes the event as its one parameter, as PSR-14 calls a listener.** It is the closure `emit` hands its dispatcher, over the private `Sharp\Internal\Listener::hear(object $event)`, so a table listener still runs on a new object of its class from the container, with its namespace's services, for every event.
 - **The library's dispatcher decides when listeners run, and stops them when its event says so.** A module's `Sharp.Dispatcher` serves only `emit`. A scoped listener whose handle is gone runs nothing, as under any dispatcher.
@@ -391,7 +391,6 @@ php-sharp (feat/events-engine)
 │       ├── Events.sharp        <- new: extern Internal.listen uses Events, and Events.on<TEvent>
 │       ├── ImmediateDispatcher.sharp   <- new: the default
 │       └── Module.sharp        <- binds Dispatcher to ImmediateDispatcher
-├── sharp/phpunit/composer.lock <- locks psr/event-dispatcher 1.0.0
 ├── sharp/mago/
 │   ├── src/commands/compile.rs <- the table's inputs and its dispatcher, written in every PHP# project; the
 │   │                              compiled count counts accepted files, not the table

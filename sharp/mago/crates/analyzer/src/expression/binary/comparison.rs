@@ -1413,7 +1413,7 @@ pub(crate) fn is_empty_text(value: &TUnion) -> bool {
 /// fixed at compile time or a collection literal of them, so it selects one of a closed set of values, and a closed set
 /// of values is a backed enum. The error, at `span`, names both sides. Where `fixed` is `""` and `compared` is text, it
 /// tests for the empty text, and the error names `empty_test`, as `isEmpty`. Two strings from data compare as text,
-/// a member's name from the code, as `method.name`, is no data, and the standard library and a package in `vendor/` are exempt.
+/// a member's name from the code, as `method.name`, is no data, and the standard library, a package in `vendor/` and a test file are exempt.
 pub(crate) fn report_selection(
     context: &mut Context<'_, '_>,
     artifacts: &mut AnalysisArtifacts,
@@ -1427,6 +1427,7 @@ pub(crate) fn report_selection(
     if !context.dialect.is_sharp()
         || context.source_file.is_standard_library
         || context.source_file.file_type.is_vendored()
+        || context.codebase.is_test_file(context.source_file.id)
         || reads_member_name(context, artifacts, compared)
     {
         return;

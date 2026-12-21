@@ -9248,6 +9248,31 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
     );
 }
 
+/// Spec section 24: a test file, one an `autoload-dev` folder holds, compares a result with expected text, as
+/// `==`, `!=`, a value pattern, `equals` and `contains` do, where the same comparison in application code is refused.
+#[test]
+fn a_test_file_compares_a_result_with_expected_text() {
+    let codes = (
+        "app/Shop/Codes.sharp",
+        "namespace Shop;\n\npublic class Codes\n{\n    public static string format(int code) => \"x\";\n}\n",
+    );
+    let app = (
+        "app/Shop/Checks.sharp",
+        "namespace Shop;\n\npublic class Checks\n{\n    public bool run(int code) => Codes.format(code) == \"123-456\";\n}\n",
+    );
+    let tests = (
+        "tests/CodesTests.sharp",
+        "namespace Spec;\n\nimport Shop.Codes;\n\npublic class CodesTests\n{\n    public bool run(int code, List<string> kinds)\n    {\n        string label = match (Codes.format(code)) { \"check\" => \"a\", default => \"b\" };\n        return Codes.format(code) == \"123-456\" || Codes.format(code) != \"1\" || Codes.format(code).equals(\"2\") || kinds.contains(\"check\") || label == \"a\";\n    }\n}\n",
+    );
+
+    assert_eq!(
+        package_errors(&[codes, app, tests]),
+        [
+            "`==` compares `Codes.format(code)` with `\"123-456\"`, a string fixed at compile time, so it selects one of a closed set of values.",
+        ]
+    );
+}
+
 /// Spec sections 12 and 24: a string fixed at compile time stays fixed through a call with no effects, so
 /// `row.get("plan".trim())` and `plan == "pro".trim()` are refused as `row.get("plan")` and `plan == "pro"` are. A plain
 /// PHP function the stubs mark pure is such a call, as `Text.trim("plan")` of an imported namespace. A call with an

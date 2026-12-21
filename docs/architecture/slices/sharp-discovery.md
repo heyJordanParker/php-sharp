@@ -182,11 +182,6 @@ ext/sharp/
 sharp/composer/
 ├── autoload.php                         names the library's module whenever the engine runs, in Composer's too
 └── src/Plugin.php                       composer run-script post-autoload-dump leaves the class map as it is
-sharp/phpunit/
-├── extension-host.php                   new: mago's extension host, which loads vendor/autoload.php
-├── mago.toml                            starts it
-└── composer.json, composer.lock         revolt/event-loop, which the SDK's worker runs on
-sharp/bin/test                           --phpunit compiles from nothing compiled, and runs composer run-script
 Zend/tests/sharp/
 ├── library_autoload.inc                 uncompiled: requires autoload.php before mago compiles
 ├── library_autoload_uncompiled.phpt     new: vendor/autoload.php loads with nothing compiled, then PHP# code resolves
@@ -245,7 +240,7 @@ Each one decides what appears in a user's project. The note recommends and decid
 team-lead's answers changed the design in three places:
 
 - **`Sharp\Internal\readModule` keeps its name** (decision 3 changed to the runner-up). A rename would cost three pull requests, or an alias, through the guarded `sharp/bin/spec`, which writes `readModule` into every example's run script. The rename waits for the next pull request that changes `sharp/bin/spec`.
-- **A `.sharp` file in an `autoload-dev` folder gets no `.php` file.** PHPUnit's `TestSuiteLoader` skips a class whose `getFileName()` is not the file it listed, so through `CheckoutTest.php` it found no test class, and `sharp/bin/test --phpunit` failed. A test class keeps one file, and `phpunit.xml` lists `suffix="Test.sharp"`, as on master.
+- **A `.sharp` file in an `autoload-dev` folder gets no `.php` file.** A test class keeps its one `.sharp` file, which `sharp test` loads.
 - **Each checkout keeps its own files out of git** through a `.gitignore` of mago's own in each folder that holds them, which lists itself and each file. Its working tree holds the file, so no other checkout reads it. The first design kept a block per checkout in `.git/info/exclude`, but git reads that file from the folder every worktree shares, so one worktree's block hid the same paths in every other (#273).
 
 `mago compile` writes the `.php` files before it compiles, because a compiled file stamps the `.php` file a default class's name could name in its folder as an input. Written after, they made `Zend/tests/sharp/NamesImports/Printer.sharp` out of date (`names_imports.phpt` failed).
@@ -258,7 +253,6 @@ The review of #160 changed these:
 - **Each folder keeps its own `.gitignore`,** so `sharp/bin/spec`'s parallel projects in `sharp/build/`, the engine suite's in `Zend/tests/`, and the hosts fixture's in `sharp/hosts/app/` need no shared file and no rule in `sharp/.gitignore`. The shared `.git/info/exclude` had collected 210 blocks and torn lines from parallel spec runs, and the compile now removes every block an older compile left there.
 - **The file is in `mago fmt`'s layout,** and the refusal names the class in PHP# terms and the file by its exact name, whatever its case.
 - **Written files get a new file's mode,** `0644` under the usual umask. `tempfile` gave `0600`, which a PHP-FPM pool user cannot read.
-- **`sharp/phpunit` runs an extension host** that loads `vendor/autoload.php`, and `sharp/bin/test --phpunit` compiles it from nothing compiled.
 
 ## Evidence
 
