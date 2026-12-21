@@ -185,15 +185,15 @@ struct RunnerRequest {
     modules: Vec<(String, String)>,
 }
 
-/// The request of the one runner `counting_cache` started in `folder`: its header and the threads and heartbeats it
-/// answers with, the modules an earlier runner stopped in, the generated modules, then each check's modules and
-/// theorems.
+/// The request of the one runner `counting_cache` started in `folder`: its header and the threads and the heartbeats of
+/// a theorem and of its fixed steps it answers with, the modules an earlier runner stopped in, the generated modules,
+/// then each check's modules and theorems.
 #[cfg(unix)]
 fn runner_request(folder: &Path) -> RunnerRequest {
     let mut started = std::fs::read_dir(folder.join("started")).unwrap();
     let request = std::fs::read(started.next().unwrap().unwrap().path()).unwrap();
     assert!(started.next().is_none(), "one runner started");
-    let mut at = 20;
+    let mut at = 24;
     let length = |at: &mut usize| {
         let length = u32::from_be_bytes(request[*at..*at + 4].try_into().unwrap());
         *at += 4;

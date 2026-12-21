@@ -118,6 +118,14 @@ pub const PROOFS: &str = "proofs.json";
 /// 20-law bench ran out of time at 35,000 and proved at 50,000, and each of the other 10 proved at 2,000.
 const HEARTBEATS: u32 = 200_000;
 
+/// The heartbeats, in thousands, a law's fixed steps may use, a slice of their own as a portfolio prover gives each
+/// strategy one, which Isabelle's Sledgehammer does with the time limit of each prover it runs. The most any steps text
+/// that proved its law used, over 1,280 attempts of the laws tests and of one large project's cold compile, is 28,365,
+/// and the steps texts that failed ran from 114 to 200,237, so this is about twice that maximum: a steps text that would
+/// prove a law in more than it hands the law to Lean's search, which has `HEARTBEATS`. Move it only with a new
+/// measurement of that maximum.
+const STEPS_HEARTBEATS: u32 = 60_000;
+
 /// What [`Lean::check`] found.
 #[derive(Debug)]
 pub struct Checked {
@@ -314,7 +322,7 @@ impl Lean {
             .iter()
             .filter_map(|(_, law)| Some((law.statement.as_str(), scripted(law, &program)?)))
             .collect();
-        let settings = settings(&library::sources(), HEARTBEATS);
+        let settings = settings(&library::sources(), HEARTBEATS, STEPS_HEARTBEATS);
         let receivers: HashMap<String, bool> = translations
             .iter()
             .flat_map(|translation| &translation.receivers)
@@ -484,9 +492,9 @@ impl<'tests> ProvedTests<'tests> {
 }
 
 /// What a law's proof runs on beside the texts its key hashes: the library's `sources`, which pin its Lean version, and
-/// the `heartbeats` each theorem may use.
-fn settings(sources: &str, heartbeats: u32) -> String {
-    format!("{sources}\0{heartbeats}")
+/// the `heartbeats` each theorem may use and the `steps_heartbeats` its fixed steps may.
+fn settings(sources: &str, heartbeats: u32, steps_heartbeats: u32) -> String {
+    format!("{sources}\0{heartbeats}\0{steps_heartbeats}")
 }
 
 /// The Lean name of each declaration the search of each of `laws` for the small values that break it uses.
@@ -738,7 +746,8 @@ impl Proofs<'_> {
                 pending.iter().map(|(translation, laws)| self.check(translation, laws)).unzip();
             let modules = self.reached_modules(&checks);
             let running = Instant::now();
-            let answers = runner::check(self.library, &modules, &checks, self.threads, HEARTBEATS, stopped)?;
+            let answers =
+                runner::check(self.library, &modules, &checks, self.threads, HEARTBEATS, STEPS_HEARTBEATS, stopped)?;
             tracing::debug!(
                 "A runner proved {} laws with the fixed steps, then Lean's search, in {:.2} s.",
                 checks.iter().flat_map(|check| &check.theorems).filter(|theorem| theorem.judged).count(),
@@ -1228,19 +1237,22 @@ mod tests {
             held: Vec::new(),
         })];
         let (program, laws) = (Program::new(&translations), Laws::new(&translations));
-        let key = |sources: &str, heartbeats: u32, steps: &str| {
+        let key = |sources: &str, (heartbeats, steps_heartbeats): (u32, u32), steps: &str| {
             let scripts = HashMap::from_iter([("App.Shared.Money.addKeepsCurrency", steps.to_owned())]);
+            let settings = settings(sources, heartbeats, steps_heartbeats);
 
-            proof_key(&translations[0].laws[0], &program, &laws, &scripts, &settings(sources, heartbeats))
+            proof_key(&translations[0].laws[0], &program, &laws, &scripts, &settings)
         };
         let sources = library::sources();
         let edited = format!("{sources}0");
+        let heartbeats = (HEARTBEATS, STEPS_HEARTBEATS);
 
-        let base = key(&sources, HEARTBEATS, "simp");
+        let base = key(&sources, heartbeats, "simp");
 
-        assert_eq!(base, key(&sources, HEARTBEATS, "simp"));
-        assert_ne!(base, key(&edited, HEARTBEATS, "simp"), "a change to the library");
-        assert_ne!(base, key(&sources, HEARTBEATS + 1, "simp"), "a change to the heartbeats");
-        assert_ne!(base, key(&sources, HEARTBEATS, "omega"), "a change to the fixed steps");
+        assert_eq!(base, key(&sources, heartbeats, "simp"));
+        assert_ne!(base, key(&edited, heartbeats, "simp"), "a change to the library");
+        assert_ne!(base, key(&sources, (HEARTBEATS + 1, STEPS_HEARTBEATS), "simp"), "a change to the heartbeats");
+        assert_ne!(base, key(&sources, (HEARTBEATS, STEPS_HEARTBEATS + 1), "simp"), "a change to the steps' budget");
+        assert_ne!(base, key(&sources, heartbeats, "omega"), "a change to the fixed steps");
     }
 }
