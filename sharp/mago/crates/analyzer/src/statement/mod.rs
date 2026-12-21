@@ -195,13 +195,19 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Statement<'arena> {
                         && let UseItems::Sequence(sequence) = &r#use.items
                     {
                         for item in &sequence.items {
-                            if !use_statement::check_sharp_import(context, &item.name)
+                            // A refused import is the one error of its cause: the import line reports only the refusal,
+                            // and a later use of the name reports nothing, as rustc's error recovery silences a name
+                            // that failed to resolve.
+                            if use_statement::check_phpunit_import(context, &item.name) {
+                                let refused = php_name(&item.name);
+                                let refused = ascii_lowercase_word(mago_bytes::trim_start_byte(&refused, b'\\'));
+                                Arc::make_mut(&mut context.refused_imports).insert(refused);
+                            } else if !use_statement::check_sharp_import(context, &item.name)
                                 && module::check_listed_import(context, &php_name(&item.name), item.name.span())
                             {
                                 module::check_import_cycle(context, item.name.span());
                             }
                             use_statement::check_internal_import(context, &item.name);
-                            use_statement::check_phpunit_import(context, &item.name);
                             use_statement::check_analysis_import(context, &item.name);
                             let imported_name = item
                                 .alias

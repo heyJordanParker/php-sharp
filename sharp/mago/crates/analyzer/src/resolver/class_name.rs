@@ -1,5 +1,6 @@
 use mago_bytes::BytesDisplay;
 use mago_word::Word;
+use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
 use mago_codex::metadata::CodebaseMetadata;
@@ -1008,6 +1009,10 @@ pub(crate) fn report_unknown_sharp_class(context: &mut Context<'_, '_>, name: &[
 /// [`report_missing_sharp_type`] says. Returns whether it reported, which it does in every `.sharp` file, so a plain
 /// PHP file alone keeps the caller's own error for a name that is no PHP# type's.
 pub(crate) fn report_missing_class(context: &mut Context<'_, '_>, name: &[u8], span: Span) -> bool {
+    // A name an import of the file refused reports nothing of its own: the refusal is the one error of its cause.
+    if context.refused_imports.contains(&ascii_lowercase_word(mago_bytes::trim_start_byte(name, b'\\'))) {
+        return true;
+    }
     // A PHP# type written in another case names nothing, from any code, and the error names the type, spec section 24.
     if crate::utils::casing::report_sharp_class_like_in_another_case(context, name, span) {
         return true;

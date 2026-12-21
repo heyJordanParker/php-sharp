@@ -27124,6 +27124,38 @@ fn a_file_importing_phpunit_is_refused_naming_sharp_convert() {
     );
 }
 
+/// A refused import is the one error of its cause: the PHPUnit class the file extends is missing from the project, and
+/// the file's other errors, a missing import and a missing base class, name the same import, so only the refusal prints.
+#[test]
+fn a_refused_import_of_a_missing_class_prints_only_its_refusal() {
+    let importing = (
+        "tests/OldTest.sharp",
+        "namespace Tests;\n\nimport PHPUnit.Framework.TestCase;\n\npublic class OldTest : TestCase\n{\n}\n",
+    );
+
+    assert_eq!(
+        worded(importing, &[]),
+        [
+            "3:8 phpunit-import PHP# tests use `[Test]` and `Expect`, not PHPUnit. | Imported here. | Run `sharp convert` to move the test."
+        ]
+    );
+}
+
+/// An import with no refusal that names a class no project file or library holds is still an error of its own.
+#[test]
+fn an_import_of_a_missing_class_is_still_reported() {
+    let importing =
+        ("app/Shop/Cart.sharp", "namespace App.Shop;\n\nimport Acme.Missing;\n\npublic class Cart : Missing\n{\n}\n");
+
+    assert_eq!(
+        worded(importing, &[]),
+        [
+            "3:8 non-existent-use-import Imported class, interface, trait, or enum `Acme.Missing` does not exist. | `Acme.Missing` not found | Ensure that the class, interface, trait, or enum `Acme.Missing` is defined in the codebase.",
+            "5:21 non-existent-class-like Cannot find type `Acme.Missing`. | No type of this name is declared. | Check the name's spelling, and import the type with `import` when another namespace declares it."
+        ]
+    );
+}
+
 /// The services spec section 32's examples bind: two interfaces, their classes, a class that takes a `Mailer`, and
 /// classes a binding expression takes.
 const BOUND_SERVICES: [(&str, &str); 11] = [
