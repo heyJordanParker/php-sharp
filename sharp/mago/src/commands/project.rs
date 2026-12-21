@@ -419,6 +419,7 @@ impl TestCommand {
         // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
         let tests = std::mem::take(&mut configuration.test_paths);
         configuration.source.paths.extend(tests);
+        let test_folders = serde_json::to_string(&configuration.test_namespaces).unwrap_or_else(|_| "[]".to_owned());
         if self.no_run {
             return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
         }
@@ -439,7 +440,7 @@ impl TestCommand {
             return Ok(outcome.exit_code);
         }
 
-        Ok(run_test_methods(&install, &root, self.filter.as_deref(), threads))
+        Ok(run_test_methods(&install, &root, &test_folders, self.filter.as_deref(), threads))
     }
 }
 
@@ -454,10 +455,20 @@ struct Reported {
 /// the engine finds the project's extensions.
 const TEST_RUNNER: &str = include_str!("tests.php");
 
-/// Runs each `[Test]` method of the project's `autoload-dev` folders on a fresh object for each case, in at most
+/// The environment variable that hands the runner the project's test folders, as a JSON list of namespace prefix and
+/// folder pairs.
+const TEST_FOLDERS: &str = "SHARP_TEST_FOLDERS";
+
+/// Runs each `[Test]` method of the project's test folders on a fresh object for each case, in at most
 /// `threads` processes of the install's engine host, each running its share of the cases in turn, and prints what failed
 /// and how the run ended. Succeeds when every case did.
-fn run_test_methods(install: &Install, root: &Path, filter: Option<&str>, threads: usize) -> ExitCode {
+fn run_test_methods(
+    install: &Install,
+    root: &Path,
+    test_folders: &str,
+    filter: Option<&str>,
+    threads: usize,
+) -> ExitCode {
     let runner = root.join(".sharp/tests.php");
     if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
         && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
@@ -468,7 +479,7 @@ fn run_test_methods(install: &Install, root: &Path, filter: Option<&str>, thread
     }
     let started = std::time::Instant::now();
     let mut listing = install.program();
-    listing.current_dir(root).arg(&runner).arg("list");
+    listing.current_dir(root).env(TEST_FOLDERS, test_folders).arg(&runner).arg("list");
     if let Some(filter) = filter {
         listing.arg(filter);
     }
@@ -495,7 +506,11 @@ fn run_test_methods(install: &Install, root: &Path, filter: Option<&str>, thread
             let (failures, ended, runner) = (&failures, &ended, &runner);
             scope.spawn(move || {
                 let mut command = install.program();
-                command.current_dir(root).arg(runner).args(["run", &share.to_string(), &workers.to_string()]);
+                command.current_dir(root).env(TEST_FOLDERS, test_folders).arg(runner).args([
+                    "run",
+                    &share.to_string(),
+                    &workers.to_string(),
+                ]);
                 if let Some(filter) = filter {
                     command.arg(filter);
                 }

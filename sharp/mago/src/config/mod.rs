@@ -256,6 +256,23 @@ pub struct Configuration {
     #[schemars(skip)]
     pub test_paths: Vec<String>,
 
+    /// Each namespace prefix and folder of `autoload-dev`'s PSR-4 map, as `Tests\\` and `tests/`, which `sharp test`
+    /// hands its runner: the one definition of where the project's test classes are.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub test_namespaces: Vec<(String, String)>,
+
+    /// The project's manifest, loaded once from its `sharp.toml` or `composer.json`, which each command that reads the
+    /// project's settings takes from here.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub project: Value,
+
+    /// Whether the project's file is a `sharp.toml`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub is_sharp_toml_project: bool,
+
     /// Whether the workspace is the standard library's own package, which builds from its own sources.
     #[serde(skip)]
     #[schemars(skip)]
@@ -459,6 +476,23 @@ impl Configuration {
                 );
             }
         }
+        self.project = manifest.clone();
+        self.is_sharp_toml_project = workspace.join(mago_database::project::FILE).is_file();
+        self.test_namespaces = manifest
+            .pointer("/autoload-dev/psr-4")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .flat_map(|(prefix, folders)| {
+                let folders = match folders {
+                    Value::String(folder) => vec![folder.as_str()],
+                    Value::Array(folders) => folders.iter().filter_map(Value::as_str).collect(),
+                    _ => Vec::new(),
+                };
+
+                folders.into_iter().map(|folder| (prefix.clone(), folder.to_owned())).collect::<Vec<_>>()
+            })
+            .collect();
         if paths.is_empty() && test_paths.is_empty() {
             paths = vec!["app".to_owned()];
             test_paths = vec!["tests".to_owned()];
@@ -575,6 +609,9 @@ impl Configuration {
             parser: ParserConfiguration::default(),
             host_files: Vec::new(),
             test_paths: Vec::new(),
+            test_namespaces: Vec::new(),
+            project: Value::Null,
+            is_sharp_toml_project: false,
             is_standard_library: false,
             server: ServerConfiguration::default(),
             editor_url: None,

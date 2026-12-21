@@ -3472,7 +3472,13 @@ fn compiled(
         .extension_hosts
         .values()
         .chain(hosts.iter().flat_map(|(hosts, ..)| hosts.extension_hosts.values()));
-    let refusal = match outside_the_shape(&database, &configuration.source.workspace, host_entries) {
+    let refusal = match outside_the_shape(
+        &database,
+        &configuration.source.workspace,
+        &configuration.project,
+        configuration.is_sharp_toml_project,
+        host_entries,
+    ) {
         Some(outcome) => Err(outcome),
         None => standard_library(&root, &database)
             .and_then(|library| Ok((library, library_codex(&root, &database)?)))
@@ -3961,13 +3967,19 @@ fn compiled(
 
 /// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
 /// error for each, or none when every PHP# file of the project holds the shape.
-/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves. `project` is the manifest
+/// the command loaded, which `is_sharp_toml` says a `sharp.toml` made.
 fn outside_the_shape<'a>(
     database: &Database<'_>,
     workspace: &Path,
+    project: &serde_json::Value,
+    is_sharp_toml: bool,
     hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
 ) -> Option<Outcome> {
-    let issues: Vec<Issue> = shape_refusals(database, workspace, hosts).into_iter().map(|(issue, _)| issue).collect();
+    let issues: Vec<Issue> = shape_refusals(database, workspace, project, is_sharp_toml, hosts)
+        .into_iter()
+        .map(|(issue, _)| issue)
+        .collect();
     let refused = match issues.len() {
         0 => return None,
         1 => "1 PHP# file was refused".to_string(),
@@ -3992,17 +4004,22 @@ pub(crate) fn project_shape_fixes(configuration: &Configuration) -> Result<Vec<p
     let workspace = &configuration.source.workspace;
     let (database, _) = project_database(&orchestrator, workspace)?;
 
-    Ok(shape_refusals(&database, workspace, configuration.extension_hosts.values())
+    let hosts = configuration.extension_hosts.values();
+
+    Ok(shape_refusals(&database, workspace, &configuration.project, configuration.is_sharp_toml_project, hosts)
         .into_iter()
         .flat_map(|(_, fixes)| fixes)
         .collect())
 }
 
 /// The `project-shape` error of each part of the project in `database` outside its shape, with the fixes of each.
-/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves.
+/// `hosts` are the project's `[extension-hosts]` entries, whose files `workspace` resolves. `manifest` is the project
+/// the command loaded, which `is_sharp_toml` says a `sharp.toml` made.
 fn shape_refusals<'a>(
     database: &impl DatabaseReader,
     workspace: &Path,
+    manifest: &serde_json::Value,
+    is_sharp_toml: bool,
     hosts: impl Iterator<Item = &'a ExtensionHostConfiguration>,
 ) -> Vec<(Issue, Vec<project_shape::ShapeFix>)> {
     let hosts: Vec<String> = hosts
@@ -4011,14 +4028,6 @@ fn shape_refusals<'a>(
             file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
         })
         .collect();
-    let sharp_toml = mago_database::project::read_sharp_toml(workspace).ok().flatten();
-    let is_sharp_toml_project = sharp_toml.is_some();
-    let manifest = sharp_toml.unwrap_or_else(|| {
-        std::fs::read(workspace.join("composer.json"))
-            .ok()
-            .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
-            .unwrap_or_default()
-    });
     let app_namespace =
         manifest.get("autoload").and_then(|autoload| autoload.get("psr-4")?.as_object()).and_then(|folders| {
             folders.iter().find_map(|(namespace, folder)| {
@@ -4054,7 +4063,7 @@ fn shape_refusals<'a>(
     // A library's tests/ may hold files of another kind of test, as a crate's fixtures, so only a project, the type
     // sharp new writes, has its tests/ checked. A sharp.toml project's tests/ is its test folder by convention, with no
     // map to list a file in.
-    if !is_sharp_toml_project && manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
+    if !is_sharp_toml && manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
         refusals.extend(project_shape::unlisted_tests(workspace, &autoload));
     }
 
