@@ -366,6 +366,35 @@ function format_release(string $mago, string $project, array $environment): void
 }
 
 /**
+ * Pins the standard library in the copy's `composer.json` and `composer.lock` at the release `$mago` prints for its
+ * `--version`, which sharp compares with its own before it compiles. `sharp format` and Composer leave the newest
+ * published release there, so a build of this checkout, which prints 0.0.0, refused the copy it prepared.
+ */
+function pin_release(string $mago, string $project): void
+{
+    [, $printed] = output([$mago, '--version'], $project, (array) getenv());
+    $release = substr(trim($printed), strlen('sharp '));
+    $manifest = "{$project}/composer.json";
+    $required = json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR);
+    foreach (['require', 'require-dev'] as $list) {
+        if (isset($required[$list][STANDARD_LIBRARY])) {
+            $required[$list][STANDARD_LIBRARY] = $release;
+        }
+    }
+    file_put_contents($manifest, json_encode($required, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+    $lock = "{$project}/composer.lock";
+    $locked = json_decode(file_get_contents($lock), true, flags: JSON_THROW_ON_ERROR);
+    foreach (['packages', 'packages-dev'] as $list) {
+        foreach ($locked[$list] ?? [] as $index => $entry) {
+            if ($entry['name'] === STANDARD_LIBRARY) {
+                $locked[$list][$index]['version'] = "v{$release}";
+            }
+        }
+    }
+    file_put_contents($lock, json_encode($locked, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+}
+
+/**
  * The copy of `$folder` brought to the release of `$mago`, as a user upgrades once, kept beside it as
  * `<folder>-prepared-<key>`, `$key` from preparation_key. Each round resets its working copy from it and counts only
  * the compile, since the preparation, `sharp format` above all, took 187 s of a round on the frozen project and pushed
@@ -412,6 +441,7 @@ function prepared_copy(string $mago, string $key, string $folder, string $projec
     }
     if (!is_file($step('format'))) {
         format_release($mago, $project, $environment);
+        pin_release($mago, $project);
         remove_tree("{$project}/.sharp");
         touch($step('format'));
     }
