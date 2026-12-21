@@ -8,7 +8,8 @@ project. It imports the runtime library once, then answers the checks on as many
 check it elaborates the generated modules the check reaches, then each theorem: with its fixed steps when it has them,
 and with Lean's search of `Sharp.Lean.Proof` when it has none or they leave it unproven and the runner imported that
 search. It answers for each law: proven, each case and condition its proof left open with the goal, the law not proven
-it holds through, Lean's error, or that its theorem ran out of the time budget the request gives each one. A generated
+it holds through, Lean's error, or that its theorem ran out of the time budget the request gives each one, which it gives
+a fixed steps text smaller than its search. A generated
 module Lean rejects refuses its check, with the line of its first error. This elaboration is the only one a generated
 module gets: nothing builds the package.
 
@@ -85,7 +86,7 @@ def putString (b : ByteArray) (s : String) : ByteArray :=
 message kind, and a reserved `u16`. -/
 
 def lawMagic : ByteArray := "MLAW".toUTF8
-def major : UInt16 := 6
+def major : UInt16 := 7
 def checkRequest : UInt16 := 1
 def checkedResponse : UInt16 := 2
 
@@ -300,7 +301,8 @@ inductive Refusal where
 
 /-- What every check of a runner shares: the request's generated modules, the runtime library, whether it holds Lean's
 search, the modules that stopped an earlier runner of the compile, the generated modules whose imports lead back to
-them, the time budget of each theorem in thousands of heartbeats, and what the checks elaborated so far. -/
+them, the time budget of each theorem and of its fixed steps in thousands of heartbeats, and what the checks elaborated
+so far. -/
 structure Shared where
   sources : NameMap Source
   library : Environment
@@ -308,6 +310,7 @@ structure Shared where
   stopped : NameSet
   cyclic : NameSet
   heartbeats : Nat
+  stepsHeartbeats : Nat
   /-- Each generated module a check started to elaborate: the environment of it elaborated on the runtime library with
   exactly the generated modules it imports, transitively, and those modules with it, or why it has none. A check that
   reaches it later waits for it. -/
@@ -437,7 +440,7 @@ the fixed steps' too. -/
 def proved (env : Environment) (item : Theorem) (shared : Shared) : IO (Environment × Elaborated) := do
   let mut before := 0
   unless item.steps.isEmpty do
-    let fixed ← elaborate env item.statement item.steps shared.heartbeats
+    let fixed ← elaborate env item.statement item.steps shared.stepsHeartbeats
     if fixed.2.proved || !shared.searches then return fixed
     before := fixed.2.heartbeats
   let (env, searched) ← elaborate env item.statement item.text shared.heartbeats
@@ -635,8 +638,8 @@ def respond : IO Unit := do
     IO.ofExcept <| (((do let _ ← kind; body).run' 0).run bytes).mapError IO.userError
   let requested ← decode kind
   unless requested == checkRequest do throw <| IO.userError s!"unknown law request kind {requested}"
-  let (threads, heartbeats, stopped, sources, checks) ←
-    decode (do return ((← u32).toNat, (← u32).toNat, ← many string, ← many source, ← many check))
+  let (threads, heartbeats, stepsHeartbeats, stopped, sources, checks) ←
+    decode (do return ((← u32).toNat, (← u32).toNat, (← u32).toNat, ← many string, ← many source, ← many check))
   -- The runtime library: each module outside `Code` that a generated module or a check names, and the search path
   -- holds. A generated module that names one it does not hold is rejected alone.
   let mut wanted : Array Name := #[]
@@ -658,6 +661,7 @@ def respond : IO Unit := do
     stopped := stopped.foldl (fun stopped module => stopped.insert (nameOf module)) {}
     cyclic := cyclicModules imports
     heartbeats
+    stepsHeartbeats
     modules := ← IO.mkRef {}
     imports
     theorems := ← IO.mkRef {}
