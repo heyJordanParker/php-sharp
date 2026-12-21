@@ -14,7 +14,7 @@
 # issue names, for review. CI sets REGISTRY to ghcr.io/heyjordanparker, where base-images.yml copies the images under
 # the same digests.
 ARG REGISTRY=public.ecr.aws/docker/library
-ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # The tools image sharp/docker/tools/Dockerfile builds, the one place that pins each file a build would otherwise
 # download from github.com, so the image ships the PHP-Parser and the Lean its tests ran with, and builds from the
