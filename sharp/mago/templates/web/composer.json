@@ -1,18 +1,6 @@
 {
-    "name": "app/{{name}}",
-    "type": "project",
     "require": {
         "heyjordanparker/php-sharp-composer": "{{version}}"
-    },
-    "autoload": {
-        "psr-4": {
-            "App\\": "app/"
-        }
-    },
-    "autoload-dev": {
-        "psr-4": {
-            "Tests\\": "tests/"
-        }
     },
     "config": {
         "allow-plugins": {

@@ -172,6 +172,9 @@ fn entry_fix(autoload: &Autoload, from: &str, to: &str) -> Option<ShapeFix> {
 /// Returns the error of reading or writing a file of the project.
 pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io::Result<Vec<String>> {
     let manifest_path = workspace.join("composer.json");
+    let sharp_toml_path = workspace.join(mago_database::project::FILE);
+    let held_sharp_toml = std::fs::read_to_string(&sharp_toml_path).ok();
+    let mut sharp_toml = held_sharp_toml.clone();
     let mut manifest: serde_json::Value = std::fs::read(&manifest_path)
         .ok()
         .and_then(|manifest| serde_json::from_slice(&manifest).ok())
@@ -271,6 +274,12 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
                 }
                 lines.push(format!("Renamed the namespace {from} to {to} in {} files.", paths.len()));
             }
+            ShapeFix::HostFile { from, to } if sharp_toml.is_some() => {
+                let text = sharp_toml.take().unwrap_or_default();
+                let (text, set) = set_host_file(&text, from, to);
+                lines.extend((0..set).map(|_| format!("Set the extension host's file {from} to {to}.")));
+                sharp_toml = Some(text);
+            }
             ShapeFix::HostFile { from, to } => {
                 let hosts = object_at(&mut manifest, &["extra", "sharp", "extension-hosts"]);
                 for host in hosts.values_mut().filter_map(serde_json::Value::as_object_mut) {
@@ -282,7 +291,8 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
             }
         }
     }
-    for section in ["autoload", "autoload-dev"] {
+    // A sharp.toml project's sources are app/ and its tests tests/, so a move into them changes no map.
+    for section in ["autoload", "autoload-dev"].into_iter().filter(|_| sharp_toml.is_none()) {
         let Some(psr4) = manifest.get_mut(section).and_then(|autoload| autoload.get_mut("psr-4")?.as_object_mut())
         else {
             continue;
@@ -302,11 +312,40 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
             }
         }
     }
-    if !lines.is_empty() {
+    if let Some(text) = sharp_toml.filter(|text| held_sharp_toml.as_ref() != Some(text)) {
+        std::fs::write(&sharp_toml_path, text)?;
+    } else if !lines.is_empty() && held_sharp_toml.is_none() {
         std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).map_err(std::io::Error::other)? + "\n")?;
     }
 
     Ok(lines)
+}
+
+/// `text`, a `sharp.toml`, with the `file` of each `[extension-hosts.<name>]` table that is `from` set to `to`, and how
+/// many it set. Every other byte stays as written.
+fn set_host_file(text: &str, from: &str, to: &str) -> (String, usize) {
+    let mut table = "";
+    let mut set = 0;
+    let mut edited = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            table = trimmed.trim_start_matches('[').split(']').next().unwrap_or_default().trim();
+        }
+        let holds_from = table.starts_with("extension-hosts.")
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "file" && value.trim().trim_matches('"') == from);
+        if holds_from {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            edited.push_str(&format!("{indent}file = \"{to}\"\n"));
+            set += 1;
+        } else {
+            edited.push_str(line);
+        }
+    }
+
+    (edited, set)
 }
 
 /// Each `.sharp`, `.sharphtml` and `.php` file under `folder`.

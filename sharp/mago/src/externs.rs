@@ -26,8 +26,8 @@ pub(crate) struct Externs {
     pub(crate) held: Vec<u8>,
 }
 
-/// Each PSR-4 folder of `composer.json`'s `autoload`, relative to the workspace, with its namespace, as `App` for
-/// `App\`, in the order `composer.json` lists them.
+/// Each PSR-4 folder of the project's `autoload`, relative to the workspace, with its namespace, as `App` for `App\`,
+/// in the order `composer.json` lists them: `app/` and the `[workspace]` namespace of a `sharp.toml` project.
 pub(crate) fn psr4_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     roots(workspace, |composer| {
         composer
@@ -46,7 +46,8 @@ pub(crate) fn psr4_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Err
     })
 }
 
-/// Each PSR-4 folder of `composer.json`'s `autoload-dev`, as [`psr4_roots`] gives `autoload`'s.
+/// Each PSR-4 folder of the project's `autoload-dev`, as [`psr4_roots`] gives `autoload`'s: `tests/` in the namespace
+/// `Tests` for a `sharp.toml` project.
 pub(crate) fn psr4_dev_roots(workspace: &Path) -> Result<Vec<(String, PathBuf)>, Error> {
     roots(workspace, |composer| {
         composer
@@ -69,11 +70,19 @@ fn roots(
     workspace: &Path,
     folders_of: impl FnOnce(ComposerPackage) -> Vec<(String, Vec<String>)>,
 ) -> Result<Vec<(String, PathBuf)>, Error> {
-    let path = workspace.join("composer.json");
-    let Ok(contents) = std::fs::read_to_string(&path) else {
-        return Ok(Vec::new());
+    let sharp_toml = mago_database::project::read_sharp_toml(workspace).map_err(|error| Error::ParseConfigFile {
+        path: workspace.join(mago_database::project::FILE),
+        source: error.into(),
+    })?;
+    let composer: ComposerPackage = if let Some(manifest) = sharp_toml {
+        manifest.to_string().parse()?
+    } else {
+        let Ok(contents) = std::fs::read_to_string(workspace.join("composer.json")) else {
+            return Ok(Vec::new());
+        };
+
+        contents.parse()?
     };
-    let composer: ComposerPackage = contents.parse()?;
     let mut roots = Vec::new();
     for (namespace, folders) in folders_of(composer) {
         let namespace = namespace.trim_matches('\\');

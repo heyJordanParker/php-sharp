@@ -32,6 +32,7 @@ use crate::commands::r#move::MoveCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outline::OutlineCommand;
 use crate::commands::project::CONSOLE;
+use crate::commands::project::InitCommand;
 use crate::commands::project::MigrationsCommand;
 use crate::commands::project::MigrationsSubcommand;
 use crate::commands::project::NewProjectCommand;
@@ -162,6 +163,12 @@ pub enum SharpCommand {
     /// **Usage**: `sharp new <key|web|console>`
     #[command(name = "new")]
     New(NewCommand),
+
+    /// Move a `composer.json` project to a `sharp.toml`, once.
+    ///
+    /// **Usage**: `sharp init`
+    #[command(name = "init")]
+    Init(InitCommand),
 
     /// Generate shell completions for the given shell.
     ///
@@ -386,6 +393,7 @@ impl SharpCommand {
             Self::New(NewCommand { command: NewSubcommand::Console(command) }) => {
                 Some(Ok(command.execute(CONSOLE, &current_folder(workspace))))
             }
+            Self::Init(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Migrations(MigrationsCommand { command: MigrationsSubcommand::Add(command) }) => {
                 let folder = current_folder(workspace);
 

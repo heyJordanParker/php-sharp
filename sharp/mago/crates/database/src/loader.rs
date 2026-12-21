@@ -1250,6 +1250,21 @@ pub fn nearest_manifest(directory: &Path, manifests: &mut Manifests) -> Option<A
         return manifest.clone();
     }
 
+    let sharp_toml = crate::project::read_sharp_toml(directory).unwrap_or_else(|error| {
+        tracing::warn!(
+            "Failed to read `{}`: {error}. Its files are a project's, not the standard library.",
+            directory.join(crate::project::FILE).display()
+        );
+
+        Some(serde_json::Value::Null)
+    });
+    if let Some(package) = sharp_toml {
+        let manifest = Some(Arc::new(read_manifest(directory, &package)));
+        manifests.insert(directory.to_path_buf(), manifest.clone());
+
+        return manifest;
+    }
+
     let path = directory.join("composer.json");
     let manifest = match std::fs::read(&path) {
         Ok(contents) => match serde_json::from_slice::<serde_json::Value>(&contents) {
@@ -1325,8 +1340,10 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
 /// The vendor folder of the project whose `composer.json` is in `directory`: its `config.vendor-dir`, or `vendor`.
 #[must_use]
 pub fn vendor_folder(directory: &Path) -> PathBuf {
-    let manifest = std::fs::read(directory.join("composer.json")).ok();
-    let package = manifest.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let package = crate::project::read_sharp_toml(directory).ok().flatten().or_else(|| {
+        let manifest = std::fs::read(directory.join("composer.json")).ok();
+        manifest.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    });
     let vendor = package
         .as_ref()
         .and_then(|package| package.pointer("/config/vendor-dir"))

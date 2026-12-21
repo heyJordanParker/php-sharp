@@ -21,6 +21,7 @@ mago-hash = { workspace = true }
 globset = { workspace = true }
 serde = { workspace = true, features = ["rc"], optional = true }
 serde_json = { workspace = true, optional = true, features = ["preserve_order"] }
+toml = { workspace = true, optional = true }
 rayon = { workspace = true }
 xxhash-rust = { workspace = true }
 notify = { workspace = true, optional = true }
@@ -32,7 +33,7 @@ libc = { workspace = true }
 [features]
 default = ["loader", "watcher"]
 serde = ["dep:serde"]
-loader = ["dep:glob", "dep:walkdir", "dep:serde_json"]
+loader = ["dep:glob", "dep:walkdir", "dep:serde_json", "dep:toml"]
 watcher = ["loader", "dep:notify"]
 
 [dev-dependencies]

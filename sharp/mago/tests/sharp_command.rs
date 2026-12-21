@@ -251,12 +251,41 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "app/Web.sharp",
             "composer.json",
             "public/favicon.ico",
+            "sharp.toml",
             "tests/Home/HomeTests.sharp",
         ]
     );
+    let sharp_toml = std::fs::read_to_string(shop.join("sharp.toml")).unwrap();
+    assert!(sharp_toml.contains("name = \"app/shop\""), "{sharp_toml}");
+    assert!(!sharp_toml.contains("{{"), "{sharp_toml}");
     let composer = std::fs::read_to_string(shop.join("composer.json")).unwrap();
-    assert!(composer.contains("\"name\": \"app/shop\""), "{composer}");
+    assert!(!composer.contains("\"name\""), "{composer}");
     assert!(!composer.contains("{{"), "{composer}");
+}
+
+/// `sharp init` moves a `composer.json` project to a `sharp.toml` once, and `composer.json` keeps what Composer installs.
+#[test]
+fn init_moves_a_composer_json_project_to_a_sharp_toml() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"name": "acme/shop", "type": "project", "require": {"php": "^8.4"},
+        "autoload": {"psr-4": {"Acme\\Shop\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
+    )
+    .unwrap();
+
+    let output = run(root, "init", &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let sharp_toml = std::fs::read_to_string(root.join("sharp.toml")).unwrap();
+    assert!(sharp_toml.contains("name = \"acme/shop\""), "{sharp_toml}");
+    assert!(sharp_toml.contains("namespace = \"Acme.Shop\""), "{sharp_toml}");
+    let composer: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
+    assert_eq!(composer, serde_json::json!({"require": {"php": "^8.4"}}));
+    let again = run(root, "init", &[]);
+    assert_eq!(again.status.code(), Some(1), "{}", String::from_utf8_lossy(&again.stderr));
 }
 
 #[test]

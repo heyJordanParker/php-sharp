@@ -234,7 +234,11 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
                 unreachable!("The outline command should have been handled before this point.")
             }
         },
-        SharpCommand::Completions(_) | SharpCommand::New(_) | SharpCommand::Restore(_) | SharpCommand::Add(_) => {
+        SharpCommand::Completions(_)
+        | SharpCommand::New(_)
+        | SharpCommand::Init(_)
+        | SharpCommand::Restore(_)
+        | SharpCommand::Add(_) => {
             unreachable!("A command that reads no project should have been handled before this point.")
         }
     };

@@ -485,13 +485,14 @@ impl Configuration {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
+        let file = project_file(workspace);
         if let Some(server) = manifest.pointer("/extra/sharp/server") {
             self.server = serde_json::from_value(server.clone())
-                .map_err(|e| Error::ParseConfigFile { path: workspace.join("composer.json"), source: Box::new(e) })?;
+                .map_err(|e| Error::ParseConfigFile { path: file.clone(), source: Box::new(e) })?;
         }
         if let Some(hosts) = manifest.pointer("/extra/sharp/extension-hosts") {
             self.extension_hosts = serde_json::from_value(hosts.clone())
-                .map_err(|e| Error::ParseConfigFile { path: workspace.join("composer.json"), source: Box::new(e) })?;
+                .map_err(|e| Error::ParseConfigFile { path: file, source: Box::new(e) })?;
         }
 
         Ok(())
@@ -996,6 +997,109 @@ mod tests {
         assert_eq!(configuration.test_paths, ["tests"]);
         assert_eq!(configuration.source.includes[0], "vendor");
     }
+
+    /// The configuration of the project whose `sharp.toml` holds `toml`, and whose `composer.json` holds `composer`
+    /// when it has one, in `directory`, with `app` and `tests` folders.
+    fn load_sharp_toml(directory: &Path, toml: &str, composer: Option<&str>) -> Result<Configuration, Error> {
+        for path in ["app", "tests"] {
+            fs::create_dir_all(directory.join(path)).unwrap();
+        }
+        fs::write(directory.join("sharp.toml"), toml).unwrap();
+        if let Some(composer) = composer {
+            fs::write(directory.join("composer.json"), composer).unwrap();
+        }
+        let cache = std::env::temp_dir().join("mago-config-tests-cache");
+
+        Configuration::load(
+            CliOverrides { workspace: Some(directory.to_path_buf()), ..Default::default() },
+            environment(&[("XDG_CACHE_HOME", &cache)]),
+        )
+    }
+
+    /// A project's `sharp.toml` holds its settings: the sources are `app/` and the tests `tests/` with no map, and
+    /// `exclude`, `[server]` and `[extension-hosts.<name>]` are the ones `composer.json` held.
+    #[test]
+    fn a_sharp_toml_holds_the_settings_of_the_project() {
+        let (_directory, directory) = folder();
+
+        let configuration = load_sharp_toml(
+            &directory,
+            r#"[workspace]
+name = "acme/shop-api"
+version = "1.2.0"
+namespace = "Acme.Shop"
+exclude = ["app/Generated/"]
+
+[server]
+listen = "127.0.0.1:9000"
+
+[extension-hosts.php]
+enabled = false
+"#,
+            Some(r#"{"require": {"php": "^8.4"}}"#),
+        )
+        .unwrap();
+
+        assert_eq!(configuration.source.paths, ["app"]);
+        assert_eq!(configuration.test_paths, ["tests"]);
+        assert_eq!(configuration.source.excludes[0], "app/Generated/");
+        assert_eq!(configuration.server.listen, "127.0.0.1:9000");
+        assert!(!configuration.extension_hosts["php"].enabled);
+        assert_eq!(configuration.php_version, "8.4".parse().unwrap());
+    }
+
+    /// A key a `sharp.toml` table doesn't take is a compile error that names the keys the table takes.
+    #[test]
+    fn a_sharp_toml_key_its_table_does_not_take_is_refused_with_the_keys_the_table_takes() {
+        let (_directory, directory) = folder();
+
+        let error = load_sharp_toml(
+            &directory,
+            "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme\"\nmembers = [\"app\"]\n",
+            None,
+        )
+        .unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("members"), "{message}");
+        assert!(message.contains("name, version, namespace, exclude"), "{message}");
+    }
+
+    /// A table `sharp.toml` doesn't take is refused, naming the tables it takes, as `[lints]` is until a slice gives it a
+    /// key.
+    #[test]
+    fn a_sharp_toml_table_it_does_not_take_is_refused_with_the_tables_it_takes() {
+        let (_directory, directory) = folder();
+
+        let error =
+            load_sharp_toml(&directory, "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme\"\n\n[lints]\n", None)
+                .unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains("lints"), "{message}");
+        assert!(message.contains("workspace, server, extension-hosts"), "{message}");
+    }
+
+    /// A `composer.json` beside a `sharp.toml` keeps what Composer installs, and refuses each key `sharp.toml` replaced,
+    /// naming the table that replaces it.
+    #[test]
+    fn a_composer_json_beside_a_sharp_toml_keeps_only_what_composer_installs() {
+        let (_directory, directory) = folder();
+        let toml = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme\"\n";
+
+        let autoload = r#"{"autoload": {"psr-4": {"App\\": "app/"}}}"#;
+        let error = load_sharp_toml(&directory, toml, Some(autoload)).unwrap_err();
+        assert!(error.to_string().contains("[workspace]"), "{error}");
+
+        let error = load_sharp_toml(&directory, toml, Some(r#"{"name": "acme/shop"}"#)).unwrap_err();
+        assert!(error.to_string().contains("[workspace] name"), "{error}");
+
+        let error = load_sharp_toml(&directory, toml, Some(r#"{"extra": {"sharp": {"server": {}}}}"#)).unwrap_err();
+        assert!(error.to_string().contains("[server]"), "{error}");
+
+        let kept = r#"{"require": {"heyjordanparker/php-sharp-composer": "0.24.0"}, "require-dev": {"a/b": "1"}}"#;
+        assert!(load_sharp_toml(&directory, toml, Some(kept)).is_ok());
+    }
 }
 
 /// Auto-detect the editor URL template from environment hints.
@@ -1075,8 +1179,24 @@ fn lowest_php_version(constraint: &str) -> Option<PHPVersion> {
     format!("{major}.{minor}").parse().ok()
 }
 
-/// The project's `composer.json` in `workspace`, or an empty object when it has none.
+/// The file that holds the project in `workspace`: its `sharp.toml`, or its `composer.json` when it has none.
+fn project_file(workspace: &Path) -> PathBuf {
+    let sharp_toml = workspace.join(mago_database::project::FILE);
+
+    if sharp_toml.is_file() { sharp_toml } else { workspace.join("composer.json") }
+}
+
+/// The project's manifest in `workspace`: the one its `sharp.toml` and the `composer.json` beside it make, or its
+/// `composer.json`, or an empty object when it has neither.
 fn read_manifest(workspace: &Path) -> Result<Value, Error> {
+    let sharp_toml = mago_database::project::read_sharp_toml(workspace).map_err(|error| Error::ParseConfigFile {
+        path: workspace.join(mago_database::project::FILE),
+        source: error.into(),
+    })?;
+    if let Some(manifest) = sharp_toml {
+        return Ok(manifest);
+    }
+
     match std::fs::read(workspace.join("composer.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::ParsingComposerJson),
         Err(_) => Ok(Value::Object(serde_json::Map::new())),

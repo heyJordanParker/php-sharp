@@ -4011,10 +4011,14 @@ fn shape_refusals<'a>(
             file.strip_prefix(workspace).unwrap_or(&file).to_string_lossy().replace('\\', "/")
         })
         .collect();
-    let manifest = std::fs::read(workspace.join("composer.json"))
-        .ok()
-        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
-        .unwrap_or_default();
+    let sharp_toml = mago_database::project::read_sharp_toml(workspace).ok().flatten();
+    let is_sharp_toml_project = sharp_toml.is_some();
+    let manifest = sharp_toml.unwrap_or_else(|| {
+        std::fs::read(workspace.join("composer.json"))
+            .ok()
+            .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+            .unwrap_or_default()
+    });
     let app_namespace =
         manifest.get("autoload").and_then(|autoload| autoload.get("psr-4")?.as_object()).and_then(|folders| {
             folders.iter().find_map(|(namespace, folder)| {
@@ -4048,8 +4052,9 @@ fn shape_refusals<'a>(
     let autoload = project_shape::Autoload { listed, psr4_folders };
     let mut refusals = project_shape::files_outside_the_shape(database, &hosts, app_namespace.as_deref(), &autoload);
     // A library's tests/ may hold files of another kind of test, as a crate's fixtures, so only a project, the type
-    // sharp new writes, has its tests/ checked.
-    if manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
+    // sharp new writes, has its tests/ checked. A sharp.toml project's tests/ is its test folder by convention, with no
+    // map to list a file in.
+    if !is_sharp_toml_project && manifest.get("type").and_then(serde_json::Value::as_str) == Some("project") {
         refusals.extend(project_shape::unlisted_tests(workspace, &autoload));
     }
 
@@ -4438,8 +4443,8 @@ impl Record {
     /// Starts the record of a compile of the project at `root` with `configuration` in `folder`, before the compile
     /// reads a file: creates the record's own temp file there and takes its modification time as the marker, keeps
     /// `sources`, and stamps each input the loader and the compile read apart from the analysis. Those are the
-    /// `composer.json` of each PHP# source's folder, or of the nearest folder above it that holds one, as the loader
-    /// reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`,
+    /// `composer.json` and `sharp.toml` of each PHP# source's folder, or of the nearest folder above it that holds one,
+    /// as the loader reads it, each absent one below it, Composer's `installed.json`, the autoload maps of `autoloader`,
     /// the `.sharp` folder of each folder that holds a package's PHP# file but the standard library's, whose package
     /// holds the one PHP# compiled it into, absent unless the compile refuses it, and that package's codex, so a codex
     /// that changes makes the next compile check it again, as cargo's fingerprint of a dependency does, each from the
@@ -4469,8 +4474,13 @@ impl Record {
                     break;
                 }
                 let manifest = folder.join("composer.json");
+                let sharp_toml = folder.join(mago_database::project::FILE);
                 inputs.push(stamp(source_name(root, &manifest).as_bytes())?);
-                if !std::fs::metadata(&manifest).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+                inputs.push(stamp(source_name(root, &sharp_toml).as_bytes())?);
+                let holds = |file: &Path| {
+                    !std::fs::metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                };
+                if holds(&manifest) || holds(&sharp_toml) {
                     break;
                 }
             }

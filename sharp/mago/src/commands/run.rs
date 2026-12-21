@@ -201,8 +201,8 @@ fn write_when_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 }
 
 /// The implicit console project of a lone program `file`, in a folder of mago's cache named by the file's path, as the
-/// extension hosts' folders are: a `composer.json` that serves the file's namespace from `app/`, and a copy of the
-/// file there. Returns the project's folder, or what `sharp` prints when the file can't be run.
+/// extension hosts' folders are: a `sharp.toml`, as `sharp new` writes it, that serves the file's namespace from `app/`,
+/// and a copy of the file there. Returns the project's folder, or what `sharp` prints when the file can't be run.
 fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, String> {
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let unreadable = |error: std::io::Error| format!("error: {} could not be read: {error}.", file.display());
@@ -220,13 +220,15 @@ fn lone_project(environment: &Environment, file: &Path) -> Result<PathBuf, Strin
         unit::source_hash(path.as_os_str().as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
     let cache = mago_sharp_lean::cache_root(environment).map_err(|error| format!("error: no cache: {error}."))?;
     let root = cache.join("run").join(hash);
-    let manifest = serde_json::json!({
-        "name": "sharp/run",
-        "type": "project",
-        "autoload": {"psr-4": {format!("{}\\", namespace.replace('.', "\\")): "app/"}},
-    });
+    let manifest = format!("[workspace]\nname = \"sharp/run\"\nnamespace = \"{namespace}\"\n");
+    // A project folder an earlier release wrote holds a composer.json that names its sources, which sharp.toml replaces.
+    if let Err(error) = std::fs::remove_file(root.join("composer.json"))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("error: {} could not be written: {error}.", root.display()));
+    }
     let written = std::fs::create_dir_all(root.join("app"))
-        .and_then(|()| write_when_changed(&root.join("composer.json"), manifest.to_string().as_bytes()))
+        .and_then(|()| write_when_changed(&root.join(mago_database::project::FILE), manifest.as_bytes()))
         .and_then(|()| write_when_changed(&root.join("app").join(&name), source.as_bytes()));
     written.map_err(|error| format!("error: {} could not be written: {error}.", root.display()))?;
 
