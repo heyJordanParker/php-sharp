@@ -1907,7 +1907,10 @@ land_fixture() {
   git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
   git -C "$folder/tree" remote add origin "file://$folder/origin.git"
   git -C "$folder/tree" push -q origin HEAD:refs/heads/master
-  printf '#!/bin/sh\ncase "$*" in *actions/workflows*) ;; *) printf "v0.1.0\\n" ;; esac\n' > "$folder/bin/gh"
+  # The release a land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
+  # call of gh is logged, so a test counts the downloads.
+  printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   chmod +x "$folder/bin/gh"
 }
 land_in() {
@@ -1957,6 +1960,55 @@ land_refuses_stale_generated_files() {
     return 1
   fi
 }
+# sharp/bin/land refuses a commit with a .sharp file the latest release's `sharp format` would change, before it pushes
+# and before MAGO_CHECKS' format check fails the land run after its other jobs started, and names the file and the command
+# that formats it. It downloads that release once per version, and a land with no .sharp change runs no formatter.
+land_refuses_unformatted_sharp() {
+  local folder="$TMPDIR/land-sharp" printed
+  local -x XDG_CACHE_HOME="$folder/cache"
+  land_fixture "$folder"
+  git -C "$folder/tree" config user.name check
+  git -C "$folder/tree" config user.email check@example.com
+  # The fixture has no generated files, so its pre-land finds nothing to refuse.
+  printf '#!/bin/sh\nexit 0\n' > "$folder/tree/sharp/bin/check"
+  printf 'a note\n' > "$folder/tree/note.txt"
+  git -C "$folder/tree" add note.txt sharp/bin/check
+  git -C "$folder/tree" commit -q -m "docs: a note"
+  if ! printed="$(land_in "$folder" note "docs: a note")"; then
+    echo "sharp/bin/land refused a commit with no .sharp file: $printed" >&2
+    return 1
+  fi
+  if [[ -e $folder/cache/php-sharp || -f $folder/bin/gh.log && $(grep -c '^release download' "$folder/bin/gh.log") != 0 ]]; then
+    echo "sharp/bin/land downloaded a release for a commit with no .sharp file." >&2
+    return 1
+  fi
+  mkdir -p "$folder/tree/app"
+  printf 'UNFORMATTED\n' > "$folder/tree/app/One.sharp"
+  git -C "$folder/tree" add app/One.sharp
+  git -C "$folder/tree" commit -q -m "chore: an unformatted file"
+  if printed="$(land_in "$folder" unformatted "chore: one")"; then
+    echo "sharp/bin/land landed a commit whose .sharp file isn't formatted, and printed: $printed" >&2
+    return 1
+  fi
+  if [[ -n $(git -C "$folder/tree" ls-remote --heads origin refs/heads/land/unformatted) ]]; then
+    echo "sharp/bin/land pushed land/unformatted before it refused a commit whose .sharp file isn't formatted." >&2
+    return 1
+  fi
+  if [[ $printed != *"app/One.sharp"* || $printed != *"bin/sharp"*" format "* ]]; then
+    echo "sharp/bin/land refused a .sharp file that isn't formatted without naming the file and the command that formats it: $printed" >&2
+    return 1
+  fi
+  printf 'formatted\n' > "$folder/tree/app/One.sharp"
+  git -C "$folder/tree" commit -q -am "chore: a formatted file"
+  if ! printed="$(land_in "$folder" formatted "chore: one")"; then
+    echo "sharp/bin/land refused a commit whose .sharp file is formatted: $printed" >&2
+    return 1
+  fi
+  if [[ $(grep -c '^release download' "$folder/bin/gh.log") != 1 ]]; then
+    echo "sharp/bin/land didn't download the release exactly once for two lands: $(grep '^release download' "$folder/bin/gh.log")" >&2
+    return 1
+  fi
+}
 gate_mago_checks() {
   local sharp="$target/release/sharp"
   local -x CARGO_TARGET_DIR="$target"
@@ -1981,6 +2033,7 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   step land_refuses_unformatted_rust
   step land_refuses_stale_generated_files
+  step land_refuses_unformatted_sharp
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
