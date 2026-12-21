@@ -52,6 +52,7 @@ mod graph;
 mod int;
 mod key;
 mod metadata;
+mod metadata_flags;
 mod populator;
 mod property_combiner_comparator;
 mod reference;
