@@ -1480,21 +1480,49 @@ check_new_project() {
     failed+=("sharp new web shop and its install")
     return
   fi
-  # `sharp test` runs the tests on the engine of its own install, as a release archive lays it out: bin/sharp beside
-  # libexec/sharp/ with the engine, php-http and Composer.
-  install="$scratch/install"
-  mkdir -p "$install/bin" "$install/libexec/sharp"
-  ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
-  ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
-  ln -s "$(dirname "$sharp_executable")/library" "$install/libexec/sharp/library"
-  touch "$install/libexec/sharp/composer.phar"
+  install=$(lay_out_install "$scratch/install")
   if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test; then
     failed+=("sharp test in the project sharp new web wrote")
   fi
 }
 
+# `sharp test` runs the tests on the engine of its own install, as a release archive lays it out: bin/sharp beside
+# libexec/sharp/ with the engine, php-http and Composer. Prints the install's folder, $1.
+lay_out_install() {
+  local install=$1
+  mkdir -p "$install/bin" "$install/libexec/sharp"
+  ln "$sharp_executable" "$install/bin/sharp" 2>/dev/null || cp "$sharp_executable" "$install/bin/sharp"
+  ln -s "$build_dir/install/bin/php-http" "$install/libexec/sharp/php-http"
+  ln -s "$(dirname "$sharp_executable")/library" "$install/libexec/sharp/library"
+  touch "$install/libexec/sharp/composer.phar"
+  echo "$install"
+}
+
+# The standard library's own tests, sharp/composer/tests, on a copy of sharp/composer in the run's folder, since
+# sharp test writes what it compiles into the workspace's .sharp folder.
+check_library_tests() {
+  local scratch="$TMPDIR/library-tests" install
+  rm -rf "$scratch"
+  mkdir -p "$scratch"
+  tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$scratch" -xf -
+  install=$(lay_out_install "$scratch/install")
+  # The engine reads the code of the files of Sharp.Analysis from the analysis-code folder only when mago's host names
+  # it, so the library's own tests run on a copy of php-http whose library-code holds that code too.
+  local libexec="$install/libexec/sharp"
+  rm "$libexec/php-http"
+  cp "$build_dir/install/bin/php-http" "$libexec/php-http"
+  mkdir -p "$libexec/library-code"
+  cp -R "$build_dir/install/bin/library-code/." "$libexec/library-code"
+  cp -R "$(dirname "$sharp_executable")/analysis-code/." "$libexec/library-code"
+  if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/composer" test; then
+    failed+=("sharp test in sharp/composer")
+  fi
+}
+
 if $projects; then
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
+  ready_unit "$unit"
+  add_unit 1 "sharp test in sharp/composer" '' "$root" check_library_tests
   ready_unit "$unit"
 fi
 

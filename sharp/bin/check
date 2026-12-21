@@ -1965,7 +1965,6 @@ gate_mago_checks() {
   step advisories
   step workspace_hack
   step composer install --no-interaction --no-progress --quiet
-  step vendor/bin/phpunit --configuration composer/phpunit.xml
   # No cargo check of the workspace runs, because sharp/bin/build-mago's test build lints every target, and the
   # release build compiles the default features of each crate sharp depends on, the code only a build without
   # mago-word's sso or sharp's dhat-heap holds (#957). mago-documentation, the one member sharp doesn't depend on, has no
