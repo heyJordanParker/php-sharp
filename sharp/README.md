@@ -34,7 +34,7 @@ sharp/bin/test --shard 2/3      # run the second of three slices of the PHP# sui
 sharp/bin/test --census         # also check every write and comparison of a field that holds a PHP# mark
 sharp/bin/test --spec           # also compile and run every code example in docs/spec.md and README.md
 sharp/bin/test --differential   # also check that php -l compiles every Zend/tests/sharp/*/*.sharp file
-sharp/bin/test --projects       # also build and test the projects sharp new writes, in an empty folder
+sharp/bin/test --projects       # also build and test the projects sharp new writes, in an empty folder, and run sharp/composer's own tests
 sharp/bin/test --linux --upstream # run Zend/tests but Zend/tests/sharp, ext/reflection, ext/tokenizer and ext/opcache, without opcache
 sharp/bin/test --mago           # run sharp/mago/'s workspace tests
 sharp/bin/php-extensions gd zip # check that each PHP extension is loaded, and call into each one
