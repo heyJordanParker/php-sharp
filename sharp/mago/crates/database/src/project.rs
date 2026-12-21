@@ -2,8 +2,9 @@
 //!
 //! The project's settings sit in `sharp.toml`, as a Rust project's sit in `Cargo.toml`: `[workspace]` names the project,
 //! its root namespace and what it leaves out, `[server]` holds php-http's settings and `[extension-hosts.<name>]` each
-//! extension host. Its sources are `app/` and its tests `tests/`, with no map. A `composer.json` beside it holds only
-//! what Composer installs: `require`, `require-dev` and `config`.
+//! extension host. Its sources are `app/` and its tests `tests/`, with no map. A `composer.json` beside it holds
+//! what Composer installs, as `require`, `require-dev`, `repositories` and `config`, and none of the keys `sharp.toml`
+//! replaced.
 //!
 //! [`read_sharp_toml`] turns the two files into the manifest a Composer project writes, so the sites that read a
 //! project's autoload folders, name, type and `extra.sharp` read one loaded project and never the file itself.
@@ -22,8 +23,8 @@ const TABLES: [&str; 3] = ["workspace", "server", "extension-hosts"];
 /// The keys of `sharp.toml`'s `[workspace]` table.
 const WORKSPACE_KEYS: [&str; 4] = ["name", "version", "namespace", "exclude"];
 
-/// The keys of a `composer.json` beside a `sharp.toml`, which are what Composer installs.
-const COMPOSER_KEYS: [&str; 3] = ["require", "require-dev", "config"];
+/// The keys of a `composer.json` that `sharp.toml` replaced, so a `composer.json` beside it holds none.
+const REPLACED_KEYS: [&str; 6] = ["name", "version", "type", "autoload", "autoload-dev", "extra"];
 
 /// The manifest of the project in `directory`, or `None` when it holds no `sharp.toml`.
 ///
@@ -129,8 +130,8 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
             return Err("composer.json is a JSON object.".to_owned());
         };
         for (key, value) in composer {
-            if !COMPOSER_KEYS.contains(&key.as_str()) {
-                return Err(composer_refusal(key));
+            if let Some(refusal) = composer_refusal(key) {
+                return Err(refusal);
             }
             manifest.insert(key.clone(), value.clone());
         }
@@ -142,7 +143,7 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
 /// The `sharp.toml` text and the `composer.json` value that replace the manifest `composer` of a project not yet moved.
 ///
 /// `[workspace]` takes the name, the namespace of `app/` and `exclude`, `[server]` and
-/// `[extension-hosts.<name>]` take `extra.sharp`, and `composer.json` keeps `require`, `require-dev` and `config`. The
+/// `[extension-hosts.<name>]` take `extra.sharp`, and `composer.json` keeps each key `sharp.toml` didn't replace. The
 /// moved project's manifest is the one `composer` made.
 ///
 /// # Errors
@@ -211,17 +212,19 @@ pub fn init(composer: &Value) -> Result<(String, Value), String> {
 
     let kept: Map<String, Value> = composer
         .iter()
-        .filter(|(key, _)| COMPOSER_KEYS.contains(&key.as_str()))
+        .filter(|(key, _)| !REPLACED_KEYS.contains(&key.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
     Ok((text, Value::Object(kept)))
 }
 
-/// The refusal of the `composer.json` key `key` beside a `sharp.toml`: the table that replaced it, or none.
-fn composer_refusal(key: &str) -> String {
-    match key {
+/// The refusal of the `composer.json` key `key` beside a `sharp.toml`, naming the table that replaced it, or none when
+/// Composer installs from the key.
+fn composer_refusal(key: &str) -> Option<String> {
+    let refusal = match key {
         "name" => format!("composer.json's `name` moved to {FILE}'s [workspace] name. Delete it from composer.json."),
+        "version" => format!("composer.json's `version` moved to {FILE}'s [workspace] version. Delete it."),
         "type" => {
             format!("composer.json's `type` has no place beside {FILE}, since the project is a project. Delete it.")
         }
@@ -236,11 +239,10 @@ fn composer_refusal(key: &str) -> String {
                 "composer.json's `extra` moved to {FILE}'s [server] and [extension-hosts.<name>] tables. Delete it."
             )
         }
-        _ => format!(
-            "composer.json's `{key}` has no place beside {FILE}. It takes: {}. Delete it.",
-            COMPOSER_KEYS.join(", ")
-        ),
-    }
+        _ => return None,
+    };
+
+    Some(refusal)
 }
 
 /// The string `key` of the `[workspace]` table `workspace`, or none when it has no such key.
