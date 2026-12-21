@@ -763,6 +763,15 @@ static void http_ini_defaults(HashTable *configuration_hash) {
   zend_hash_str_update(configuration_hash, "opcache.revalidate_freq", sizeof("opcache.revalidate_freq") - 1, &value);
 }
 
+/* The defaults of `php-http run`: the server's, and no memory_limit, as a command-line program may use the machine's
+ * memory and the operating system bounds it. A memory_limit in an ini file still wins, as any ini setting does. */
+static void program_ini_defaults(HashTable *configuration_hash) {
+  http_ini_defaults(configuration_hash);
+  zval value;
+  ZVAL_NEW_STR(&value, zend_string_init("-1", 2, 1));
+  zend_hash_str_update(configuration_hash, "memory_limit", sizeof("memory_limit") - 1, &value);
+}
+
 /* A new object of `ce`, built by its constructor from `arguments`, as `new` builds one. False when the class is missing
  * or the constructor throws. */
 static bool built(zval *object, zend_class_entry *ce, uint32_t count, zval *arguments, HashTable *named) {
@@ -1250,7 +1259,7 @@ void http_program_init(const char *compiled) {
   compiled_folder = compiled ? strdup(compiled) : NULL;
   php_embed_module.startup = http_startup;
   php_embed_module.ub_write = program_ub_write;
-  php_embed_module.ini_defaults = http_ini_defaults;
+  php_embed_module.ini_defaults = program_ini_defaults;
   php_embed_module.register_server_variables = program_register_variables;
 }
 
