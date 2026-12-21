@@ -65,6 +65,10 @@ pub struct Context<'ctx, 'arena> {
     /// The name each import of a `.sharp` file gives its class, as the file writes it: the name after `as`, or else the
     /// last segment of the class name. Keyed by the lowercase full name of the class. Shared as `scope` is.
     pub(super) imported_names: Arc<WordMap<Word>>,
+    /// The lowercase full name of each class an import of a `.sharp` file refused, as `check_phpunit_import` refuses
+    /// `PHPUnit.Framework.TestCase`. The refusal is the one error of its cause, so a later use of the name reports
+    /// nothing. Shared as `scope` is.
+    pub(super) refused_imports: Arc<WordSet>,
     pub(super) collector: Collector<'ctx, 'arena, LocalArena>,
     pub(super) statement_span: Span,
     pub(super) plugin_registry: &'ctx PluginRegistry,
@@ -138,6 +142,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             settings,
             scope: Arc::default(),
             imported_names: Arc::default(),
+            refused_imports: Arc::default(),
             statement_span,
             collector,
             plugin_registry,
