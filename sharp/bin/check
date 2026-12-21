@@ -1982,6 +1982,9 @@ land_refuses_unformatted_sharp() {
     echo "sharp/bin/land downloaded a release for a commit with no .sharp file." >&2
     return 1
   fi
+  # An older release's folder, which the land removes once the current release is in place, as rustup removes the
+  # toolchain an update replaces.
+  mkdir -p "$folder/cache/php-sharp/0.0.9/bin"
   mkdir -p "$folder/tree/app"
   printf 'UNFORMATTED\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" add app/One.sharp
@@ -2002,6 +2005,10 @@ land_refuses_unformatted_sharp() {
   git -C "$folder/tree" commit -q -am "chore: a formatted file"
   if ! printed="$(land_in "$folder" formatted "chore: one")"; then
     echo "sharp/bin/land refused a commit whose .sharp file is formatted: $printed" >&2
+    return 1
+  fi
+  if [[ $(ls "$folder/cache/php-sharp") != 0.1.0 ]]; then
+    echo "sharp/bin/land kept more than the current release under php-sharp: $(ls -A "$folder/cache/php-sharp")" >&2
     return 1
   fi
   if [[ $(grep -c '^release download' "$folder/bin/gh.log") != 1 ]]; then

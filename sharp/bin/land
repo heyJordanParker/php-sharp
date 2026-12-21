@@ -64,6 +64,9 @@ if ((${#sharp_files[@]} > 0)); then
     rm -f "$staging/$archive"
     mv "$staging" "$released" 2> /dev/null || rm -rf "$staging"
   fi
+  # Only the release in use stays, as rustup removes the toolchain an update replaces: one release unpacks to 252 MB,
+  # and a release is published for most of the lands of a day.
+  find "$(dirname "$released")" -mindepth 1 -maxdepth 1 ! -path "$released" -exec rm -rf {} +
   if ! "$released/bin/sharp" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
     echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
     printf '  %s\n' "${sharp_files[@]}" >&2
