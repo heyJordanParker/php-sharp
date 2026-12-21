@@ -299,11 +299,14 @@ impl Converter<'_, '_> {
         }
         let instance = lower == "assertinstanceof";
         let class = if instance {
-            let Some(class) = self.class_constant_name(values[0]) else {
-                self.refuse(values[0].span(), "`assertInstanceOf` takes `Foo::class`, and stays as written");
-                return true;
-            };
-            Some(class)
+            match self.class_constant_name(values[0]) {
+                Some(Some(class)) => Some(class),
+                Some(None) => return true,
+                None => {
+                    self.refuse(values[0].span(), "`assertInstanceOf` takes `Foo::class`, and stays as written");
+                    return true;
+                }
+            }
         } else {
             None
         };
@@ -338,8 +341,9 @@ impl Converter<'_, '_> {
         true
     }
 
-    /// The PHP# name of the class `value`, as `Foo::class`, names.
-    fn class_constant_name(&mut self, value: &Expression<'_>) -> Option<String> {
+    /// The PHP# name of the class `value`, as `Foo::class`, names, none when `value` is no such name, and `Some(None)`
+    /// after a refusal of the class.
+    fn class_constant_name(&mut self, value: &Expression<'_>) -> Option<Option<String>> {
         let Expression::Access(Access::ClassConstant(constant)) = value else {
             return None;
         };
@@ -352,7 +356,7 @@ impl Converter<'_, '_> {
             return None;
         }
 
-        self.class_name(identifier)
+        Some(self.class_name(identifier))
     }
 
     /// `$this->createMock(Effect::class)` as `new FakeEffect()`, the effect's fake, or a refusal for a class no fake stands
