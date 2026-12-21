@@ -18,7 +18,7 @@ use crate::package::Module;
 use crate::package::Refusal;
 
 const LAW_PROTOCOL_MAGIC: [u8; 4] = *b"MLAW";
-const LAW_PROTOCOL_MAJOR: u16 = 6;
+const LAW_PROTOCOL_MAJOR: u16 = 7;
 const LAW_PROTOCOL_MINOR: u16 = 0;
 const CHECK_REQUEST: u16 = 1;
 const CHECKED_RESPONSE: u16 = 2;
@@ -105,10 +105,10 @@ pub(crate) enum Answer {
 
 /// Runs runners of `library` until each of `checks` has its answer, with the generated `modules` in each request. A
 /// runner imports Lean once and answers the checks on `threads` threads, which share every generated module it
-/// elaborates, and gives each theorem `heartbeats` thousand heartbeats. It elaborates the generated modules a check
-/// reaches, which refuse it when Lean rejects one, then each of its theorems in order, with its fixed steps first when
-/// it has them and with Lean's search when it has none or they leave it unproven and a check names
-/// `Sharp.Lean.Proof`, and judges each judged one.
+/// elaborates, and gives each attempt at a theorem `heartbeats` thousand heartbeats, and its fixed steps
+/// `steps_heartbeats`. It elaborates the generated modules a check reaches, which refuse it when Lean rejects one, then
+/// each of its theorems in order, with its fixed steps first when it has them and with Lean's search when it has none or
+/// they leave it unproven and a check names `Sharp.Lean.Proof`, and judges each judged one.
 ///
 /// Mago stops a runner that writes nothing and uses no processor time for its deadline, or that runs past the
 /// processor-time limit Mago itself runs under, so heartbeats alone bound a runner that computes. The answers it wrote
@@ -125,6 +125,7 @@ pub(crate) fn check(
     checks: &[Check<'_>],
     threads: usize,
     heartbeats: u32,
+    steps_heartbeats: u32,
     stopped: &mut Vec<(String, Stop)>,
 ) -> io::Result<Vec<Answer>> {
     let mut answers: Vec<Option<Answer>> = checks.iter().map(|_| None).collect();
@@ -136,7 +137,7 @@ pub(crate) fn check(
         }
         let asked: Vec<&Check<'_>> = left.iter().map(|index| &checks[*index]).collect();
         let answering = if one_thread { 1 } else { threads };
-        let request = encode(answering, heartbeats, stopped, modules, &asked)?;
+        let request = encode(answering, heartbeats, steps_heartbeats, stopped, modules, &asked)?;
         let (output, waited) = run(library, &request, answering)?;
         let finished = !waited && output.status.success();
         for (index, answer) in decode(&output.stdout, &asked, finished, stopped).map_err(io::Error::other)? {
@@ -213,13 +214,14 @@ fn run(library: &Path, request: &[u8], threads: usize) -> io::Result<(Output, bo
     library::output_before_deadline(&mut library::runner_command(library, threads)?, request)
 }
 
-/// A `Check` request: the threads to answer on, the heartbeats of each theorem in thousands, each module an earlier
-/// runner of the compile stopped in, each generated module's name and source, then for each check, each module to
-/// import, then each theorem's statement, text, fixed steps or the empty string, whether the answer judges it, and its
-/// law's search or the empty string.
+/// A `Check` request: the threads to answer on, the heartbeats of each attempt at a theorem and of its fixed steps in
+/// thousands, each module an earlier runner of the compile stopped in, each generated module's name and source, then for
+/// each check, each module to import, then each theorem's statement, text, fixed steps or the empty string, whether the
+/// answer judges it, and its law's search or the empty string.
 fn encode(
     threads: usize,
     heartbeats: u32,
+    steps_heartbeats: u32,
     stopped: &[(String, Stop)],
     modules: &[&Module],
     checks: &[&Check<'_>],
@@ -232,6 +234,7 @@ fn encode(
     writer.write_u16(0);
     writer.write_u32(u32::try_from(threads.max(1)).unwrap_or(u32::MAX));
     writer.write_u32(heartbeats);
+    writer.write_u32(steps_heartbeats);
     writer.write_length(stopped.len()).map_err(io::Error::other)?;
     for (module, _) in stopped {
         writer.write_string(module).map_err(io::Error::other)?;
@@ -424,9 +427,11 @@ mod tests {
         library::build_in(&std::env::temp_dir().join("mago-sharp-lean-tests"), &lake, &library::CHECKER)
     }
 
-    /// The threads and the heartbeats of each theorem, in thousands, the tests' runners use.
+    /// The threads, the heartbeats of each theorem and the heartbeats of its fixed steps, in thousands, the tests'
+    /// runners use.
     const THREADS: usize = 4;
     const HEARTBEATS: u32 = 200_000;
+    const STEPS_HEARTBEATS: u32 = 60_000;
 
     /// The generated module `name` with the source `text`.
     fn module(name: &str, text: &str) -> Module {
@@ -468,7 +473,15 @@ mod tests {
         };
 
         let checking = |modules_of: &[&str]| {
-            check(&library, &modules.each_ref(), &[elaborating(modules_of)], THREADS, HEARTBEATS, &mut Vec::new())
+            check(
+                &library,
+                &modules.each_ref(),
+                &[elaborating(modules_of)],
+                THREADS,
+                HEARTBEATS,
+                STEPS_HEARTBEATS,
+                &mut Vec::new(),
+            )
         };
 
         let beside = checking(&["Code.App.Base", "Code.App.Uses"])?;
@@ -495,7 +508,8 @@ mod tests {
         let checks =
             [elaborating(&["Code.App.Lost"]), elaborating(&["Code.App.Missing"]), elaborating(&["Code.App.Base"])];
 
-        let answers = check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, &mut Vec::new())?;
+        let answers =
+            check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut Vec::new())?;
 
         assert_eq!(
             answers,
@@ -577,7 +591,8 @@ mod tests {
         ];
         let mut stopped = Vec::new();
 
-        let answers = check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, &mut stopped)?;
+        let answers =
+            check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut stopped)?;
 
         let Some(Answer::Refused(module, Refusal::Stopped(stop))) = answers.get(1) else {
             return Err(io::Error::other(format!("the second check was answered {answers:?}")));
@@ -614,7 +629,7 @@ mod tests {
             Check { modules: vec!["Code.App.Fine".to_owned()], theorems: vec![proved()] },
         ];
 
-        let answers = check(&library, &modules.each_ref(), &checks, THREADS, 100, &mut Vec::new())?;
+        let answers = check(&library, &modules.each_ref(), &checks, THREADS, 100, 100, &mut Vec::new())?;
 
         assert_eq!(
             untimed(&answers),
@@ -657,6 +672,7 @@ mod tests {
             &[checking(&["Code.App.Fine", "Sharp.Lean.Proof"])],
             THREADS,
             HEARTBEATS,
+            STEPS_HEARTBEATS,
             &mut Vec::new(),
         )?;
         let fixed = check(
@@ -665,6 +681,7 @@ mod tests {
             &[checking(&["Code.App.Fine", "Sharp.Lean.Law"])],
             THREADS,
             HEARTBEATS,
+            STEPS_HEARTBEATS,
             &mut Vec::new(),
         )?;
 
@@ -673,6 +690,34 @@ mod tests {
             matches!(untimed(&fixed).as_slice(), [Some(judged)] if matches!(judged.as_slice(), [Judgment::Rejected(_)])),
             "{fixed:?}"
         );
+
+        Ok(())
+    }
+
+    /// Fixed steps that run past the heartbeats their own slice gives them leave the theorem unproven, and Lean's search
+    /// then proves it with the heartbeats of a theorem, so a steps text that cannot prove its law cheaply costs a slice
+    /// of the budget and not all of it.
+    #[test]
+    fn fixed_steps_past_their_own_heartbeats_hand_the_theorem_to_lean_s_search() -> io::Result<()> {
+        let library = library()?;
+        let modules = [module("Code.App.Fine", "import Sharp.Lean.Law\n\ndef App.Fine.one : Nat := 1\n")];
+        let theorem = Theorem {
+            statement: "App.Fine.sum",
+            text: "theorem App.Fine.sum.proof : (List.range 120).foldl (· + ·) 0 = 7140 := by decide +kernel",
+            steps: Some("theorem App.Fine.sum.proof : (List.range 120).foldl (· + ·) 0 = 7140 := by decide"),
+            judged: true,
+            search: None,
+        };
+        let imported = vec!["Code.App.Fine".to_owned(), "Sharp.Lean.Proof".to_owned()];
+        let checks = [Check { modules: imported, theorems: vec![theorem] }];
+
+        let answers = check(&library, &modules.each_ref(), &checks, THREADS, 100_000, 100, &mut Vec::new())?;
+
+        assert_eq!(untimed(&answers), [Some(vec![Judgment::Proved])]);
+        let Some(Answer::Judged(judged)) = answers.first() else {
+            return Err(io::Error::other(format!("the check was answered {answers:?}")));
+        };
+        assert!(judged[0].heartbeats < 1_000, "the steps ran past their 100 thousand heartbeats: {judged:?}");
 
         Ok(())
     }
@@ -757,8 +802,10 @@ mod tests {
                 .collect()
         };
 
-        let first = heartbeats(check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, &mut Vec::new())?);
-        let second = heartbeats(check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, &mut Vec::new())?);
+        let run =
+            || check(&library, &modules.each_ref(), &checks, THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut Vec::new());
+        let first = heartbeats(run()?);
+        let second = heartbeats(run()?);
 
         assert_eq!(first, second);
         assert!(first[0][0] > 0, "the summed theorem counted no heartbeats: {first:?}");
