@@ -991,6 +991,7 @@ jobs:
           unpacked="$RUNNER_TEMP/unpacked"
           mkdir -p "$unpacked"
           tar -xzf "$ARCHIVE" -C "$unpacked"
+          sharp/bin/network docker pull --quiet "$IMAGE"
           for file in bin/sharp libexec/sharp/php-http; do
             archived=$(sha256sum "$unpacked"/*/"$file" | cut -d ' ' -f 1)
             imaged=$(docker run --rm --entrypoint sha256sum "$IMAGE" "/usr/local/$file" | cut -d ' ' -f 1)

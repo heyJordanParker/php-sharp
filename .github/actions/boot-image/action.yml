@@ -61,6 +61,7 @@ runs:
         (cd "$app" && "$SHARP" --no-version-check build)
         # Where the image keeps php-http: /usr/local/libexec/sharp, as the release archive lays it out, or on the PATH in a
         # release before the image took that layout, which a pull request's run boots.
+        sharp/bin/network docker pull --quiet "$IMAGE"
         php_http="$(docker run --rm "$IMAGE" sh -c 'command -v php-http || echo /usr/local/libexec/sharp/php-http')"
         docker build --build-arg IMAGE="$IMAGE" --build-arg PHP_HTTP="$php_http" --tag boot-app "$app"
         docker run --detach --name server --publish 8080:8080 boot-app

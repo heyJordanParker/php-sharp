@@ -1525,6 +1525,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
           git archive HEAD sharp/composer | tar -x -C "$RUNNER_TEMP/library" --strip-components 2
           cp -R .github/actions/archive/project/. "$RUNNER_TEMP/project/"
+          sharp/bin/network docker pull --quiet ghcr.io/heyjordanparker/debian:trixie
           docker run --rm \
             --volume "$RUNNER_TEMP/install:/install" --volume "$GITHUB_WORKSPACE:/repository" \
             --volume "$RUNNER_TEMP/library:/library" --volume "$RUNNER_TEMP/project:/project" \
