@@ -1,7 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 
 // A `feat`, `fix` or `perf` pull request is a change users run, which needs a `## Changelog` for its release, and the
-// REVIEW gate refuses one without it. On 12-07 #2106, a change to sharp/bin/network, opened as `fix(ci): ...` and went
+// COMPLETES check fails one without it. On 12-07 #2106, a change to sharp/bin/network, opened as `fix(ci): ...` and went
 // back for its title after its run passed. A scope that names what no user runs means the type is wrong.
 const titled = /(?:^|\s)--title[= ]\s*["']?(feat|fix|perf)\((ci|test|tests|docs|build|benchmark|bench|maintain)\)/
 
