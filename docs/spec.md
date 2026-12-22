@@ -10109,7 +10109,7 @@ public class CheckoutTest
 }
 ```
 
-**A missing or mistyped service is a compile error.** PHP# creates the classes a module binds, the classes that declare an `on` method (section 15), and the test classes of a test folder, each through its main constructor (section 9.1). Every parameter of their constructors, and every binding parameter, needs a binding in the module of its namespace or of a namespace above it. The compiler checks every such class, whether or not another class takes it. A class no module binds is ordinary code, created with `new`, such as `Money`.
+**A missing or mistyped service is a compile error.** PHP# creates the classes a module binds, the classes that declare an `on` method (section 15), and the test classes of a test folder, each through its main constructor (section 9.1). Every parameter of their constructors, and every binding parameter, needs a binding in the module of its namespace or of a namespace above it. A library's class has no folder in the project, so its parameters start at the module that binds it. The compiler checks every such class, whether or not another class takes it. A class no module binds is ordinary code, created with `new`, such as `Money`.
 
 <!-- example missing-service -->
 ```csharp
@@ -10585,7 +10585,7 @@ A project is a folder whose `sharp.toml` holds its settings. Its PHP# files sit 
 - **A project's PHP# files are under `app/` or `tests/`.** `vendor/` is no part of the project. A file anywhere else is a compile error that names its place: ``src/Shop/Cart.sharp` is outside app/ and tests/. Move it to app/Shop/Cart.sharp.``
 - **The app has one web entry, `app/Web.sharp`.** A class whose `main` takes an `HttpContext` anywhere else is a compile error: ``app/Admin/Web.sharp` is a second web entry. The app has one, app/Web.sharp.``
 - **Migrations are the classes of `app/Migrations/`.** Each is named `M<yyyyMMddHHmmss>_<Name>`, the UTC time `sharp migrations add <Name>` writes, so the names sort in the order the migrations apply. A migration outside the folder is a compile error, ``database/M1_Users.sharp` is a migration outside app/Migrations/.``, and so is one with no timestamp, ``app/Migrations/Users.sharp` is a migration named Users. Name it M<yyyyMMddHHmmss>_Users, as sharp migrations add does.``
-- **The compiler binds `List<Migration>` to those classes, in the order of their names,** in the app's module, `app/Module.sharp`, so a binding of `Migrations` takes the list as any service. A module that binds `List<Migration>` itself is a compile error: ``app/Module.sharp` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.``
+- **The compiler binds `List<Migration>` to those classes, in the order of their names,** in the app's module, `app/Module.sharp`, so `transient Migrations = Migrations;` there, beside the app's `Database`, takes the list as any service. A module that binds `List<Migration>` itself is a compile error: ``app/Module.sharp` binds List<Migration>. The migrations are the classes in app/Migrations/, in name order.``
 
 <!-- example project-migration -->
 ```csharp

@@ -1,6 +1,6 @@
 //! Spec section 32: a module binds the services the container builds, and PHP# creates only the classes a module
 //! binds. The checker proves the container can build every one, whether or not anything takes it, as Guice's
-//! `requireExplicitBindings()` does. As in .NET's scope validation and Dagger's graph check, it refuses a service
+//! `requireExplicitBindings()` does. As in .NET's scope validation, it refuses a service
 //! nothing binds, a service that needs itself, and a `scoped` service a `singleton` would keep after its scope ends.
 //!
 //! A module also lists the namespaces its namespace imports from, as Java's `module-info.java` lists what a module
@@ -153,6 +153,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
                         &services,
                         class,
                         Builds::Bound(class.original_name, binding_metadata, *span),
+                        Some(metadata),
                     );
                 }
             }
@@ -172,7 +173,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
                 for (class, span) in classes {
                     if let Some(class) = check_class_value(context, element, *class, *span) {
                         let builds = Builds::Bound(class.original_name, binding_metadata, *span);
-                        check_class_services(context, &services, class, builds);
+                        check_class_services(context, &services, class, builds, Some(metadata));
                     }
                 }
             }
@@ -224,7 +225,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
                 let namespace = metadata.namespace.as_bytes();
                 for parameter in &lambda.parameters {
                     if let Some(missing) = services.missing(namespace, None, parameter) {
-                        report_missing_service(context, Builds::Binding(service), missing, parameter);
+                        report_missing_service(context, Builds::Binding(service), missing, parameter, None);
                     }
                 }
             }
@@ -290,7 +291,7 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
 pub(crate) fn check_listener_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata, event: Word) {
     let services = Services::reading(context.codebase, Vec::new());
 
-    check_class_services(context, &services, class, Builds::Listener(class.original_name, event));
+    check_class_services(context, &services, class, Builds::Listener(class.original_name, event), None);
 }
 
 /// Spec sections 27 and 32: PHP# also creates the class of a program, the class that declares `main`, before it calls
@@ -299,7 +300,7 @@ pub(crate) fn check_listener_services(context: &mut Context<'_, '_>, class: &Cla
 pub(crate) fn check_program_services(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
     let services = Services::reading(context.codebase, Vec::new());
 
-    check_class_services(context, &services, class, Builds::Program(class.original_name));
+    check_class_services(context, &services, class, Builds::Program(class.original_name), None);
 }
 
 /// Spec section 32: `sharp test` creates a test class, one with a method marked `[Test]`, for each test, so the
@@ -322,12 +323,13 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
         .collect();
     let services = Services::reading(codebase, overrides);
 
-    check_class_services(context, &services, class, Builds::Filled(class.original_name));
+    check_class_services(context, &services, class, Builds::Filled(class.original_name), None);
 }
 
 /// Spec section 32: PHP# creates the classes a module binds, the classes of listeners and the class of a program
 /// through their main constructors, so each parameter needs a binding in the module of the class's namespace or of a
-/// namespace above it.
+/// namespace above it. A library's class, one outside the project's own files, that `binder` binds starts at
+/// `binder`'s namespace.
 /// Reports each parameter of `class`'s main constructor that `services` can't fill, as `builds` names the class: a
 /// bound class's at the binding's class value, with a note at the parameter.
 fn check_class_services(
@@ -335,15 +337,19 @@ fn check_class_services(
     services: &Services<'_>,
     class: &ClassLikeMetadata,
     builds: Builds<'_>,
+    binder: Option<&ModuleMetadata>,
 ) {
     let Some(constructor) = context.codebase.get_declaring_method(class.name, word("__construct")) else {
         return;
     };
 
-    let namespace = namespace_of(class.name);
+    let listed = binder.filter(|_| !context.codebase.is_project_file(class.span.file_id));
+    let namespace = services.start(class, listed);
+    // The help names the listing module's file, unless it is the standard library's, which the project can't edit.
+    let listed = listed.filter(|module| module.namespace.as_bytes() != STANDARD_LIBRARY_NAMESPACE.as_bytes());
     for parameter in &constructor.parameters {
         if let Some(missing) = services.missing(&namespace, Some(class.name), parameter) {
-            report_missing_service(context, builds, missing, parameter);
+            report_missing_service(context, builds, missing, parameter, listed);
         }
     }
 }
@@ -374,6 +380,7 @@ fn report_missing_service(
     builds: Builds<'_>,
     missing: Missing<'_>,
     parameter: &FunctionLikeParameterMetadata,
+    listed: Option<&ModuleMetadata>,
 ) {
     let (name, subject) = match builds {
         Builds::Bound(class, ..) | Builds::Program(class) | Builds::Filled(class) => {
@@ -407,7 +414,10 @@ fn report_missing_service(
                 "{subject} needs {} `{service_name}`, and no module binds one: the container can't build `{name}`.",
                 article(&service_name)
             ))
-            .with_help(format!("Bind `{service_name}` in a module of {place} or one above it, as in `{example}`."))
+            .with_help(match listed {
+                Some(module) => format!("Bind `{service_name}` in {}, as in `{example}`.", module.file),
+                None => format!("Bind `{service_name}` in a module of {place} or one above it, as in `{example}`."),
+            })
         }
         Missing::NoService(written) => {
             let taken = match written {
@@ -517,7 +527,13 @@ impl<'ctx> Services<'ctx> {
             .then_some(Missing::Unbound(service))
     }
 
-    /// What `node` builds: a bound class's main constructor's parameters, which resolve from the class's namespace, or
+    /// The namespace the services of `class` start at: `listed`'s, the module that binds a library's class, or else the
+    /// class's own.
+    fn start(&self, class: &ClassLikeMetadata, listed: Option<&ModuleMetadata>) -> Vec<u8> {
+        listed.map_or_else(|| namespace_of(class.name), |module| module.namespace.as_bytes().to_vec())
+    }
+
+    /// What `node` builds: a bound class's main constructor's parameters, which resolve from [`Self::start`], or
     /// a binding expression's own, which resolve from the module that holds the binding. Resolved once for each
     /// binding the set walks.
     fn built_by(&self, (module, binding): Node<'ctx>) -> Rc<[Built<'ctx>]> {
@@ -537,7 +553,9 @@ impl<'ctx> Services<'ctx> {
             let class = codebase.get_class_like(class)?;
             let constructor = codebase.get_declaring_method(class.name, word("__construct"));
             let served = constructor.map_or_else(Vec::new, |constructor| {
-                serve(&namespace_of(class.name), Some(class.original_name), &constructor.parameters)
+                let listed = (!codebase.is_project_file(class.span.file_id)).then_some(module);
+
+                serve(&self.start(class, listed), Some(class.original_name), &constructor.parameters)
             });
 
             Some(Built { class: Some(class), served })
@@ -1114,7 +1132,7 @@ pub(crate) fn check_import_cycle(context: &mut Context<'_, '_>, span: Span) {
 /// Spec section 32: refuses `call`, a plain PHP call in PHP# code, at `span` when a value of a class a module binds
 /// comes out of it: its result type names one, or `narrowed`, the classes PHP# code narrows its result to with `as`
 /// or `is`, names one. A bound class reaches code only through injection, a constructor or a method parameter, as
-/// Dagger and Angular hand a bound class only to what they build. The one place plain PHP gives one is the expression
+/// Angular hands a bound class only to what they build. The one place plain PHP gives one is the expression
 /// of the binding that binds it, when it is a plain PHP class: there a framework's object enters the container, as
 /// C#'s `services.AddScoped<T>(sp => …)` adapts one.
 pub(crate) fn report_bound_from_plain_php(
