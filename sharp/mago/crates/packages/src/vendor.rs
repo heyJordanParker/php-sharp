@@ -208,9 +208,12 @@ fn manifest(package: &Package, files: &Path) -> Result<Map<String, Value>, Insta
         url: package.url.clone(),
         cause: format!("its composer.json can't be read: {cause}"),
     };
-    let text = fs::read(files.join("composer.json")).map_err(|error| refused(error.to_string()))?;
-
-    serde_json::from_slice(&text).map_err(|error| refused(error.to_string()))
+    match fs::read(files.join("composer.json")) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|error| refused(error.to_string())),
+        // A source with no `composer.json` is the files alone.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(refused(error.to_string())),
+    }
 }
 
 /// The version and address of each package an earlier restore installed.

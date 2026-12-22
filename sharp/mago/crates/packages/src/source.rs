@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -32,6 +33,8 @@ pub enum SourceError {
     Status { url: String, status: u16 },
     /// No answer came.
     Unreachable { url: String, cause: String },
+    /// The files of a git, folder or archive source are another package than the one asked for.
+    Named { name: String, url: String, holds: String },
     /// The files of a git, folder or archive source hold no package.
     Manifest { url: String, cause: String },
     /// The answer is not what a registry serves.
@@ -46,6 +49,9 @@ impl fmt::Display for SourceError {
             }
             Self::Status { url, status } => write!(f, "{url} answered {status}."),
             Self::Unreachable { url, cause } => write!(f, "can't reach {url}: {cause}."),
+            Self::Named { name, url, holds } => {
+                write!(f, "sharp.toml names \"{name}\", and {url} holds \"{holds}\". Write \"{holds}\" in sharp.toml.")
+            }
             Self::Manifest { url, cause } => write!(f, "{url}'s composer.json can't be read: {cause}."),
             Self::Malformed { url, cause } => write!(f, "{url} is not a package registry's file: {cause}."),
         }
@@ -99,16 +105,27 @@ impl Release {
 
 /// The one release the files of a git, folder or archive source hold.
 ///
-/// It is read from their `composer.json`. `named` is the version a git branch or tag gives, which the file's own does
+/// It is read from their `composer.json`, and `name` is the key of the entry in `sharp.toml`, which the package takes
+/// when the files name none. `named` is the version a git branch or tag gives, which the file's own does
 /// not replace, and `url` is what `sharp.lock` keeps.
 ///
 /// # Errors
 ///
-/// When the folder has no `composer.json` that can be read, or its version is no version.
-pub fn held(folder: &Path, url: &str, named: Option<&str>) -> Result<Release, SourceError> {
+/// When the folder's `composer.json` can't be read, names another package than `name`, or has a version that is none.
+pub fn held(folder: &Path, name: &str, url: &str, named: Option<&str>) -> Result<Release, SourceError> {
     let malformed = |cause: String| SourceError::Manifest { url: url.to_owned(), cause };
-    let text = fs::read(folder.join("composer.json")).map_err(|error| malformed(error.to_string()))?;
-    let mut fields: Map<String, Value> = serde_json::from_slice(&text).map_err(|error| malformed(error.to_string()))?;
+    let mut fields: Map<String, Value> = match fs::read(folder.join("composer.json")) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|error| malformed(error.to_string()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
+        Err(error) => return Err(malformed(error.to_string())),
+    };
+    if let Some(holds) = fields.get("name").and_then(Value::as_str).filter(|holds| *holds != name) {
+        // A git package's address as `sharp.toml` writes it.
+        let written = url.strip_prefix("git+").map_or(url, |url| url.split(['?', '#']).next().unwrap_or(url));
+
+        return Err(SourceError::Named { name: name.to_owned(), url: written.to_owned(), holds: holds.to_owned() });
+    }
+    fields.insert("name".to_owned(), Value::from(name));
     let written = named.or_else(|| fields.get("version").and_then(Value::as_str)).unwrap_or("dev-main").to_owned();
     fields.insert("version".to_owned(), Value::from(written.as_str()));
     fields.remove("version_normalized");
