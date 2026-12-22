@@ -20,6 +20,7 @@ use crate::cst::cst::NamedConstructor;
 use crate::cst::cst::NullableHint;
 use crate::cst::cst::On;
 use crate::cst::cst::Operator;
+use crate::cst::cst::WhenCondition;
 use crate::cst::sequence::Sequence;
 use crate::cst::sequence::TokenSeparatedSequence;
 use crate::error::ParseError;
@@ -43,6 +44,7 @@ impl<'arena> Parser<'_, 'arena> {
             type_parameters: None,
             parameter_list: self.parse_function_like_parameter_list()?,
             return_type_hint: self.parse_optional_function_like_return_type_hint()?,
+            condition: None,
             readonly: None,
             on: None,
             uses: None,
@@ -113,6 +115,7 @@ impl<'arena> Parser<'_, 'arena> {
                 dot,
                 name,
                 parameter_list: self.parse_function_like_parameter_list()?,
+                condition: self.parse_allocated_when()?,
                 initializer: self.parse_optional_constructor_initializer()?,
                 body: self.parse_method_body()?,
             };
@@ -138,6 +141,7 @@ impl<'arena> Parser<'_, 'arena> {
                 type_parameters: None,
                 parameter_list: self.parse_function_like_parameter_list()?,
                 return_type_hint: None,
+                condition: self.parse_allocated_when()?,
                 readonly: self.parse_optional_readonly_marker()?,
                 on: None,
                 uses: None,
@@ -220,6 +224,7 @@ impl<'arena> Parser<'_, 'arena> {
         let name = self.parse_local_identifier()?;
         let type_parameters = self.parse_optional_type_parameter_list()?.map(|list| &*self.arena.alloc(list));
         let parameter_list = self.parse_function_like_parameter_list()?;
+        let condition = self.parse_allocated_when()?;
         let after_parameters = self.parse_optional_readonly_marker()?;
         let on = self.parse_optional_on()?.map(|on| &*self.arena.alloc(on));
         let after_on = self.parse_optional_readonly_marker()?;
@@ -257,12 +262,22 @@ impl<'arena> Parser<'_, 'arena> {
             name,
             type_parameters,
             parameter_list,
+            condition,
             readonly,
             on,
             uses,
             initializer: None,
             body: self.parse_method_body()?,
         }))
+    }
+
+    /// Parses a PHP# method's or constructor's `when`, right after its parameters.
+    fn parse_allocated_when(&mut self) -> Result<Option<&'arena WhenCondition<'arena>>, ParseError<'arena>> {
+        if !self.dialect.is_sharp() {
+            return Ok(None);
+        }
+
+        Ok(self.parse_optional_when()?.map(|condition| &*self.arena.alloc(condition)))
     }
 
     /// Parses a PHP# method's `readonly` when one is here, spec section 13: its last clause, after the parameters, `on`

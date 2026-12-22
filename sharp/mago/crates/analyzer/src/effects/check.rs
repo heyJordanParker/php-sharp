@@ -293,6 +293,35 @@ pub(crate) fn laws_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) 
         .collect()
 }
 
+/// Spec section 7: a `when` is a test with no effect that a caller can write too.
+pub(crate) fn conditions_must_be_pure(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    effects
+        .impure_bodies()
+        .filter(|(body, ..)| matches!(body, Body::Condition(..)))
+        .map(|(_, member, imports, scope, impurity)| {
+            let class_name = |class| sharp_class_like_name(codebase, imports, class);
+            let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
+            let code_class_name = |class| sharp_code_class_name(codebase, imports, scope, class);
+            let missing_import =
+                |class| sharp_missing_imports(codebase, impurity.span.file_id, imports, scope, [class]);
+
+            impure(
+                IssueCode::InvalidCondition,
+                format!(
+                    "The `when` of `{member}` {}. A `when` is a test with no effect.",
+                    impurity.describe(&class_name, &effect_name)
+                ),
+                impurity.span,
+                "`when`",
+                &impurity,
+                &[],
+                &code_class_name,
+                &missing_import,
+            )
+        })
+        .collect()
+}
+
 /// Spec section 29: every implementation is held to what its declaration allows, so a lambda or a method value that a
 /// place's function type holds has only the effects that type lists. The refusal has the code a value of the wrong
 /// type gets in that place.

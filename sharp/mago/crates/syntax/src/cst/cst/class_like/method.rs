@@ -7,6 +7,7 @@ use crate::cst::Terminator;
 use crate::cst::cst::attribute::AttributeList;
 use crate::cst::cst::block::Block;
 use crate::cst::cst::class_like::constructor::ConstructorInitializer;
+use crate::cst::cst::class_like::law::WhenCondition;
 use crate::cst::cst::expression::Expression;
 use crate::cst::cst::function_like::parameter::FunctionLikeParameterList;
 use crate::cst::cst::function_like::r#return::FunctionLikeReturnTypeHint;
@@ -53,6 +54,9 @@ pub struct Method<'arena> {
     /// A PHP# method's `readonly` after its parameters, which keeps `this` readonly in it, spec section 13. PHP never
     /// sets it.
     pub readonly: Option<Keyword<'arena>>,
+    /// A PHP# method's or constructor's `when` after its parameters: what it takes. PHP never sets it, so it sits in
+    /// the arena and keeps every method small.
+    pub condition: Option<&'arena WhenCondition<'arena>>,
     /// A PHP# listener's `on` clause. PHP never sets it, so it sits in the arena and keeps every method small.
     pub on: Option<&'arena On<'arena>>,
     /// The effects a PHP# method without a body allows its implementations, spec section 29. PHP never sets it, so it

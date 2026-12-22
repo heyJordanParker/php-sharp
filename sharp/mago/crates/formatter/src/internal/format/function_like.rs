@@ -29,6 +29,7 @@ use mago_syntax::cst::NamedConstructor;
 use mago_syntax::cst::Operator;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Terminator;
+use mago_syntax::cst::WhenCondition;
 
 use crate::document::Document;
 use crate::document::Group;
@@ -98,6 +99,7 @@ struct FunctionLikeParts<'arena> {
     pub sharp_name: SharpName<'arena>,
     pub initializer: Option<&'arena ConstructorInitializer<'arena>>,
     pub arrow: Option<Span>,
+    pub condition: Option<&'arena WhenCondition<'arena>>,
 }
 
 impl<'arena> FunctionLikeParts<'arena> {
@@ -119,6 +121,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             sharp_name: SharpName::None,
             initializer: None,
             arrow: closure.arrow,
+            condition: None,
         }
     }
 
@@ -140,6 +143,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             sharp_name: SharpName::None,
             initializer: None,
             arrow: None,
+            condition: None,
         }
     }
 
@@ -161,6 +165,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             sharp_name: SharpName::None,
             initializer: method.initializer.as_ref(),
             arrow: None,
+            condition: method.condition,
         }
     }
 
@@ -182,6 +187,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             sharp_name: SharpName::Operator(&operator.operator, &operator.symbol),
             initializer: None,
             arrow: None,
+            condition: None,
         }
     }
 
@@ -203,6 +209,7 @@ impl<'arena> FunctionLikeParts<'arena> {
             sharp_name: SharpName::Constructor(&constructor.class, constructor.dot, &constructor.name),
             initializer: constructor.initializer.as_ref(),
             arrow: None,
+            condition: constructor.condition,
         }
     }
 
@@ -242,7 +249,7 @@ impl<'arena> FunctionLikeParts<'arena> {
                 return readonly.span;
             }
 
-            return self.parameter_list.span();
+            return self.condition.map_or_else(|| self.parameter_list.span(), HasSpan::span);
         }
 
         if let Some(return_type) = self.return_type_hint {
@@ -363,6 +370,18 @@ impl<'arena> FunctionLikeParts<'arena> {
             ])
             .with_id(signature_id),
         ));
+
+        // A condition too long for the line goes on one of its own, under the parameters.
+        if let Some(condition) = self.condition {
+            signature.push(Document::Group(Group::new(vec_in![f.arena;
+                Document::Indent(vec_in![f.arena;
+                    Document::Line(Line::default()),
+                    condition.when.format(f),
+                    Document::space(),
+                    condition.expression.format(f),
+                ])
+            ])));
+        }
 
         if let Some(arrow) = self.arrow {
             signature.push(Document::space());

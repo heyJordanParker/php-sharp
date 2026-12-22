@@ -65,6 +65,15 @@ fn a_sharp_file_is_formatted_in_the_one_style() {
     assert_eq!(format_sharp(input), expected);
 }
 
+/// Spec section 7: a short `when` stays on the signature's line, and a long one goes on its own line under it.
+#[test]
+fn a_when_condition_is_formatted_after_the_parameters() {
+    let input = "public class Room\n{\n    public Room(int size)   when   size > 0 {}\n    public string book(int first, int last, int adults, int children) when first >= 0 && last > first && adults >= 1 && children >= 0 => \"\";\n}\n";
+    let expected = "public class Room\n{\n    public Room(int size) when size > 0 {}\n\n    public string book(int first, int last, int adults, int children)\n        when first >= 0 && last > first && adults >= 1 && children >= 0 => \"\";\n}\n";
+
+    assert_eq!(format_sharp(input), expected);
+}
+
 /// Each node's kind and, for a node with no child, the source text it covers: the tree without its spans.
 fn shape(program: &Program<'_>) -> Vec<String> {
     fn walk(node: Node<'_, '_>, source: &[u8], shape: &mut Vec<String>) {

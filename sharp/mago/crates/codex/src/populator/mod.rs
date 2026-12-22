@@ -160,6 +160,7 @@ fn populate_keeping_unchanged(
     keep_unchanged(&mut codebase.class_likes, class_likes);
     keep_unchanged(&mut codebase.scanned_class_likes, scanned_class_likes);
     keep_unchanged(&mut codebase.function_likes, function_likes);
+    codebase.has_conditions = codebase.function_likes.values().any(|function_like| function_like.condition.is_some());
 }
 
 /// The copy of each of `entries`, by its key.

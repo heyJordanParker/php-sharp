@@ -1670,6 +1670,10 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                     }
                     f(Node::FunctionLikeParameterList(&node.parameter_list));
                 }
+                for item in node.condition.iter() {
+                    f(Node::Keyword(&item.when));
+                    f(Node::Expression(item.expression));
+                }
                 for item in node.readonly.iter() {
                     f(Node::Keyword(item));
                 }
@@ -1704,6 +1708,10 @@ impl<'ast, 'arena> Node<'ast, 'arena> {
                 f(Node::LocalIdentifier(&node.class));
                 f(Node::LocalIdentifier(&node.name));
                 f(Node::FunctionLikeParameterList(&node.parameter_list));
+                for item in node.condition.iter() {
+                    f(Node::Keyword(&item.when));
+                    f(Node::Expression(item.expression));
+                }
                 for item in node.initializer.iter() {
                     f(Node::ConstructorInitializer(item));
                 }

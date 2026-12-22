@@ -11,6 +11,7 @@ use mago_word::WordMap;
 use mago_word::WordSet;
 
 use crate::assertion::Assertion;
+use crate::condition::Term;
 use crate::issue::ScanningIssueKind;
 use crate::metadata::CodebaseMetadata;
 use crate::metadata::attribute::AttributeMetadata;
@@ -153,6 +154,13 @@ pub struct FunctionLikeMetadata {
     /// implementations may have. Empty for a pure declaration and for every method with a body.
     pub uses: Vec<Word>,
 
+    /// What a PHP# method's or constructor's `when` states, spec section 7. Boxed, since few have one.
+    pub condition: Option<Box<Term>>,
+
+    /// What a PHP# method that is one expression gives, which the checker reads for a call of it where no class can
+    /// replace the method.
+    pub inline: Option<Box<Term>>,
+
     /// Contains context information needed for resolving types within this function's scope
     /// (e.g., `use` statements, current namespace, class context). Often populated during analysis. Boxed, as about
     /// half of the function-likes have none.
@@ -275,6 +283,8 @@ impl FunctionLikeMetadata {
             method_metadata,
             listens: vec![],
             uses: vec![],
+            condition: None,
+            inline: None,
             type_resolution_context: None,
             thrown_types: vec![],
             assertions: BTreeMap::new(),

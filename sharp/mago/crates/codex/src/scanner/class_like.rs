@@ -2511,6 +2511,8 @@ fn create_static_method(
         }),
         listens: vec![],
         uses: vec![],
+        condition: None,
+        inline: None,
         type_resolution_context: None,
         thrown_types,
         issues: Vec::default(),

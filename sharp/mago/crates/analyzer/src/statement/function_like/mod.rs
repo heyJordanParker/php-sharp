@@ -529,6 +529,33 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
     body: FunctionLikeBody<'ast, 'arena>,
     inferred_parameter_types: Option<HashMap<usize, TUnion>>,
 ) -> Result<AnalysisArtifacts, AnalysisError> {
+    analyze_function_like_when(
+        context,
+        parent_artifacts,
+        block_context,
+        function_like_metadata,
+        parameter_list,
+        None,
+        initializer,
+        body,
+        inferred_parameter_types,
+    )
+}
+
+/// [`analyze_function_like`] for a method or constructor, whose body reads its parameters where its `when` holds, spec
+/// section 7.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    parent_artifacts: &mut AnalysisArtifacts,
+    block_context: &mut BlockContext<'ctx>,
+    function_like_metadata: &'ctx FunctionLikeMetadata,
+    parameter_list: &'ast FunctionLikeParameterList<'arena>,
+    condition: Option<&'ast Expression<'arena>>,
+    initializer: Option<&'ast ConstructorInitializer<'arena>>,
+    body: FunctionLikeBody<'ast, 'arena>,
+    inferred_parameter_types: Option<HashMap<usize, TUnion>>,
+) -> Result<AnalysisArtifacts, AnalysisError> {
     let mut previous_type_resolution_context = std::mem::replace(
         &mut context.type_resolution_context,
         function_like_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default(),
@@ -666,6 +693,14 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
     }
 
     if !function_like_metadata.flags.is_unchecked() {
+        if let Some(condition) = condition {
+            condition.analyze(context, block_context, &mut artifacts)?;
+            if let Some(class) = block_context.scope.get_class_like() {
+                crate::facts::check_condition(context, &artifacts, class, function_like_metadata, condition);
+            }
+            assume(context, block_context, &artifacts, condition);
+        }
+
         if let Some(initializer) = initializer {
             analyze_constructor_initializer(context, block_context, &mut artifacts, initializer)?;
         }
@@ -691,6 +726,20 @@ pub fn analyze_function_like<'ctx, 'ast, 'arena>(
                 }
                 analyze_returned_expression(context, block_context, &mut artifacts, function_like_metadata, law.claim)?;
             }
+        }
+
+        if !function_like_metadata.kind.is_closure() {
+            let parameters = parameter_list.parameters.iter().map(|parameter| parameter.variable.span).collect();
+            let class = block_context.scope.get_class_like_name();
+            crate::facts::check_calls(
+                context,
+                &artifacts,
+                class,
+                function_like_metadata,
+                parameters,
+                initializer,
+                body,
+            );
         }
     }
 
@@ -870,7 +919,7 @@ pub(crate) fn record_signature_types(artifacts: &mut AnalysisArtifacts, function
     }
 }
 
-fn add_parameter_types_to_context<'ctx, 'arena>(
+pub(crate) fn add_parameter_types_to_context<'ctx, 'arena>(
     context: &mut Context<'ctx, 'arena>,
     block_context: &mut BlockContext<'ctx>,
     artifacts: &mut AnalysisArtifacts,

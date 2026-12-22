@@ -29181,3 +29181,167 @@ fn a_dropped_scope_run_in_a_sharp_file_is_refused() {
 
     assert!(errors(shop, &[]).contains(&"9:9 async-not-awaited".to_string()), "{:?}", errors(shop, &[]));
 }
+
+/// The messages of the errors in `file`, analyzed beside `others`, where spec section 7's `when` rules refuse.
+fn facts_errors(file: (&'static str, &'static str), others: &[(&'static str, &'static str)]) -> Vec<String> {
+    analyze(&PLUGIN_REGISTRY, settings(), file, others)
+        .into_iter()
+        .filter(|issue| issue.level == Level::Error)
+        .map(|issue| issue.message)
+        .collect()
+}
+
+/// A room whose `book` states what it takes.
+const FACTS_ROOM: (&str, &str) = (
+    "src/App/Room.sharp",
+    "namespace App;\n\npublic class Room\n{\n    public int capacity { get; }\n\n    public Room(int capacity)\n    {\n        this.capacity = capacity;\n    }\n\n    public void book(int first, int last, int adults, int children)\n        when first >= 0 && last > first && last - first <= 30 && adults >= 1 && children >= 0\n            && adults + children <= this.capacity {}\n}\n",
+);
+
+/// A desk whose members are `text`, which books a [`FACTS_ROOM`].
+macro_rules! desk {
+    ($text:literal) => {
+        ("src/App/Desk.sharp", concat!("namespace App;\n\npublic class Desk\n{\n", $text, "}\n"))
+    };
+}
+
+#[test]
+fn facts_a_test_before_the_call_shows_the_condition() {
+    let desk = desk!(
+        "    public void take(Room room, int first, int last, int adults, int children)\n    {\n        if (first >= 0 && last > first && last - first <= 30 && adults >= 1 && children >= 0 && adults + children <= room.capacity) {\n            room.book(first, last, adults, children);\n        }\n    }\n\n    public void holds(Room room)\n    {\n        if (room.capacity >= 4) {\n            room.book(1, 3, 2, 1);\n            room.book(2 * 3, 6 + 2, 2, 2);\n        }\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[FACTS_ROOM]), Vec::<String>::new());
+}
+
+#[test]
+fn facts_a_call_prints_what_is_still_to_show() {
+    let desk = desk!(
+        "    public void take(Room room, int first, int last, int adults, int children)\n    {\n        if (first < 0 || last <= first || last - first > 30) { return; }\n        if (adults < 1 || children < 0) { return; }\n        room.book(first, last, adults, children);\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[FACTS_ROOM]),
+        [
+            "still to show for the call room.book(first, last, adults, children):\n       adults + children <= room.capacity"
+        ]
+    );
+}
+
+#[test]
+fn facts_a_write_forgets_what_named_the_local() {
+    let desk = desk!(
+        "    public void take(Room room, int guests)\n    {\n        let adults = guests;\n        if (adults < 1 || adults > room.capacity) { return; }\n        room.book(0, 1, adults, 0);\n        adults = adults + 1;\n        if (adults < 1) { return; }\n        room.book(0, 1, adults, 0);\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[FACTS_ROOM]),
+        ["still to show for the call room.book(0, 1, adults, 0):\n       adults + 0 <= room.capacity"]
+    );
+}
+
+#[test]
+fn facts_a_method_knows_its_own_condition_and_what_a_constructor_states() {
+    let stay = (
+        "src/App/Stay.sharp",
+        "namespace App;\n\npublic class Stay\n{\n    public Stay(public int first { get; }, public int last { get; }) when last > first {}\n}\n",
+    );
+    let desk = desk!(
+        "    public void nights(int count) when count > 0 {}\n\n    public void take(Stay stay)\n    {\n        this.nights(stay.last - stay.first);\n    }\n\n    public void again(int count) when count >= 3 => this.nights(count - 2);\n\n    public Stay refused() => new Stay(3, 1);\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[stay]), ["still to show for the call new Stay(3, 1):\n       1 > 3"]);
+}
+
+#[test]
+fn facts_is_empty_reads_as_a_count() {
+    let desk = desk!(
+        "    public void greet(string name) when !name.isEmpty() {}\n\n    public void first(List<int> items) when items.count() > 0 {}\n\n    public void run(string name, List<int> items)\n    {\n        this.greet(\"Ann\");\n        if (!items.isEmpty()) { this.first(items); }\n        if (name.isEmpty()) { return; }\n        this.greet(name);\n        this.greet(\"\");\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[]), ["still to show for the call this.greet(\"\"):\n       !\"\".isEmpty()"]);
+}
+
+#[test]
+fn facts_a_call_between_forgets_a_property_that_can_change() {
+    let account = (
+        "src/App/Account.sharp",
+        "namespace App;\n\npublic class Account\n{\n    private int balance = 100;\n\n    public int funds => this.balance;\n\n    public void deposit(int cents) { this.balance += cents; }\n\n    public void withdraw(int cents) when cents <= this.funds {}\n}\n",
+    );
+    let desk = desk!(
+        "    public void pay(Account account, int cents)\n    {\n        if (cents <= account.funds) { account.withdraw(cents); }\n        if (cents <= account.funds) {\n            account.deposit(1);\n            account.withdraw(cents);\n        }\n    }\n"
+    );
+
+    assert_eq!(
+        facts_errors(desk, &[account]),
+        ["still to show for the call account.withdraw(cents):\n       cents <= account.funds"]
+    );
+}
+
+#[test]
+fn facts_a_method_takes_what_either_parent_takes() {
+    let paid = (
+        "src/App/Paid.sharp",
+        "namespace App;\n\npublic interface Paid\n{\n    void pay(int cents) when cents >= 1;\n}\n",
+    );
+    let refunded = (
+        "src/App/Refunded.sharp",
+        "namespace App;\n\npublic abstract class Refunded\n{\n    public abstract void pay(int cents) when cents == -1;\n}\n",
+    );
+    let card = (
+        "src/App/Card.sharp",
+        "namespace App;\n\npublic class Card : Refunded, Paid\n{\n    public override void pay(int cents) {}\n}\n",
+    );
+    let desk = desk!(
+        "    public void run(Card card, Paid paid, int cents) when cents > 0\n    {\n        card.pay(cents);\n        card.pay(-1);\n        paid.pay(cents);\n        paid.pay(0);\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[paid, refunded, card]), ["still to show for the call paid.pay(0):\n       0 >= 1"]);
+}
+
+#[test]
+fn facts_an_override_writes_no_condition() {
+    let payment = (
+        "src/App/Payment.sharp",
+        "namespace App;\n\npublic abstract class Payment\n{\n    public abstract void pay(int cents) when cents > 0;\n}\n",
+    );
+    let cash = (
+        "src/App/Cash.sharp",
+        "namespace App;\n\npublic class Cash : Payment\n{\n    public override void pay(int cents) when cents > 1 {}\n}\n",
+    );
+
+    assert_eq!(
+        facts_errors(cash, &[payment]),
+        ["`Cash.pay` overrides `Payment.pay`, so it writes no `when` of its own."]
+    );
+}
+
+#[test]
+fn facts_a_condition_names_only_what_a_caller_reaches() {
+    let desk = desk!("    private int beds = 2;\n\n    public void book(int guests) when guests <= this.beds {}\n");
+
+    assert_eq!(
+        facts_errors(desk, &[]),
+        ["`Desk.book`'s `when` names `beds`, which is private, and a caller of `Desk.book` can't reach it."]
+    );
+}
+
+#[test]
+fn facts_a_condition_is_a_test_with_no_effect() {
+    let desk = desk!(
+        "    private int held = 0;\n\n    public bool hold()\n    {\n        this.held += 1;\n        return true;\n    }\n\n    public void book() when this.hold() {}\n\n    public void count(int guests) when guests {}\n"
+    );
+    let mut errors = solved_errors(Box::leak(Box::new([desk])));
+    errors.extend(facts_errors(desk, &[]));
+
+    assert!(errors.contains(&"src/App/Desk.sharp:15:40 invalid-condition".to_string()), "{errors:#?}");
+    assert!(errors.iter().any(|error| error == "A `when` is a `bool`, and `guests` is an `int`."), "{errors:#?}");
+}
+
+#[test]
+fn facts_a_method_with_a_condition_is_never_passed() {
+    let desk = desk!(
+        "    public int hold(int guests) when guests > 0 => guests;\n\n    public List<int> all(List<int> counts) => counts.map(this.hold);\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[]), ["`this.hold` has a `when`, so it is called, never passed."]);
+}

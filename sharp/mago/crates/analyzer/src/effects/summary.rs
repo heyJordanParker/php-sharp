@@ -107,6 +107,7 @@ pub(crate) fn record<'ast, 'arena>(
 ) {
     let class = match body {
         Body::Method(class, _)
+        | Body::Condition(class, _)
         | Body::Accessor(class, _, _)
         | Body::InitialValue(class, _)
         | Body::Default(class, _, _)
@@ -128,7 +129,10 @@ pub(crate) fn record<'ast, 'arena>(
     // object and has no effect. A pure declaration then refuses such an implementation, and a call through an
     // interface or a base class has the effect of the override it reaches.
     let constructs = matches!(body, Body::Method(class, method) if builds(context.codebase, class, method));
-    if !constructs && let Some(effect) = effect_class(context.codebase, class) {
+    if !constructs
+        && !matches!(body, Body::Condition(..))
+        && let Some(effect) = effect_class(context.codebase, class)
+    {
         summary.effects.insert(0, (Effect::Class(effect), code.span(), member_of_effect_class()));
     }
     artifacts.effect_summaries.push(summary);
