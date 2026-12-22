@@ -58,6 +58,7 @@ use crate::utils::logger::initialize_logger;
 mod commands;
 mod config;
 mod consts;
+mod container;
 mod error;
 mod extensions;
 mod externs;
