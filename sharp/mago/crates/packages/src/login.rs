@@ -61,13 +61,13 @@ struct Inner {
     found: Mutex<HashMap<String, Option<Login>>>,
 }
 
-/// The logins one run reads, for the project it runs on.
+/// The logins one run reads, for the project it runs on, and the release of `sharp` its requests name.
 #[derive(Clone)]
-pub struct Logins(Arc<Inner>);
+pub struct Logins(Arc<Inner>, Option<&'static str>);
 
 impl Logins {
     fn at(project: &str, place: Place) -> Self {
-        Self(Arc::new(Inner { project: project.to_owned(), place, found: Mutex::default() }))
+        Self(Arc::new(Inner { project: project.to_owned(), place, found: Mutex::default() }), None)
     }
 
     /// No login for any host.
@@ -92,6 +92,19 @@ impl Logins {
             Some(config) => Self::at(project, Place::Machine(config.join("sharp").join("credentials.json"))),
             None => Self::at(project, Place::Nowhere),
         }
+    }
+
+    /// Names `release` as the `sharp` that asks.
+    #[must_use]
+    pub fn sent_as(mut self, release: &'static str) -> Self {
+        self.1 = Some(release);
+
+        self
+    }
+
+    /// Who a request says it is from.
+    pub(crate) fn user_agent(&self) -> String {
+        self.1.map_or_else(|| "sharp".to_owned(), |release| format!("sharp/{release}"))
     }
 
     /// The name of the project they are read for.

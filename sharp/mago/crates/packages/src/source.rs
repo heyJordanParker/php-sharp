@@ -264,7 +264,7 @@ impl Registry {
         let form: Vec<(&str, &str)> = names.iter().map(|name| ("packages[]", *name)).collect();
         let login = self.logins.of(url).map_err(SourceError::Login)?;
         let answer = self.answer(url, || {
-            let mut request = self.agent.post(url).header("User-Agent", user_agent());
+            let mut request = self.agent.post(url).header("User-Agent", self.logins.user_agent());
             if let Some(login) = &login {
                 request = request.header("Authorization", login.header());
             }
@@ -321,7 +321,7 @@ impl Registry {
 
         let login = self.logins.of(url).map_err(SourceError::Login)?;
         let answer = self.answer(url, || {
-            let mut request = self.agent.get(url).header("User-Agent", user_agent());
+            let mut request = self.agent.get(url).header("User-Agent", self.logins.user_agent());
             if let Some(login) = &login {
                 request = request.header("Authorization", login.header());
             }
@@ -393,11 +393,6 @@ fn parse(url: &str, body: &[u8]) -> Result<Value, SourceError> {
         .map_err(|error| SourceError::Malformed { url: url.to_owned(), cause: error.to_string() })
 }
 
-/// Who asks: this `sharp` and its release, which `release.yml` builds as `MAGO_RELEASE`.
-fn user_agent() -> String {
-    format!("sharp/{}", option_env!("MAGO_RELEASE").unwrap_or(env!("CARGO_PKG_VERSION")))
-}
-
 /// The bytes at `url`, an archive a registry's release names.
 ///
 /// # Errors
@@ -405,7 +400,7 @@ fn user_agent() -> String {
 /// When the address can't be reached, or gives no file.
 pub fn download(url: &str, logins: &Logins) -> Result<Vec<u8>, SourceError> {
     let unreachable = |cause: ureq::Error| SourceError::Unreachable { url: url.to_owned(), cause: cause.to_string() };
-    let mut request = agent().get(url).header("User-Agent", user_agent());
+    let mut request = agent().get(url).header("User-Agent", logins.user_agent());
     if let Some(login) = logins.of(url).map_err(SourceError::Login)? {
         request = request.header("Authorization", login.header());
     }

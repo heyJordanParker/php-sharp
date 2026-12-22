@@ -328,7 +328,9 @@ fn cache() -> Result<PathBuf, String> {
 
 /// The logins of the registries, read for the project called `project`.
 fn logins(project: &str) -> Logins {
-    Logins::new(&crate::config::process_environment(), if project.is_empty() { "this project" } else { project })
+    let project = if project.is_empty() { "this project" } else { project };
+
+    Logins::new(&crate::config::process_environment(), project).sent_as(crate::consts::VERSION)
 }
 
 fn open(
