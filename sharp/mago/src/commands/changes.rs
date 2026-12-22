@@ -19,6 +19,8 @@ use notify::event::ModifyKind;
 
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
+use mago_database::clock::Clock;
+use mago_database::clock::SystemClock;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_database::process;
@@ -73,6 +75,8 @@ pub(crate) fn build() -> Result<bool, Error> {
 pub(crate) struct Changes {
     root: PathBuf,
     also: Vec<PathBuf>,
+    configuration: Configuration,
+    settings: [Option<Vec<u8>>; 2],
     sources: WorkspaceMatcher,
     read: BTreeSet<PathBuf>,
     hosts_read: BTreeSet<PathBuf>,
@@ -88,8 +92,8 @@ impl Changes {
         let workspace = &configuration.source.workspace;
         let root =
             workspace.canonicalize().map_err(|error| DatabaseError::io(IOAction::ResolvePath, workspace, error))?;
-        let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
-        let sources = WorkspaceMatcher::from_configuration(&orchestrator.database_configuration(&root, true))?;
+        let settings = settings(&root);
+        let sources = sources(configuration, &root)?;
         let (sender, events) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
@@ -110,6 +114,8 @@ impl Changes {
             hosts_read: BTreeSet::new(),
             hosts_code: Vec::new(),
             outside: BTreeSet::new(),
+            configuration: configuration.clone(),
+            settings,
             root,
             sources,
             watcher,
@@ -120,6 +126,7 @@ impl Changes {
     /// Reads what the build that just ended read, from its record. A build that left no record leaves the last one's
     /// paths watched.
     pub(crate) fn follow_the_last_build(&mut self) {
+        self.follow_the_settings();
         let Some(last) = read_by_the_last_build(&self.root) else {
             return;
         };
@@ -146,6 +153,22 @@ impl Changes {
         self.outside = folders;
     }
 
+    fn follow_the_settings(&mut self) {
+        let settings = settings(&self.root);
+        if settings == self.settings {
+            return;
+        }
+        self.settings = settings;
+        let (overrides, environment) = (&self.configuration.cli_overrides, &self.configuration.environment);
+        let loaded = Configuration::load(overrides.clone(), environment.clone())
+            .and_then(|configuration| Ok((sources(&configuration, &self.root)?, configuration)));
+        // The build reports settings it can't read, and the watch keeps the last ones it could.
+        if let Ok((sources, configuration)) = loaded {
+            self.sources = sources;
+            self.configuration = configuration;
+        }
+    }
+
     /// The first path that changed, once the changes of one save have joined.
     pub(crate) fn wait(&mut self) -> Result<PathBuf, Error> {
         let changed = loop {
@@ -154,7 +177,15 @@ impl Changes {
                 break path;
             }
         };
-        while self.events.recv_timeout(SETTLE).is_ok() {}
+        let clock = SystemClock;
+        let mut settled = clock.now() + SETTLE;
+        while let Some(left) = settled.checked_duration_since(clock.now()) {
+            match self.events.recv_timeout(left) {
+                Ok(event) if self.changed(&event).is_some() => settled = clock.now() + SETTLE,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
 
         Ok(changed.strip_prefix(&self.root).map(Path::to_path_buf).unwrap_or(changed))
     }
@@ -181,6 +212,16 @@ impl Changes {
             })
             .cloned()
     }
+}
+
+fn settings(root: &Path) -> [Option<Vec<u8>>; 2] {
+    SETTINGS.map(|name| std::fs::read(root.join(name)).ok())
+}
+
+fn sources(configuration: &Configuration, root: &Path) -> Result<WorkspaceMatcher, Error> {
+    let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
+
+    Ok(WorkspaceMatcher::from_configuration(&orchestrator.database_configuration(root, true))?)
 }
 
 fn real(path: &Path) -> PathBuf {
