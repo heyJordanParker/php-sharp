@@ -2671,6 +2671,28 @@ fn a_watch_builds_on_a_change_to_anything_the_build_reads_and_not_on_a_log() {
     assert!(!watch.log().contains("app.log"), "{}", watch.log());
 }
 
+#[test]
+fn a_watch_builds_a_change_outside_the_project_made_as_soon_as_a_build_reads_it() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_requiring_its_rule("never-written-anywhere");
+    let root = directory.path();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    let (entry, rule) = host_with_its_rule_in_another_file("never-written-anywhere");
+    write(&outside, "shared.php", &rule);
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    let shared = outside.join("shared.php");
+    write(root, "tools/host.php", &entry.replace("__DIR__ . '/rule.php'", &format!("'{}'", shared.display())));
+    assert!(finished(&watch, 2), "{}", watch.log());
+    write(&outside, "shared.php", &host_with_its_rule_in_another_file("host-error-here").1);
+    assert!(finished(&watch, 3), "{}", watch.log());
+    assert!(watch.log().contains("shared.php changed."), "{}", watch.log());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_watch_builds_a_save_made_during_a_build_and_a_stop_ends_the_build() {

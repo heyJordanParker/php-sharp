@@ -14,7 +14,6 @@ use std::time::Duration;
 use clap::ColorChoice;
 use notify::EventKind;
 use notify::RecursiveMode;
-use notify::Watcher;
 use notify::event::ModifyKind;
 
 use mago_database::clock::Clock;
@@ -24,6 +23,7 @@ use mago_database::error::IOAction;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_database::process;
+use mago_database::watcher::start_watcher;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::read_by_the_last_build;
@@ -32,6 +32,7 @@ use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::is_code_file;
 
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_millis(30);
 
 const SETTINGS: [&str; 2] = ["composer.json", "sharp.toml"];
@@ -50,6 +51,19 @@ extern "C" fn end(_signal: libc::c_int) {
     }
     // SAFETY: `_exit` is async-signal-safe.
     unsafe { libc::_exit(0) };
+}
+
+fn watch(
+    sender: &mpsc::Sender<notify::Result<notify::Event>>,
+    paths: &[(PathBuf, RecursiveMode)],
+) -> Result<Box<dyn notify::Watcher + Send>, Error> {
+    let sender = sender.clone();
+    let handler = move |event| {
+        let _ = sender.send(event);
+    };
+    let walked = |path: &Path, folder: bool| !folder || !(path.ends_with(".sharp") || path.ends_with(".git"));
+
+    Ok(start_watcher(handler, paths, POLL_INTERVAL, walked)?)
 }
 
 pub(crate) fn build() -> Result<bool, Error> {
@@ -82,8 +96,10 @@ pub(crate) struct Changes {
     hosts_read: BTreeSet<PathBuf>,
     hosts_code: Vec<PathBuf>,
     outside: BTreeSet<PathBuf>,
-    watcher: notify::RecommendedWatcher,
-    events: mpsc::Receiver<notify::Event>,
+    outside_watch: Option<Box<dyn notify::Watcher + Send>>,
+    sender: mpsc::Sender<notify::Result<notify::Event>>,
+    events: mpsc::Receiver<notify::Result<notify::Event>>,
+    _project_watch: Box<dyn notify::Watcher + Send>,
 }
 
 impl Changes {
@@ -95,13 +111,7 @@ impl Changes {
         let settings = settings(&root);
         let sources = sources(configuration, &root)?;
         let (sender, events) = mpsc::channel();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if let Ok(event) = event {
-                let _ = sender.send(event);
-            }
-        })
-        .map_err(DatabaseError::WatcherInit)?;
-        watcher.watch(&root, RecursiveMode::Recursive).map_err(DatabaseError::WatcherWatch)?;
+        let project_watch = watch(&sender, &[(root.clone(), RecursiveMode::Recursive)])?;
 
         for signal in [libc::SIGTERM, libc::SIGINT] {
             // SAFETY: `end` only calls async-signal-safe functions.
@@ -118,8 +128,10 @@ impl Changes {
             settings,
             root,
             sources,
-            watcher,
+            outside_watch: None,
+            sender,
             events,
+            _project_watch: project_watch,
         })
     }
 
@@ -142,12 +154,16 @@ impl Changes {
             .filter_map(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
             .map(Path::to_path_buf)
             .collect();
-        for folder in self.outside.difference(&folders) {
-            let _ = self.watcher.unwatch(folder);
+        if folders == self.outside {
+            return;
         }
-        for folder in folders.difference(&self.outside) {
-            if let Err(error) = self.watcher.watch(folder, RecursiveMode::NonRecursive) {
-                tracing::warn!("sharp can't watch {}: {error}.", folder.display());
+        let paths: Vec<(PathBuf, RecursiveMode)> =
+            folders.iter().map(|folder| (folder.clone(), RecursiveMode::NonRecursive)).collect();
+        match (!paths.is_empty()).then(|| watch(&self.sender, &paths)).transpose() {
+            Ok(outside_watch) => self.outside_watch = outside_watch,
+            Err(error) => {
+                tracing::warn!("sharp can't watch the folders outside the project: {error}.");
+                return;
             }
         }
         self.outside = folders;
@@ -173,7 +189,7 @@ impl Changes {
     pub(crate) fn wait(&mut self) -> Result<PathBuf, Error> {
         let changed = loop {
             let event = self.events.recv().map_err(|_| DatabaseError::WatcherNotActive)?;
-            if let Some(path) = self.changed(&event) {
+            if let Some(path) = event.ok().and_then(|event| self.changed(&event)) {
                 break path;
             }
         };
@@ -181,7 +197,7 @@ impl Changes {
         let mut settled = clock.now() + SETTLE;
         while let Some(left) = settled.checked_duration_since(clock.now()) {
             match self.events.recv_timeout(left) {
-                Ok(event) if self.changed(&event).is_some() => settled = clock.now() + SETTLE,
+                Ok(Ok(event)) if self.changed(&event).is_some() => settled = clock.now() + SETTLE,
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -191,6 +207,9 @@ impl Changes {
     }
 
     fn changed(&self, event: &notify::Event) -> Option<PathBuf> {
+        if event.need_rescan() {
+            return Some(event.paths.first().cloned().unwrap_or_else(|| self.root.clone()));
+        }
         let entries = match event.kind {
             EventKind::Access(_) => return None,
             EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => true,
