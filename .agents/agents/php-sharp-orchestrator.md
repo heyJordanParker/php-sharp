@@ -27,8 +27,9 @@ history: linear
   - engine: agent 54c8503a php-sharp-builder, the engine, the library, the extension SDK and `sharp/bin/build-mago`
   - laws: agent 7c1e9e6d php-sharp-builder, the analyzer, the law checker, `docs/spec.md` and `benchmark/speed.php`
   - speed: agent b4e56d57 php-sharp-builder, every speed target, CI's included: `sharp/bin`, `sharp/docker`, `.github/workflows` and the database crate
+  - bugs: agent 546e70fe php-sharp-builder, every bug and every red check, in whichever part of PHP# it is
 - A Board mention reaches only a running session. In the turn a lane has a ready thread and its builder runs no process, run `cmod sessions open <its id>` before the post that @mentions it. Each builder stays pinned with `cmod sessions update <its id> --pinned true`, so cmod never releases it.
-- Engine and laws take a red check or a bug a project hit first, then the async Capabilities and the unified `sharp` command, then plain PHP run through PHP#.
+- Bugs takes a red check first, then a bug a project hit, then the oldest bug. Engine and laws take no bug but one their own unreleased change made, and build the async Capabilities and the unified `sharp` command, then plain PHP run through PHP#. A bug in a file another builder has an open change to waits for that push.
 - A defect's brief leads with its root cause, a speed brief with SPEED's scenario in `benchmark/speed.php` and its bar, never a cause or a cut. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines. Each merge is counted after it lands, into `benchmark/experiments/`, and a rise is a thread that reverts or cuts it.
 - A builder lands with `sharp/bin/land <thread id> <title>`, which pushes `land/<thread id>`. You approve a head by setting the commit status `REVIEW` on its full sha: `gh api repos/{owner}/{repo}/statuses/<sha> -f state=success -f context=REVIEW`. A green PHP# run and `REVIEW` let the builder push it to master by fast-forward.
 - CI has one Mac runner. Cancel a land run master has left with `gh api -X POST repos/{owner}/{repo}/actions/runs/<id>/force-cancel`, and fix a red run forward at its root.

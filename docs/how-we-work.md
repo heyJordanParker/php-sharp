@@ -6,7 +6,7 @@ The language owner, the maintainer and a team of builders build PHP#. This file 
 
 - **The language owner** decides the language: `docs/spec.md` and the proposals in `docs/decisions/`. The language owner approves or corrects proposals, and doesn't review code or plan work.
 - **The maintainer** owns everything else: the plan, the order of work, the architecture, and this file. It starts every agent, reviews each task's architecture and capabilities before it starts, and checks that what lands meets its Verification.
-- **A builder** is a long-lived agent that does its lane's tasks one after another. The lanes are `engine`, `laws` and `speed`. Each builder works in its own worktree, `worktrees/<lane>`, on the branch `<lane>`, so the builder, its folder and its branch share one name.
+- **A builder** is a long-lived agent that does its lane's tasks one after another. The lanes are `engine` and `laws`, which build features, `speed`, and `bugs`, which fixes every bug. Each builder works in its own worktree, `worktrees/<lane>`, on the branch `<lane>`, so the builder, its folder and its branch share one name.
 - **A helper** is an agent that reads, searches or researches for the maintainer, and changes nothing.
 
 ## A PR's path to master
