@@ -8,27 +8,37 @@ The thread is #th_hzomkm3zpwcq.
 
 `sharp` keeps a folder for each project with an extension host, and a file `root` in it that names the project. A project's first build makes its own folder, and first deletes each folder whose `root` names a project that is gone. `make_hosts_folder` writes `root` with `fs::write`, which empties the file before it fills it. A build that reads it in between sees an empty name, which is no folder, so it deletes a folder that is in use.
 
-It takes two first builds in one instant, as CI and several agents on one machine run them. With an empty `root` in place, another project's build deleted the live folder each time.
+It takes two first builds in one instant, as CI and several agents on one machine run them. The loss is counted (#th_hzomkm3zpwcq-32kvpj): 8 threads that make the folders of 100 projects each, all there, on 5 fresh caches, lose 4 to 10 folders in each of 10 runs. With the change below they lose none in 10.
 
-## Modules
+## sharp/mago
 
-- `sharp/mago`: no change to its Module.md.
-  - Capabilities: "A PHP# developer can compile a project".
-  - Depends on: no change.
+### Capabilities
 
-Overlaps: none.
+Its Build group, unchanged. The line this mends:
 
-## Capability changes
+```diff
+  - A PHP# developer can compile a project.
+```
+
+### Precedent
+
+Git's object store, which `.sharp/` already copies: a file is written under another name and renamed into place, so a reader sees all of it or none. No deviation.
+
+### API changes
+
+none
+
+### Depends on
+
+no change.
+
+## Overlaps
 
 none
 
 ## UX changes
 
 none. A build that failed ends as any build does.
-
-## Precedent
-
-Git's object store, which `.sharp/` already copies: a file is written under another name and renamed into place, so a reader sees all of it or none. No deviation.
 
 ## Architecture
 
@@ -44,10 +54,10 @@ Rejected: opening the lock again after `EINVAL`. The folder would still be delet
 
 ## Verification
 
-- `cargo test -p mago compile::`: one thread makes 2,000 hosts' folders while another reads each `root` as it appears. It never reads an empty one. Today it does.
+- `cargo test -p mago make_hosts_folder`: 8 threads make the folders of 100 projects each on one cache, about 4 s. At the end every folder is there and holds its `root`. Today 9 of 10 runs lose one.
 
 ## Done when
 
-1. That test fails before the change and passes after it.
-2. The whole `mago` test set passes 12 times in a row on the test host, with the load of each run.
+1. That test on 5 fresh caches a run, 10 runs in turn with today's code on the test host: today every run loses a folder, and with the change no run does. The load of each is posted.
+2. The `mago` test set passes with the change.
 3. A `fix:` commit with its changelog.
