@@ -9,6 +9,8 @@ use mago_reporting::ReportingFormat;
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
+use crate::commands::changes;
+use crate::commands::changes::Changes;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
 use crate::commands::outcome::CommandOutcome;
@@ -34,7 +36,7 @@ pub struct BuildCommand {
     #[arg(long, value_name = "PATH", conflicts_with = "watch")]
     pub stdin_input: Option<PathBuf>,
 
-    /// Check and compile again each time a file changes, and keep the compile server running.
+    /// Check and compile again each time a file changes.
     #[arg(long)]
     pub watch: bool,
 
@@ -64,6 +66,9 @@ impl Default for BuildCommand {
 
 impl BuildCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        if self.watch {
+            return watch(&configuration);
+        }
         let reporting = ReportingArgs { reporting_format: self.reporting_format, ..ReportingArgs::default() };
         let stdin_input = self.stdin_input.is_some();
         let whole_project = !self.staged && !stdin_input && self.path.is_empty();
@@ -73,7 +78,6 @@ impl BuildCommand {
             path: path.clone(),
             staged: self.staged,
             stdin_input,
-            watch: self.watch,
             keeps_hosts_run: true,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()
@@ -81,7 +85,7 @@ impl BuildCommand {
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
         let summary = outcome.summary.take();
         let files = outcome.carries.files.take().filter(|_| whole_project);
-        if self.watch || outcome.exit_code != ExitCode::SUCCESS {
+        if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
 
@@ -107,5 +111,16 @@ impl BuildCommand {
         }
 
         Ok(outcome)
+    }
+}
+
+fn watch(configuration: &Configuration) -> Result<CommandOutcome, Error> {
+    let mut changes = Changes::of(configuration, &[])?;
+    loop {
+        changes::build()?;
+        changes.follow_the_last_build();
+        tracing::info!("Watching for changes. Press Ctrl+C to stop.");
+        let changed = changes.wait()?;
+        tracing::info!("{} changed.", changed.display());
     }
 }
