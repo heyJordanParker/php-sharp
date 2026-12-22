@@ -61,7 +61,7 @@ Never run the full suite or a whole test folder. CI runs it on the exact commit 
 This section adds to /build's step 4. Commit each thread's work the moment its Done when lines pass.
 
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
-2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits.
+2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there.
 4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`, and you wait for nobody before it.
 5. Post that commit and its Evidence in the thread at once, @mentioning the orchestrator, who sets `REVIEW` on it. Keep your claim, and start /board's `gh run watch` line in the background.
