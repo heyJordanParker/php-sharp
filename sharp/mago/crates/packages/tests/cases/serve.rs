@@ -15,6 +15,10 @@ pub struct Served {
 }
 
 pub fn serve(files: Vec<(String, u16, String)>) -> Served {
+    serve_bytes(files.into_iter().map(|(path, status, body)| (path, status, body.into_bytes())).collect())
+}
+
+pub fn serve_bytes(files: Vec<(String, u16, Vec<u8>)>) -> Served {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -42,18 +46,19 @@ pub fn serve(files: Vec<(String, u16, String)>) -> Served {
 
             let path = request.split_whitespace().nth(1).unwrap_or_default().to_owned();
             let (mut status, mut body) =
-                files.iter().find(|file| file.0 == path).map_or((404, String::new()), |file| (file.1, file.2.clone()));
+                files.iter().find(|file| file.0 == path).map_or((404, Vec::new()), |file| (file.1, file.2.clone()));
             if request.to_ascii_lowercase().contains("if-modified-since:") {
-                (status, body) = (304, String::new());
+                (status, body) = (304, Vec::new());
             }
             seen.lock().unwrap().push(request);
             write!(
                 stream,
                 "HTTP/1.1 {status} -\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
+                 Connection: close\r\n\r\n",
                 body.len()
             )
             .unwrap();
+            stream.write_all(&body).unwrap();
         }
     });
 
