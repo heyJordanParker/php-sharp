@@ -1,5 +1,5 @@
 //! The worker management messages a host's worker answers beside its extensions' requests: the reduction of every
-//! worker's state and the issues it reports, and the question whether a worker loaded one of some classes.
+//! worker's state and the issues it reports.
 
 use mago_extension_api::Value;
 use mago_extension_api::ValueReader;
@@ -10,34 +10,12 @@ use mago_extension_api::WorkerError;
 const PROTOCOL: &[u8] = b"worker";
 const COLLECT_REQUEST: u16 = 1;
 const REDUCE_REQUEST: u16 = 2;
-const CLASS_LOADS_REQUEST: u16 = 3;
 const COLLECT_RESPONSE: u16 = 0x8001;
 const REDUCE_RESPONSE: u16 = 0x8002;
-const CLASS_LOADS_RESPONSE: u16 = 0x8003;
 const MAXIMUM_REDUCERS: usize = 0x0000_4000;
 
 pub(crate) fn collect_request() -> Vec<Value> {
     message_writer(COLLECT_REQUEST).finish()
-}
-
-/// Asks a worker whether its class loads hold one of `classes`, each a lowercase class name.
-pub(crate) fn class_loads_request(classes: &[&[u8]]) -> Result<Vec<Value>, WorkerError> {
-    let mut writer = message_writer(CLASS_LOADS_REQUEST);
-    writer.write_length(classes.len()).map_err(invalid_response)?;
-    for class in classes {
-        writer.write_bytes(class).map_err(invalid_response)?;
-    }
-
-    Ok(writer.finish())
-}
-
-/// Whether the worker answered that its class loads hold one of the classes asked after.
-pub(crate) fn decode_class_loads_response(payload: &[Value]) -> Result<bool, WorkerError> {
-    let mut reader = message_reader(payload, CLASS_LOADS_RESPONSE)?;
-    let holds = reader.read_bool("class loads answer").map_err(invalid_response)?;
-    reader.finish().map_err(invalid_response)?;
-
-    Ok(holds)
 }
 
 pub(crate) fn decode_collect_response(payload: &[Value]) -> Result<bool, WorkerError> {

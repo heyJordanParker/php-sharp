@@ -92,12 +92,11 @@ struct Bootstrap {
     request: Vec<Value>,
 }
 
-/// What one thread's interpreter has done: its id, the last bootstrap it received, and how many reloads it checked.
+/// What one thread's interpreter has done: its id and the last bootstrap it received.
 #[derive(Debug, Clone, Copy)]
 struct Prepared {
     interpreter: u64,
     replayed: u64,
-    reloads: usize,
 }
 
 /// Every extension host mago runs, in the engine they share.
@@ -109,7 +108,6 @@ pub struct Hosts {
     directory: PathBuf,
     bootstraps: Mutex<Vec<Bootstrap>>,
     next_bootstrap: AtomicU64,
-    reloads: Mutex<Vec<Vec<u8>>>,
     reducing: Vec<AtomicBool>,
     /// Whether a thread of a rayon pool started an interpreter, so the reduction and the stop reach that pool's threads.
     /// While none has, they run on the calling thread alone: a rayon broadcast waits for every thread of the pool, and
@@ -167,7 +165,6 @@ impl Hosts {
             directory,
             bootstraps: Mutex::default(),
             next_bootstrap: AtomicU64::new(1),
-            reloads: Mutex::default(),
             reducing,
             pooled: AtomicBool::new(false),
         }))
@@ -187,15 +184,15 @@ impl Hosts {
     }
 
     /// Makes the calling thread's interpreter ready for a request: starts one that loads every host and receives every
-    /// bootstrap, or brings the one that runs up to date, starting it again when it loaded a class that changed.
+    /// bootstrap, or brings the one that runs up to date.
     fn prepare(&self) -> Result<(), WorkerError> {
         let current = self.engine.interpreter();
         let prepared = PREPARED
             .with_borrow(|prepared| prepared.get(&self.id).copied())
             .filter(|prepared| Some(prepared.interpreter) == current);
         match prepared {
-            Some(prepared) if !self.reloaded(prepared)? => self.replay(prepared.replayed),
-            _ => self.start(),
+            Some(prepared) => self.replay(prepared.replayed),
+            None => self.start(),
         }
     }
 
@@ -227,9 +224,7 @@ impl Hosts {
         if rayon::current_thread_index().is_some() {
             self.pooled.store(true, Ordering::Release);
         }
-        PREPARED.with_borrow_mut(|prepared| {
-            prepared.insert(self.id, Prepared { interpreter, replayed: 0, reloads: lock(&self.reloads).len() })
-        });
+        PREPARED.with_borrow_mut(|prepared| prepared.insert(self.id, Prepared { interpreter, replayed: 0 }));
 
         self.replay(0)
     }
@@ -255,35 +250,6 @@ impl Hosts {
                 prepared.replayed = prepared.replayed.max(sequence);
             }
         });
-    }
-
-    /// Asks the calling thread's interpreter whether it loaded a class that changed since it last checked, and starts it
-    /// again on its next call when it did. Returns whether it starts again.
-    fn reloaded(&self, prepared: Prepared) -> Result<bool, WorkerError> {
-        let changed: Vec<Vec<u8>> = lock(&self.reloads)[prepared.reloads..].to_vec();
-        if changed.is_empty() {
-            return Ok(false);
-        }
-
-        let classes: Vec<&[u8]> = changed.iter().map(Vec::as_slice).collect();
-        let answer = self.handle(0, reduction::class_loads_request(&classes)?, None, &mut no_queries)?;
-        if reduction::decode_class_loads_response(&answer)? {
-            tracing::debug!(
-                interpreter = prepared.interpreter,
-                "Starting an interpreter again: a class it loaded changed."
-            );
-            self.engine.reset(prepared.interpreter);
-            PREPARED.with_borrow_mut(|prepared| prepared.remove(&self.id));
-            return Ok(true);
-        }
-
-        PREPARED.with_borrow_mut(|held| {
-            if let Some(held) = held.get_mut(&self.id) {
-                held.reloads = prepared.reloads + changed.len();
-            }
-        });
-
-        Ok(false)
     }
 
     /// The error for host `second`, whose file declares `class`, which an earlier host's file declared: a new
@@ -479,10 +445,6 @@ impl ExtensionHost for Host {
     ) -> Result<Vec<Value>, WorkerError> {
         self.hosts.prepare()?;
         self.hosts.handle(self.index, request, running, handler)
-    }
-
-    fn reload_holding(&self, classes: &[&[u8]]) {
-        lock(&self.hosts.reloads).extend(classes.iter().map(|class| class.to_vec()));
     }
 
     fn enable_worker_reduction(&self) {
