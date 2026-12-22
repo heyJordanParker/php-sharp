@@ -1,3 +1,5 @@
+module
+
 /-!
 A PHP# interface: the type of the objects that implement it.
 
@@ -5,6 +7,8 @@ A law that reaches an interface holds for every class that implements it, today'
 nothing about the interface's values. A law passes them along and passes a class's value where the interface is
 expected, through `upcast`. It never calls their methods, since the implementation that runs is chosen at run time.
 -/
+
+@[expose] public section
 
 namespace Sharp
 

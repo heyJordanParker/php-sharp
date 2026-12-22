@@ -30,6 +30,7 @@ check that has none stopped. A runner that answers on one thread stopped in a ge
 the next runner gets the module among the request's stopped ones, which refuse each check that reaches them without
 elaborating them again.
 -/
+import Sharp.Lean.Imports
 import Sharp.Lean.Proof
 import Lean.Elab.Frontend
 
@@ -157,6 +158,15 @@ def hasGap (axioms : Array Name) : Bool := axioms.any (!standardAxioms.contains 
 #guard hasGap #[``sorryAx]
 #guard hasGap #[`Sharp.unproven]
 
+/-- The names one list of `Sharp/Lean/Imports.lean` holds, one on each line. -/
+def listed (text : String) : NameSet :=
+  (text.splitOn "\n").foldl (init := {}) fun names line => if line.isEmpty then names else names.insert line.toName
+
+/-- The library names that are an axiom outside the standard set, or rest on one. -/
+def refused : Std.HashSet String := Std.HashSet.ofList (Imports.refused.splitOn "\n")
+
+#guard refused.contains "sorryAx" && refused.contains "Lean.ofReduceBool" && !refused.contains "propext"
+
 /-- The options every generated module and theorem elaborates with: Lean's linters off, since no warning reaches an
 answer. -/
 def unlinted : Options := ({} : Options).setBool `linter.all false
@@ -266,6 +276,9 @@ def elaborate (env : Environment) (statement : Name) (text : String) (heartbeats
       else if rejected.isNone then rejected := some text
   let declared := elaborated.contains name
   let axioms ← if declared then runCore elaborated (collectAxioms name) else pure #[]
+  -- The import reads no proof of most library theorems, so Lean counts each as an axiom here. The list made from the
+  -- whole library says which of them rest on one, and an axiom of a generated module is no imported name.
+  let axioms := axioms.filter fun used => refused.contains used.toString || (elaborated.getModuleIdxFor? used).isNone
   let declaration := match elaborated.find? name with
     | some (.thmInfo val) =>
       let uses := (ConstantInfo.thmInfo val).getUsedConstantsAsSet
@@ -603,13 +616,38 @@ def found (module : Name) : IO Bool := do
 def specializationCache : String :=
   "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
 
+/-- The files the import reads of each library module: its statements, with its proofs when `whole` holds it or it is
+PHP#'s own, and its compiled code when it is PHP#'s own or holds nothing else. -/
+def artifacts (whole : NameSet) : IO (NameMap ImportArtifacts) := do
+  let irAlone := listed Imports.irAlone
+  let mut arts : NameMap ImportArtifacts := {}
+  for module in listed Imports.library do
+    let olean ← findOLean module
+    let own := module.getRoot == `Sharp
+    let parts := if own || whole.contains module then
+        #[olean, olean.addExtension "server", olean.addExtension "private"] else #[olean]
+    let ir := if own || irAlone.contains module then #[olean.withExtension "ir.sig", olean.withExtension "ir"] else #[]
+    arts := arts.insert module (.ofArrays #[← parts.filterM (·.pathExists), ← ir.filterM (·.pathExists)])
+  return arts
+
 /-- The environment of the runtime library `library`, with the state of every persistent extension built from its
 imported entries, in the order Lean registers them, except the state of the specialization cache, which stays empty:
 the cache holds each specialization Lean's own modules made, which only the code generator reads, and it builds one
 that a miss asks for in the module it compiles. Lean's own import builds all of them, so this loop is its
-`finalizePersistentExtensions` without that one. -/
+`finalizePersistentExtensions` without that one.
+
+The import reads each module's statements and leaves its proofs on disk, as Lean's module system does for a module that
+imports it. It reads whole each module whose bodies a law's proof unfolds, and a module's compiled code only when the
+module holds nothing else. `Sharp/Lean/Imports.lean` lists both. -/
 def importLibrary (library : Array Name) : IO Environment := do
-  let mut env ← importModules (library.map ({ module := · })) {} (leakEnv := true) (loadExts := false)
+  let whole := listed Imports.whole
+  -- The library comes first, as in the import that made the lists: what Lean holds of a module, and the order its
+  -- instances and simp lemmas register in, both follow the order of the imports.
+  let imports : Array Import := (library ++ whole.toList.toArray).map ({ module := ·, importAll := true })
+  let arts ← artifacts whole
+  let mut env ← withImporting do
+    let (_, state) ← importModulesCore (globalLevel := .exported) imports arts |>.run
+    finalizeImport state imports {} (leakEnv := true) (loadExts := false) (level := .exported) (isModule := false)
   unless (← persistentEnvExtensionsRef.get).any (·.name.toString == specializationCache) do
     throw <| IO.userError s!"Lean registers no persistent extension named {specializationCache}"
   let mut index := 0

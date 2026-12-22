@@ -60,6 +60,7 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
+      lean: ${{ steps.lean.outputs.changed }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
       # a full checkout fetched all 36,443 files, 306.8 MB, in every job, 2.2 to 9.2 s of each checkout on staging run
@@ -124,6 +125,18 @@ jobs:
           sha=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "This push's changes start at $sha."
+      # A land that changes Lean's version or PHP#'s Lean library writes Sharp/Lean/Imports.lean again in MAC_TESTS.
+      - name: Find whether the land changes Lean's version or PHP#'s Lean library
+        id: lean
+        if: *land
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          files=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" --jq '.files[].filename')
+          library='^sharp/mago/crates/sharp-lean/lean/(lean-toolchain|Sharp/Lean/(Int|Interface|Law|Map|Proof|Steps|String)\.lean)$'
+          if grep -qE "$library" <<< "$files"; then changed=true; else changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       # A landing releases at the version of its tip's Version trailer, which sharp/bin/land's `release: <version>`
       # commit writes and BUILD_MAGO_ENGINE, BUILD_RELEASE and IMAGE build at, as semantic-release's release commit names
       # its version. A land push whose tip holds none fails here, before any build.
@@ -1831,6 +1844,15 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
         run: sharp/bin/build-mago --quiet
+      # The law checker reads its lists of modules and names from Sharp/Lean/Imports.lean, which generate-imports.lean
+      # writes from Lean, PHP#'s Lean library and the translator, on the library the build above compiled.
+      - name: Sharp/Lean/Imports.lean is what generate-imports.lean writes
+        if: needs.CHANGES.outputs.lean == 'true'
+        run: |
+          crate="$GITHUB_WORKSPACE/sharp/mago/crates/sharp-lean"
+          cd sharp/build/darwin-arm64/mago/debug/build/sharp-lean-checker
+          lake env lean --run "$crate/generate-imports.lean" "$crate/src" "$RUNNER_TEMP/Imports.lean"
+          diff "$crate/lean/Sharp/Lean/Imports.lean" "$RUNNER_TEMP/Imports.lean"
       # One sharp/bin/test runs the PHP# suite and sharp's workspace tests in one pool of the Mac's cores, the
       # whole-project proof of sharp convert among them, as sharp/bin/test explains. The pool runs as many slots as sharp/bin/jobs prints on the runner, its machine's 8 CPUs: the laws test
       # binary took 73.2 s and 604.0 CPU-s at 8 at once, and 101.3 s and 883.6 CPU-s at 10, where its user time and page

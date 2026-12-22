@@ -5,6 +5,8 @@ extend-exclude = [
     "crates/codex/tests/",
     "crates/analyzer/tests/cases/",
     "crates/prelude/assets/extensions",
+    # Lean module and constant names, as Lean writes them
+    "crates/sharp-lean/lean/Sharp/Lean/Imports.lean",
     "docs/",
 ]
 ignore-hidden = false

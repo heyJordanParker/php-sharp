@@ -1,4 +1,8 @@
-import Sharp.Lean.Int
+module
+
+public import Sharp.Lean.Int
+
+@[expose] public section
 
 /-!
 PHP# `Map<TKey, TValue>` (spec section 12): its entries in the order their keys were first set, each key once.
