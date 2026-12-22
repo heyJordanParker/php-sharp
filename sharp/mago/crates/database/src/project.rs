@@ -321,7 +321,7 @@ fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
         "git" => {
             let at: Vec<&str> = ["branch", "tag", "rev"].into_iter().filter(|key| entry.contains_key(*key)).collect();
             if let [one, two, ..] = at.as_slice() {
-                return Err(format!("\"{name}\" names both {one} and {two}. A git package is at one."));
+                return Err(format!("\"{name}\" names both {one} and {two}. Name one."));
             }
             let mut query = Vec::new();
             for key in ["branch", "tag", "rev", "subdirectory"] {
