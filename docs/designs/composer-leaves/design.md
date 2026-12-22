@@ -6,9 +6,9 @@ The thread is #th_mxoecvugml7a.
 
 PHP# installs packages in two ways and reads two project formats. A project with a `composer.json` still runs Composer, a PHP program, so every archive and image carries it, and Composer needs a PHP engine to run.
 
-The projects that must move first can't. `sharp init` refuses even a new Laravel app, because Laravel keeps PHP classes in `database/` beside `app/`. Moved by hand, the app is refused for a missing `Database\Factories\UserFactory`. I ran both on 0.24.125 with Laravel 13.
+The projects that must move first can't. `sharp init` refuses even a new Laravel app, because Laravel keeps PHP classes in `database/` beside `app/`. I ran it on 0.24.125 with Laravel 13.
 
-Two projects of ours run on PHP# with a `composer.json`, and both use Laravel.
+Two of our projects run on PHP# with a `composer.json`, both with Laravel. The production one has its extension host's PHP# code in `tools/`, lists folders that are gone or hold no class, and has `Tests\Lib` in `tests/lib`. `sharp init` refuses that too.
 
 Source: the language owner ruled in #th_dljnuvv3gz2s-2sibpj that support for Composer isn't kept, and wrote on 2026-12-22, in #th_fgvsf6d2h76s-3i51:
 > Get them going
@@ -30,8 +30,8 @@ Source: the language owner ruled in #th_dljnuvv3gz2s-2sibpj that support for Com
 ```
 
 - Any registry that serves Composer's index still works, through `channels`.
-- The release pin exists today, in `composer.lock`. It would go with that file.
-- "Can move a composer.json project to a sharp.toml, once" stays for good.
+- The release pin exists today, in `composer.lock`, and would go with it.
+- "Can move a composer.json project to a sharp.toml, once" stays.
 
 ### Precedent
 
@@ -55,11 +55,13 @@ requires-sharp = "0.24.130"
 "acme/shop-database" = { path = "database" }
 ```
 
-**`requires-sharp`** takes a version or a range, and refuses any other release as the pin in `composer.lock` does today. Without it a project builds with any release.
+**`requires-sharp`** takes a version or a range, and refuses any other release as the pin in `composer.lock` does today.
 
-**An `ext-` entry** asks for a PHP extension. The build loads it, and refuses the project when PHP# doesn't hold it. What a package asks for loads the same way. Today a `sharp.toml` project loads neither.
+**An `ext-` entry** asks for a PHP extension. The build loads it, or refuses the project when PHP# doesn't hold it. What a package asks for loads the same way. Today neither loads.
 
-**A `path` entry is copied again by each build,** when its files changed. Today only `restore` copies it.
+**A `path` folder inside the project is used where it is.** So `php artisan db:seed` runs an edited seeder at once, and finds one that `make:seeder` just wrote, as today. The build reads its classes there. It holds plain PHP only: section 35 of the spec still refuses a PHP# file outside `app/` and `tests/`.
+
+**A workspace neighbor, or a `path` folder outside the project, is copied again by each build,** when its files changed. Today only `restore` copies it.
 
 **`sharp init` moves these:**
 
@@ -69,17 +71,19 @@ requires-sharp = "0.24.130"
 | `type: library` | `library = true` |
 | `require`, `require-dev`, `ext-*` | `[dependencies]`, `[feature.test.dependencies]`, locked at `composer.lock`'s versions |
 | `repositories` | `channels`, or the entry's `git`, `path` or `url` |
-| `autoload` entries inside `app/` or `tests/` whose namespace follows the folder | nothing, since the project's shape covers them |
-| `autoload` entries in any other top folder, `classmap`, `files` and excludes too | one package for that folder: a `composer.json` in it with those entries, and a `path` entry |
+| PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with their namespace and the host's `file`, as `sharp format` does today |
+| `autoload` entries inside `app/` or `tests/` | nothing: the build finds a PHP# class by its declared name, whatever its folder's letter case |
+| `autoload` and `classmap` entries whose folder is gone or holds no class | nothing, and it names them |
+| any other top folder's `autoload`, `classmap`, `files` and excludes | one package: a `composer.json` in that folder with those entries, and a `path` entry |
 | the pin in `composer.lock` | `requires-sharp`, at the release that runs `init` |
 | `exclude-from-classmap` inside `app/` or `tests/` | `exclude` |
 | `php`, `config`, the plugin | nothing |
 
-**It names every other key it leaves out,** `scripts` among them, and says what to write instead. An `autoload` entry inside `app/` or `tests/` that breaks the shape stops it before it changes anything, and the error names the folder and its namespace.
+**It names every other key it leaves out,** as `scripts`, and what to write instead. A plain PHP class inside `app/` or `tests/` whose folder doesn't spell its namespace stops it before it changes anything, since PHP loads it by its path. The error lists each folder with its `git mv`.
 
-**It then deletes** `composer.json`, `composer.lock` and `vendor/`. In a project with `laravel/framework`, `composer.json` stays with `app/`'s `autoload` entry and `extra`, because Laravel reads both from it. That file is Laravel's, and `sharp` doesn't use it.
+**It then deletes** `composer.json`, `composer.lock` and `vendor/`. With `laravel/framework`, `composer.json` stays with `app/`'s `autoload` entry and `extra`, which only Laravel reads.
 
-A new Laravel app ends with two small `composer.json` files: Laravel's, and the one in `database/`.
+A new Laravel app ends with two small `composer.json` files: Laravel's, and the one in `database/`. Our production project ends with Laravel's alone.
 
 ### Depends on
 
@@ -89,9 +93,11 @@ A new Laravel app ends with two small `composer.json` files: Laravel's, and the 
 
 ## Overlaps
 
-#th_iug4hw2ah46k is built first. It adds `library = true` and the copy each build makes of a workspace neighbor, which this gives every `path` entry. It also keeps a service with packages in its `composer.json` working as today, and task 2 ends that.
+#th_iug4hw2ah46k is built first. It adds `library = true` and the copy each build makes. Task 2 ends its support for a service with packages in `composer.json`.
 
 ## UX changes
+
+The `UX.md` lines on Composer's progress go.
 
 ```diff
   ## Move a composer.json project to sharp.toml
@@ -102,8 +108,6 @@ A new Laravel app ends with two small `composer.json` files: Laravel's, and the 
 + Goes to: `sharp restore`.
 ```
 
-"Install the packages" and "Add a package" each lose their sentence about Composer's progress.
-
 ```text
 error: composer.json lists packages, and PHP# no longer reads them there.
   Run `sharp init` to move them to sharp.toml.
@@ -113,50 +117,58 @@ error: composer.json lists packages, and PHP# no longer reads them there.
 
 1. **One Precedent:** pixi, for the file and for moving to it.
 2. **Each Module's Precedent still holds.** .NET still names the commands.
-3. **From first principles** a project needs one file that says what it is, and one program that installs its packages.
+3. **From first principles** a project needs one file and one installer.
 4. **Today's Architecture supports it.** `sharp restore` installs without Composer since 0.24.112.
 
 A package's own `composer.json` is still read, since Packagist's packages describe themselves in it. `sharp restore` still writes `vendor/composer/`, where PHP packages read `InstalledVersions`.
 
 **The work is two tasks:**
 
-1. **Everything can move, and nothing is removed.** `sharp init`, `ext-`, `requires-sharp`, and the copy of a `path` entry. A `composer.json` beside `sharp.toml` may hold `autoload` and `extra`. One that lists packages works as today. `sharp format` writes a `mago.toml`'s settings to `sharp.toml`, and no longer to a new `composer.json`.
+1. **Everything can move, and nothing is removed.** `sharp init`, `ext-`, `requires-sharp`, and both kinds of `path` folder. A `composer.json` beside `sharp.toml` may hold `autoload` and `extra`. One that lists packages works as today. `sharp format` moves `mago.toml`'s settings to `sharp.toml`.
 2. **Composer goes,** in one release:
    - every reader in #th_mxoecvugml7a-3k93pj, except `sharp init` and the check behind the error above
    - every carrier in #th_mxoecvugml7a-3k99pj: `composer.phar`, the plugin, and its release job
    - our own CI, benchmarks and scripts move to `sharp restore`
 
-**Task 2 waits for one production project.** Its first step is a move to the newest release, which is work of its own: on the frozen project that alone gives 1,745 errors. Once task 1 is released, its orchestrator gets a task for both.
+**Task 2 waits for one production project.** It first moves to the newest release, which alone gives 1,745 errors on the frozen project. Once task 1 is released, its orchestrator gets a task for both.
 
-**The two packages stay on Packagist** at their last version, so an older project still installs.
+**The two packages stay on Packagist** for older projects.
 
 **Rejected:**
 
-- A `sharp.toml` key for each other source folder, which brings back the layouts the one project shape ended.
+- A `sharp.toml` key for each source folder, which brings back many layouts.
 - Moving `database/`'s classes into `app/`. Laravel looks for factories in `Database\Factories`.
-- Converting `scripts`, `conflict`, `replace` and `provide`, for two projects that move once.
+- Copying a project's folder into `vendor/`, where an edited seeder runs old code until a build.
+- Converting `scripts`, `conflict`, `replace` and `provide`.
 
 ## Verification
 
 | System | Check | Expected |
 | --- | --- | --- |
 | Laravel | `init`, `restore`, `build` on a new Laravel 13 app | no edit by hand, and it builds |
-| Its commands | add a command that makes a `User` factory, then `php artisan` runs it | it prints `Database\Factories\UserFactory` |
-| An edit | change the factory, then `sharp build` | the new code runs, with no `restore` |
-| The frozen project | the same three commands, on one release before and after the move | every error that differs is explained, and none is a missing class |
+| Its commands | `php artisan` runs an added command that makes a `User` factory | it prints `Database\Factories\UserFactory` |
+| An edit | change a factory, then `php artisan`, with no build | the new code runs |
+| A new class | `php artisan make:seeder`, then `db:seed --class` with it | it runs, with no build |
+| The production shape | the three commands on a test project with a host in `tools/`, a gone `database/factories`, a `bootstrap/` classmap with no class, and `Tests\Lib` in `tests/lib` | it builds, its tests and host's rule run, and one `composer.json` is left |
+| The frozen project | the three commands, on one release before and after the move | `init` finishes, or its error lists each `git mv` and it finishes after them. Each build error that differs is explained, none a missing class |
 | Versions | each package before and after | the same |
 | Packages in `composer.json`, after task 1 | `restore` beside a `sharp.toml` | installs as today |
 | Extensions | a package that asks for `ext-redis` | the build lists `redis` |
-| `requires-sharp` | another release than the one running | the refusal of today |
+| `requires-sharp` | another release | the refusal of today |
 | `mago.toml` | `sharp format` beside a `sharp.toml` | no `composer.json` appears |
 | A project not moved, after task 2 | `restore` and `build` | the error above |
 | Our CI, after task 2 | a full run | green, with no `composer` command |
 
-A hand-made move of a new Laravel app passes the first two today on 0.24.125, except for one wrong password error, #th_67bggubtxeu5.
+**What I ran on 0.24.125, by hand:**
+
+- A new Laravel app with `database/` copied builds, except for one wrong password error, #th_67bggubtxeu5.
+- With `database/` used where it is, PHP finds an edited factory and a new seeder with no build. The build doesn't read it yet.
+- `sharp format` moves a host from `tools/mago` to `app/Mago`, with its namespace and `file`.
+- The build maps `Tests.Lib.Money` to `tests/lib/Money.sharp`, and its test passes.
 
 ## Done when
 
-1. `sharp init && sharp restore && sharp build` passes on a new Laravel app, and `php artisan` runs its own command.
+1. `sharp init && sharp restore && sharp build` passes with no edit by hand on a new Laravel app and on the project with the production shape, and `php artisan` runs the app's own command.
 2. No archive or image holds `composer.phar`, and `sharp init` is the only command that takes anything from a project's `composer.json` or `composer.lock`.
 3. Each check above gives its expected result.
 
@@ -164,3 +176,4 @@ A hand-made move of a new Laravel app passes the first two today on 0.24.125, ex
 
 - 1: the first.
 - 2: one package for `database/`, a smaller `init`, and a new Laravel app as the main check.
+- 3: a folder of the project is used where it is, and the production project's shape moves.
