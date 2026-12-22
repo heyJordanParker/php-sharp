@@ -69,6 +69,8 @@ pub struct Root<'project> {
 pub struct Fetched<'lock> {
     pub package: &'lock Package,
     pub files: &'lock Path,
+    /// Whether `vendor/` links to the folder, so an edit there is an edit of the installed package.
+    pub editable: bool,
 }
 
 /// One package as it is being installed.
@@ -144,16 +146,22 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>]) -> Resul
 
     let mut installed = Vec::new();
     for fetched in packages {
-        let Fetched { package, files } = fetched;
+        let Fetched { package, files, editable } = fetched;
         let manifest = manifest(package, files)?;
         let folder = vendor.join(&package.name);
         // A folder an earlier restore filled with these very files stays as it is.
-        let kept = before
-            .get(&package.name)
-            .is_some_and(|(version, url)| *version == package.version && *url == package.url && folder.is_dir());
+        // A folder source has no hash, so nothing says its files are the ones installed.
+        let kept = !package.h1.is_empty()
+            && before
+                .get(&package.name)
+                .is_some_and(|(version, url)| *version == package.version && *url == package.url && folder.is_dir());
         if !kept {
             remove(&folder)?;
-            copy(files, &folder)?;
+            if *editable {
+                point(files, &folder)?;
+            } else {
+                copy(files, &folder)?;
+            }
         }
 
         installed.push(Installed { package, manifest });
@@ -282,6 +290,23 @@ fn link(source: &Path, target: &Path) -> Result<(), InstallError> {
 #[cfg(not(unix))]
 fn link(source: &Path, target: &Path) -> Result<(), InstallError> {
     fs::copy(source, target).map_err(unwritten(target)).map(drop)
+}
+
+/// Makes `target` a link to the folder `source`.
+#[cfg(unix)]
+fn point(source: &Path, target: &Path) -> Result<(), InstallError> {
+    let source = fs::canonicalize(source).map_err(unwritten(source))?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(unwritten(parent))?;
+    }
+
+    std::os::unix::fs::symlink(source, target).map_err(unwritten(target))
+}
+
+/// Where a link can't be made, the folder's files are copied.
+#[cfg(not(unix))]
+fn point(source: &Path, target: &Path) -> Result<(), InstallError> {
+    copy(source, target)
 }
 
 /// Composer's order: a package comes after each one it requires, and packages no other requires come last.
@@ -658,11 +683,11 @@ fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>]) -> String {
         Entry::Array(numbered.map(|(at, alias)| (at.to_string(), Entry::Value(quoted(alias)))).collect())
     };
     // `from` is the path of the folder from `vendor/composer/`.
-    let described = |version: &str, kind: &str, from: &str, aliases: Vec<String>| {
+    let described = |version: &str, kind: &str, from: &str, aliases: Vec<String>, commit: Option<&str>| {
         vec![
             ("'pretty_version'".to_owned(), text(version)),
             ("'version'".to_owned(), text(&normalized(version))),
-            ("'reference'".to_owned(), Entry::Value("null".to_owned())),
+            ("'reference'".to_owned(), Entry::Value(commit.map_or_else(|| "null".to_owned(), quoted))),
             ("'type'".to_owned(), text(kind)),
             ("'install_path'".to_owned(), Entry::Value(format!("__DIR__ . {}", quoted(from)))),
             ("'aliases'".to_owned(), aliased(aliases)),
@@ -670,13 +695,15 @@ fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>]) -> String {
     };
 
     let mut records: BTreeMap<&str, Record> = BTreeMap::new();
-    records.entry(root.name).or_default().fields = described(root.version, "library", "/../../", Vec::new());
+    records.entry(root.name).or_default().fields = described(root.version, "library", "/../../", Vec::new(), None);
     for Installed { package, manifest } in sorted {
         let kind = manifest.get("type").and_then(Value::as_str).unwrap_or("library");
         let from = format!("/../{}", package.name);
         let dev = !package.features.is_empty();
         let record = records.entry(&package.name).or_default();
-        record.fields = described(&package.version, kind, &from, aliases(package));
+        // A git package's commit is the reference `sharp.lock` holds.
+        let commit = package.url.strip_prefix("git+").and_then(|url| url.split_once('#')).map(|(_, commit)| commit);
+        record.fields = described(&package.version, kind, &from, aliases(package), commit);
         record.dev = dev;
     }
     for Installed { package, .. } in sorted {
@@ -709,7 +736,7 @@ fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>]) -> String {
     });
 
     let mut own = vec![("'name'".to_owned(), text(root.name))];
-    own.extend(described(root.version, "library", "/../../", Vec::new()));
+    own.extend(described(root.version, "library", "/../../", Vec::new(), None));
     own.push(("'dev'".to_owned(), Entry::Value("true".to_owned())));
     let whole = [("'root'".to_owned(), Entry::Array(own)), ("'versions'".to_owned(), Entry::Array(versions.collect()))];
 

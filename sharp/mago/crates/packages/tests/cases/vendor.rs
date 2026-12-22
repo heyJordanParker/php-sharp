@@ -44,8 +44,12 @@ fn restore(project: &Path, lock: &str) {
     let lock = Lock::parse(lock).unwrap();
     let folders: Vec<PathBuf> =
         lock.packages.iter().map(|package| fixtures().join("packages").join(&package.name)).collect();
-    let fetched: Vec<Fetched<'_>> =
-        lock.packages.iter().zip(&folders).map(|(package, files)| Fetched { package, files }).collect();
+    let fetched: Vec<Fetched<'_>> = lock
+        .packages
+        .iter()
+        .zip(&folders)
+        .map(|(package, files)| Fetched { package, files, editable: false })
+        .collect();
     let autoload = json!({"psr-4": {"App\\": "app/"}, "files": ["boot.php"], "classmap": ["database/"]});
 
     write(project, &Root { name: "acme/shop", version: "1.0.0", autoload: &autoload }, &fetched).unwrap();

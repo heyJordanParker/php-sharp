@@ -5,11 +5,14 @@ use std::fs;
 use std::io;
 use std::io::Cursor;
 use std::io::Read;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use mago_database::process::output;
 use zip::ZipArchive;
 
 use crate::lock::Package;
@@ -62,6 +65,19 @@ impl From<SourceError> for InstallError {
     }
 }
 
+/// A package's files as they were first fetched.
+#[derive(Debug)]
+pub struct Added {
+    /// Their folder in the cache.
+    pub folder: PathBuf,
+    /// Their hash, which a new entry of `sharp.lock` holds.
+    pub h1: String,
+    /// The address the entry holds. A git repository's ends in the commit the files are of.
+    pub url: String,
+    /// The version a git branch or tag names, as `dev-main`.
+    pub named: Option<String>,
+}
+
 /// The folder that keeps the files of each package fetched, `<name>/<hash>`.
 pub struct Store {
     folder: PathBuf,
@@ -73,16 +89,16 @@ impl Store {
         Self { folder }
     }
 
-    /// Fetches the archive at `url` and keeps its files, giving their folder and their hash, which a new entry of
-    /// `sharp.lock` holds. `token` is the login of the registry the address comes from.
+    /// Fetches the files at `url`, an archive's address or a git repository's `git+` address, and keeps them. `token` is
+    /// the login of the registry the address comes from.
     ///
     /// # Errors
     ///
-    /// When the archive can't be fetched or unpacked, or the cache can't be written.
-    pub fn add(&self, name: &str, url: &str, token: Option<&str>) -> Result<(PathBuf, String), InstallError> {
-        let (unpacked, h1) = self.unpack(name, url, token)?;
+    /// When the files can't be fetched or unpacked, or the cache can't be written.
+    pub fn add(&self, name: &str, url: &str, token: Option<&str>) -> Result<Added, InstallError> {
+        let (unpacked, h1, pinned, named) = self.unpack(name, url, token)?;
 
-        Ok((self.keep(&unpacked, name, &h1)?, h1))
+        Ok(Added { folder: self.keep(&unpacked, name, &h1)?, h1, url: pinned, named })
     }
 
     /// The files of a locked package: the cache's when it has them, which reads no network, and fetched otherwise.
@@ -103,7 +119,7 @@ impl Store {
             return if found == package.h1 { Ok(kept) } else { Err(changed()) };
         }
 
-        let (unpacked, h1) = self.unpack(&package.name, &package.url, token)?;
+        let (unpacked, h1, ..) = self.unpack(&package.name, &package.url, token)?;
         if h1 != package.h1 {
             discard(&unpacked);
 
@@ -118,18 +134,31 @@ impl Store {
         self.folder.join(name).join(h1.replace(':', "-").replace('/', "_"))
     }
 
-    /// Unpacks the archive at `url` into a folder of this run's own, and hashes it.
-    fn unpack(&self, name: &str, url: &str, token: Option<&str>) -> Result<(PathBuf, String), InstallError> {
+    /// Puts the files at `url` into a folder of this run's own, and hashes them.
+    fn unpack(&self, name: &str, url: &str, token: Option<&str>) -> Result<Unpacked, InstallError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
 
-        let archive = download(url, token)?;
+        if !is_package_name(name) {
+            return Err(InstallError::Name(name.to_owned()));
+        }
+
         let part = format!(".part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let folder = self.folder.join(name).join(part);
-        let unpacked = extract(&archive, &folder, url)
-            .and_then(|()| hash(&folder).map_err(|cause| InstallError::Cache { path: folder.clone(), cause }));
+        let fetched = match url.strip_prefix("git+") {
+            Some(repository) => clone(repository, &folder),
+            None => download(url, token)
+                .map_err(InstallError::from)
+                .and_then(|archive| extract(&archive, &folder, url))
+                .map(|()| (url.to_owned(), None)),
+        };
+        let unpacked = fetched.and_then(|(pinned, named)| {
+            let h1 = hash(&folder).map_err(|cause| InstallError::Cache { path: folder.clone(), cause })?;
+
+            Ok((h1, pinned, named))
+        });
 
         match unpacked {
-            Ok(h1) => Ok((folder, h1)),
+            Ok((h1, pinned, named)) => Ok((folder, h1, pinned, named)),
             Err(error) => {
                 discard(&folder);
 
@@ -150,6 +179,87 @@ impl Store {
 
         Ok(kept)
     }
+}
+
+/// A folder of files just fetched: it, their hash, the address the lock holds and the version the address names.
+type Unpacked = (PathBuf, String, String, Option<String>);
+
+/// Puts into `folder` the files of a git repository, written as `<repository>?branch=main&subdirectory=php#<commit>`,
+/// every part after the repository being optional. `branch` may be `tag` or `rev`. Gives the address with its commit,
+/// and the version the branch or tag names.
+fn clone(address: &str, folder: &Path) -> Result<(String, Option<String>), InstallError> {
+    let (asked, commit) = address.split_once('#').map_or((address, None), |(asked, commit)| (asked, Some(commit)));
+    let (repository, query) = asked.split_once('?').unwrap_or((asked, ""));
+    let part = |key: &str| query.split('&').find_map(|part| part.strip_prefix(key)?.strip_prefix('='));
+    let url = format!("git+{address}");
+    let failed = |cause: String| InstallError::Source(SourceError::Unreachable { url: url.clone(), cause });
+    // What git reads as an option is no repository and no name of a commit.
+    let reference = commit.or_else(|| part("rev")).or_else(|| part("tag")).or_else(|| part("branch"));
+    if repository.starts_with('-') || reference.is_some_and(|reference| reference.starts_with('-')) {
+        return Err(failed("it opens with \"-\"".to_owned()));
+    }
+
+    let checkout = folder.with_extension("git");
+    let git = |arguments: &[&str], inside: Option<&Path>| {
+        let mut command = Command::new("git");
+        // The files hash the same on every platform, and a repository that wants a login fails rather than waits.
+        command.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"]).env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(inside) = inside {
+            command.arg("-C").arg(inside);
+        }
+        let ran = output(command.args(arguments)).map_err(|error| failed(error.to_string()))?;
+        if !ran.status.success() {
+            let said = String::from_utf8_lossy(&ran.stderr);
+            let last = said.trim().lines().last().unwrap_or("git failed").trim_end_matches('.').to_owned();
+
+            return Err(failed(last));
+        }
+
+        Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
+    };
+
+    let cloned = (|| {
+        let to = checkout.to_string_lossy();
+        git(&["clone", "--quiet", "--no-checkout", "--", repository, &to], None)?;
+        let branch = part("branch").map(|branch| format!("origin/{branch}"));
+        let at = commit
+            .map(str::to_owned)
+            .or_else(|| part("rev").map(str::to_owned))
+            .or_else(|| part("tag").map(|tag| format!("refs/tags/{tag}")))
+            .or(branch)
+            .unwrap_or_else(|| "HEAD".to_owned());
+        git(&["checkout", "--quiet", "--detach", &at], Some(&checkout))?;
+        let found = git(&["rev-parse", "HEAD"], Some(&checkout))?;
+        let named = match (part("tag"), part("branch"), part("rev")) {
+            (Some(tag), ..) => Some(tag.to_owned()),
+            (None, Some(branch), _) => Some(format!("dev-{branch}")),
+            (None, None, Some(_)) => None,
+            (None, None, None) => {
+                let default = git(&["rev-parse", "--abbrev-ref", "origin/HEAD"], Some(&checkout))?;
+
+                Some(format!("dev-{}", default.trim_start_matches("origin/")))
+            }
+        };
+
+        let inside = Path::new(part("subdirectory").unwrap_or(""));
+        if !inside.components().all(|step| matches!(step, Component::Normal(_))) {
+            return Err(failed("its subdirectory is outside it".to_owned()));
+        }
+        let history = checkout.join(".git");
+        fs::remove_dir_all(&history).map_err(|cause| InstallError::Cache { path: history.clone(), cause })?;
+        let files = checkout.join(inside);
+        // A repository may hold a link where the subdirectory is named, which must not lead out of it.
+        let leads = fs::canonicalize(&files).and_then(|files| Ok(files.starts_with(fs::canonicalize(&checkout)?)));
+        if !leads.is_ok_and(|inside| inside) {
+            return Err(failed("it has no such subdirectory".to_owned()));
+        }
+        fs::rename(&files, folder).map_err(|cause| InstallError::Cache { path: folder.to_path_buf(), cause })?;
+
+        Ok((format!("git+{asked}#{found}"), named))
+    })();
+    discard(&checkout);
+
+    cloned
 }
 
 /// Removes a folder this run unpacked and does not keep. One that stays costs disk and nothing else.

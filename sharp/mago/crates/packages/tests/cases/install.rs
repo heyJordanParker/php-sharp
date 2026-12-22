@@ -46,7 +46,7 @@ fn hash_of(test: &str, archive: Vec<u8>) -> String {
     let registry = served(archive);
     let store = Store::new(cache(test));
 
-    store.add("psr/log", &format!("{}/log.zip", registry.url), None).unwrap().1
+    store.add("psr/log", &format!("{}/log.zip", registry.url), None).unwrap().h1
 }
 
 #[test]
