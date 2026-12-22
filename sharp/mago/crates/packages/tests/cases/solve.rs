@@ -245,7 +245,7 @@ fn channel_priority_and_a_pin_decide_where_a_package_comes_from() {
 }
 
 fn week_before(now: &str) -> Cutoff {
-    Cutoff { age: TimeDelta::days(7), now: now.parse().unwrap() }
+    Cutoff::Age { age: TimeDelta::days(7), now: now.parse().unwrap() }
 }
 
 #[test]
@@ -365,7 +365,7 @@ fn what_was_left_out_is_named_with_the_setting_that_holds_it_back() {
         "no version of acme/forms fits:\n  acme/shop asks for ^3.0\n  acme/shop's test feature asks for ^3.0\n  \
          3.1.0 fits, and exclude-newer holds it back until 2026-12-27. It is set in sharp.toml.\n  \
          3.0.1 fits, and has the known vulnerability CVE-2026-1234. [advisories] ignore = [\"CVE-2026-1234\"] allows \
-         it.\n  3.0.0 fits, and needs php >=9.0.\n  \
+         it.\n  3.0.0 fits, and needs php >=9.0. This sharp runs packages for php 8.5.\n  \
          3.0.0-beta.2 fits, and is a prerelease. prerelease-mode in sharp.toml is \"disallow\"."
     );
 }
@@ -382,5 +382,20 @@ fn a_project_that_asks_twice_for_ranges_that_never_meet_prints_both() {
         error.to_string(),
         "no version of psr/log fits:\n  acme/shop asks for ^2.0\n  acme/shop's test feature asks for ^3.0\n  \
          Change one, or force a version in [dependency-overrides]."
+    );
+}
+
+#[test]
+fn a_date_in_exclude_newer_is_named_when_it_holds_a_version_back() {
+    let dated = json!({ "acme/a": { "1.0.0": { "time": "2026-12-02T00:00:00+00:00" } } });
+    let mut channels = [channel("after-date", dated)];
+    channels[0].cutoff = Some(Cutoff::Date("2026-12-01T00:00:00Z".parse().unwrap()));
+
+    let error = solve(&request(&[("acme/a", "^1.0")]), &channels).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "no version of acme/a fits:\n  acme/shop asks for ^1.0\n  \
+         1.0.0 fits, and was released after 2026-12-01, the exclude-newer in sharp.toml."
     );
 }
