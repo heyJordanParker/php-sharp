@@ -21,7 +21,7 @@ One release replaces the engine whole. Nothing of the native build shows before 
 - - A PHP# developer can compile a project.
 + - A PHP# developer can build a project into one file that runs with nothing installed.
 - - A PHP# developer can publish a project with only what the runtime reads.
-+ - A PHP# developer can publish a project as its one file, with the files the app reads beside it.
++ - A PHP# developer can publish a project as its one file, inside the project's folder with the files the app reads.
 ```
 
 Every other line stays. The `composer.json` lines go first, with #th_mxoecvugml7a.
@@ -33,7 +33,7 @@ Every other line stays. The `composer.json` lines go first, with #th_mxoecvugml7
 | A project's own plain `.php` file runs, such as `php artisan queue:work` | Yes, with the same command. #th_ika7yk3twbiz-752 approved dropping it, but `artisan` is such a file, and without it Laravel's scheduler and `queue:listen` start nothing. PHP# code still can't name one. This differs from what was approved, so the language owner sees it in the proposal |
 | An app sets PHP's settings in `php.ini` and `conf.d` | Yes, from the same files in `$PHP_INI_DIR`, which the runtime image keeps. A setting of PHP's engine alone, such as `opcache.enable`, does nothing |
 | In development, a request after an edit runs the edited code, through `sharp.compile_command` | Yes, through `sharp watch`: a request that arrives after a save waits for that build. The setting goes |
-| An app's image adds a PHP extension of its own | **No.** An extension is machine code for PHP's engine. The build refuses a package that calls its functions, as approved in #th_ika7yk3twbiz-752 |
+| An app's image adds a PHP extension ours doesn't hold | **No.** An extension is machine code for PHP's engine. The build refuses a package that calls its functions, as approved in #th_ika7yk3twbiz-752 |
 
 The last row is the only thing an app loses.
 
@@ -71,13 +71,24 @@ shop app/Console/Import.sharp data.csv
 
 So the server, the worker and the scheduler stay three containers of one image.
 
-**The file also answers to the name `php`,** as BusyBox answers to each command's name. For a project with packages, `sharp build` writes a link `php` beside the file, and `sharp publish` puts one on the image's `PATH`. Started by that name, it takes PHP's command line: a file, `-r`, `-d` and standard input. `PHP_BINARY` names the link, or the file itself where someone copied it alone.
+**The file also answers to the name `php`,** as BusyBox answers to each command's name. For a project with packages, `sharp build` writes a link `php` beside the file. Started by that name, it takes PHP's command line: a file, `-r`, `-d` and standard input. `PHP_BINARY` names the link, or the file itself where someone copied it alone.
 
 Laravel's scheduler needs this. `schedule:work` starts `PHP_BINARY artisan schedule:run` each minute, and that starts each scheduled command the same way. `queue:listen` starts its worker so too.
 
-**The files an app reads stay files.** This is .NET's rule for a single-file app: code goes in, content stays beside it. `sharp publish` writes `publish/`, which holds the executable and what `sharp publish --container` puts in an image today, without `.sharp/`, `bin/`, the `.sharp` sources and the packages only tests use. That image holds the whole project but `.git` and `.env`. So the public folder, `lang/`, Blade templates, `storage/` and the packages' own files keep their paths. A package's `.php` files stay too, since `serializable-closure` reads the source of a closure it queues. A new console app reads no such file, so its executable runs alone.
+**The files an app reads stay where they are.** `sharp publish` works in the project's folder, as it does today, and an image still holds that whole folder but `.git` and `.env`. So the public folder, `lang/`, Blade templates, `storage/`, the project's own `bin/` scripts and the packages' files keep their paths. A package's `.php` source is among them, and `serializable-closure` reads it for a closure it queues. A console app that reads no file runs from its executable alone.
 
-**The project's folder is where the executable stands:** the folder it is in for a published app, and the project that holds `bin/` for one in `bin/<platform>/`. `__DIR__`, `__FILE__` and Laravel's `base_path()` start there, so an app writes its views, logs and sessions to the same `storage/` as today.
+**The project's folder is the one that holds `bin/`,** and an executable copied out of it takes the folder it is in. `__DIR__`, `__FILE__` and Laravel's `base_path()` start there, so an app writes its views, logs and sessions to the same `storage/` as today.
+
+**An image starts the app by its name.** `sharp publish` links `bin/shop` and `bin/php` to the file for the platform it runs on, and stops if the project has its own file of either name. The runtime image has `/app/bin` first on its `PATH`, and so does an image `sharp publish --container` makes. An app that writes its own Dockerfile changes one line of it, since `php-http` is gone:
+
+```diff lang="dockerfile"
+  FROM ghcr.io/heyjordanparker/php-sharp:1.0
+  COPY --from=build /app /app
+- CMD ["/usr/local/libexec/sharp/php-http", "/app/app/Web.sharp", "--listen", "0.0.0.0:8080"]
++ CMD ["shop", "--listen", "0.0.0.0:8080"]
+```
+
+`shop` takes `php-http`'s options. The worker's `php artisan queue:work` and the scheduler's `php artisan schedule:work` stay as they are. An app that made its own link to the image's PHP drops it.
 
 Each platform has its own folder, as Swift's `.build/<triple>/` has. A Mac and a dev container that share a project's folder each build and run their own file, so a build on one leaves the app the other serves running (#th_5meai77hzcj5).
 
@@ -101,7 +112,7 @@ sharp/runtime, LLVM and its linker. No longer the engine or Composer.
 
 | A PHP package | Native |
 | --- | --- |
-| calls PHP's functions and classes | yes: all 1,724 and 307 of 0.24.121, and those of `gd`, `imagick`, `redis`, `igbinary` and `pgsql` |
+| calls PHP's functions and classes | yes: all 1,724 and 307 of 0.24.121, and those of `gd`, `imagick`, `redis`, `igbinary`, `pgsql` and `excimer`, which are all the ones our images add |
 | names a class or a function in a string, uses generators, fibers, references or `Reflection` | yes |
 | starts a `php` program, by name or through `PHP_BINARY` | yes: the app's own file, started again |
 | includes a file by a path it works out while running | yes. A file that was in the project at build runs compiled, such as a template or a config, route or view cache. Once its text on disk differs, the new text runs, interpreted |
@@ -167,9 +178,12 @@ The server is `sapi/http`'s, and the natives are `ext/sharp`'s. Both move to `sh
 + Sees: "Built bin/macos-arm64/shop, 4.1 MB."
   Publish a project
 - Sees: "Compiled 2 PHP# files into .sharp/."
-+ Sees: "Published publish/shop, 4.1 MB, and 212 files beside it.", or without the last part when there are none.
++ Sees: "Published bin/shop, 4.1 MB."
   Publish a container image
 - Sees: two lines for a platform whose app compiles when a container starts.
+  Run an app's image
+- Sees: the server start with `/usr/local/libexec/sharp/php-http app/Web.sharp --listen 0.0.0.0:8080`.
++ Sees: the server start with `shop --listen 0.0.0.0:8080`.
   Watch a project
 + Sees: a request sent after a save answers once that save's build ends, with the edited page.
 ```
@@ -206,7 +220,7 @@ PHP text ─▶ the same parser ─▶ the same middle form ─▶ interpreter i
 
 - A string is a view into a counted buffer, so `split()` copies no text.
 - An async method is an LLVM coroutine on tokio, one thread for each worker.
-- A loop and a recursive function check the request's time limit.
+- A loop and a recursive function check the request's time limit. The `excimer` profiler samples at the same check, as it does at PHP's: its timer sets the flag, and the thread records its own stack at the next check.
 
 **A package's PHP:**
 
@@ -280,7 +294,8 @@ Until the switch, one CI job runs each test on both builds. Nothing else reaches
 | Server | the 146 tests of `sapi/http/tests/http.rs` | pass |
 | Replacing a running app | the file replaced in a container whose first process is the app, with 1,000 requests open or arriving | every one answers 200, and the container keeps running |
 | Programs | the web template with a console program and a worker, as three containers of one image | each runs |
-| Laravel | a new app as three containers of one image: a scheduled command and a scheduled closure, a queued closure under `queue:work` and `queue:listen`, a closure route after `route:cache`, a view first compiled on its request, a view changed after the build, a translation from `lang/`, a log and a file session in `storage/`, and `memory_limit` set in `php.ini`. The image holds `publish/` and nothing else of the project | each job runs in its minute, each page answers 200, and a request over the limit ends with PHP's memory error |
+| Laravel | a new app as three containers of one image: a scheduled command and a scheduled closure, a queued closure under `queue:work` and `queue:listen`, a closure route after `route:cache`, a view first compiled on its request, a view changed after the build, a translation from `lang/`, a log and a file session in `storage/`, and `memory_limit` set in `php.ini`. The image is built once by `sharp publish --container` and once by the Dockerfile in `sharp/README.md` | each job runs in its minute, each page answers 200, and a request over the limit ends with PHP's memory error |
+| Extensions | `sharp/bin/php-extensions`, which calls each extension our images add, `excimer` among them | pass |
 | Memory | 1,000,000 cycles, and 1,000,000 requests | flat |
 
 ## Done when
@@ -290,7 +305,7 @@ On the published release, on macOS and both Linux archives:
 1. A new console app and a new web app each build, and run from their file in an empty container.
 2. CPU time beside Rust: hello at most 1.2 times, `fib(30)` 1.3, the word count 1.5. By hand: 0.8, 1.2, 1.45. Peak memory at most twice.
 3. Each check above gives its expected result.
-4. Every production project we serve builds, passes its tests, and runs its server, worker and scheduler from its file. A page of each takes no more CPU than on the release before, deployed by the same steps as before.
+4. Every production project we serve builds, passes its tests, and runs its server, worker and scheduler from its file. A page of each takes no more CPU than on the release before, deployed by the same steps as before but for the one line that starts the server. A profile of a slow page names the same functions as on the release before.
 5. A build after a one-line edit is no slower than on the release before. A first build of the large test project takes at most 4 minutes on CI's 4 cores, and its file is at most 195 MB: the 87 MB PHP binary and the 108 MB of package PHP files it replaces.
 6. `git ls-files Zend main TSRM sapi ext` prints nothing, and no archive holds `php-http`.
 7. `docs/spec.md` and `docs/v1.md` no longer describe PHP's engine.
@@ -301,4 +316,5 @@ On the published release, on macOS and both Linux archives:
 - 1: one release replaces the whole engine, in place of a native build behind a key.
 - 2: HipHop in place of KPHP, one file for every program, what `sharp/README.md` documents and changes, a build warning for code made while running, HAProxy's way to replace a running app, numbers for a first build and for the speed of package code, which compiles at `-O1`, and a whole page, profiled on today's engine and measured again before the server is built.
 - 3: PHP made while running is interpreted, in place of throwing. The file answers to `php`, so Laravel's scheduler runs. `php.ini` and a project's own `.php` files keep working. The one loss left is an app's own PHP extension.
-- 4: `sharp publish` keeps the files an app reads beside its executable, and says which folder is the project's. A page whose views are interpreted must be no slower than on the release before.
+- 4: the files an app reads keep their paths, and the design says which folder is the project's. A page whose views are interpreted must be no slower than on the release before.
+- 5: `sharp publish` works in the project's folder, as today, so an app's own Dockerfile changes only the line that starts the server. The `excimer` profiler stays.
