@@ -29,5 +29,5 @@ Query.parse: {"id":7,"balance":"12.50","status":"frozen"}
 serialize: O:17:"DataInOut\Account":3:{s:2:"id";i:7;s:7:"balance";O:15:"DataInOut\Money":1:{s:5:"value";s:5:"12.50";}s:6:"status";O:30:"DataInOut\AccountStatus\Frozen":0:{}}
 unserialize: {"id":7,"balance":"12.50","status":"frozen"}
 bool(true)
-a value the machine has no case of: status: expected DataInOut.AccountStatus, got string 'closed'
+a value the machine has no case of: status: expected active or frozen, got string 'closed'
 a get-only property: {"id":3,"version":2} {"id":3,"version":1}

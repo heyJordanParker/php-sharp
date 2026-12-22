@@ -1526,7 +1526,7 @@ RenewRequest? maybe = RenewRequest.parse(payload).ok();        // null on any ba
 - `[Key("plan_code")]` renames the key a parameter reads.
 - A nested struct parses the same way.
 - A `List` checks each element.
-- An enum parses from its value.
+- An enum parses from its value, and a value that no case has is a problem that lists the values: "level: expected h1 or h2, got string 'H7'".
 - A missing key for a `T?` parameter reads as null.
 - A backed struct, as `Decimal` and `Instant` (section 24), reads through its own `parse` of its value, so `"1.50"` is a `Decimal`. Its error message is the field's problem.
 - A field of a union, of classes as `Voucher|Coupon` or of scalars as `(string|int|float|bool)?`, reads as the first member, in the order the field writes them, that reads the value with no problem. A scalar member reads JSON's value as it is and a query's from its text, so `int|string` reads `"3"` from JSON as `"3"` and from a query as `3`.

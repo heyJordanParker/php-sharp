@@ -18549,6 +18549,7 @@ typedef struct {
 	const zend_string *order;
 	const zend_class_entry *holder;
 	const zend_string *field;
+	bool nullable;
 } sharp_read;
 
 static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *read);
@@ -18562,6 +18563,7 @@ static void sharp_read_start(sharp_read *read, zval *problems, bool text, const 
 	read->order = order;
 	read->holder = NULL;
 	read->field = NULL;
+	read->nullable = false;
 }
 
 static void sharp_read_end(sharp_read *read)
@@ -18875,6 +18877,44 @@ static void sharp_read_struct(zend_class_entry *ce, const sharp_type *arguments,
 	zval_ptr_dtor(&properties);
 }
 
+/* Appends to `problem` the closed set that `value` is none of, the keys of `values` in their order, and `null` for a
+ * `nullable` field: `expected h1, h2 or null, got string 'H7'`. */
+static ZEND_COLD void sharp_expected_values(
+	smart_str *problem, const HashTable *values, bool nullable, const zval *value)
+{
+	smart_str_appends(problem, "expected ");
+	zend_string *known;
+	zend_ulong number;
+	uint32_t index = 0, count = zend_hash_num_elements(values) + nullable;
+	ZEND_HASH_FOREACH_KEY(values, number, known) {
+		if (index > 0) {
+			smart_str_appends(problem, index + 1 == count ? " or " : ", ");
+		}
+		if (known) {
+			smart_str_append(problem, known);
+		} else {
+			smart_str_append_long(problem, (zend_long) number);
+		}
+		index++;
+	} ZEND_HASH_FOREACH_END();
+	if (nullable) {
+		smart_str_appends(problem, " or null");
+	}
+	smart_str_appends(problem, ", got ");
+	sharp_value_text(problem, value);
+}
+
+/* Records, in place of the walk's problem at the path the read is at, that `value` is none of `values`. */
+static ZEND_COLD void sharp_read_none_of(sharp_read *read, const HashTable *values, bool nullable, const zval *value)
+{
+	smart_str problem = {0};
+	sharp_expected_values(&problem, values, nullable, value);
+	smart_str_0(&problem);
+	zval text;
+	ZVAL_STR(&text, problem.s);
+	sharp_read_note(&read->texts, read, &text);
+}
+
 /* Spec section 10: builds in `built` the variant of the family `family` that `value` names under the family's key, as
  * sharp_read_struct builds a struct, or the one object of an enum case that carries no data. A missing key, or a name
  * the family has no variant of, is a problem under the key, as `type: expected card or bank, got string 'cash'`, and
@@ -18897,23 +18937,7 @@ static void sharp_read_variant(zend_class_entry *family, zval *value, sharp_read
 	if (!variant_name) {
 		smart_str problem = {0};
 		if (name) {
-			smart_str_appends(&problem, "expected ");
-			zend_string *known;
-			zend_ulong number;
-			uint32_t index = 0, count = zend_hash_num_elements(variants);
-			ZEND_HASH_FOREACH_KEY(variants, number, known) {
-				if (index > 0) {
-					smart_str_appends(&problem, index + 1 == count ? " or " : ", ");
-				}
-				if (known) {
-					smart_str_append(&problem, known);
-				} else {
-					smart_str_append_long(&problem, (zend_long) number);
-				}
-				index++;
-			} ZEND_HASH_FOREACH_END();
-			smart_str_appends(&problem, ", got ");
-			sharp_value_text(&problem, name);
+			sharp_expected_values(&problem, variants, false, name);
 		} else {
 			smart_str_appends(&problem, "missing");
 		}
@@ -19563,7 +19587,8 @@ static uint32_t sharp_read_rank(const sharp_type *member, uint32_t index, const 
 /* Spec section 20.2: builds in `built` the case of the machine `machine`, one that stores as its case's value, whose
  * value `value` is, by the rows of its `#cases`, as a backed enum's case is read: from a query's text too when the
  * machine is backed by ints. Any other value leaves `built` undefined, and the walk then gives its problem. */
-static void sharp_read_machine_case(zend_class_entry *machine, zval *value, sharp_read *read, zval *built)
+static void sharp_read_machine_case(
+	zend_class_entry *machine, zval *value, sharp_read *read, bool nullable, zval *built)
 {
 	zend_function *cases = zend_hash_str_find_ptr(&machine->function_table, "#cases", sizeof("#cases") - 1);
 	zval rows;
@@ -19584,6 +19609,20 @@ static void sharp_read_machine_case(zend_class_entry *machine, zval *value, shar
 		}
 		break;
 	} ZEND_HASH_FOREACH_END();
+	if (Z_ISUNDEF_P(built) && !EG(exception)) {
+		HashTable values;
+		zend_hash_init(&values, zend_hash_num_elements(Z_ARRVAL(rows)), NULL, NULL, false);
+		ZEND_HASH_FOREACH_VAL(Z_ARRVAL(rows), row) {
+			zval *case_value = zend_hash_index_find(Z_ARRVAL_P(row), 0);
+			if (Z_TYPE_P(case_value) == IS_STRING) {
+				zend_hash_add_empty_element(&values, Z_STR_P(case_value));
+			} else {
+				zend_hash_index_add_empty_element(&values, Z_LVAL_P(case_value));
+			}
+		} ZEND_HASH_FOREACH_END();
+		sharp_read_none_of(read, &values, nullable, value);
+		zend_hash_destroy(&values);
+	}
 	zval_ptr_dtor(&rows);
 }
 
@@ -19876,9 +19915,12 @@ static void sharp_read_plain_refused(const zend_class_entry *ce, sharp_read *rea
 static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *read)
 {
 	ZVAL_DEREF(value);
+	bool nullable = read->nullable;
+	read->nullable = false;
 	switch (type->kind) {
 		case SHARP_TYPE_NULLABLE:
 			if (Z_TYPE_P(value) != IS_NULL) {
+				read->nullable = true;
 				sharp_read_value(type->members[0], value, read);
 			}
 			return;
@@ -20003,8 +20045,12 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 					Z_TYPE_P(value) == IS_STRING ? Z_STR_P(value) : NULL, true) == SUCCESS && found) {
 			ZVAL_OBJ_COPY(&built, found);
 		}
+		if (Z_ISUNDEF(built) && ce->enum_backing_type != IS_UNDEF && !EG(exception)
+				&& zend_update_class_constants(ce) == SUCCESS) {
+			sharp_read_none_of(read, CE_BACKED_ENUM_TABLE(ce), nullable, value);
+		}
 	} else if (zend_hash_str_exists(&ce->function_table, "#cases", sizeof("#cases") - 1)) {
-		sharp_read_machine_case(ce, value, read, &built);
+		sharp_read_machine_case(ce, value, read, nullable, &built);
 	} else if (ce->attributes && zend_get_attribute_str(ce->attributes, "sharp\\tag", sizeof("sharp\\tag") - 1)) {
 		if (readable) {
 			sharp_read_variant(ce, value, read, &built);

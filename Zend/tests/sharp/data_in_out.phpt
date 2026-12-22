@@ -65,6 +65,17 @@ attempt(fn () => \DataInOut\Reach::stat(\DataInOut\Ledger::class, 'property', ['
 var_dump(Ledger::propertyOf('{"default":3,"size":"3"}'));
 echo Ledger::encodedProperty(Ledger::propertyOf('{"default":1.5,"size":2}')), "\n";
 var_dump(Ledger::propertyFrom('default=3&size=3'), Ledger::propertyFrom('size=big')->size);
+
+echo "Enums\n";
+foreach (['"level":"H7"', '"level":7', '"level":null', '"level":"h1","column":7', '"level":"h1","sub":"H7"', '"level":"h1","more":["h2","H7"]', '"level":"h1","either":"H7"'] as $fields) {
+    attempt(fn () => \DataInOut\Headlines::decoded('{' . $fields . '}'));
+}
+attempt(fn () => \DataInOut\Headlines::queried('level=H7'));
+attempt(fn () => \DataInOut\Headlines::queried('level=h1&column=7'));
+attempt(fn () => \DataInOut\Reach::stat(\DataInOut\Headlines::class, 'parsed', ['level' => 'H7']));
+attempt(fn () => \DataInOut\Reach::stat(\DataInOut\Headlines::class, 'typed', ['level' => 'H7']));
+attempt(fn () => \DataInOut\Accounts::statusOf('{"id":1,"balance":"1.00","status":"gone"}'));
+attempt(fn () => \DataInOut\Reach::stat(\DataInOut\Headlines::class, 'count', ['h1']));
 ?>
 --EXPECTF--
 Payment
@@ -133,3 +144,17 @@ object(DataInOut\ComponentProperty)#%d (2) {
   int(3)
 }
 string(3) "big"
+Enums
+Sharp\InvalidOperationException: level: expected h1 or h2, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: level: expected h1 or h2, got int 7 in Result.sharp on line %d
+Sharp\InvalidOperationException: level: expected h1 or h2, got null in Result.sharp on line %d
+Sharp\InvalidOperationException: column: expected 1, 2 or 3, got int 7 in Result.sharp on line %d
+Sharp\InvalidOperationException: sub: expected h1, h2 or null, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: more[1]: expected h1 or h2, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: either: expected DataInOut.Column|DataInOut.HeadingLevel, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: level: expected h1 or h2, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: column: expected 1, 2 or 3, got int 7 in Result.sharp on line %d
+Sharp\InvalidOperationException: level: expected h1 or h2, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: level: expected h1 or h2, got string 'H7' in Result.sharp on line %d
+Sharp\InvalidOperationException: status: expected active or frozen, got string 'gone' in Result.sharp on line %d
+TypeError: DataInOut\Headlines::count(): Argument #1 ($levels) must be of type List<DataInOut.HeadingLevel>, array given: [0] expected DataInOut.HeadingLevel, got string 'h1', called in %s on line %d in Headlines.sharp on line %d
