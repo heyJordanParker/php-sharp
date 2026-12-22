@@ -1,4 +1,4 @@
-# The first build with laws is as fast as the next one
+# The law checker's first run doesn't wait on the disk
 
 The thread is #th_xuec2l7qn4gt.
 
@@ -34,13 +34,24 @@ One deviation: on Linux the call is made for each 128 KB of a file. The kernel c
 
 ```text
 sharp/mago/crates/sharp-lean/src
-├── read_ahead.rs     new: the files an import reads, and the call that asks for them
-├── lean.rs           edit: starts it once a proof will run, beside the first runner
-└── library.rs        edit: gives the checker's folder and Lean's, which it finds already
+├── read_ahead.rs                new: asks the system for each file of the list
+├── lean.rs                      edit: starts it once a proof will run, beside the first runner
+└── library.rs                   edit: gives the checker's folder and Lean's, which it finds already
+sharp/mago/crates/sharp-lean/lean
+├── Sharp/Lean/Imports.lean      edit: one list of modules with their files, in place of three
+└── Sharp/Lean/Runner.lean       edit: `artifacts` reads that list. The generator writes it
 ```
 
 - **When.** `Lean::check` knows that a proof will run once it passes `work.is_empty()`. A build with no law, or whose proofs are all kept, asks for nothing. It runs on a thread of its own, once for a build, and nothing waits for it.
-- **Which files.** The checker's program, then the modules `Imports.lean` lists, each with the parts the import reads of it. That committed file is what the checker itself imports by, and it is already inside `sharp`. So there is one list, and CI already compares it with what Lean loads. Which parts of a module are read is the rule `artifacts` in `Runner.lean` holds, written again in Rust, and the first test below fails when the two differ.
+- **Which files.** The checker's program, then every file its import reads, from one list both use. Today `Imports.lean` holds three lists of modules, and `artifacts` in `Runner.lean` decides from them which files of each to read: the statements of all, the proofs of 220, the compiled code of 677, and everything of PHP#'s own. The generator will write that decision down, and the three lists become one, a module and its files on each line:
+
+```text
+Init.Core olean
+Init.Control.Reader olean server private
+Lean.Compiler.LCNF.Basic olean ir.sig ir
+```
+
+  `artifacts` then reads the line and decides nothing, and `read_ahead.rs` reads the same lines from the same committed file, which `sharp` already holds. A Lean upgrade runs the generator, as it does today, and CI compares its result, so both follow it with no second change.
 - **A file that is missing** or can't be opened is passed over. The checker reports it in its own words when it needs it.
 - **No proof changes.** The checker reads the same bytes from the same files.
 
@@ -63,7 +74,7 @@ Rejected:
 
 ## Verification
 
-- `cargo test -p mago-sharp-lean`: the files the module names equal those a traced import opens, for the tests' own library.
+- `cargo test -p mago-sharp-lean`: every file the list names exists in the tests' library, and the CI step that compares `Imports.lean` with what the generator writes covers the files.
 - The law tests pass, and the 8-law project prints what it prints today.
 - `MAGO_LOG=debug` of a project with no law, and of a second build with every proof kept, shows no read-ahead.
 
