@@ -239,10 +239,8 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
     assert_eq!(
         files_under(&shop),
         [
-            ".dockerignore",
             ".env.example",
             ".gitignore",
-            "Dockerfile",
             "app/Commands.sharp",
             "app/Home/HomePage.sharphtml",
             "app/Home/HomeRoute.sharp",

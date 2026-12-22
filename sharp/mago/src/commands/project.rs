@@ -24,10 +24,8 @@ use crate::error::Error;
 
 /// The files `sharp new web` writes, each as its path in the project and its template's bytes.
 pub const WEB: &[(&str, &[u8])] = &[
-    (".dockerignore", include_bytes!("../../templates/web/.dockerignore")),
     (".env.example", include_bytes!("../../templates/web/.env.example")),
     (".gitignore", include_bytes!("../../templates/web/.gitignore")),
-    ("Dockerfile", include_bytes!("../../templates/web/Dockerfile")),
     ("app/Commands.sharp", include_bytes!("../../templates/web/app/Commands.sharp")),
     ("app/Home/HomePage.sharphtml", include_bytes!("../../templates/web/app/Home/HomePage.sharphtml")),
     ("app/Home/HomeRoute.sharp", include_bytes!("../../templates/web/app/Home/HomeRoute.sharp")),
@@ -42,10 +40,8 @@ pub const WEB: &[(&str, &[u8])] = &[
 
 /// The files `sharp new console` writes, each as its path in the project and its template's bytes.
 pub const CONSOLE: &[(&str, &[u8])] = &[
-    (".dockerignore", include_bytes!("../../templates/console/.dockerignore")),
     (".env.example", include_bytes!("../../templates/console/.env.example")),
     (".gitignore", include_bytes!("../../templates/console/.gitignore")),
-    ("Dockerfile", include_bytes!("../../templates/console/Dockerfile")),
     ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
     ("composer.json", include_bytes!("../../templates/console/composer.json")),

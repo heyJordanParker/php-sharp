@@ -11,7 +11,7 @@ function template_files(string $kind): array
     $walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS));
     foreach ($walk as $file) {
         $name = substr($file->getPathname(), strlen($folder) + 1);
-        if (in_array($name, ['public/favicon.ico', 'Dockerfile'], true)) {
+        if (in_array($name, ['public/favicon.ico'], true)) {
             continue;
         }
         $files[$name] = str_replace(['{{name}}', '{{version}}'], ['shop', 'dev-master'], file_get_contents($file->getPathname()));
@@ -28,5 +28,5 @@ foreach (['web', 'console'] as $kind) {
 }
 ?>
 --EXPECT--
-web: 12 files compile
-console: 8 files compile
+web: 11 files compile
+console: 7 files compile
