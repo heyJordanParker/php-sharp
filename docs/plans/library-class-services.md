@@ -119,7 +119,7 @@ sharp/mago/Precedent.md                              edit: the line above
 - A listener, a program and a test class are listed by no module, and start at their own namespace, as today. `SharpDatabaseUpdate` is `App`'s, so `Migrations` is listed in app/Module.sharp.
 - `Container.get` is unchanged.
 
-**The count** is #th_nymvatfw4quj-2tytpj, which started every listed class at the module that lists it, the library's included. Over the standard library, both templates and 485 spec examples nothing changed. In our large test project 17 classes stopped compiling, all of them the project's own, which this rule leaves as they are. No library class got another service. This rule itself has not run yet: #th_nymvatfw4quj-351ppj runs it in the compiler and the container.
+**The count** is #th_nymvatfw4quj-2tytpj, which started every listed class at the module that lists it, the library's included. Over the standard library, both templates and 485 spec examples nothing changed. In our large test project 17 classes stopped compiling, all of them the project's own, which this rule leaves as they are. No library class got another service. This rule itself ran in a scratch copy of the compiler and the runtime, #th_nymvatfw4quj-35gbpj: step 2's file printed `Applied`, `SystemLocks` took its lock from `app/Module.sharp` and from `app/Data/Module.sharp`, and listed in two folders it used each folder's own database.
 
 Rejected:
 
