@@ -610,7 +610,9 @@ mod tests {
     fn each_line_that_picks_versions_reaches_the_solver() {
         let text = format!(
             "{WORKSPACE}channel-priority = \"disabled\"\nexclude-newer = \"7d\"\nprerelease-mode = \"allow\"\n\
-             solve-strategy = \"lowest\"\n[dependencies]\n\"a/b\" = {{ version = \"^1\", channel = \"https://r.test\" }}\n"
+             solve-strategy = \"lowest\"\n[dependencies]\n\"a/b\" = {{ version = \"^1\", channel = \"https://r.test\" }}\n\
+             [constraints]\n\"a/c\" = \">=1\"\n[dependency-overrides]\n\"a/o\" = \"3.0.2\"\n\
+             [advisories]\nignore = [\"CVE-1\"]\n"
         );
         let read = packages(&text).unwrap().unwrap();
 
@@ -621,6 +623,9 @@ mod tests {
         assert_eq!(request.prerelease, Prerelease::Allow);
         assert_eq!(request.strategy, Strategy::Lowest);
         assert_eq!(request.requires[0].channel.as_deref(), Some("https://r.test"));
+        assert_eq!(request.constraints, [("a/c".to_owned(), ">=1".to_owned())]);
+        assert_eq!(request.overrides, [("a/o".to_owned(), "3.0.2".to_owned())]);
+        assert_eq!(request.ignored_advisories, ["CVE-1"]);
         assert_eq!(
             channels.iter().map(|(_, address, _)| address.as_str()).collect::<Vec<_>>(),
             [PACKAGIST, "https://r.test"]

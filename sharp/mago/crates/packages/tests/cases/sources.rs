@@ -15,6 +15,7 @@ use mago_packages::vendor::write;
 use serde_json::json;
 
 use super::serve::cache;
+use super::serve::serve_bytes;
 
 fn git(folder: &Path, arguments: &[&str]) {
     let mut command = Command::new("git");
@@ -190,4 +191,20 @@ fn a_folder_a_killed_restore_left_is_no_part_of_the_next_package() {
 
     assert_eq!(added.h1, clean.h1);
     assert!(!added.folder.join("left.txt").exists());
+}
+
+#[test]
+fn an_archive_at_an_address_is_fetched_and_unpacked() {
+    let mut zipped = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut zipped);
+    zip.start_file("theme-1.0/composer.json", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, br#"{"name": "acme/theme", "version": "1.0.0"}"#).unwrap();
+    zip.finish().unwrap();
+    let served = serve_bytes(vec![("/theme-1.0.zip".to_owned(), 200, zipped.into_inner())]);
+    let url = format!("{}/theme-1.0.zip", served.url);
+
+    let added = Store::new(cache("archive-url")).add("acme/theme", &url).unwrap();
+
+    assert!(added.folder.join("composer.json").is_file());
+    assert_eq!(added.url, url);
 }
