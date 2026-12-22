@@ -437,10 +437,7 @@ pub(crate) fn runner(library: &Path) -> PathBuf {
 /// Lean that built it, which [`build_in`] records, so no `lake` starts for a compile, and with Lean's task pool held to
 /// `threads` threads. On Windows the runner links Lean's shared libraries from that Lean's `bin` folder.
 pub(crate) fn runner_command(library: &Path, threads: usize) -> io::Result<Command> {
-    let recorded = library.join(SYSROOT);
-    let sysroot =
-        fs::read_to_string(&recorded).map_err(|error| DatabaseError::io(IOAction::ReadFile, &recorded, error))?;
-    let sysroot = PathBuf::from(sysroot.trim());
+    let sysroot = sysroot(library)?;
     let mut command = Command::new(runner(library));
     command
         .env("LEAN_SYSROOT", &sysroot)
@@ -453,6 +450,15 @@ pub(crate) fn runner_command(library: &Path, threads: usize) -> io::Result<Comma
     }
 
     Ok(command)
+}
+
+/// The folder of the Lean that built `library`, which holds Lean's own modules.
+pub(crate) fn sysroot(library: &Path) -> io::Result<PathBuf> {
+    let recorded = library.join(SYSROOT);
+    let sysroot =
+        fs::read_to_string(&recorded).map_err(|error| DatabaseError::io(IOAction::ReadFile, &recorded, error))?;
+
+    Ok(PathBuf::from(sysroot.trim()))
 }
 
 /// Records in `staging` the folder of the Lean whose `lake` built it.

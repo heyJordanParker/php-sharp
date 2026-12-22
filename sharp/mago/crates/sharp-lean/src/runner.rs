@@ -413,6 +413,7 @@ mod tests {
 
     use super::*;
     use crate::library::Toolchain;
+    use crate::read_ahead;
 
     /// The variable that names the library a test built to `stopping`, which that test runs.
     const LIBRARY: &str = "SHARP_LEAN_TEST_LIBRARY";
@@ -453,6 +454,18 @@ mod tests {
     /// A check of `modules` with no theorem, which only elaborates them.
     fn elaborating(modules: &[&str]) -> Check<'static> {
         Check { modules: modules.iter().map(|module| (*module).to_owned()).collect(), theorems: Vec::new() }
+    }
+
+    #[test]
+    fn every_file_read_ahead_is_in_the_library_or_in_its_lean() -> io::Result<()> {
+        let library = library()?;
+
+        let files = read_ahead::files(&library, &library::sysroot(&library)?);
+
+        assert!(files.len() > 1_000, "{} files", files.len());
+        assert_eq!(files.iter().filter(|file| !file.is_file()).collect::<Vec<_>>(), Vec::<&PathBuf>::new());
+
+        Ok(())
     }
 
     /// A proof that rests on an axiom outside Lean's three standard ones proves nothing, however it reaches the axiom:

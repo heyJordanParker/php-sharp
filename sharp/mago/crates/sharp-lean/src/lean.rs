@@ -39,6 +39,7 @@ use crate::package::Refusal;
 use crate::package::place_of;
 use crate::package::write_by_rename;
 use crate::reach::Reach;
+use crate::read_ahead;
 use crate::runner;
 use crate::runner::Answer;
 use crate::runner::Check;
@@ -409,6 +410,7 @@ impl Lean {
             },
         };
         tracing::debug!("The law checker's library took {:.2} s to find or build.", finding.elapsed().as_secs_f64());
+        read_ahead::start(&library);
         let writing = Instant::now();
         package.remove_stale()?;
         let proved: HashSet<FileId> = work.iter().map(|(translation, _)| translation.file).collect();
