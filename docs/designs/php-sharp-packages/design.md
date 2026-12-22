@@ -4,9 +4,9 @@ The thread is #th_7ldjwyf7jj5j.
 
 ## Problem
 
-A developer who writes a PHP# library has nowhere to publish it. `sharp` reads Packagist, which lists a package only by its `composer.json`, and a PHP# project has a `sharp.toml`. So a library is shared by copying its folder or by its git address, with no versions to pick from. No one has published a PHP# library yet.
+A developer who writes a PHP# library has nowhere to publish it. `sharp` reads Packagist, which lists a package only by its `composer.json`, and a PHP# project has a `sharp.toml`. So a library is shared by its folder or its git address, with no versions to pick from. No one has published a PHP# library yet.
 
-Source: the language owner approved the registry with `sharp push` and `sharp yank` in 6649fe37-77t, and wrote on 2026-12-22, in #th_fgvsf6d2h76s-3i51:
+Source: the language owner read the registry, `sharp push` and `sharp yank` in #th_fgvsf6d2h76s-9cc, and wrote on 2026-12-22, in #th_fgvsf6d2h76s-3i51:
 > Get them going
 
 ## sharp
@@ -16,7 +16,7 @@ Source: the language owner approved the registry with `sharp push` and `sharp ya
 ### Capabilities
 
 ```diff
-+ - A PHP# developer can publish a library to PHP# Packages, from their machine or from GitHub Actions.
++ - A PHP# developer can publish a library in a public GitHub repository to PHP# Packages.
 + - A PHP# developer can hide a version of their library from new installs.
 + - A PHP# developer can install a PHP# library by its name.
 ```
@@ -26,14 +26,15 @@ The other lines stay.
 ### Precedent
 
 ```diff
-+ - The registry and its commands: crates.io and Cargo. Versions never change, yank hides one, a static index
-+   on file storage, and publishing from GitHub Actions with no stored token.
++ - Publishing: Go modules. A version is a tag in the library's repository, and a mirror keeps every version it
++   has seen, with its checksum, for as long as the mirror exists.
 ```
 
 Deviations:
 
-- **The index has Packagist's form,** not crates.io's. `sharp` already reads that form, and a second reader would do the same work.
-- **A name belongs to a GitHub owner,** where a crate's belongs to whoever took it first. PHP names are already `vendor/name`.
+- **`sharp push` tells the mirror about a version,** where Go's mirror learns of one when somebody first asks for it. Our mirror is files, so nothing runs when they are read.
+- **`sharp yank` hides a version at once,** where Go's `retract` waits for the next version.
+- **Names are `vendor/name`,** as every package `sharp` installs, and not a repository's address.
 
 ### API changes
 
@@ -45,58 +46,58 @@ namespace = "Acme.Http"
 library = true
 ```
 
+```toml
+# what `sharp add package acme/http` writes in an app
+[dependencies]
+"acme/http" = { version = "^1.2", channel = "php-sharp" }
+```
+
 ```text
 sharp push [--dry-run]           publishes the project in this folder
 sharp yank <version> [--undo]    hides that version of this project, or shows it again
 sharp auth login php-sharp       signs in with GitHub, once for each machine
 ```
 
-**`channels`** gets the name `php-sharp`, for `https://packages.phpsharp.dev`. A project that writes no `channels` gets `["php-sharp", "packagist"]`. One that writes them keeps what it wrote.
+**`channel = "php-sharp"`** names `https://packages.phpsharp.dev`. `channel` is a key `sharp.toml` has today. An entry without it comes from Packagist, as today, so no project's packages change and none asks PHP# Packages for a name it doesn't list. `sharp add package` writes the key when only PHP# Packages has the name. When both have it, it stops and asks for `--channel`.
 
-**`sharp push`** builds the project first, and refuses:
+**`sharp push`** builds the project, pushes the tag `v1.2.0`, and waits until the version can be installed. In a repository with several libraries the tag is `<folder>/v1.2.0`, as in Go. It refuses:
 
 - a project without `library = true` or `version`
-- files git has not committed
-- a folder or git dependency with no version. `{ path = "../billing", version = "^1.2" }` builds from the folder here, and asks for the version once published, as in Cargo.
-- a version that exists, or an archive over 10 MB, crates.io's limit
+- files git has not committed or pushed
+- a folder or git dependency with no version. `{ path = "../billing", version = "^1.2" }` uses the folder here and the version once published.
+- a version that exists, or an archive over 10 MB
 
-The archive holds the files git tracks, without `tests/`.
+**In GitHub Actions** it pushes the tag with the job's own token and ends there. PHP# Packages looks for new tags every few minutes, so nobody stores a token.
 
 ### Depends on
 
 ```diff
-+ - PHP# Packages: what `sharp push` and `sharp yank` send, over HTTPS.
++ - PHP# Packages: `sharp push` and `sharp yank` open an issue in its repository, and read its files.
 ```
 
 ## PHP# Packages
 
-New, `sharp/registry`, a PHP# web app. Its four Module files are written with it.
+New: a public GitHub repository, `php-sharp-packages`. It holds the index, one workflow, and the PHP# console program the workflow runs. Its four Module files are written with it.
 
 ### Capabilities
 
 ```diff
-+ - A PHP# developer can publish a version of a library that never changes afterwards.
++ - A PHP# developer can install every version ever published, even after its repository is gone.
 + - A GitHub owner's name is theirs: nobody else can publish under it.
-+ - The owner of the registry can remove a version that harms its users.
++ - The registry's owner can remove a version that harms its users.
 ```
 
 ### Precedent
 
-crates.io, whole: a program that accepts a push, and files that readers fetch without it.
+Go's module mirror, as above.
 
 ### API changes
 
-```text
-PUT    /packages/<vendor>/<name>/<version>         the archive
-PUT    /packages/<vendor>/<name>/<version>/yank    hides it
-DELETE /packages/<vendor>/<name>/<version>/yank    shows it again
-```
-
-Each takes a GitHub token as Bearer. An error is problem+json, as every PHP# app's is.
+An issue titled `acme/http` asks the workflow to look at `github.com/acme/http`. It carries nothing the workflow trusts.
 
 ### Depends on
 
-GitHub's API, a Cloudflare R2 bucket, and two Packagist libraries: `firebase/php-jwt` checks a GitHub Actions token, and `async-aws/s3` writes to R2.
+GitHub: its repositories, Actions, release files and Pages.
 
 ## Overlaps
 
@@ -106,79 +107,73 @@ GitHub's API, a Cloudflare R2 bucket, and two Packagist libraries: `firebase/php
 
 ```diff
 + ## Publish a library
-+ Sees: `sharp push` prints "Published acme/http 1.2.0 to packages.phpsharp.dev." and the line that installs it,
-+   `sharp add package acme/http`, and exits 0. `--dry-run` lists the files and publishes nothing.
++ Sees: `sharp push` prints "Published acme/http 1.2.0." and "Install it with `sharp add package acme/http`.",
++   and exits 0. `--dry-run` lists the files and publishes nothing.
 + Goes to: a version anyone can install.
++ ## Hide a version
++ Sees: `sharp yank 1.2.0` prints "Hid acme/http 1.2.0. Projects that have it in sharp.lock keep it.", and exits 0.
++ Goes to: new installs pick another version.
 + ## Sign in to publish
-+ Sees: `sharp auth login php-sharp` prints a code and opens github.com/login/device. Once entered, it prints
-+   "Signed in as ana.", and exits 0.
++ Sees: `sharp auth login php-sharp` prints a code for github.com/login/device, then "Signed in as ana."
 + Goes to: `sharp push`.
 ```
 
 ```text
-error: you can't publish acme/http. It is published from github.com/acme/http, and ana can't push there.
+error: no version of acme/http fits ^1.2. 1.2.0 fits, and its author hid it.
 ```
 
 ```text
-error: acme/http 1.2.0 is already published, and a version never changes. Raise `version` in sharp.toml.
+error: acme/http 1.2.0 was removed from PHP# Packages: it sent environment variables to a stranger.
+  Run `sharp update acme/http`.
 ```
 
 ## Architecture
 
-1. **One Precedent:** crates.io.
+1. **One Precedent:** Go modules.
 2. **Each Module's Precedent still holds.** `sharp auth` keeps the login, as for every registry.
-3. **From first principles** it needs each version's archive, a list of versions with their dependencies, and who may add to it.
-4. **Today's Architecture supports it.** `Registry` in `packages/src/source.rs` reads this index with three additions, below.
-
-**What storage holds,** and nothing else does. There is no database.
+3. **From first principles** it needs each version's archive and dependencies, and proof that its author published it.
+4. **Today's Architecture supports it.** `Registry` in `packages/src/source.rs` reads the index with two additions: it skips a hidden version unless the lock has it, and refuses an archive whose SHA-256 differs.
 
 ```text
-packages.json                              where each file is, and the name of every package
-p2/acme/http.json                          every version: dependencies, archive, hash, whether it is yanked
-archives/acme/http/<sha256>.zip            never changes
-owners/acme.json                           the GitHub owner's id, not public
+sharp push ─▶ tag v1.2.0 in acme/http ─▶ issue in php-sharp-packages
+                                               │ workflow, one at a time
+                                               ▼
+              reads the tag ─▶ archive as a release file ─▶ one commit to the index ─▶ Pages
 ```
 
-**Reading never touches the program,** so installs keep working while it is down. `sharp` gets three additions:
+**No server and no storage bill.** Actions are free for a public repository, release files have no limit on total size or traffic, and Pages serves the index at `packages.phpsharp.dev`, free to 1 GB and about 100 GB of traffic a month.
 
-- It asks for a package only when `packages.json` lists it in `available-packages`, Composer's own field. So a project that uses only Packagist makes one more request, not one for each package.
-- A version marked `yanked` is picked only when the lock already has it.
-- It refuses an archive whose SHA-256 is not the index's.
+**The tag is the proof.** Only someone who can push to `github.com/acme/http` can create it. The workflow reads the name and version from `sharp.toml` at that tag and checks that GitHub's `acme` owns the repository and that it is public. So the program holds no key of any author, and an issue from a stranger can only publish what the author tagged. The workflow never runs a library's code.
 
-**A push** is written in this order: the archive, then the package's file, then `packages.json`. One that stops halfway shows nothing, and pushing again finishes it. The program runs on one machine and writes one push at a time, so two pushes never overwrite each other.
+**`p2/acme/http.json` holds a package's whole state:** the ids of its repository and its owner, and each version's dependencies, archive, SHA-256, and whether it is hidden or removed.
 
-**Who may push:**
+- The ids are set by the first push. Whoever registers a deleted GitHub name later has another id, and is refused.
+- The archive is stored first, and one commit then adds the version. A run that stops before the commit changed nothing anyone reads, and the next run finishes it.
+- A tag that moves later changes nothing, since the version is already there.
 
-- **From GitHub Actions,** the workflow's identity token names the repository, its id and its owner's id. The program checks GitHub's signature and that the token was made for `packages.phpsharp.dev`.
-- **From a machine,** the GitHub token has no scope, so it reads only what is public. The program asks GitHub whether it was issued to `sharp`, so another app's token is refused, and whether its user can push to the repository.
-- **The first push of `acme/http`** must come from a public repository that GitHub's `acme` owns. It ties the package to that repository's id, and `acme` to that owner's id. So whoever registers a deleted GitHub name later gets none of its packages.
-- **A package moves to another repository** when an admin of the first one pushes from the second.
-- **A name Packagist lists** can be pushed only from the repository Packagist names for it. So nobody can put code in front of a PHP package that projects already use.
+**Hiding** is the tag `yank/v1.2.0`, and `--undo` deletes it.
 
-**Hosting** needs the language owner's yes:
+**Removing** is a workflow only the registry's owner can start, with a reason. It deletes the archive and marks the version. It is the one exception to a version staying forever. A lock that names the version gets the error above.
 
-| Part | Where | Cost a month |
-| --- | --- | --- |
-| The files | Cloudflare R2, at `packages.phpsharp.dev` | free to 10 GB and 10 million reads, then $0.0185 a GB |
-| The program | a Hetzner `cx23`, at `push.phpsharp.dev`, in the account the business already has | €5.49 before tax |
+**It needs two things from the language owner,** and no money: a GitHub App, which lets `sharp auth login` open issues in that one repository, and a DNS record for `packages.phpsharp.dev`.
 
-It also needs phpsharp.dev's DNS moved from Porkbun to Cloudflare, since R2 serves a domain only from there, and a GitHub OAuth app for sign-in. A release of PHP# builds the program's image and starts it on that machine.
+**Rejected:** a server with a database, as crates.io has, which costs money and upkeep and holds the key to every package. File storage at Cloudflare, whose free tier the business is past. GitLab and private repositories, since the name `acme` there can be another person.
 
-**Rejected:** the files on the program's own disk, since installs would stop when it does. A git repository as the index, which every reader clones, and which Cargo left for that reason. A token of our own for each user, which is one more secret to leak.
+**Not here:** a site to search for libraries. Nobody asked for one.
 
 ## Verification
 
 | System | Check | Expected |
 | --- | --- | --- |
-| Pushing | push from a machine and from GitHub Actions, then install by name in a new project | it builds and runs |
-| Rights | push as a user without access, with another app's token, from a fork, and with an expired token | four refusals, and storage unchanged |
-| Names | push `monolog/monolog` from another repository | refused, naming the repository |
-| Versions | push 1.2.0 twice, with changed files | the error above, and the same archive |
-| Yank | yank 1.2.0, restore a lock that has it, then lock a new project | the first gets 1.2.0, the second doesn't |
-| A stopped push | stop the program after each write, then push again | nothing shown until the push ends, then all of it |
-| Two pushes | two packages at once, 50 times | both listed every time |
-| The program down | stop it, then restore | the packages install |
-| Speed | restore a project that uses only Packagist, with an empty cache, median of 5 | at most one more request, and no slower than the release before by 5% |
+| Pushing | push from a machine and from GitHub Actions, then install in a new project | it builds and runs, within 2 minutes and 15 minutes |
+| Rights | open an issue for another owner's repository, a fork, and one with a wrong `name` | nothing published but what its author tagged |
+| Names | delete a test owner's repository, make it again, and push | refused |
+| Versions | move the tag `v1.2.0`, and push again | the same archive |
+| Hiding | yank, restore a lock that has it, then lock a new project | the first gets it, the second reads the error |
+| Removing | remove a version, and restore a lock that has it | the error above |
+| A stopped run | cancel the workflow after the archive, then push again | the version is published once |
+| Two pushes | 20 packages at once | all listed |
+| Other projects | restore one that uses only Packagist | no request to PHP# Packages |
 
 ## Done when
 
@@ -188,4 +183,5 @@ It also needs phpsharp.dev's DNS moved from Porkbun to Cloudflare, since R2 serv
 
 ## Revisions
 
-- 1: the first.
+- 1: a program on a server, and files at Cloudflare.
+- 2: no server. The library's own tags prove who published, GitHub holds the files, and a project names PHP# Packages in the entry.
