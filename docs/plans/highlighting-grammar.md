@@ -103,7 +103,7 @@ sharp/mago/src/commands/cst.rs     edit: `--tokens` of a `.sharp` file
 .github/workflows/release.yml      edit: the grammar beside the archives
 ```
 
-**The tokens come from the syntax tree.** `law`, `when`, `with`, `get` and `init` are keywords in one place and names in another, and the lexer can't tell which. The tree can: on 0.24.114 it holds `law`, `when` and `with` under fields of their own, apart from the names. So `--tokens` gives each word the type its place in the tree gives it: `keyword`, `type`, `method`, `property`, `variable`, `string`, `number`, `comment` or `operator`.
+**The tokens come from the syntax tree.** `law`, `when`, `with`, `get` and `init` are keywords in one place and names in another, and the lexer can't tell which. The tree can. On 0.24.114 it holds `law`, `when` and `with` under fields of their own. It holds an accessor's `get`, `set`, `init`, `willSet` and `didSet` as the accessor's name, where the language takes those five words and no other. So a word is a `keyword` when its field holds a keyword, or when it names an accessor, and a property called `get` stays a `property`. Every other word gets the type its place gives it: `keyword`, `type`, `method`, `property`, `variable`, `string`, `number`, `comment` or `operator`.
 
 **The grammar is checked against those tokens.** `check.mjs` colors every example of docs/spec.md with `vscode-textmate`, the engine VS Code runs, and compares each keyword, type, string, number and comment with `--tokens --json`. A new word with no color fails the check, which names the word and the example.
 
@@ -117,7 +117,7 @@ Rejected:
 ## Verification
 
 - `node sharp/grammar/check.mjs <sharp>`: every spec example, with the count of words compared of each type. With `law` taken out of the grammar it fails.
-- `cargo test -p mago cst`: the tokens of a `.sharp` file where `when` is a keyword once and a name once, with a comment, a template and a number. It fails today.
+- `cargo test -p mago cst`: the tokens of a `.sharp` file where `when`, `get` and `init` are each a keyword once and a name once, with a comment, a template and a number. It fails today.
 
 ## Done when
 
