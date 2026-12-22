@@ -1,14 +1,15 @@
 //! A PHP# project's file, `sharp.toml`, and the one parsed manifest every part of the compiler reads.
 //!
 //! The project's settings sit in `sharp.toml`, as a Rust project's sit in `Cargo.toml`: `[workspace]` names the project,
-//! its root namespace and what it leaves out, `[server]` holds php-http's settings and `[extension-hosts.<name>]` each
-//! extension host. Its sources are `app/` and its tests `tests/`, with no map. A `composer.json` beside it holds
+//! its root namespace and what it leaves out, `[server]` holds php-http's settings, `[extension-hosts.<name>]` each
+//! extension host and `[tasks]` each task `sharp task` runs. Its sources are `app/` and its tests `tests/`, with no map. A `composer.json` beside it holds
 //! what Composer installs, as `require`, `require-dev`, `repositories` and `config`, and none of the keys `sharp.toml`
 //! replaced.
 //!
 //! [`read_sharp_toml`] turns the two files into the manifest a Composer project writes, so the sites that read a
 //! project's autoload folders, name, type and `extra.sharp` read one loaded project and never the file itself.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::Map;
@@ -18,13 +19,70 @@ use serde_json::Value;
 pub const FILE: &str = "sharp.toml";
 
 /// The tables `sharp.toml` takes.
-const TABLES: [&str; 3] = ["workspace", "server", "extension-hosts"];
+const TABLES: [&str; 4] = ["workspace", "server", "extension-hosts", "tasks"];
+
+const TASK_KEYS: [&str; 9] =
+    ["args", "clean-env", "cmd", "cwd", "depends-on", "description", "env", "inputs", "outputs"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
 const WORKSPACE_KEYS: [&str; 4] = ["name", "version", "namespace", "exclude"];
 
 /// The keys of a `composer.json` that `sharp.toml` replaced, so a `composer.json` beside it holds none.
 const REPLACED_KEYS: [&str; 6] = ["name", "version", "type", "autoload", "autoload-dev", "extra"];
+
+#[derive(Debug, Default)]
+pub struct Task {
+    pub command: Option<TaskCommandLine>,
+    pub depends_on: Vec<Dependency>,
+    pub args: Vec<TaskArgument>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    pub description: Option<String>,
+    pub clean_env: bool,
+}
+
+#[derive(Debug)]
+pub enum TaskCommandLine {
+    Line(String),
+    Words(Vec<String>),
+}
+
+#[derive(Debug)]
+pub struct Dependency {
+    pub task: String,
+    pub args: Vec<DependencyArgument>,
+}
+
+#[derive(Debug)]
+pub enum DependencyArgument {
+    Positional(String),
+    Named(String, String),
+}
+
+#[derive(Debug)]
+pub struct TaskArgument {
+    pub name: String,
+    pub default: Option<String>,
+    pub choices: Option<Vec<String>>,
+}
+
+/// The tasks of the `sharp.toml` in `directory`, by name, none when it holds no `sharp.toml`.
+///
+/// # Errors
+///
+/// When `sharp.toml` can't be read or parsed, or a task of it can't.
+pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
+    let text = match std::fs::read_to_string(directory.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(format!("Failed to read {FILE}: {error}")),
+    };
+    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+
+    tasks(&table)
+}
 
 /// The manifest of the project in `directory`, or `None` when it holds no `sharp.toml`.
 ///
@@ -80,6 +138,7 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     if namespace.split('.').any(str::is_empty) {
         return Err(format!("{FILE}'s [workspace] namespace `{namespace}` is no namespace. Write it as `Acme.Shop`."));
     }
+    tasks(&table)?;
     let version = workspace_string(workspace, "version")?;
     let exclude = match workspace.get("exclude") {
         None => Vec::new(),
@@ -138,6 +197,211 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     }
 
     Ok(Value::Object(manifest))
+}
+
+fn tasks(table: &toml::Table) -> Result<BTreeMap<String, Task>, String> {
+    let Some(value) = table.get("tasks") else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(table) = value.as_table() else {
+        return Err(format!("{FILE}'s [tasks] is a table."));
+    };
+    let tasks = table
+        .iter()
+        .map(|(name, value)| task(name, value).map(|task| (name.clone(), task)))
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let names = tasks.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    for (name, task) in &tasks {
+        if let Some(dependency) = task.depends_on.iter().find(|dependency| !tasks.contains_key(&dependency.task)) {
+            return Err(format!(
+                "{FILE}'s task `{name}` depends on `{}`, which is no task. It has: {names}.",
+                dependency.task
+            ));
+        }
+    }
+    let mut checked = Vec::new();
+    for name in tasks.keys() {
+        refuse_cycle(&tasks, name, &mut Vec::new(), &mut checked)?;
+    }
+
+    Ok(tasks)
+}
+
+fn refuse_cycle<'tasks>(
+    tasks: &'tasks BTreeMap<String, Task>,
+    name: &'tasks str,
+    path: &mut Vec<&'tasks str>,
+    checked: &mut Vec<&'tasks str>,
+) -> Result<(), String> {
+    if let Some(start) = path.iter().position(|step| *step == name) {
+        let cycle = path.iter().skip(start).copied().chain([name]).collect::<Vec<_>>().join(", ");
+
+        return Err(format!("{FILE}'s tasks depend on each other: {cycle}."));
+    }
+    if checked.contains(&name) {
+        return Ok(());
+    }
+    path.push(name);
+    for dependency in tasks.get(name).map(|task| task.depends_on.as_slice()).unwrap_or_default() {
+        refuse_cycle(tasks, &dependency.task, path, checked)?;
+    }
+    path.pop();
+    checked.push(name);
+
+    Ok(())
+}
+
+fn task(name: &str, value: &toml::Value) -> Result<Task, String> {
+    let table = match value {
+        toml::Value::String(line) => {
+            return Ok(Task { command: Some(TaskCommandLine::Line(line.clone())), ..Task::default() });
+        }
+        toml::Value::Array(items) => {
+            return Ok(Task { depends_on: dependencies(name, items)?, ..Task::default() });
+        }
+        toml::Value::Table(table) => table,
+        _ => return Err(format!("{FILE}'s task `{name}` is a command, a list of tasks or a table.")),
+    };
+    if let Some(key) = table.keys().find(|key| !TASK_KEYS.contains(&key.as_str())) {
+        return Err(format!("{FILE}'s task `{name}` has no key `{key}`. It takes: {}.", TASK_KEYS.join(", ")));
+    }
+    let wrong = |key: &str, shape: &str| format!("{FILE}'s task `{name}` needs {shape} as its `{key}`.");
+    let string = |key: &str| match table.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_str().map(|text| Some(text.to_owned())).ok_or_else(|| wrong(key, "a string")),
+    };
+    let strings = |key: &str| match table.get(key) {
+        None => Ok(Vec::new()),
+        Some(value) => string_list(value).ok_or_else(|| wrong(key, "a list of strings")),
+    };
+    let command = match table.get("cmd") {
+        None => None,
+        Some(toml::Value::String(line)) => Some(TaskCommandLine::Line(line.clone())),
+        Some(value) => Some(TaskCommandLine::Words(
+            string_list(value).ok_or_else(|| wrong("cmd", "a string or a list of strings"))?,
+        )),
+    };
+    let depends_on = match table.get("depends-on") {
+        None => Vec::new(),
+        Some(toml::Value::String(task)) => vec![Dependency { task: task.clone(), args: Vec::new() }],
+        Some(toml::Value::Array(items)) => dependencies(name, items)?,
+        Some(_) => return Err(wrong("depends-on", "a task or a list of tasks")),
+    };
+    if command.is_none()
+        && let Some(key) = table.keys().find(|key| !["args", "depends-on", "description"].contains(&key.as_str()))
+    {
+        return Err(format!("{FILE}'s task `{name}` has no `cmd`, so it takes no `{key}`."));
+    }
+    let env = match table.get("env") {
+        None => Vec::new(),
+        Some(value) => value
+            .as_table()
+            .and_then(|env| {
+                env.iter()
+                    .map(|(variable, value)| value.as_str().map(|value| (variable.clone(), value.to_owned())))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| wrong("env", "a table of strings"))?,
+    };
+    let clean_env = match table.get("clean-env") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| wrong("clean-env", "true or false"))?,
+    };
+
+    Ok(Task {
+        command,
+        depends_on,
+        args: task_arguments(name, table.get("args"))?,
+        cwd: string("cwd")?,
+        env,
+        inputs: strings("inputs")?,
+        outputs: strings("outputs")?,
+        description: string("description")?,
+        clean_env,
+    })
+}
+
+fn string_list(value: &toml::Value) -> Option<Vec<String>> {
+    value.as_array()?.iter().map(|item| item.as_str().map(str::to_owned)).collect()
+}
+
+fn dependencies(name: &str, items: &[toml::Value]) -> Result<Vec<Dependency>, String> {
+    let wrong = || format!("{FILE}'s task `{name}` depends on tasks, each a name or `{{ task = , args = }}`.");
+
+    items
+        .iter()
+        .map(|item| match item {
+            toml::Value::String(task) => Ok(Dependency { task: task.clone(), args: Vec::new() }),
+            toml::Value::Table(table) if table.keys().all(|key| ["task", "args"].contains(&key.as_str())) => {
+                let task = table.get("task").and_then(toml::Value::as_str).ok_or_else(wrong)?.to_owned();
+                let args = match table.get("args") {
+                    None => Vec::new(),
+                    Some(value) => value
+                        .as_array()
+                        .ok_or_else(wrong)?
+                        .iter()
+                        .map(|argument| match argument {
+                            toml::Value::String(value) => Ok(DependencyArgument::Positional(value.clone())),
+                            toml::Value::Table(named) if named.len() == 1 => named
+                                .iter()
+                                .next()
+                                .and_then(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                                .map(|(key, value)| DependencyArgument::Named(key, value))
+                                .ok_or_else(wrong),
+                            _ => Err(wrong()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                };
+
+                Ok(Dependency { task, args })
+            }
+            _ => Err(wrong()),
+        })
+        .collect()
+}
+
+fn task_arguments(name: &str, value: Option<&toml::Value>) -> Result<Vec<TaskArgument>, String> {
+    let wrong =
+        || format!("{FILE}'s task `{name}` takes `args`, each a name or `{{ arg = , default = , choices = }}`.");
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let arguments = value
+        .as_array()
+        .ok_or_else(wrong)?
+        .iter()
+        .map(|item| match item {
+            toml::Value::String(argument) => {
+                Ok(TaskArgument { name: argument.clone(), default: None, choices: None })
+            }
+            toml::Value::Table(table) if table.keys().all(|key| ["arg", "default", "choices"].contains(&key.as_str())) => {
+                let argument = table.get("arg").and_then(toml::Value::as_str).ok_or_else(wrong)?.to_owned();
+                let default = match table.get("default") {
+                    None => None,
+                    Some(value) => Some(value.as_str().ok_or_else(wrong)?.to_owned()),
+                };
+                let choices = match table.get("choices") {
+                    None => None,
+                    Some(value) => Some(string_list(value).ok_or_else(wrong)?),
+                };
+                if let (Some(default), Some(choices)) = (&default, &choices)
+                    && !choices.contains(default)
+                {
+                    return Err(format!(
+                        "{FILE}'s task `{name}` has the default `{default}` for `{argument}`, which is none of its choices."
+                    ));
+                }
+
+                Ok(TaskArgument { name: argument, default, choices })
+            }
+            _ => Err(wrong()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if arguments.iter().skip_while(|argument| argument.default.is_none()).any(|argument| argument.default.is_none()) {
+        return Err(format!("{FILE}'s task `{name}` needs a default for each argument after one that has a default."));
+    }
+
+    Ok(arguments)
 }
 
 /// The `sharp.toml` text and the `composer.json` value that replace the manifest `composer` of a project not yet moved.

@@ -32,6 +32,7 @@ pub mod restore;
 pub mod run;
 pub mod sharp;
 pub mod stdin_input;
+pub mod task;
 pub mod watch;
 
 /// ANSI color styling configuration for Mago's CLI output.

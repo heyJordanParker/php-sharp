@@ -19,6 +19,7 @@ mod server_engine;
 mod sharp;
 mod sharp_command;
 mod stdin_input;
+mod task;
 
 use std::fs;
 use std::path::Path;

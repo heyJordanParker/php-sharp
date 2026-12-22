@@ -163,6 +163,9 @@ semicolon_inside_block = "allow"
 inline_modules = "allow"
 
 [workspace.dependencies]
+deno_task_shell = "0.33.3"
+minijinja = "2"
+tokio = { version = "1", features = ["rt"] }
 mago-syntax-core = { path = "crates/syntax-core" }
 mago-syntax = { path = "crates/syntax" }
 mago-phpdoc-syntax = { path = "crates/phpdoc-syntax" }
@@ -300,6 +303,11 @@ mago-extension = { workspace = true }
 mago-extension-api = { workspace = true }
 mago-engine = { workspace = true }
 mago-build-id = { workspace = true }
+deno_task_shell = { workspace = true }
+minijinja = { workspace = true }
+globset = { workspace = true }
+walkdir = { workspace = true }
+tokio = { workspace = true }
 serde = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
