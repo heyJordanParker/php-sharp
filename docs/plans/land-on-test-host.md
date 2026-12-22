@@ -29,11 +29,12 @@ none
 none for a PHP# developer. A builder's land:
 
 ```diff
+  MacBook     git rebase --force-rebase --no-keep-empty origin/master
   test host   sharp/bin/check pre-land        25 s, and writes the commit's note
   MacBook     git fetch <lane tree> +refs/notes/review:refs/notes/<thread id>
   MacBook     sharp/bin/land <thread id> <title>
 -               runs pre-land itself, 229 to 1655 s, in the background
-+               text checks, the note, the rebase, the push, in the foreground
++               text checks, the note, the push, in the foreground, with no rebase
 ```
 
 ## Precedent
@@ -45,19 +46,19 @@ none for a PHP# developer. A builder's land:
 ## Architecture
 
 - `sharp/bin/check`: `gate_pre_land` writes the note when every step passed, and only when the tree was clean and held the same commit at its start and at its end.
-- `sharp/bin/land`: changed files, the changelog item, `cargo fmt`, `sharp format`, the note, the fetch, the rebase, the push. Before the push it stops when the branch was switched or a file changed.
-- The rebase stays after the check. CI checks the rebased commit whole.
-- A land that runs again is on a new commit, so it checks again. A note never moves to a commit it wasn't written for.
+- `sharp/bin/land`: changed files, the changelog item, `cargo fmt`, `sharp format`, the fetch, the note, the release commit, the push. It refuses a commit that isn't on top of `origin/master`, or a branch that still holds an earlier land's release commit. Before the push it stops when the branch was switched or a file changed.
+- The commit that is checked is the commit that is pushed. The builder rebases before the check, and the release commit is empty, so it changes no file.
+- A land that lost the race rebases, checks and lands again. A note never moves to a commit it wasn't written for.
 
 Rejected: a second checkout for each land, which fixes the clash and keeps the 20 minutes. Dropping the check and leaving it to CI, which costs a CI run for each stale file. Running `land` on the test host, which would need the login there.
 
 ## Verification
 
-The `MAGO_CHECKS` gate's steps `land_refuses_a_commit_with_no_note`, `land_reads_its_own_threads_note` and `pre_land_notes_only_the_commit_it_checked` pass.
+The `MAGO_CHECKS` gate's steps `land_refuses_a_commit_with_no_note`, `land_reads_its_own_threads_note`, `land_refuses_a_commit_not_on_master` and `pre_land_notes_only_the_commit_it_checked` pass.
 
 ## Done when
 
 1. A land of a commit with the note reaches its push in under 60 s on the MacBook, at whatever load it has.
-2. Tests in `sharp/bin/check`: no note is refused with the fetch command, a note on another commit is refused, two lanes' notes in one clone both land, a tree that changed during `pre-land` gets no note, a commit with no changelog item is refused before the note is read, and a branch switched before the push stops the land.
+2. Tests in `sharp/bin/check`: no note is refused with the fetch command, a note on another commit is refused, two lanes' notes in one clone both land, a tree that changed during `pre-land` gets no note, a commit with no changelog item is refused before the note is read, a branch switched before the push stops the land, and a commit not on `origin/master` or a leftover release commit is refused.
 3. `sharp/bin/check pre-land` on the test host takes at most 40 s, and its note reaches the MacBook with the one fetch.
 4. A `chore:` commit, with no changelog.
