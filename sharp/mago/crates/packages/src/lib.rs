@@ -1,0 +1,7 @@
+//! A PHP# project's packages: the versions they are released as, the ranges a project asks for, the sources they
+//! come from, and the choice of one version of each.
+
+pub mod lock;
+pub mod solve;
+pub mod source;
+pub mod version;
