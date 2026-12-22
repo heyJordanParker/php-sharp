@@ -267,6 +267,14 @@ ZEND_API zend_result zend_set_memory_limit(size_t memory_limit);
 ZEND_API zend_result zend_set_memory_hard_limit_percent(zend_long percent);
 /* One budget for the bytes every heap of the process holds, which takes the place of each heap's memory_limit. */
 ZEND_API void zend_mm_set_process_budget(size_t bytes);
+/* One count for the bytes several heaps hold, as the threads of one list.parallel() do: a heap that joined it is out of
+ * memory once the bytes the heaps hold pass its limit. A heap publishes what it holds as it takes more. */
+typedef struct _zend_mm_group {
+	size_t held;
+	size_t limit;
+} zend_mm_group;
+ZEND_API void zend_mm_join_group(zend_mm_group *group);
+ZEND_API void zend_mm_leave_group(void);
 ZEND_API bool zend_alloc_in_memory_limit_error_reporting(void);
 
 ZEND_API void start_memory_manager(void);

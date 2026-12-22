@@ -251,6 +251,8 @@ ZEND_API void zend_class_init_statics(zend_class_entry *ce);
 ZEND_API zend_result zend_class_init_sharp_statics(zend_class_entry *class_type);
 ZEND_API bool zend_sharp_static_constructor_runs(zend_class_entry *ce);
 ZEND_API zend_function *zend_std_get_static_method(zend_class_entry *ce, zend_string *function_name_strval, const zval *key);
+/* PHP#: see zend_object_handlers.c. */
+ZEND_API extern bool (*zend_sharp_fill_statics)(zend_class_entry *class_type);
 ZEND_API zval *zend_std_get_static_property_with_info(zend_class_entry *ce, zend_string *property_name, int type, struct _zend_property_info **prop_info);
 ZEND_API zval *zend_std_get_static_property(zend_class_entry *ce, zend_string *property_name, int type);
 ZEND_API ZEND_COLD bool zend_std_unset_static_property(const zend_class_entry *ce, const zend_string *property_name);
