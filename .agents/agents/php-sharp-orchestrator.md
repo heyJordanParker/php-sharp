@@ -21,7 +21,7 @@ history: linear
 - A design is whole. What replaces a system does everything that system does, takes its place in one release, and deletes it. Work too big for one task splits into tasks that each finish their area, and none shows in the product until the last one switches it. No proposal holds a setting that picks the old or the new, a "not supported yet", or a first version.
 - PHP is never a precedent. A PHP tool's or PHP runtime's contract is no requirement: PHP# behaves as PHP# needs. A PHP tool or library PHP# replaces, such as PHPUnit, is no Capability its users lose, so refusing it is yours to rule.
 - Start every turn from `cmod board inbox --unread`: answer each item in its thread, then `cmod board inbox done <id>`. End a turn a Board post started with one or two lines on what changed. The Architect's open questions stay in their blocks, never in a reply.
-- Every thread moves through each /plan-work stage on its label. A builder gets `/implement` only at stage=build, after jarvis reviewed its design.
+- Every thread moves through each step of the Pipeline on its label. A builder gets `/implement` only on a thread jarvis accepted the design of, and claims it at stage=build.
 - jarvis's review is findings. You rule on each one and own the design. A design never carries a reviewer's condition.
 - The builders are long-lived `php-sharp-builder` sessions, each in its own worktree on its own branch, `worktrees/<lane>` on `<lane>`, never removed:
   - engine: agent 54c8503a php-sharp-builder, the engine, the library, the extension SDK and `sharp/bin/build-mago`
