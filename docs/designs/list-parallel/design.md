@@ -124,7 +124,13 @@ error[parallel-not-copied]: the lambda parallel().map runs returns Dom.HTMLDocum
   Read what you need from it inside the lambda, and return that.
 ```
 
-Jordan approved the first two. The other two say why a line is refused that the first two don't describe. An `async` lambda gets the second one, saying that it is `async`.
+```text
+error[parallel-not-copied]: the lambda parallel().map runs reads this.opened, a DateTimeImmutable,
+  which can't move from one core to another.
+  Read it into a variable of another type before the call.
+```
+
+Jordan approved the first two. The other two are new limits, and he sees them before `parallel()` is released: `images.parallel().map(image => image.resize(200, 200))` doesn't compile for an `Image` that holds an `Imagick`. It compiles for one that holds its bytes. An `async` lambda gets the second one, saying that it is `async`.
 
 ## Architecture
 
@@ -141,6 +147,7 @@ It reads the solve that laws use, for the function given to `parallel()`. It ref
 - **A change to an item, a captured variable, an object either one reaches, or a static.** The solve records changes to `this`, a parameter and shared state today. It gets one more root, a captured variable, so `count += 1` and `seen.add(x)` are found.
 - **A call it can't see into that could make such a change:** a function value whose lambda isn't known there, and a plain PHP method called on, or given, an object the lambda didn't create. An `extern` line states effects and not changes.
 - **A type that can't be copied,** as Rust refuses a type that isn't `Send`: the list's items, the function's result or a captured variable it names has a type that is, or holds in a field, one of PHP's own objects, such as a `Dom` document, a `DateTimeImmutable`, a `WeakMap` or a generator. `BcMath\Number` is copied. PHP#'s own `DateTime`, `Decimal` and collections are too.
+- **A read of such a field of `this`,** in the lambda or in any body it calls. The solve already holds every body the lambda reaches. A lambda that uses `this.width` captures all of `this`, so a field nothing reads isn't refused.
 
 So `images.parallel().map(image => image.resize(200, 200))` compiles when `Image` holds its pixels or bytes. When `Image` holds an `Imagick`, it is `parallel-unknown-call`: ImageMagick's object changes in place, and every core shares it. A lambda that creates the `Imagick` from an item's bytes and returns bytes compiles.
 
@@ -172,11 +179,11 @@ This is safe because the function has no effects and changes nothing.
 - **It threw.** No thread takes a later item. The caller runs the first item in the list that threw, and its exception has its own trace.
 - **Memory ran out,** as `Limits` says.
 
-A field of `this` that can't be copied crosses as a placeholder, as an effect object does. An item that reads it is the first case.
+A field of `this` that can't be copied crosses as a placeholder, as an effect object does. The check proves that no body the lambda reaches reads it.
 
 ### Limits
 
-- **Memory:** the caller and the threads take from one count, the caller's limit, as they need it. No thread is given a share. When the count is full, the threads stop, their memory is freed, and the caller runs the items that are left, alone. So a program that fits its limit with `map` fits it with `parallel()`, and one that doesn't gets `map`'s error.
+- **Memory:** the caller and the threads take from one count, the caller's limit, as they need it. No thread is given a share. When the count is full, the threads stop, their memory is freed, and the caller runs the items that are left, alone. So a program that fits its limit with `map` fits it with `parallel()`, and one that doesn't gets `map`'s error. ImageMagick's own memory is outside this limit, as it is under `map`. With `parallel()`, each thread holds one picture's at a time.
 - **Time:** when the caller's time limit passes, or it is stopped, each thread stops at its next instruction check, and the caller ends as it does today.
 
 ### Rejected
@@ -190,10 +197,10 @@ The check and the engine are pushed first. `parallel()` joins the library in the
 
 ## Verification
 
-- **The check,** in `crates/analyzer/tests/sharp.rs`, one test each: a write to an item, to an object the item holds, to `this`, to a static, `count += 1`, `seen.add(x)`, a write two calls deep, a write in one override, a helper's function parameter, a plain PHP method on an item, an effect, an `async` lambda, and a `Dom.HTMLDocument` as the item, as the result, in a field of the result and captured. Each is refused with the error of its kind. Reading `this.width` in a class that holds a `Database`, changing an object the lambda made, parsing a `Dom.HTMLDocument` inside the lambda, and reading a zoned `DateTime`, compile.
+- **The check,** in `crates/analyzer/tests/sharp.rs`, one test each: a write to an item, to an object the item holds, to `this`, to a static, `count += 1`, `seen.add(x)`, a write two calls deep, a write in one override, a helper's function parameter, a plain PHP method on an item, an effect, an `async` lambda, a `DateTimeImmutable` field of `this` read in the lambda and read two calls deep, and a `Dom.HTMLDocument` as the item, as the result, in a field of the result and captured. Each is refused with the error of its kind. Reading `this.width` in a class that holds a `Database` and a `DateTimeImmutable`, changing an object the lambda made, parsing a `Dom.HTMLDocument` inside the lambda, and reading a zoned `DateTime`, compile.
 - **The same result,** in the engine's tests: each program runs with `map` and with `parallel().map`, and both outputs are compared. It covers returned items under `===`, enum cases, a `Map` with enum keys, a `Set`, statics used and unused before, a `lazy` object, a captured `Database`, a generator behind `Any`, and two items that throw.
 - **The threads run:** the comparison tests use a list that takes over 1 ms, and assert that more than one thread ran items, except where the values can't be copied.
-- **Limits:** the 1,000 resizes run under a limit 5% above `map`'s own peak, and finish with the same result under `parallel()`. A list that passes the limit under `map` fails with the same error under `parallel()`. A time limit stops a list whose items never end.
+- **Limits:** under a 128 MB limit, each of 100 items builds a 40 MB string and returns its length. `map` holds one string at a time and passes. Eight threads would need 320 MB, so the count fills on every run. The test asserts that the threads stopped, that the caller ran items after that, and that the result is `map`'s. A list that passes the limit under `map` fails with the same error under `parallel()`. A time limit stops a list whose items never end.
 - **Work done twice:** a list whose results are generators behind `Any` runs each item at most twice, and at most one item for each thread twice. A static first used by a late item doesn't send its item back.
 - **The web server:** two requests call `parallel()` at once, and each gets its own result.
 
@@ -208,10 +215,11 @@ On the published release, in a new console project, median of 5:
 5. A lambda that writes to an item, one that reads a file, one that calls a plain PHP method on an item and one that returns a `Dom.HTMLDocument` each stop `sharp build` with the error above.
 6. Reading one element from each of 1,000 HTML pages with `Dom.HTMLDocument` takes at most 0.75 s on Linux with 8 CPUs and 0.55 s on macOS with 20 cores, where `map` takes 2.56 s and 1.89 s.
 7. 200 thumbnails of a 1200x800 JPEG, with an `Imagick` created in the lambda, take at most 1.8 s on Linux with 8 CPUs, where `map` takes 4.7 s.
-8. The 1,000 resizes finish under a memory limit 5% above `map`'s own peak.
+8. Under a 128 MB limit, 100 items that each build a 40 MB string and return its length finish with `parallel().map`, with `map`'s result.
 
 ## Revisions
 
 1. First version.
 2. After Jarvis's review: a type that can't be copied and a call the check can't see into each get an error. A value found at run time not to copy stops the threads. A static is made on the caller while the thread waits. The threads and the caller share one memory count. The bars gain work done by a library.
 3. `Imagick` is in the Linux images, which revision 2 denied. It is measured, and has a bar.
+4. After Jarvis's second review: reading a field of `this` that can't be copied is an error. The memory check fills the count on every run. The two new errors are named as limits that Jordan sees.
