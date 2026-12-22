@@ -368,6 +368,10 @@ function filterElements(\Sharp\Set $set, \Closure $predicate): \Sharp\Set {}
 
 function map(array|\Sharp\Map|\Sharp\Set $collection, \Closure $transform): array {}
 
+function parallelMap(array $list, callable $transform): array {}
+
+function parallelFilter(array $list, callable $predicate): array {}
+
 function flatMap(array $list, \Closure $transform): array {}
 
 function sumOf(array|\Sharp\Map|\Sharp\Set $collection, \Closure $selector): int|float {}

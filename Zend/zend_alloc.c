@@ -297,6 +297,8 @@ struct _zend_mm_heap {
 	int                overflow;                /* memory overflow flag */
 #endif
 	bool               fallible;
+	zend_mm_group     *group;
+	size_t             group_counted;
 
 	zend_mm_huge_list *huge_list;               /* list of huge allocated blocks */
 
@@ -530,6 +532,27 @@ static ZEND_COLD ZEND_NORETURN void zend_mm_hard_limit_error(zend_mm_heap *heap,
 static size_t zend_mm_process_bytes;
 static size_t zend_mm_process_budget;
 
+ZEND_API void zend_mm_join_group(zend_mm_group *group)
+{
+	zend_mm_heap *heap = zend_mm_get_heap();
+
+#if ZEND_MM_LIMIT
+	heap->group = group;
+	heap->group_counted = heap->real_size;
+	__atomic_add_fetch(&group->held, heap->group_counted, __ATOMIC_RELAXED);
+#endif
+}
+
+ZEND_API void zend_mm_leave_group(void)
+{
+	zend_mm_heap *heap = zend_mm_get_heap();
+
+	if (heap->group) {
+		__atomic_sub_fetch(&heap->group->held, heap->group_counted, __ATOMIC_RELAXED);
+		heap->group = NULL;
+	}
+}
+
 ZEND_API void zend_mm_set_process_budget(size_t bytes)
 {
 	zend_mm_process_budget = bytes;
@@ -558,6 +581,19 @@ static zend_always_inline void zend_mm_process_take(size_t size)
 	}
 }
 
+#if ZEND_MM_LIMIT
+/* Publishes what the heap holds with `add_size` more bytes to its group, and says whether that passes the limit. */
+static zend_always_inline bool zend_mm_group_full(zend_mm_heap *heap, size_t add_size)
+{
+	size_t now = heap->real_size + add_size;
+	size_t held = __atomic_add_fetch(&heap->group->held, now - heap->group_counted, __ATOMIC_RELAXED);
+
+	heap->group_counted = now;
+
+	return held > __atomic_load_n(&heap->group->limit, __ATOMIC_RELAXED);
+}
+#endif
+
 /* Returns FAILURE if allocation should fail (in case the heap is fallible).
  * When the soft limit is to be exceeded, a delayed OOM error is queued.
  * When the hard limit is to be exceeded, the function does not return.
@@ -571,9 +607,11 @@ static zend_always_inline void zend_mm_process_take(size_t size)
 static zend_always_inline zend_result zend_mm_check_limit(zend_mm_heap *heap, size_t add_size, bool gc, bool *did_gc ZEND_FILE_LINE_DC)
 {
 #if ZEND_MM_LIMIT
+	bool group_full = UNEXPECTED(heap->group != NULL) && zend_mm_group_full(heap, add_size);
+
 	/* Is the soft limit exceeded or going to be exceeded? */
-	if (UNEXPECTED(heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
-		if (zend_mm_process_budget) {
+	if (UNEXPECTED(group_full || heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
+		if (zend_mm_process_budget && !group_full) {
 			return SUCCESS;
 		}
 		if (gc && zend_mm_gc(heap)) {
@@ -587,7 +625,7 @@ static zend_always_inline zend_result zend_mm_check_limit(zend_mm_heap *heap, si
 			zend_mm_hard_limit_error(heap, add_size ZEND_FILE_LINE_RELAY_CC);
 		}
 		/* Check soft limit again as gc may have reduced memory usage */
-		if (!gc || (heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
+		if (!gc || group_full || (heap->limit < heap->real_size || add_size > heap->limit - heap->real_size)) {
 			if (!ZEND_HAS_OOM()) {
 				zend_mm_delayed_error(
 # if ZEND_DEBUG
@@ -2288,6 +2326,8 @@ static zend_mm_heap *zend_mm_init(void)
 #endif
 	zend_mm_init_key(heap);
 #if ZEND_MM_LIMIT
+	heap->group = NULL;
+	heap->group_counted = 0;
 	heap->limit = ZEND_MM_LIMIT_MAX;
 	heap->hard_limit = ZEND_MM_LIMIT_MAX;
 	heap->hard_limit_percent = -1;
