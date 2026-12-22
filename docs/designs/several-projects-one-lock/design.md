@@ -4,7 +4,7 @@ The thread is #th_iug4hw2ah46k.
 
 ## Problem
 
-A team keeps several PHP# services in one repository. Each has its own `sharp.lock`, so two run different versions of one package and nothing reports it (#th_iug4hw2ah46k-3j3spj). A project that lists its neighbor by `path` installs it, and the build says its classes don't exist (#th_iug4hw2ah46k-3j2qpj). A project's settings all sit in one file. How many teams hit this is unknown.
+A team keeps several PHP# services in one repository. Each has its own `sharp.lock`, so two run different versions of one package unnoticed (#th_iug4hw2ah46k-3j3spj). A project can install its neighbor by `path`, and the build finds none of its classes (#th_iug4hw2ah46k-3j2qpj). A project's settings all sit in one file. Nobody counted the teams.
 
 Source: the language owner approved `members`, one lock and `include` in #th_fgvsf6d2h76s, and wrote on 2026-12-22, in #th_fgvsf6d2h76s-3i51:
 > Get them going
@@ -36,9 +36,10 @@ The other lines stay.
 
 Deviations:
 
-- **Each member has its own `vendor/`,** where Cargo keeps one `target/`. An app loads its packages from the `vendor/` beside it, so a member can't use a package only its neighbor lists.
-- **A member always names its root,** where Cargo needs `package.workspace` only outside the root's folder. Without it, a member copied alone into an image would lock new versions and say nothing.
-- **`include` is in no manifest.** The language owner asked for it.
+- **Each member has its own `vendor/`,** where Cargo keeps one `target/`. So a member can't use a package only its neighbor lists.
+- **A neighbor is copied into the app's `vendor/`,** where Cargo builds it in place. Today's engine finds compiled code by its source's folder, so one source can't be compiled for two apps. #th_ika7yk3twbiz removes that limit.
+- **A member always names its root,** where Cargo needs `package.workspace` only outside the root's folder. Without it, a member copied alone into an image would lock new versions silently.
+- **`include`** is in no manifest. The language owner asked for it.
 
 ### API changes
 
@@ -62,15 +63,15 @@ library = true
 
 A member lists a neighbor as any folder package: `"acme/billing" = { path = "../billing" }`.
 
-**The root** holds no app. `namespace`, `exclude`, `library`, `[dependencies]`, `[feature]`, `[server]`, `[container]` and `[extension-hosts]` there are errors that say to write them in a member.
+**The root** holds no app. Only `name`, `members`, `include`, `[tasks]` and the keys below go there. Any other is an error that says to write it in a member.
 
-**`members`** takes folders and patterns with `*`. A folder written out that has no `sharp.toml` is an error, and a pattern skips it. A member has no `members`.
+**`members`** takes folders and patterns with `*`. A named folder with no `sharp.toml` is an error, and a pattern skips it. A member has no `members`.
 
-**`root`** is required in a member. The root's commands refuse a member without it and name the line to add. A root that is absent, or doesn't list the member, is an error. `sharp new` inside a workspace writes the line.
+**`root`** is required in a member. A root that is absent, or doesn't list the member, is an error. `sharp new` inside a workspace writes the line.
 
 **What picks versions is written at the root:** `channels`, `channel-priority`, `exclude-newer`, `prerelease-mode`, `solve-strategy`, `[constraints]`, `[dependency-overrides]` and `[advisories]`. In a member each is an error that names the root's file.
 
-**A command's project** is the nearest `sharp.toml` at or above the current folder.
+**A command's project** is the nearest folder, from the current one up, with a `sharp.toml` or a `composer.json`. A service still on `composer.json` works as today, and `members` skips it.
 
 | Command | At the root | In a member |
 | --- | --- | --- |
@@ -80,20 +81,19 @@ A member lists a neighbor as any folder package: `"acme/billing" = { path = "../
 | `update` | the whole lock | the whole lock |
 | `list package`, `why` | the whole lock | this member's packages |
 | `task` | the root's tasks | the member's tasks |
-| any other that needs a project | an error that names the members | this member |
+| others | an error that names the members | this member |
 
-**`library = true`** says other projects use this one, as Composer's `type: library` does. `unused-class` and `too-wide-member` don't run on its public API. It can have a `main` too.
+**`library = true`** says other projects use this one. `unused-class` and `too-wide-member` don't run on its public API. It may have a `main`.
 
-**`include`** stands at the top of any `sharp.toml` and lists files by their path from it.
+**`include`** at the top of any `sharp.toml` lists files by their path from it.
 
-- A key set in two files is an error that names both.
+- A key set in two files is an error: `[tasks] seed` is set in sharp.toml and in config/tasks.toml. Keep one.
 - A path inside an included file starts at the project's folder.
-- An included file has no `include`.
 - `add package` and `remove package` change the file that holds the table, and name it.
 
 ### Depends on
 
-What it depends on today.
+As today.
 
 ## Overlaps
 
@@ -114,24 +114,19 @@ What it depends on today.
 
 ```text
 note: psr/log is 2.0.0 in services/billing and 3.0.2 in services/jobs.
-  services/billing asks for ^2.0.
 ```
 
 ```text
 error: services/api is part of the workspace at ../.., and no sharp.toml is there.
-  Build the image from the workspace's folder, which holds sharp.lock and the projects this one uses.
-```
-
-```text
-error: `[tasks] seed` is set in sharp.toml and in config/tasks.toml. Keep one.
+  Build the image from the workspace's folder, which holds sharp.lock.
 ```
 
 ## Architecture
 
-1. **One Precedent:** Cargo's virtual workspace.
-2. **Each Module's Precedent still holds.** The .NET CLI names every command, and pixi the tables.
-3. **From first principles** it needs which projects belong together, the versions, and which packages each project uses.
-4. **Today's Architecture supports it after one change.** Each command takes the current folder as the project and opens `sharp.toml` itself. They will read one loaded value.
+1. **One Precedent:** Cargo's workspace.
+2. **Each Module's Precedent still holds.** .NET names the commands, and pixi the tables.
+3. **From first principles** it needs the projects, their packages and the versions.
+4. **Today's Architecture supports it after one change.** Each command takes the current folder as the project and opens `sharp.toml` itself. They will read one value.
 
 ```diff
 + sharp/mago/crates/database/src/workspace.rs   finds the project and its root, joins the included files
@@ -140,35 +135,35 @@ error: `[tasks] seed` is set in sharp.toml and in config/tasks.toml. Keep one.
   sharp/mago/src/commands/                      each runs on the projects that value names
 ```
 
-**That value holds** the project's folder, its joined settings, every file they came from, and its workspace. The compile record, `watch` and a task's `inputs` take their files from it, so an edit to an included file or the root's lock counts.
+**That value also lists the files it came from.** The compile record, `watch` and a task's `inputs` use that list, so an edit to an included file or the root's lock counts.
 
-**Versions.** The lock has one environment for each member, named by its path, as pixi.lock has several. Members that use each other run in one program, so they share every version, and a conflict there is an error that names both. Other members may differ:
+**Versions.** The lock has one environment for each member, named by its path, as pixi.lock has several. It covers the member and the neighbors it uses, since they run as one program, and a conflict there is an error that names both. Two environments never have to agree, even when both use one library, because each app compiles its own copy of it.
 
 1. `restore` keeps every locked version that still fits.
 2. A new package takes the version another member has, where it fits.
-3. `update` looks for one version of each package for all. If there is none, it solves each group of members that use each other, in path order, by rule 2.
+3. `update` looks for one version of each package for all. If there is none, it solves each member alone, in path order, by rule 2.
 
-**Joining.** `restore` reads a member's own `sharp.lock` for rule 1, writes the root's lock, deletes the member's, and says so. No version moves. With `--locked` it is an error that says to run `sharp restore` at the root.
+**Joining.** `restore` reads each member's own `sharp.lock` for rule 1, writes the root's lock, deletes the member's, and says so. An app's own lock wins over its neighbor's, so what an app runs doesn't move. If a neighbor's range forces a move, `restore` prints the old and new version. With `--locked` it is an error that says to run `sharp restore` at the root.
 
-**A neighbor is built where it sits,** as in Cargo. `vendor/acme/billing` is a link to its folder, which `editable = true` makes today, and the build stops refusing such a link. Its compiled code goes to the app's own `.sharp/`, so an error names the real file, at build and at run time. `sharp publish` puts a copy in the link's place, without `vendor/`, `.sharp/`, `tests/` and `.env`. Members that use each other in a circle are an error.
+**A neighbor's copy** leaves out `vendor/`, `.sharp/`, `tests/` and `.env`, and is read-only, as Go's module cache is. Each build first copies the files whose size or time changed. For 2,000 files that took 0.12 s in a Python script on the test host. A build error names the neighbor's own file. A trace at run time names the copy. Members that use each other in a circle are an error.
 
-**A folder, git or archive package can be a PHP# project.** `source::held` reads its `sharp.toml`. Today it reads only `composer.json`.
+**A folder, git or archive package can be a PHP# project:** `source::held` will read `sharp.toml` too.
 
-**Rejected:** one `vendor/` at the root, which lets a member use a package it never listed. A copy of each neighbor, which every save would refresh.
+**Rejected:** one `vendor/` at the root, since apps can hold different versions. Links to neighbors, which today's engine can't run.
 
 ## Verification
 
 | System | Check | Expected |
 | --- | --- | --- |
-| Joining | two services locked on `psr/log` 2.0.0 and 3.0.2 join, and restore | both versions stay, and the note above |
-| Members that use each other | ask for `^2.0` and `^3.0` | an error naming both, the lock unchanged |
+| Joining | `api` on `psr/log` 3.0.0 uses `billing` on 3.0.2, and `jobs` on 2.0.0 joins | each app keeps its version |
+| Conflicts | an app and its neighbor ask for `^2.0` and `^3.0`, then two apps that share a neighbor do | an error naming both, then two versions |
 | An image | copy one member alone and `restore`, then the workspace and `restore --locked` | the error above, then the locked versions |
-| A neighbor | edit the library, build the app alone, run it, and make the library throw | the edited code runs, and the trace names the library's file |
+| A neighbor | edit the library, build the app alone, run it, and make the library throw | the edited code runs, and a build error names the library's file |
 | Publishing | `sharp publish --container` in the app, and run it | it serves, with no other member's packages |
 | A library | an unused public class, with and without `library` | no error, then `unused-class` |
 | Folders | each command in `services/api/app` | the same as in `services/api` |
 | `include` | one file split in three, then an edit under `watch` | the same manifest, then a new build |
-| One project | today's restore and compile tests | pass, with the same lock text |
+| One project | today's tests | pass, with the same lock text |
 
 ## Done when
 
@@ -176,9 +171,10 @@ error: `[tasks] seed` is set in sharp.toml and in config/tasks.toml. Keep one.
 2. `cd services/api && sharp run` serves its page.
 3. `sharp task` at the root runs a task from `config/tasks.toml`.
 4. Each check above gives its expected result.
-5. By `benchmark/speed.php`, a save outside a workspace takes no longer than on the release before, and a save in a neighbor no longer than the same save in the app's own `app/`.
+5. By `benchmark/speed.php`, a save outside a workspace takes no longer than on the release before, and a save in a neighbor at most 0.1 s longer than the same save in the app's own `app/`, with 2,000 files in the neighbor.
 
 ## Revisions
 
 - 1: the first.
-- 2: members can hold different versions, `root` and `library` are written down, a neighbor is built where it sits, and joining keeps every locked version.
+- 2: `root` and `library` are written down, and members can hold different versions.
+- 3: each app has its own versions, a neighbor is a read-only copy, and `composer.json` services keep working.
