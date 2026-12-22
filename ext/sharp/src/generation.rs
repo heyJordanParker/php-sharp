@@ -19,8 +19,8 @@ use mago_objects::Objects;
 use mago_objects::Operation;
 use mago_objects::Tree;
 use mago_objects::at;
+use mago_objects::create_ref;
 use mago_objects::read_ref;
-use mago_objects::write_ref;
 
 use crate::native::sharp_native_str;
 
@@ -179,6 +179,18 @@ fn newest_generation(compiled_folder: &Path) -> PathBuf {
     generations.join(newest.to_string())
 }
 
+/// The number of the generation whose ref is `newest`, which [`newest_generation`] gave, or 0 when there is none.
+pub fn generation_number(newest: &Path) -> u64 {
+    if newest.symlink_metadata().is_err() {
+        return 0;
+    }
+
+    newest
+        .file_name()
+        .and_then(|name| name.to_str()?.parse().ok())
+        .unwrap_or(0)
+}
+
 /// The changes to a folder of a generation being published: the new blob of each file, or none where the file goes,
 /// and the changes to each folder in it, by the bytes of its name.
 #[derive(Default)]
@@ -225,9 +237,11 @@ fn edit_tree(
 /// Publishes a generation of the `.sharp` folder `compiled_folder`, whose store is `objects`, made from the root tree
 /// `previous`, or from no file, with `changes` made to it: the bytes of each path under the generation, with `/`
 /// separators, with the blob `batch` wrote or the store holds, or with none where the file goes. Writes the tree of each folder a change reaches through
-/// `batch`, puts the batch's pack in the store, then writes the root tree's ref in the `generations` folder, numbered
-/// one past the newest, which replaces no name, so a process that is running keeps reading the generation it started
-/// on. Gives the new ref's path.
+/// `batch`, puts the batch's pack in the store, then creates the root tree's ref in the `generations` folder, numbered
+/// one past `from`, the [`generation_number`] its caller started from, which replaces no name, so a process that is
+/// running keeps reading the generation it started on. Gives the new ref's path, or none when another publish overtook
+/// the caller: the newest generation is no longer `from`, or the new name exists, as on a folder two machines share,
+/// whose lock holds off neither.
 ///
 /// # Errors
 ///
@@ -237,9 +251,10 @@ pub fn publish_generation(
     objects: &Objects,
     batch: Batch<'_>,
     compiled_folder: &Path,
+    from: u64,
     previous: Option<ObjectId>,
     changes: impl IntoIterator<Item = (Vec<u8>, Option<ObjectId>)>,
-) -> io::Result<PathBuf> {
+) -> io::Result<Option<PathBuf>> {
     let mut root = Changes::default();
     for (path, blob) in changes {
         let mut folder = &mut root;
@@ -255,46 +270,49 @@ pub fn publish_generation(
         None => batch.write_tree(&Tree::new())?,
     };
     batch.finish()?;
-    let newest = newest_generation(compiled_folder);
-    let number = newest
-        .file_name()
-        .and_then(|name| name.to_str()?.parse::<u64>().ok())
-        .unwrap_or(1);
-    let published = if newest.symlink_metadata().is_ok() {
-        newest.with_file_name((number + 1).to_string())
-    } else {
-        newest
-    };
+    if generation_number(&newest_generation(compiled_folder)) != from {
+        return Ok(None);
+    }
     let generations = compiled_folder.join(GENERATIONS);
     std::fs::create_dir_all(&generations).map_err(at(Operation::CreateFolder, &generations))?;
-    write_ref(&published, tree)?;
-
-    Ok(published)
+    let published = generations.join((from + 1).to_string());
+    match create_ref(&published, tree) {
+        Ok(()) => Ok(Some(published)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Publishes a generation of the `.sharp` folder `compiled_folder` from its newest one, with the file at `relative`
-/// holding `bytes`, or with no file there when `bytes` is none.
+/// holding `bytes`, or with no file there when `bytes` is none, and starts again from the newest one when another
+/// publish overtook it.
 fn replace_generation_file(
     compiled_folder: &Path,
     relative: &Path,
     bytes: Option<&[u8]>,
 ) -> io::Result<()> {
-    let previous = read_ref(&newest_generation(compiled_folder));
-    let objects = Objects::at(compiled_folder.join(OBJECTS));
-    let batch = objects.batch()?;
-    let blob = match bytes {
-        Some(bytes) => Some(batch.write_blob(bytes)?),
-        None => None,
-    };
-    publish_generation(
-        &objects,
-        batch,
-        compiled_folder,
-        previous,
-        [(relative.as_os_str().as_encoded_bytes().to_vec(), blob)],
-    )?;
-
-    Ok(())
+    loop {
+        let newest = newest_generation(compiled_folder);
+        let from = generation_number(&newest);
+        let previous = read_ref(&newest);
+        let objects = Objects::at(compiled_folder.join(OBJECTS));
+        let batch = objects.batch()?;
+        let blob = match bytes {
+            Some(bytes) => Some(batch.write_blob(bytes)?),
+            None => None,
+        };
+        let published = publish_generation(
+            &objects,
+            batch,
+            compiled_folder,
+            from,
+            previous,
+            [(relative.as_os_str().as_encoded_bytes().to_vec(), blob)],
+        )?;
+        if published.is_some() {
+            return Ok(());
+        }
+    }
 }
 
 /// The `.sharp` folder of the project at `root`, of that many bytes, and `relative`'s path.

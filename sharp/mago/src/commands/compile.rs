@@ -1355,7 +1355,7 @@ fn write_hosts(
     kept.extend(record.as_ref().and_then(Record::marker_path));
     let next_outputs = record.as_ref().map(|record| record.outputs.clone()).unwrap_or_default();
     let deleted = if outputs.is_empty() {
-        delete_all_but(folder, &kept, None)?
+        delete_all_but(folder, &kept, None, SystemTime::now())?
     } else {
         delete_outputs_but(root, folder, outputs, &kept)?
     };
@@ -2225,6 +2225,9 @@ struct Generation<'objects> {
     /// The ref of the newest generation of the `.sharp` folder as the compile starts, which
     /// [`unit::newest_generation`] gives.
     current: PathBuf,
+    /// The number of the newest generation as the compile started its read of the project, which the generation is
+    /// published after.
+    from: u64,
     /// The root tree of the newest generation, or none while it has none.
     root: Option<ObjectId>,
     /// The blob of each file of the newest generation, and its number in [`Generation::seen`], by the bytes of its path
@@ -2278,12 +2281,15 @@ impl<'objects> Generation<'objects> {
     /// Returns the error of reading the newest generation's trees, or of starting the batch.
     fn start(objects: &'objects Objects, compiled_folder: &Path) -> Result<Self, DatabaseError> {
         let current = unit::newest_generation(compiled_folder);
+        let from = sharp::generation_number(&current);
         let root = read_ref(&current);
         let held = generation_files(objects, &current, root)?;
         let seen = held.iter().map(|_| AtomicBool::new(false)).collect();
         let batch = objects.batch().map_err(|error| store_error(error, IOAction::WriteFile, objects.folder()))?;
 
-        Ok(Self { objects, batch, current, root, held, seen, changed: Mutex::default(), inputs: Mutex::default() })
+        let (changed, inputs) = (Mutex::default(), Mutex::default());
+
+        Ok(Self { objects, batch, current, from, root, held, seen, changed, inputs })
     }
 
     /// The bytes of the path under the newest generation of `path`, a file readers will find there.
@@ -2382,7 +2388,8 @@ impl<'objects> Generation<'objects> {
     /// file reads beside its own, first, publishes the generation as
     /// [`sharp::publish_generation`] publishes one, then deletes each generation and object of `compiled_folder` no
     /// process reads. Gives the inputs file's path and the hash of its bytes, which the record keeps as an output, so a
-    /// compile with nothing else to do writes it again when it is gone.
+    /// compile with nothing else to do writes it again when it is gone. Gives none, and deletes nothing, when another
+    /// publish overtook the compile.
     ///
     /// # Errors
     ///
@@ -2393,12 +2400,12 @@ impl<'objects> Generation<'objects> {
         compiled_folder: &Path,
         checker: [u8; 16],
         library: &unit::Library,
-    ) -> Result<(PathBuf, [u8; 16]), DatabaseError> {
+    ) -> Result<Option<(PathBuf, [u8; 16])>, DatabaseError> {
         let inputs = std::mem::take(&mut *self.inputs.lock().unwrap_or_else(PoisonError::into_inner));
         let listed = unit::generation_inputs(every_file, inputs.into_values().collect(), checker, library);
         let list = self.current.join(unit::GENERATION_INPUTS);
         self.write(&list, &listed)?;
-        let Self { objects, batch, root, held, seen, changed, .. } = self;
+        let Self { objects, batch, from, root, held, seen, changed, .. } = self;
         let gone = held.into_iter().filter(|(_, (_, number))| !seen[*number].load(Ordering::Relaxed));
         let changes = changed
             .into_inner()
@@ -2406,11 +2413,14 @@ impl<'objects> Generation<'objects> {
             .into_iter()
             .map(|(path, id)| (path, Some(id)))
             .chain(gone.map(|(path, _)| (path, None)));
-        sharp::publish_generation(objects, batch, compiled_folder, root, changes)
+        let published = sharp::publish_generation(objects, batch, compiled_folder, from, root, changes)
             .map_err(|error| store_error(error, IOAction::ReadFile, objects.folder()))?;
+        if published.is_none() {
+            return Ok(None);
+        }
         collect_generations(objects, compiled_folder)?;
 
-        Ok((list, unit::source_hash(&listed)))
+        Ok(Some((list, unit::source_hash(&listed))))
     }
 }
 
@@ -2559,11 +2569,15 @@ fn server_json(configuration: &Configuration) -> Result<Vec<u8>, Error> {
 /// # Errors
 ///
 /// Returns the error of serializing the settings, of reading the current generation, or of publishing the new one.
+///
+/// Gives false when another publish overtook the compile, which started its read of the project on the generation
+/// numbered `from`.
 fn publish_server_settings(
     compiled_folder: &Path,
     configuration: &Configuration,
     folders: &ListedFolders,
-) -> Result<(), Error> {
+    from: u64,
+) -> Result<bool, Error> {
     let current = unit::newest_generation(compiled_folder);
     let settings = server_json(configuration)?;
     let path = current.join(SERVER_SETTINGS);
@@ -2581,20 +2595,20 @@ fn publish_server_settings(
             && read_in_generation(&current, &list)?.as_deref() == Some(extensions.json.as_slice())
             && last_scan.as_deref() == Some(extensions.scan.as_slice()))
     {
-        return Ok(());
+        return Ok(true);
     }
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
-    let generation = Generation::start(&objects, compiled_folder)?;
+    let generation = Generation { from, ..Generation::start(&objects, compiled_folder)? };
     generation.keep_all();
     let Some(every_file) = generation.keep_inputs()? else {
-        return Ok(());
+        return Ok(true);
     };
     generation.write(&path, &settings)?;
     generation.write(&list, &extensions.json)?;
     generation.write(&scan_path, &extensions.scan)?;
-    generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
+    let published = generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
 
-    Ok(())
+    Ok(published.is_some())
 }
 
 /// Deletes each generation of the `.sharp` folder `compiled_folder` no process reads, then each object of its store,
@@ -3252,6 +3266,11 @@ pub(crate) fn compile_with_hosts(
 ///
 /// # Errors
 ///
+/// A compile another publish overtook, as on a folder two machines share, whose write lock holds off neither, starts
+/// again from its read of the project.
+///
+/// # Errors
+///
 /// Returns the error that stops the compile.
 fn compiled(
     configuration: &Configuration,
@@ -3259,7 +3278,25 @@ fn compiled(
     hosts: Option<&HostsCompile>,
     keeping: Keeping,
     folders: &CanonicalFolders,
-) -> Result<(Outcome, ReadDatabase, Loaded, Started, Option<Kept>), Error> {
+) -> Result<CompiledProject, Error> {
+    loop {
+        if let Some(compiled) = compiled_unless_overtaken(configuration, color_choice, hosts, keeping, folders)? {
+            return Ok(compiled);
+        }
+    }
+}
+
+/// What [`compiled`] gives.
+type CompiledProject = (Outcome, ReadDatabase, Loaded, Started, Option<Kept>);
+
+/// The compile [`compiled`] runs, or none when another publish overtook it.
+fn compiled_unless_overtaken(
+    configuration: &Configuration,
+    color_choice: ColorChoice,
+    hosts: Option<&HostsCompile>,
+    keeping: Keeping,
+    folders: &CanonicalFolders,
+) -> Result<Option<CompiledProject>, Error> {
     let start = || {
         hosts.and_then(|hosts| {
             start_external_analyzer(
@@ -3275,6 +3312,8 @@ fn compiled(
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let record_path = compiled_folder.join(INPUTS);
+    // Read before the project, so the compile publishes only over a generation its read of the project came after.
+    let from = sharp::generation_number(&unit::newest_generation(&compiled_folder));
     // The run's one table of its inputs' stamps, each taken the first time the run asks for it.
     let stamps = unit::Stamps::new(&root);
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
@@ -3327,7 +3366,9 @@ fn compiled(
         && let Some(database) = record.outcome.report_database(&root)?
     {
         if writing.is_some() {
-            publish_server_settings(&compiled_folder, configuration, listing.folders())?;
+            if !publish_server_settings(&compiled_folder, configuration, listing.folders(), from)? {
+                return Ok(None);
+            }
             collect_generations(&Objects::at(compiled_folder.join(sharp::OBJECTS)), &compiled_folder)?;
         }
         drop(writing);
@@ -3384,13 +3425,13 @@ fn compiled(
         let names = Held { files: std::mem::take(&mut record.files), inputs: std::mem::take(&mut record.inputs) };
         let loaded = last.map_or(Loaded::Nothing, |record| Loaded::Unchanged(Box::new(Unchanged { listing, record })));
 
-        return Ok((
+        return Ok(Some((
             outcome,
             database,
             loaded,
             (!refused && hosts_errors.is_none()).then(start).flatten(),
             Some(Kept { marker, names, analysis, hosts_errors, pending: None }),
-        ));
+        )));
     }
     // A record that holds in all but the source files names the analysis its compile left, which this compile restores
     // and rechecks the changed files from, as watch mode does, with the analysis of the hosts after it when one follows.
@@ -3498,13 +3539,13 @@ fn compiled(
                 hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
             }
 
-            return Ok((
+            return Ok(Some((
                 outcome,
                 database,
                 loaded_files.map_or(Loaded::Nothing, |files| Loaded::Files(Box::new(files), Scans::default())),
                 started,
                 kept.map(|(marker, names)| Kept { marker, names, analysis: None, hosts_errors: None, pending: None }),
-            ));
+            )));
         }
     };
     let (library, codex) = library;
@@ -3612,7 +3653,10 @@ fn compiled(
     };
     // The generation of the `.sharp` folder the compile writes, while the project has a PHP# file to compile.
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
-    let generation = writing.as_ref().map(|_| Generation::start(&objects, &compiled_folder)).transpose()?;
+    let generation = writing
+        .as_ref()
+        .map(|_| Generation::start(&objects, &compiled_folder).map(|started| Generation { from, ..started }))
+        .transpose()?;
     let keeps_trees = is_standard_library_package(&root);
     let write = |file: &File, bytes: Vec<u8>| {
         // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
@@ -3797,7 +3841,12 @@ fn compiled(
             published.push((report, unit::source_hash(&bytes)));
         }
         generation.record_inputs(compiled_files.inputs());
-        published.push(generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?);
+        let Some(listed) =
+            generation.publish(compiled_files.every_file_inputs(), &compiled_folder, checker, &library)?
+        else {
+            return Ok(None);
+        };
+        published.push(listed);
     }
     if let Some(record) = record.as_mut() {
         let newest = unit::newest_generation(&compiled_folder);
@@ -3864,7 +3913,7 @@ fn compiled(
                     .filter(|path| path.starts_with(&compiled_folder)),
             )
             .collect();
-        delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)))?;
+        delete_all_but(&compiled_folder, &kept, Some(&compiled_folder.join(PACKAGE_FOLDER)), SystemTime::now())?;
     }
 
     for folder in package_compiled_folders(&root, database) {
@@ -3965,7 +4014,7 @@ fn compiled(
     };
     let kept = kept.map(|(marker, names)| Kept { marker, names, analysis: stored_tree, hosts_errors: None, pending });
 
-    Ok((outcome, database, loaded, started, kept))
+    Ok(Some((outcome, database, loaded, started, kept)))
 }
 
 /// The refusal of a project that has a PHP# file outside `app/` and `tests/`, spec section 35, with one `project-shape`
@@ -5534,19 +5583,43 @@ fn delete_outputs_but(
     Ok(deleted)
 }
 
+/// The age under which a cleanup leaves a temporary file, past the time any build lasts, as `git gc` leaves a recent
+/// object.
+const TEMPORARY_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Whether `entry` is a temporary file of a write, younger than [`TEMPORARY_AGE`] at `now`, or gone since the folder was
+/// listed, renamed to its name by the build that wrote it.
+fn is_young_temporary(entry: &std::fs::DirEntry, now: SystemTime) -> Result<bool, DatabaseError> {
+    if !entry.file_name().as_encoded_bytes().starts_with(b".tmp") {
+        return Ok(false);
+    }
+    match entry.metadata().and_then(|metadata| metadata.modified()) {
+        Ok(modified) => Ok(now.duration_since(modified).ok().is_none_or(|age| age < TEMPORARY_AGE)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(DatabaseError::io(IOAction::ReadMetadata, &entry.path(), error)),
+    }
+}
+
 /// Deletes every file under `folder` that is not in `kept` and not under the folder `owned`, which the Lean step owns
-/// when there is one, then every folder left empty, `folder` included. Returns how many files it deleted.
-fn delete_all_but(folder: &Path, kept: &BTreeSet<PathBuf>, owned: Option<&Path>) -> Result<usize, DatabaseError> {
+/// when there is one, then every folder left empty, `folder` included. A temporary file younger than
+/// [`TEMPORARY_AGE`] at `now` stays, since a build still running may rename it: one of another machine holds no write
+/// lock this one sees. Returns how many files it deleted.
+fn delete_all_but(
+    folder: &Path,
+    kept: &BTreeSet<PathBuf>,
+    owned: Option<&Path>,
+    now: SystemTime,
+) -> Result<usize, DatabaseError> {
     let open = |error| DatabaseError::io(IOAction::OpenFolder, folder, error);
     let mut deleted = 0;
     for entry in std::fs::read_dir(folder).map_err(open)? {
         let entry = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, folder, error))?;
         let path = entry.path();
-        if owned == Some(path.as_path()) || kept.contains(&path) {
+        if owned == Some(path.as_path()) || kept.contains(&path) || is_young_temporary(&entry, now)? {
             continue;
         }
         if entry.file_type().map_err(|error| DatabaseError::io(IOAction::ReadMetadata, &path, error))?.is_dir() {
-            deleted += delete_all_but(&path, kept, owned)?;
+            deleted += delete_all_but(&path, kept, owned, now)?;
         } else {
             std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
             deleted += 1;

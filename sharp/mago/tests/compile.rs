@@ -4847,6 +4847,73 @@ fn a_compile_takes_its_turn_after_the_run_that_holds_the_write_lock() {
     assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
 }
 
+/// A compile publishes only on the generation it started from. A build on another machine, which the write lock doesn't
+/// hold off across a shared folder, publishes while the law checker runs, after a source was saved. The compile starts
+/// again, and its generation holds the saved source.
+#[cfg(unix)]
+#[test]
+fn a_compile_overtaken_by_another_publish_starts_again_from_the_saved_sources() {
+    let word = |word: &str| {
+        format!("namespace App.Shared;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
+    };
+    let directory = lawful_project(&[
+        ("app/Shared/Money.sharp", LAWFUL_MONEY),
+        ("app/Shared/Word.sharp", &word("before-the-save")),
+    ]);
+    let root = directory.path();
+    let lean = tempfile::tempdir().unwrap();
+    let (held, hold) = (lean.path().join("held"), lean.path().join("hold"));
+    let cache = cache_with_runner(
+        lean.path(),
+        &format!(
+            "if mkdir '{}' 2>/dev/null; then while [ -e '{}' ]; do sleep 0.01; done; fi\n\"$real\" \"$@\"",
+            held.display(),
+            hold.display()
+        ),
+    );
+    std::fs::write(&hold, "").unwrap();
+
+    let output = std::thread::scope(|scope| {
+        let run = scope.spawn(|| process::output(command(root, "never").env("XDG_CACHE_HOME", &cache)).unwrap());
+        assert!(poll_until(std::time::Duration::from_secs(300), || held.is_dir()), "the law checker never started");
+        write(root, "app/Shared/Word.sharp", &word("after-the-save"));
+        let objects = mago_objects::Objects::at(root.join(".sharp").join(sharp::OBJECTS));
+        let tree = objects.write_tree(&mago_objects::Tree::new()).unwrap();
+        std::fs::create_dir_all(root.join(".sharp/generations")).unwrap();
+        mago_objects::write_ref(&root.join(".sharp/generations/1"), tree).unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        run.join().unwrap()
+    });
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let bytes = generation_file(&compiled(root, "app/Shared/Word.sharp")).unwrap();
+    assert!(
+        bytes.windows(14).any(|window| window == b"after-the-save"),
+        "the generation holds the source from before the save"
+    );
+}
+
+/// A compile's cleanup leaves a temporary file younger than an hour, which a build still running may rename, and
+/// deletes an older one, which a killed build left.
+#[test]
+fn a_compile_deletes_only_a_temporary_file_older_than_an_hour() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let (new, old) = (root.join(".sharp/.tmpNew"), root.join(".sharp/.tmpOld"));
+    std::fs::write(&new, "").unwrap();
+    std::fs::File::create(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60))
+        .unwrap();
+    write(root, "app/Added.sharp", "namespace App;\n\npublic class Added {}\n");
+
+    compile_succeeds(root);
+
+    assert!(new.exists(), "the compile deleted a new temporary file");
+    assert!(!old.exists(), "the compile kept a temporary file two hours old");
+}
+
 /// Two compiles of one tree write the same record of the compiled files, byte for byte, on one thread and on several:
 /// each list the record keeps, such as what a file read of the classes of its namespace, keeps one order.
 #[test]
