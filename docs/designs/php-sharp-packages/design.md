@@ -4,7 +4,7 @@ The thread is #th_7ldjwyf7jj5j.
 
 ## Problem
 
-A developer who writes a PHP# library has nowhere to publish it. `sharp` reads Packagist, which lists a package only by its `composer.json`, and a PHP# project has a `sharp.toml`. So a library is shared by its folder or its git address, with no versions to pick from. No one has published a PHP# library yet.
+A developer who writes a PHP# library has nowhere to publish it. `sharp` reads Packagist, which lists a package only by its `composer.json`, and a PHP# project has a `sharp.toml`. So a library is shared by its folder or its git address, with no versions to pick from.
 
 Source: the language owner read the registry, `sharp push` and `sharp yank` in #th_fgvsf6d2h76s-9cc, and wrote on 2026-12-22, in #th_fgvsf6d2h76s-3i51:
 > Get them going
@@ -60,6 +60,8 @@ sharp auth login php-sharp       signs in with GitHub, once for each machine
 
 **`channel = "php-sharp"`** names `https://packages.phpsharp.dev`. `channel` is a key `sharp.toml` has today. An entry without it comes from Packagist, as today, so no project's packages change and none asks PHP# Packages for a name it doesn't list. `sharp add package` writes the key when only PHP# Packages has the name. When both have it, it stops and asks for `--channel`.
 
+**A library's own entries say where its packages come from,** and the index keeps that with each version. So an app that lists only `acme/http` also gets the `acme/json` it uses from PHP# Packages. A program holds one package of a name. When two entries take one name from two places, `restore` stops and names both.
+
 **`sharp push`** builds the project, pushes the tag `v1.2.0`, and waits until the version can be installed. In a repository with several libraries the tag is `<folder>/v1.2.0`, as in Go. It refuses:
 
 - a project without `library = true` or `version`
@@ -67,7 +69,7 @@ sharp auth login php-sharp       signs in with GitHub, once for each machine
 - a folder or git dependency with no version. `{ path = "../billing", version = "^1.2" }` uses the folder here and the version once published.
 - a version that exists, or an archive over 10 MB
 
-**In GitHub Actions** it pushes the tag with the job's own token and ends there. PHP# Packages looks for new tags every few minutes, so nobody stores a token.
+**In GitHub Actions** it works the same, with the token from `sharp auth login php-sharp` kept as a secret of the repository. That token can only open an issue in PHP# Packages.
 
 ### Depends on
 
@@ -136,7 +138,7 @@ error: acme/http 1.2.0 was removed from PHP# Packages: it sent environment varia
 
 ```text
 sharp push ─▶ tag v1.2.0 in acme/http ─▶ issue in php-sharp-packages
-                                               │ workflow, one at a time
+                                               │ starts a workflow, one at a time
                                                ▼
               reads the tag ─▶ archive as a release file ─▶ one commit to the index ─▶ Pages
 ```
@@ -155,17 +157,21 @@ sharp push ─▶ tag v1.2.0 in acme/http ─▶ issue in php-sharp-packages
 
 **Removing** is a workflow only the registry's owner can start, with a reason. It deletes the archive and marks the version. It is the one exception to a version staying forever. A lock that names the version gets the error above.
 
+**The build starts with the one step nobody has run:** a test GitHub App, whose token opens an issue that starts a workflow. GitHub documents both halves. If it fails, this design comes back to review before anything else is built.
+
 **It needs two things from the language owner,** and no money: a GitHub App, which lets `sharp auth login` open issues in that one repository, and a DNS record for `packages.phpsharp.dev`.
 
-**Rejected:** a server with a database, as crates.io has, which costs money and upkeep and holds the key to every package. File storage at Cloudflare, whose free tier the business is past. GitLab and private repositories, since the name `acme` there can be another person.
+**Rejected:** looking for new tags on a schedule, which GitHub stops after 60 quiet days. A server with a database, as crates.io has, which costs money and upkeep and holds the key to every package. File storage at Cloudflare, whose free tier the business is past. GitLab and private repositories, since the name `acme` there can be another person.
 
-**Not here:** a site to search for libraries. Nobody asked for one.
+**Not here:** a site to search for libraries.
 
 ## Verification
 
 | System | Check | Expected |
 | --- | --- | --- |
-| Pushing | push from a machine and from GitHub Actions, then install in a new project | it builds and runs, within 2 minutes and 15 minutes |
+| Pushing | a library's first version from a machine, and another's from GitHub Actions, then install both | they build and run, within 2 minutes |
+| A library that uses another | list only the first in an app | both install from PHP# Packages |
+| One name, two places | an app and its library take it from different ones | the error names both |
 | Rights | open an issue for another owner's repository, a fork, and one with a wrong `name` | nothing published but what its author tagged |
 | Names | delete a test owner's repository, make it again, and push | refused |
 | Versions | move the tag `v1.2.0`, and push again | the same archive |
@@ -185,3 +191,4 @@ sharp push ─▶ tag v1.2.0 in acme/http ─▶ issue in php-sharp-packages
 
 - 1: a program on a server, and files at Cloudflare.
 - 2: no server. The library's own tags prove who published, GitHub holds the files, and a project names PHP# Packages in the entry.
+- 3: a library's packages keep their source, GitHub Actions publishes as a machine does, and the unproven step comes first.
