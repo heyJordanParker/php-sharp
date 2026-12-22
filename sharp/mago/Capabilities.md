@@ -1,0 +1,50 @@
+# Capabilities
+
+## Projects and packages
+- A PHP# developer can create a web project in the one shape: app/, tests/ and sharp.toml.
+- A PHP# developer can create a console project in the one shape: app/, tests/ and sharp.toml.
+- A PHP# developer can set a project's name, version, namespace and excluded paths in sharp.toml.
+- A PHP# developer can set the web server in sharp.toml.
+- A PHP# developer can set the extension hosts in sharp.toml.
+- A PHP# developer can move a composer.json project to a sharp.toml, once.
+- A PHP# developer can list a project's packages in a composer.json beside sharp.toml.
+- A PHP# developer can pin each package's version in composer.lock.
+- A PHP# developer can install a project's packages.
+- A PHP# developer can require a package and install it.
+- A PHP# developer can use any Composer repository.
+- A PHP# developer can run Composer plugins and scripts.
+- A PHP# developer can set which package versions are stable enough.
+- A PHP# developer can declare which packages a project conflicts with, replaces or provides.
+
+## Build
+- A PHP# developer can check a project.
+- A PHP# developer can have a project's laws proven.
+- A PHP# developer can compile a project.
+- A PHP# developer can format a project.
+- A PHP# developer can apply a project's fixes.
+- A PHP# developer can publish a project with only what the runtime reads.
+- A PHP# developer can convert PHP files into PHP# files.
+- A PHP# developer can move a class into another namespace.
+- A PHP# developer can move every class of a namespace into another namespace.
+
+## Run and test
+- A PHP# developer can build a project and run it.
+- A PHP# developer can choose the URL a web project listens on.
+- A PHP# developer can run the last build without building again.
+- A PHP# developer can run a lone file with no project around it.
+- A PHP# developer can keep a project running and restart it when a file changes.
+- A PHP# developer can run a project's tests.
+
+## Data
+- A PHP# developer can add an empty migration.
+- A PHP# developer can apply a project's pending migrations.
+- A PHP# developer can print a key for the key ring SHARP_KEYS.
+
+## Inspect
+- A PHP# developer can see a file's syntax tree.
+- A PHP# developer can see a file's outline.
+- A PHP# developer can draw a machine's graph.
+- A PHP# developer can check the effects a project declares against what its tests ran.
+- A PHP# developer can inspect the configured extensions.
+- A PHP# developer can list the files sharp processes.
+- A PHP# developer can get shell completions.

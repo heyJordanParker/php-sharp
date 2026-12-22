@@ -1,0 +1,93 @@
+# Terminal
+
+## Create a project
+Sees: `sharp new web shop` or `sharp new console cli` prints "Created shop." or "Created cli.", and exits 0.
+Goes to: the new project's folder.
+
+## Print a key
+Sees: `sharp new key` prints a new key, and exits 0.
+Goes to: stays.
+
+## Move a composer.json project to sharp.toml
+Sees: `sharp init` prints "Moved composer.json's project settings to sharp.toml.", and exits 0.
+Goes to: the project with its sharp.toml.
+
+## Install the packages
+Sees: `sharp restore` prints Composer's progress, and exits 0.
+Goes to: the project with its packages installed.
+
+## Add a package
+Sees: `sharp add package psr/log` prints "./composer.json has been updated" and Composer's progress, such as "Locking psr/log (3.0.2)".
+Goes to: the project with the package in composer.json and composer.lock.
+
+## Build a project
+Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line and what was expected, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
+Goes to: the compiled project in .sharp/.
+
+## Format a project
+Sees: `sharp format` prints each pass it runs, ending "All files are already formatted.", and exits 0.
+Goes to: the formatted project.
+
+## Publish a project
+Sees: `sharp publish` prints "Compiled 2 PHP# files into .sharp/.", and exits 0.
+Goes to: the folder with only what the runtime reads.
+
+## Convert PHP files
+Sees: `sharp convert app/Old/Greeter.php` prints "app/Old/Greeter.php -> app/Old/Greeter.sharp" and "Converted 1 file to PHP#, and 0 files stay plain PHP.". A file it can't convert prints why it stays plain PHP.
+Goes to: the converted file.
+
+## Move a class
+Sees: `sharp move App.Old.Door App.New` prints "moved app/Old/Door.sharp to app/New/Door.sharp", and exits 0. A plain PHP class is refused with exit 2.
+Goes to: the class in its new namespace.
+
+## Run a project
+Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
+Goes to: the program, until it ends.
+
+## Run a lone file
+Sees: `sharp run Hello.sharp` prints the build's INFO lines, then the program's output, and exits 0.
+Goes to: the program, until it ends.
+
+## Watch a project
+Sees: `sharp watch` prints the build's INFO lines, then the program's output.
+Goes to: stays, until the developer stops it.
+
+## Run the tests
+Sees: `sharp test` prints the build's INFO lines and "Test run with 1 test passed after 0.041 seconds.", and exits 0. A failed test prints its file, line and both values, and exits 1.
+Goes to: the shell.
+
+## Add a migration
+Sees: `sharp migrations add AddUsers` prints "Created app/Migrations/M20261222000557_AddUsers.sharp.", and exits 0.
+Goes to: the new migration file.
+
+## Update the database
+Sees: in a project that binds no `Migrations`, `sharp database update` prints an error naming the line to bind, and exits 1.
+Goes to: the shell, with the database unchanged.
+
+## List the files
+Sees: `sharp debug list-files` prints one path per line, and exits 0.
+Goes to: the shell.
+
+## See a syntax tree
+Sees: `sharp debug cst app/Commands.sharp` prints the tree, and exits 0.
+Goes to: the shell.
+
+## See an outline
+Sees: `sharp debug outline app/Commands.sharp` prints each class and member with its line, and exits 0.
+Goes to: the shell.
+
+## Draw a machine
+Sees: `sharp debug machine App.New.Door` prints a Mermaid state diagram, and exits 0.
+Goes to: the shell.
+
+## Check the effects
+Sees: `sharp debug effects` with no report file prints that `<REPORT>` is required, and exits 2.
+Goes to: the shell.
+
+## Inspect the extensions
+Sees: `sharp debug extension list` prints "No external extensions are configured.", and exits 0.
+Goes to: the shell.
+
+## Get shell completions
+Sees: `sharp completions zsh` prints the completion script, and exits 0.
+Goes to: the shell.
