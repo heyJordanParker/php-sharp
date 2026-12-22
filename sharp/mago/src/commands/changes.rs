@@ -1,0 +1,191 @@
+//! What starts the next build of `sharp build --watch` and `sharp watch`, as `dotnet watch` takes its files from the
+//! project's evaluation: the paths the last build read, which its records hold, and each new source file.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use clap::ColorChoice;
+use notify::EventKind;
+use notify::RecursiveMode;
+use notify::Watcher;
+use notify::event::ModifyKind;
+
+use mago_database::error::DatabaseError;
+use mago_database::error::IOAction;
+use mago_database::membership::CanonicalFolders;
+use mago_database::membership::WorkspaceMatcher;
+use mago_database::process;
+use mago_sharp_bridge::unit;
+
+use crate::commands::compile::read_by_the_last_build;
+use crate::commands::compile::whole_workspace;
+use crate::config::Configuration;
+use crate::error::Error;
+use crate::extensions::is_code_file;
+
+const SETTLE: Duration = Duration::from_millis(30);
+
+const SETTINGS: [&str; 2] = ["composer.json", "sharp.toml"];
+
+static BUILDING: AtomicI32 = AtomicI32::new(0);
+
+pub(crate) static RUNNING: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn end(_signal: libc::c_int) {
+    for process in [&BUILDING, &RUNNING] {
+        let id = process.load(Ordering::SeqCst);
+        if id > 0 {
+            // SAFETY: `kill` is async-signal-safe.
+            unsafe { libc::kill(id, libc::SIGTERM) };
+        }
+    }
+    // SAFETY: `_exit` is async-signal-safe.
+    unsafe { libc::_exit(0) };
+}
+
+pub(crate) fn build() -> Result<bool, Error> {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let command_at = arguments.iter().position(|argument| argument == "build" || argument == "watch");
+    let (options, rest) = arguments.split_at(command_at.unwrap_or(arguments.len()));
+    let sharp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sharp"));
+    let run = |error| DatabaseError::io(IOAction::ReadFile, &sharp, error);
+    let mut command = Command::new(&sharp);
+    command.args(options).arg("build");
+    if rest.first().is_some_and(|command| command == "build") {
+        command.args(rest.iter().skip(1).filter(|argument| *argument != "--watch"));
+    }
+    let mut child = process::spawn(&mut command).map_err(run)?;
+    BUILDING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
+    let status = child.wait();
+    BUILDING.store(0, Ordering::SeqCst);
+
+    Ok(status.map_err(run)?.success())
+}
+
+/// What starts the next build: a change to a path the last build read, or a new source file.
+pub(crate) struct Changes {
+    root: PathBuf,
+    also: Vec<PathBuf>,
+    sources: WorkspaceMatcher,
+    read: BTreeSet<PathBuf>,
+    hosts_read: BTreeSet<PathBuf>,
+    hosts_code: Vec<PathBuf>,
+    outside: BTreeSet<PathBuf>,
+    watcher: notify::RecommendedWatcher,
+    events: mpsc::Receiver<notify::Event>,
+}
+
+impl Changes {
+    /// Watches the project at `root`, and `also`, the folders the caller serves.
+    pub(crate) fn of(configuration: &Configuration, also: &[&str]) -> Result<Self, Error> {
+        let workspace = &configuration.source.workspace;
+        let root =
+            workspace.canonicalize().map_err(|error| DatabaseError::io(IOAction::ResolvePath, workspace, error))?;
+        let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
+        let sources = WorkspaceMatcher::from_configuration(&orchestrator.database_configuration(&root, true))?;
+        let (sender, events) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event {
+                let _ = sender.send(event);
+            }
+        })
+        .map_err(DatabaseError::WatcherInit)?;
+        watcher.watch(&root, RecursiveMode::Recursive).map_err(DatabaseError::WatcherWatch)?;
+
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            // SAFETY: `end` only calls async-signal-safe functions.
+            unsafe { libc::signal(signal, end as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+        }
+
+        Ok(Self {
+            also: also.iter().map(|folder| root.join(folder)).collect(),
+            read: SETTINGS.iter().map(|name| root.join(name)).collect(),
+            hosts_read: BTreeSet::new(),
+            hosts_code: Vec::new(),
+            outside: BTreeSet::new(),
+            root,
+            sources,
+            watcher,
+            events,
+        })
+    }
+
+    /// Reads what the build that just ended read, from its record. A build that left no record leaves the last one's
+    /// paths watched.
+    pub(crate) fn follow_the_last_build(&mut self) {
+        let Some(last) = read_by_the_last_build(&self.root) else {
+            return;
+        };
+        self.hosts_read = last.hosts.iter().map(|path| real(path)).collect();
+        self.hosts_code = last.hosts_code.iter().map(|path| real(path)).collect();
+        self.read = last.build.iter().map(|path| real(path)).chain(self.hosts_read.iter().cloned()).collect();
+        self.read.extend(SETTINGS.iter().map(|name| self.root.join(name)));
+
+        let folders: BTreeSet<PathBuf> = self
+            .read
+            .iter()
+            .filter(|path| !path.starts_with(&self.root))
+            .filter_map(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
+            .map(Path::to_path_buf)
+            .collect();
+        for folder in self.outside.difference(&folders) {
+            let _ = self.watcher.unwatch(folder);
+        }
+        for folder in folders.difference(&self.outside) {
+            if let Err(error) = self.watcher.watch(folder, RecursiveMode::NonRecursive) {
+                tracing::warn!("sharp can't watch {}: {error}.", folder.display());
+            }
+        }
+        self.outside = folders;
+    }
+
+    /// The first path that changed, once the changes of one save have joined.
+    pub(crate) fn wait(&mut self) -> Result<PathBuf, Error> {
+        let changed = loop {
+            let event = self.events.recv().map_err(|_| DatabaseError::WatcherNotActive)?;
+            if let Some(path) = self.changed(&event) {
+                break path;
+            }
+        };
+        while self.events.recv_timeout(SETTLE).is_ok() {}
+
+        Ok(changed.strip_prefix(&self.root).map(Path::to_path_buf).unwrap_or(changed))
+    }
+
+    fn changed(&self, event: &notify::Event) -> Option<PathBuf> {
+        let entries = match event.kind {
+            EventKind::Access(_) => return None,
+            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => true,
+            _ => false,
+        };
+        let compiled = self.root.join(unit::COMPILED_FOLDER);
+        let folders = CanonicalFolders::default();
+
+        event
+            .paths
+            .iter()
+            .find(|path| {
+                !path.starts_with(&compiled)
+                    && (self.read.contains(*path)
+                        || self.also.iter().any(|folder| path.starts_with(folder))
+                        || self.hosts_code.iter().any(|code| path.starts_with(code) && is_code_file(path))
+                        || (entries && path.parent().is_some_and(|folder| self.hosts_read.contains(folder)))
+                        || self.sources.classify(path, &folders).is_some())
+            })
+            .cloned()
+    }
+}
+
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => real(folder).join(name),
+        _ => path.to_path_buf(),
+    })
+}
