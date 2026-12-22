@@ -139,7 +139,7 @@ struct Maps {
 /// # Errors
 ///
 /// When a package's `composer.json` can't be read, or a file can't be written.
-pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>]) -> Result<(), InstallError> {
+pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>], production: bool) -> Result<(), InstallError> {
     let vendor = project.join("vendor");
     let composer = vendor.join("composer");
     let before = installed_before(&composer);
@@ -197,8 +197,8 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>]) -> Resul
 
     save(&composer.join("autoload_static.php"), &static_file(&suffix, &maps))?;
     save(&composer.join("autoload_real.php"), &real_file(&suffix, !maps.files.is_empty()))?;
-    save(&composer.join("installed.php"), &installed_php(root, &sorted))?;
-    save(&composer.join("installed.json"), &installed_json(&sorted))?;
+    save(&composer.join("installed.php"), &installed_php(root, &sorted, production))?;
+    save(&composer.join("installed.json"), &installed_json(&sorted, production))?;
     programs(&vendor, &sorted)
 }
 
@@ -667,7 +667,7 @@ fn normalized(written: &str) -> String {
     Version::parse(written).map_or_else(|| written.to_owned(), |version| version.normalized())
 }
 
-fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>]) -> String {
+fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>], production: bool) -> String {
     #[derive(Default)]
     struct Record {
         fields: Vec<(String, Entry)>,
@@ -740,13 +740,13 @@ fn installed_php(root: &Root<'_>, sorted: &[Installed<'_>]) -> String {
 
     let mut own = vec![("'name'".to_owned(), text(root.name))];
     own.extend(described(root.version, "library", "/../../", Vec::new(), None));
-    own.push(("'dev'".to_owned(), Entry::Value("true".to_owned())));
+    own.push(("'dev'".to_owned(), Entry::Value((!production).to_string())));
     let whole = [("'root'".to_owned(), Entry::Array(own)), ("'versions'".to_owned(), Entry::Array(versions.collect()))];
 
     format!("<?php return {};\n", array(&whole, 0, Layout::Installed))
 }
 
-fn installed_json(sorted: &[Installed<'_>]) -> String {
+fn installed_json(sorted: &[Installed<'_>], production: bool) -> String {
     let mut sorted: Vec<&Installed<'_>> = sorted.iter().collect();
     sorted.sort_by(|a, b| a.package.name.cmp(&b.package.name));
 
@@ -768,7 +768,7 @@ fn installed_json(sorted: &[Installed<'_>]) -> String {
     let features = sorted.iter().filter(|one| !one.package.features.is_empty());
     let whole = serde_json::json!({
         "packages": packages,
-        "dev": true,
+        "dev": !production,
         "dev-package-names": features.map(|one| one.package.name.as_str()).collect::<Vec<_>>(),
     });
 

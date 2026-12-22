@@ -9,10 +9,9 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use mago_database::process::output;
+use tempfile::TempDir;
 use zip::ZipArchive;
 
 use crate::lock::Package;
@@ -105,9 +104,11 @@ impl Store {
     ///
     /// When the files can't be fetched or unpacked, or the cache can't be written.
     pub fn add(&self, name: &str, url: &str) -> Result<Added, InstallError> {
-        let (unpacked, h1, pinned, named) = self.unpack(name, url)?;
+        let unpacked = self.unpack(name, url)?;
+        let folder = self.keep(&unpacked, name)?;
+        let Unpacked { h1, url, named, .. } = unpacked;
 
-        Ok(Added { folder: self.keep(&unpacked, name, &h1)?, h1, url: pinned, named })
+        Ok(Added { folder, h1, url, named })
     }
 
     /// The files of a locked package: the cache's when it has them, which reads no network, and fetched otherwise.
@@ -128,14 +129,12 @@ impl Store {
             return if found == package.h1 { Ok(kept) } else { Err(changed()) };
         }
 
-        let (unpacked, h1, ..) = self.unpack(&package.name, &package.url)?;
-        if h1 != package.h1 {
-            discard(&unpacked);
-
+        let unpacked = self.unpack(&package.name, &package.url)?;
+        if unpacked.h1 != package.h1 {
             return Err(changed());
         }
 
-        self.keep(&unpacked, &package.name, &h1)
+        self.keep(&unpacked, &package.name)
     }
 
     fn path(&self, name: &str, h1: &str) -> PathBuf {
@@ -145,53 +144,51 @@ impl Store {
 
     /// Puts the files at `url` into a folder of this run's own, and hashes them.
     fn unpack(&self, name: &str, url: &str) -> Result<Unpacked, InstallError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-
         if !is_package_name(name) {
             return Err(InstallError::Name(name.to_owned()));
         }
 
-        let part = format!(".part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let folder = self.folder.join(name).join(part);
-        let fetched = match url.strip_prefix("git+") {
-            Some(repository) => clone(repository, &folder),
-            None => download(url, &self.logins)
-                .map_err(InstallError::from)
-                .and_then(|archive| extract(&archive, &folder, url))
-                .map(|()| (url.to_owned(), None)),
-        };
-        let unpacked = fetched.and_then(|(pinned, named)| {
-            let h1 = hash(&folder).map_err(|cause| InstallError::Cache { path: folder.clone(), cause })?;
+        // A folder of a random name: a process id repeats in a container, so a killed restore's folder would be reused.
+        let kept = self.folder.join(name);
+        let own = fs::create_dir_all(&kept)
+            .and_then(|()| tempfile::Builder::new().prefix(".part-").tempdir_in(&kept))
+            .map_err(|cause| InstallError::Cache { path: kept, cause })?;
+        let folder = own.path().join("files");
+        let (pinned, named) = match url.strip_prefix("git+") {
+            Some(repository) => clone(repository, &folder)?,
+            None => {
+                extract(&download(url, &self.logins)?, &folder, url)?;
 
-            Ok((h1, pinned, named))
-        });
-
-        match unpacked {
-            Ok((h1, pinned, named)) => Ok((folder, h1, pinned, named)),
-            Err(error) => {
-                discard(&folder);
-
-                Err(error)
+                (url.to_owned(), None)
             }
-        }
+        };
+        let h1 = hash(&folder).map_err(|cause| InstallError::Cache { path: folder.clone(), cause })?;
+
+        Ok(Unpacked { own, h1, url: pinned, named })
     }
 
     /// Moves an unpacked folder to where its hash names it. Another run may have put the same files there first.
-    fn keep(&self, unpacked: &Path, name: &str, h1: &str) -> Result<PathBuf, InstallError> {
-        let kept = self.path(name, h1);
-        if let Err(cause) = fs::rename(unpacked, &kept) {
-            discard(unpacked);
-            if !kept.is_dir() {
-                return Err(InstallError::Cache { path: kept, cause });
-            }
+    fn keep(&self, unpacked: &Unpacked, name: &str) -> Result<PathBuf, InstallError> {
+        let kept = self.path(name, &unpacked.h1);
+        if let Err(cause) = fs::rename(unpacked.own.path().join("files"), &kept)
+            && !kept.is_dir()
+        {
+            return Err(InstallError::Cache { path: kept, cause });
         }
 
         Ok(kept)
     }
 }
 
-/// A folder of files just fetched: it, their hash, the address the lock holds and the version the address names.
-type Unpacked = (PathBuf, String, String, Option<String>);
+/// Files just fetched, in `files/` of a folder this run alone made, which goes with them when they aren't kept.
+struct Unpacked {
+    own: TempDir,
+    h1: String,
+    /// The address the lock holds.
+    url: String,
+    /// The version the address names.
+    named: Option<String>,
+}
 
 /// Puts into `folder` the files of a git repository, written as `<repository>?branch=main&subdirectory=php#<commit>`,
 /// every part after the repository being optional. `branch` may be `tag` or `rev`. Gives the address with its commit,

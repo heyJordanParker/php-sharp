@@ -122,10 +122,20 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
         project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).unwrap().installed
     };
 
+    // What `InstalledVersions` reads to tell a development install from a published app.
+    let development = || {
+        let read = |file: &str| fs::read_to_string(folder.join("vendor/composer").join(file)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&read("installed.json")).unwrap();
+
+        (json["dev"] == true, read("installed.php").contains("'dev' => true"))
+    };
+
     assert_eq!(restore(Mode::Update, false), 2);
     assert!(folder.join("vendor/acme/fixtures/composer.json").is_file());
+    assert_eq!(development(), (true, true));
 
     assert_eq!(restore(Mode::Frozen, true), 1);
     assert!(folder.join("vendor/acme/shared/composer.json").is_file());
     assert!(!folder.join("vendor/acme/fixtures").exists());
+    assert_eq!(development(), (false, false));
 }
