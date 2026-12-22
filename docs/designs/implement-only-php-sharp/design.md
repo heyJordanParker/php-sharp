@@ -60,6 +60,8 @@ Its two references, checks.md and test-host.md, stay, and name its sections in p
 
 /prove says the agent that pushes runs the full suite. On PHP#, CI runs it on the exact commit that reaches `master`, and a builder never runs a whole test folder. The section "What you run, what CI runs" says so: the land run's result is the full suite's Evidence.
 
+/build step 4 says a builder pushes without waiting for anyone. On PHP#, GitHub refuses a push to `master` with no `REVIEW` status, which only the orchestrator sets. "Commit and push" says which one holds: the builder pushes `land/<thread id>` without waiting, and pushes that commit to `master` once its run passed and `REVIEW` is on it. Until then it works on its next thread. #th_hyd6daiovxs4 removes the status, and deletes that sentence with it.
+
 ## UX changes
 
 none.
@@ -84,7 +86,7 @@ The commit goes on `chore/agent-files`, and reaches `master` in a builder's next
 ## Verification
 
 - Each row marked Stays is searched for in the new file by its command or path.
-- A fresh agent gets the new file, /build and a thread's body, and says which command it runs at each step. It names one way to do each step, and no `## Agent Brief`.
+- A fresh agent gets the new file, /build and a thread's body, and says which command it runs at each step. It names one way to do each step, the wait for `REVIEW` at the push to `master` included, and no `## Agent Brief`.
 
 ## Done when
 
@@ -92,7 +94,10 @@ The commit goes on `chore/agent-files`, and reaches `master` in a builder's next
 2. `grep -rn -E 'Agent Brief|Brief update|implement handoff|/plan-work' .claude .agents` finds nothing.
 3. `grep -rn -E '(/implement|SKILL.md).{0,12}(step|section) [0-9]' .claude` finds nothing.
 4. `rulebook check` shows no error it does not show today.
+5. The commit is on `master`: checks 1 to 3 pass on `origin/master`, with `git grep` in place of `grep`.
+6. Each builder's next thread after that is built under the new file: its worktree holds that commit before it starts.
 
 ## Revisions
 
 1. The first one.
+2. Overlaps says which push instruction holds on PHP#, and Done when checks `master` and each builder's worktree.
