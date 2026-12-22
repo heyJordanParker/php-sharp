@@ -4,164 +4,135 @@ The thread is #th_3ldhhsuwrfz6.
 
 ## Problem
 
-A method can say what its arguments must be only by throwing, so a wrong call compiles and stops the program:
+A method can say what it takes only by throwing, so a wrong call builds and stops the program when a user reaches it. `room.book(3, 5, 2, 1)` for a room that holds two builds on 0.24.114, and ends in `ArgumentException: more guests than the room holds`. The library does the same: `[1, 2, 3].chunked(0)` builds and exits 101. Source: the language owner's 12-19 words in the thread's first post.
 
-```sharp
-public static int refund(int paid, int cents)
-{
-    if (cents > paid) {
-        throw new ArgumentException("refund takes at most what was paid");
-    }
-    return paid - cents;
-}
-Refunds.refund(5, 10);   // compiles, then exits 101
+Revision 2 took comparisons of `int` parameters alone. The language owner asked for a realistic method (#th_3ldhhsuwrfz6-31jtpj), and its condition couldn't be written: it adds two numbers, and reads a property.
+
+## sharp/mago
+
+### Capabilities
+
+Its Build group:
+
+```diff
+  - A PHP# developer can check a project.
++ - A PHP# developer can state what a method or a constructor takes.
++ - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
+  - A PHP# developer can have a project's laws proven.
 ```
 
-The developer learns of it when a user hits that line. The library does the same: `[1, 2, 3].chunked(0)` builds with no issue and exits 101 (#th_3ldhhsuwrfz6-2lpbpj). Source: the language owner's 12-19 words in the thread's first post.
-
-## Modules
-
-- `sharp/mago`: no change to its Module.md. Its Precedent.md gains one line:
+### Precedent
 
 ```diff
 + - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
 ```
 
-  - Capabilities: "A PHP# developer can check a project", "A PHP# developer can compile a project".
-  - Depends on: no change. Lean proves laws alone, and no method's `when` starts it.
+In Ada the condition is any Boolean expression, the compiler makes it a check, an overriding procedure inherits it (`Pre'Class`), and SPARK shows it at each call. Three deviations:
 
-Overlaps: none. `when` keeps the one meaning it has on a law: what the parameters must meet.
+- **The check always runs.** Ada lets a build turn it off. Plain PHP calls PHP# methods too, and no checker sees that call.
+- **`sharp build` shows it.** SPARK's prover is a tool of its own. PHP# checks types and laws in the build.
+- **The checker computes, and searches for nothing.** SPARK hands each call to a solver that takes seconds. A save is checked in 350 ms, so the checker does whole-number arithmetic and compares tests. What it can't work out, the caller tests in the condition's own words, which always builds.
 
-## Capability changes
+### API changes
 
-In `sharp/mago/Capabilities.md`, under Build:
+none. `when` is syntax, and docs/spec.md holds it.
 
-```diff
-+ - A PHP# developer can state which whole numbers a method or a constructor takes.
-+ - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
-```
+### Depends on
+
+no change. Lean proves laws alone.
+
+## Overlaps
+
+none. `when` keeps its one meaning on a law, a `match` arm and a method: what must hold.
 
 ## UX changes
 
-In `sharp/mago/UX.md`, "Build a project" gains one sentence:
+In `sharp/mago/UX.md`, "Build a project":
 
 ```diff
 + A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1.
 ```
 
-What a developer writes, and what the build answers:
-
 ```sharp
-public static int refund(int paid, int cents) when cents <= paid => paid - cents;
-
-Refunds.refund(5, 10);         // error: still to show for the call Refunds.refund(5, 10): 10 <= 5
-Refunds.refund(paid, cents);   // error: still to show for the call ...: cents <= paid
-if (cents <= paid) {
-    Refunds.refund(paid, cents);   // builds
-}
+internal string book(int first, int last, int adults, int children)
+    when first >= 0 && last > first && last - first <= 30
+        && adults >= 1 && children >= 0 && adults + children <= this.capacity
 ```
 
-The error's help is the fix: `Test it before the call: if (cents <= paid) { … }`. For an argument that is no local, such as `order.paid`, it is `Give order.paid a local, test the local, and pass it.`
+```text
+error: still to show for the call room.book(first, last, adults, children):
+       adults + children <= room.capacity
+   = Help: Test it before the call: if (adults + children <= room.capacity) { … }
+```
 
-**What a call knows** of its arguments, each run on 0.24.102 or 0.24.110:
+**What a condition is.** Any `bool` expression with no effect, over the parameters, `this` and constants. It is a compile error when it calls what has an effect, or names a member that a caller can't reach, since that caller could never test it.
 
-| Known | Not known |
+**Where it stands.** After the parameters of a method, static or not, and of a constructor. An interface's, `abstract` or `virtual` method states it for every class that implements or overrides it. Writing a `when` on the override is a compile error, because a caller of the parent's method doesn't see it.
+
+**A method with a `when` is called, never passed.** `list.map(room.hold)` is a compile error that names the lambda to write.
+
+**What a call knows:**
+
+| It knows | Until |
 | --- | --- |
-| a literal | a property, even right after its test |
-| a local or a parameter the path tested, by `if`, `else`, `while`, `?:` or `match` | the result of a call, as `items.count()` |
-| the same after `if (…) { return; }` or a `throw` | a local written after the test, in a loop or a closure too |
-| the caller's own `when`, which is new | |
+| a plain number, text or list | always |
+| each test the path passed, by `if`, `else`, `while`, `?:`, `match`, `&&`, or an early `return` or `throw` | a local it names is written |
+| the caller's own `when` | the same |
+| what a value's constructor states with `when`, for a type whose stored properties never change | always |
 
-One case of the left column fails today and is part of this work: after `if (cents < 0 || cents > paid) { return; }`, the checker forgets `cents <= paid`. It holds when the two tests are two `if`s.
-
-**The condition's form.** Comparisons joined by `&&`. Each compares an `int` parameter with an `int` literal or another `int` parameter by `<`, `<=`, `>` or `>=`, or with a literal by `!=`. Any other is a compile error that names these forms, since a caller could test it and still not build. A call that leaves out a parameter with a default is checked with the default, which is a literal there.
-
-**Where it stands.** After the parameters of a method or a constructor, a named one included. On a method that is `virtual`, `abstract` or an `override`, or that implements an interface's, it is a compile error, because a caller of the parent's method doesn't see it. A PHP# method is closed by default, so its own declaration decides this.
-
-**A method with a `when` is called, never passed.** `list.map(Refunds.refund)` is a compile error that names the lambda to write, whose body is a call that shows the condition.
-
-**A caller the build can't see** is still stopped: plain PHP, a framework, reflection, or a package an older `sharp` built. The method checks its condition as it starts, and throws `ArgumentException: Refunds.refund takes cents <= paid, and got cents = 10, paid = 5.`
-
-## Precedent
-
-Ada 2012's `Pre` aspect with SPARK, one system. The declaration states the condition, the compiler makes it a check at each call, and GNATprove "checks that the precondition of the called subprogram holds at the point of call" (SPARK User's Guide, Preconditions).
-
-Dafny, which PHP# copies for laws, leaves no check in the compiled code, because it verifies every caller. PHP# runs beside plain PHP that no checker sees, as Ada runs beside code outside SPARK. So a wrong fact in the checker costs a missed error, never a wrong value.
-
-Two deviations:
-
-- **The check always runs.** Ada lets a build turn it off. Here it compares two ints.
-- **`sharp build` shows it.** GNATprove is a tool of its own. PHP# checks types and laws in the build.
+A test that reads a property that can change, as `cents <= account.balance`, holds until the next write, `await` or call that isn't the method itself.
 
 ## Architecture
 
 ```text
 sharp/mago/crates
-├── syntax, formatter       edit: `when` after a method's and a constructor's parameters, as a law has it
-├── semantics               edit: where it stands, and its form
-├── codex                   edit: each method's comparisons, for a caller in any file
-├── analyzer                edit: a relation outlives a narrowing, and each call shows its callee's
-├── sharp-bridge            edit: the check at the method's start
-└── sharp-lean              edit: reads `when` as that check
-docs/spec.md                edit: the text below, in the section on methods
+├── syntax, formatter    edit: `when` after a method's and a constructor's parameters
+├── semantics            edit: where it stands
+├── codex                edit: each method's condition, for a caller in any file
+├── analyzer/facts.rs    new: what a path knows, and whether it gives a condition
+├── analyzer             edit: each branch adds its test, and each call asks
+├── sharp-bridge         edit: the check at the method's start, an inherited one included
+└── sharp-lean           edit: reads `when` as that check
+docs/spec.md             edit: the section on methods
 ```
 
-**`when` means one thing everywhere: the check `if (!(condition)) { throw … }` as the first statement.**
+**`when` is the check `if (!(condition)) { throw new ArgumentException(…); }` as the method's first statement.** The body starts with it known, and the law checker reads it as that throw written by hand. The message names the condition and the values: `Room.book takes adults + children <= this.capacity, and got adults = 2, children = 1.`
 
-- The lowering writes that check through `method_body`, where a parameter's own entry statements already go.
-- The analyzer starts the body with what holds after it, as after any `if` that throws.
-- The law checker reads it as that throw written by hand, and proves what it proves of one today, no more: `new Cents(n).value >= 0` always, and `c.value >= 0` for any `Cents c` only when each stored property of `Cents` is get-only, so no `with`, `set` or `Field.set` writes one. `checks_arguments` in `reach.rs` decides that today. A throw breaks no law, so a law's own calls have nothing to show.
+**Facts are their own list, apart from the analyzer's clauses.** A clause says what type a name has, and the analyzer drops it once the type says the same. So after `if (cents < 0 || cents > paid) { return; }` it forgets `cents <= paid`, and it can't hold a sum. A fact is a test as the path passed it. A branch adds its own, a join keeps what both sides hold, and a write removes each that names the target. This is available-expressions analysis, from any compiler textbook.
 
-**The data** is a list of comparisons in the codex, so a call never reads another file's syntax:
+**One written form.** A condition, with the call's arguments in its parameters' places, and each fact become:
 
-```text
-Comparison { left: Term, operator: Operator, right: Term }
-Term       = Parameter(index) | Literal(i64)
-```
+- a whole-number comparison: a sum of terms, each times a constant, at most a constant
+- any other test: the expression itself, true or false
 
-**At a call,** `analyze_invocation`, which a method call and `new` share, puts each argument in place of its parameter. `: super(…)` and `: this(…)` are calls too. It decides each comparison from what the analyzer already holds there: the int range in the argument's type, and the relations between locals in `BlockContext.clauses`.
+A call to a method that is one expression with no effect, and can't be overridden, becomes that expression. So `items.isEmpty()` and `items.count() == 0` are one test, and so are `order.isOpen()` and `order.status == Status.Open`, with no list of names in the checker.
 
-Each fact bounds a difference: `cents <= paid` is `cents - paid <= 0`, and `n >= 1` is `0 - n <= -1`. A comparison holds when the shortest path through those bounds gives it, the textbook method for difference constraints. So `a <= b` and `b <= c` give `a <= c`. `!=` holds when a bound keeps the two apart, or the path tested that value away.
+**A comparison is given** when the facts and its opposite have no whole-number solution, by the Omega test, which Lean's `omega` runs too. **Any other test is given** when a fact is the same test, or its values are constants. `&&` needs both sides, `||` one side or the same `||` tested.
 
-**The relation the checker forgets.** `remove_reconciled_clauses` drops every clause about a local whose type a test narrowed, because the type now says the same. That is so for `cents < 0`, and not for `cents <= paid`, which no type can say. A clause that relates two locals will stay until either is written.
-
-**The spec's text:**
-
-```text
-A method or a constructor states the whole numbers it takes with `when` after its parameters. Every call
-shows the condition from what it knows: a literal, a test on the path, or the caller's own `when`. A call
-that doesn't is a compile error that names what is still to show. The method checks the condition as it
-starts, so a caller the checker doesn't see gets an `ArgumentException`.
-```
-
-Left out, each a thread of its own:
-
-- **The library's throws**, 40 on a range and 4 on two arguments. Each one that moves is a new compile error in projects that build today.
-- **"Not empty"**, 65 throws, and an object's state, 41. The checker knows nothing of a text after `isEmpty()`.
-
-A `with` copy runs a property's `init` and no constructor, so it runs no `when`, as it runs no constructor's throw today, and no law counts on one there.
+A fact the checker gets wrong costs a missed error, never a wrong value, because the check runs.
 
 Rejected:
 
-- **Lean for each call.** It adds 0.6 s to a project with no law, and comparing whole numbers doesn't need it.
+- **Lean for each call.** It adds 0.6 s to a project with no law.
 - **`requires`.** A second word for what `when` says.
+- **A warning.** An agent's wrong call then ships.
+
+The library's own throws move to `when` in #th_bzv6ecswr7rb. Each one refuses calls that build today, so the language owner sees that list by itself.
 
 ## Verification
 
-- `cargo test -p mago-analyzer`: each cell of the "What a call knows" table, the joined `||` test, which fails today, and a chain of two relations.
-- `cargo test -p mago-semantics`: each place and form that is refused, with its error.
-- `cargo test -p mago --test compile`: plain PHP calls the compiled `refund(5, 10)` and gets the `ArgumentException` above.
-- `cargo test -p mago-sharp-lean`: with `when value >= 0`, `neverNegative(Cents c) => c.value >= 0` proves for `value { get; }` and is refused for `{ get; init; }` and `{ get; set; }`. Released 0.24.110 gives those three answers for the throw.
+- `cargo test -p mago-analyzer facts`: each row of the table and each way it ends; a sum, a difference, a product with a constant; a private member refused; `isEmpty()` beside `count()`.
+- `cargo test -p mago --test compile`: plain PHP calls `book(3, 5, 2, 1)` and an interface's method, and gets the `ArgumentException`.
+- `cargo test -p mago-sharp-lean`: a law about a type whose constructor has a `when` proves what it proves of the same throw today, and no more.
 
 ## Done when
 
-On the published release, in a `sharp new console` project:
+On the published release, in a new console project:
 
-1. `Refunds.refund(5, 10)` fails `sharp build` with `still to show for the call Refunds.refund(5, 10): 10 <= 5`.
-2. `Refunds.refund(paid, cents)` with no test fails and names `cents <= paid`. Inside `if (cents <= paid)`, and after `if (cents < 0 || cents > paid) { return; }`, it builds, and `sharp run` prints `paid - cents`.
-3. The same call after `paid = paid - 1` inside the `if` fails.
-4. `new Span(3, 1)` fails for `Span(int low, int high) when low <= high`, and `new Span(1, 3)` builds.
-5. `list.map(Refunds.refund)`, a `when` that calls a method, and a `when` on a `virtual` method each fail and say what to write.
-6. A plain PHP file that calls `refund(5, 10)` gets the `ArgumentException`, and the program exits 101.
-7. `sharp build` with 100 shown calls takes no longer than with the `when`s removed, beyond the spread of five runs of each, and starts no Lean.
-8. A `feat:` commit with its changelog, once the language owner approved the syntax.
+1. `book` above builds as written. A caller that tests all but the last part fails, with the error above. With the test added it builds and runs.
+2. `Stay(int first { get; }, int last { get; }) when last > first` refuses `new Stay(3, 1)`, and a method that takes a `Stay` knows `stay.last > stay.first`.
+3. `when !name.isEmpty()` refuses `greet("")`, takes `greet("Ann")`, and takes `greet(name)` after `if (name.isEmpty()) { return; }`.
+4. `account.withdraw(cents) when cents <= this.balance` builds right after the test, and fails when another call stands between.
+5. An interface's `when` is shown by its callers, and checked in each class that implements it.
+6. `sharp build` with 100 shown calls takes no longer than without the `when`s, beyond the spread of five runs of each, and starts no Lean.
+7. A `feat:` commit with its changelog, once the language owner approved the syntax.
