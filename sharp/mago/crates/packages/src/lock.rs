@@ -39,6 +39,9 @@ pub struct Package {
     /// The channel the project pins it to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The features that ask for it, when `[dependencies]` doesn't, so publishing leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     /// Where its files are fetched from.
     pub url: String,
     /// The hash of its files, `h1:` and the digest of every file's own.
@@ -74,6 +77,7 @@ impl Package {
             name: chosen.name.clone(),
             version: release.written.clone(),
             channel: pinned.map(str::to_owned),
+            features: chosen.features.clone(),
             url: release.url().unwrap_or_default().to_owned(),
             h1,
             alias,
@@ -136,7 +140,8 @@ impl Lock {
     pub fn parse(text: &str) -> Result<Self, String> {
         let lock: Self = serde_norway::from_str(text).map_err(|error| format!("sharp.lock can't be read: {error}."))?;
         if lock.version != FORM {
-            return Err(format!("sharp.lock is version {}, and this sharp reads version {FORM}.", lock.version));
+            let found = lock.version;
+            return Err(format!("sharp.lock is version {found}, and this sharp reads version {FORM}. Update sharp."));
         }
 
         Ok(lock)
@@ -180,7 +185,15 @@ impl Lock {
         // The locked releases are the only ones there are, so no channel is read and no date or advisory applies.
         let locked_only = Request { fixed, ..request.clone() };
 
-        pins_hold && solve(&locked_only, &[]).is_ok_and(|chosen| chosen.len() == self.packages.len())
+        pins_hold
+            && solve(&locked_only, &[]).is_ok_and(|chosen| {
+                chosen.len() == self.packages.len()
+                    && chosen.iter().all(|chosen| {
+                        self.packages
+                            .iter()
+                            .any(|package| package.name == chosen.name && package.features == chosen.features)
+                    })
+            })
     }
 }
 
