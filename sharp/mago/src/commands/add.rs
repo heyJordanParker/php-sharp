@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use clap::Subcommand;
 
-use crate::commands::restore::Install;
+use crate::commands::packages;
 
 /// Adds something to the project: `sharp add package <name>`.
 #[derive(Parser, Debug)]
@@ -27,18 +27,22 @@ pub enum AddSubcommand {
 pub struct AddPackageCommand {
     /// The package, as `vendor/name` or `vendor/name:constraint`.
     pub name: String,
+
+    /// The feature that needs it, rather than every install.
+    #[arg(long)]
+    pub feature: Option<String>,
 }
 
 impl AddCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
         let AddSubcommand::Package(package) = &self.command;
-        match Install::find() {
-            Ok(install) => install.composer(workspace, &["require", &package.name]),
-            Err(message) => {
-                eprintln!("{message}");
+        let (name, range) = match package.name.split_once(':') {
+            Some((name, range)) => (name, Some(range)),
+            None => (package.name.as_str(), None),
+        };
 
-                ExitCode::FAILURE
-            }
-        }
+        packages::run(workspace, &["require", &package.name], || {
+            packages::add(workspace, name, range, package.feature.as_deref())
+        })
     }
 }

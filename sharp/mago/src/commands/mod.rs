@@ -29,11 +29,13 @@ pub mod packages;
 pub mod project;
 pub mod project_shape;
 pub mod publish;
+pub mod remove;
 pub mod restore;
 pub mod run;
 pub mod sharp;
 pub mod stdin_input;
 pub mod task;
+pub mod update;
 pub mod watch;
 
 /// ANSI color styling configuration for Mago's CLI output.

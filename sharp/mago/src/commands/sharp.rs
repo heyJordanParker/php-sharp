@@ -39,10 +39,12 @@ use crate::commands::project::NewProjectCommand;
 use crate::commands::project::TestCommand;
 use crate::commands::project::WEB;
 use crate::commands::publish::PublishCommand;
+use crate::commands::remove::RemoveCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
 use crate::commands::task::TaskCommand;
+use crate::commands::update::UpdateCommand;
 use crate::commands::watch::WatchCommand;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -220,6 +222,18 @@ pub enum SharpCommand {
     /// **Usage**: `sharp add package <name>`
     #[command(name = "add")]
     Add(AddCommand),
+
+    /// Remove a package from the project.
+    ///
+    /// **Usage**: `sharp remove package <name>`
+    #[command(name = "remove")]
+    Remove(RemoveCommand),
+
+    /// Update the project's packages.
+    ///
+    /// **Usage**: `sharp update [<name>]`
+    #[command(name = "update")]
+    Update(UpdateCommand),
 }
 
 /// The checks that show what the checker sees.
@@ -407,6 +421,8 @@ impl SharpCommand {
                 (!command.scaffolds_from_a_model(&folder)).then(|| Ok(command.execute(&folder, SystemTime::now())))
             }
             Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Remove(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Update(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             _ => None,
         }
