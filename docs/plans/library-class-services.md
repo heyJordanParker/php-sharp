@@ -33,7 +33,7 @@ Named locks stop the same way. docs/spec.md tells a developer to write `singleto
 
 The compiler, sharp/mago, reports a class whose service is missing. The runtime, ext/sharp, builds each class by the same rule. A `.phpt` holds the two to the same answers.
 
-**The rule.** A class asks one module for each service, then each module above it, then the standard library's defaults. Where it starts:
+**The rule.** A class uses the services of its folder, then of each folder above it, then the standard library's defaults. A library's class has no folder in the project, so its folder is the one whose Module.sharp lists it.
 
 | The class | Starts at |
 | --- | --- |
@@ -61,33 +61,26 @@ No line is added, removed or reworded. This mends one line of the Data group:
 
 ### Precedent
 
-Uber's Needle, dependency injection for Swift, checked when it compiles. It is recorded nowhere today, so this change adds it to sharp/mago/Precedent.md and to decision 56:
+.NET's dependency injection, as PHP#'s commands copy the .NET CLI and its migrations Entity Framework Core. It is recorded nowhere today, so this change adds it to sharp/mago/Precedent.md and to decision 56:
 
 ```diff
-+ - Dependency injection: Uber's Needle. A tree of modules, and a class asks the nearest one, then each one above it.
++ - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
 ```
 
-```text
-PHP#'s dependency injection                  <- Precedent: Needle
-├── Component                  -> Module.sharp
-├── shared { }                 -> singleton
-├── a computed property        -> transient
-├── the parent component       -> the module above
-├── "the nearest parent"       -> the same walk
-└── its generator's check      -> the missing-service error
-```
-
-Its API.md: "You specify these relationships by simply writing a constructor for a child component in the parent", and "for each item that this scope requires, we walk up the chain of parents. The nearest parent that is able to provide an item […] is the one we fetch that property from." The component that constructs a class passes it its own items and its parents'. That is the new row of the table.
+| .NET | PHP# |
+| --- | --- |
+| `AddSingleton`, `AddScoped`, `AddTransient` | `singleton`, `scoped`, `transient` |
+| `AddTransient<Migrations>()`: a library's class uses the services listed beside it | the rule this change adds |
+| services the host registers, such as the logger | the defaults, Sharp/Module.sharp |
+| `ValidateScopes`: no scoped service in a singleton | the captive-service error |
+| `ConfigureTestServices` | a test's module |
 
 Deviations, each in PHP# today:
 
-- The outer folder's module is above the inner one's. <- a folder states its services beside its classes.
-- A project's class starts at its own folder, wherever it is listed. <- a folder keeps its services from the folders above it.
-- The standard library's defaults come last. <- `Console` and `Clock` work with no line.
-- `scoped`. <- one object for each request or job.
-- A module for one environment or test replaces services. <- a test gets a fake.
+- **Each folder has its own list of services,** where .NET has one for the app. <- A folder keeps a service to itself, and two folders give one interface different classes (decision 56). The rule above is .NET's with this one difference: which list a class uses is the list of its folder.
+- **A missing service, or one listed twice in a module, fails the build.** .NET finds a missing one when the app starts or asks for it, and the last one listed wins. <- A mistake is found before the program runs.
 
-The checker's and the container's comments that name Dagger go.
+The checker's and the container's comments that name Dagger go. Needle, in revisions 1 to 5, has the same walk up its tree and none of the other rows.
 
 ### API changes
 
@@ -116,7 +109,7 @@ The spec's section 32:
 sharp/mago/crates/analyzer/src/statement/module.rs   edit: check_class_services and built_by start a library's class at the binding's module, and the error's help
 ext/sharp/sharp.c                                    edit: sharp_container_build and sharp_reach_class take the row's module for a library's class
 docs/spec.md                                         edit: the sentence above, and the migrations example
-docs/decisions/056-modules.md                        edit: Needle, its deviations, and the rule
+docs/decisions/056-modules.md                        edit: .NET, the two deviations, and the rule
 sharp/mago/Precedent.md                              edit: the line above
 ```
 
@@ -126,11 +119,12 @@ sharp/mago/Precedent.md                              edit: the line above
 - A listener, a program and a test class are listed by no module, and start at their own namespace, as today. `SharpDatabaseUpdate` is `App`'s, so `Migrations` is listed in app/Module.sharp.
 - `Container.get` is unchanged.
 
-**The count** is #th_nymvatfw4quj-2tytpj, which started every listed class at the module that lists it, the library's included. Over the standard library, both templates and 485 spec examples nothing changed. In our large test project 17 classes stopped compiling, all of them the project's own, which this rule leaves as they are. No library class got another service.
+**The count** is #th_nymvatfw4quj-2tytpj, which started every listed class at the module that lists it, the library's included. Over the standard library, both templates and 485 spec examples nothing changed. In our large test project 17 classes stopped compiling, all of them the project's own, which this rule leaves as they are. No library class got another service. This rule itself has not run yet: #th_nymvatfw4quj-351ppj runs it in the compiler and the container.
 
 Rejected:
 
-- **Every class starts at the module that lists it,** Needle with one deviation fewer. Those 17 classes stop compiling, and a folder's internal services move to the folder above.
+- **Every class uses the list it is in,** whatever folder it lives in. Those 17 classes stop compiling, and a folder's internal services move to the folder above.
+- **One list for the whole app,** .NET with one deviation fewer. A folder can't keep a service to itself, and the projects that give two folders different classes for one interface stop compiling.
 - **app/Module.sharp is above every library** (revisions 1 to 4). `SystemLocks` listed in app/Data/Module.sharp, beside its `Database`, still fails, and an app's `Environment` that takes the `Logger` stops building.
 
 ## Verification
