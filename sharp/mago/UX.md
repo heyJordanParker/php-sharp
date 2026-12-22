@@ -13,12 +13,36 @@ Sees: `sharp init` prints "Moved composer.json's project settings to sharp.toml.
 Goes to: the project with its sharp.toml.
 
 ## Install the packages
-Sees: `sharp restore` prints Composer's progress, and exits 0.
+Sees: `sharp restore` prints "Locked 2 packages in sharp.lock." when it writes the lock, then "Installed 2 packages.", and exits 0. `--locked` stops when the lock is missing or behind sharp.toml. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with its packages installed.
 
 ## Add a package
-Sees: `sharp add package psr/log` prints "./composer.json has been updated" and Composer's progress, such as "Locking psr/log (3.0.2)".
-Goes to: the project with the package in composer.json and composer.lock.
+Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and "Installed 1 package.", and exits 0. A package no registry has prints `packagist.org has no package "nope/nope".`, and exits 1. A project with packages in composer.json prints Composer's progress.
+Goes to: the project with the package in sharp.toml and sharp.lock.
+
+## Remove a package
+Sees: `sharp remove package psr/log` prints "Removed psr/log from sharp.toml." and "Installed 0 packages.", and exits 0.
+Goes to: the project without the package.
+
+## Update the packages
+Sees: `sharp update` prints "Locked 2 packages in sharp.lock." and "Installed 2 packages.", and exits 0.
+Goes to: the project with the newest versions sharp.toml takes.
+
+## List the packages
+Sees: `sharp list package` prints a table of each package and its locked version. `--outdated` adds the newest version sharp.toml allows and the newest there is. `--vulnerable` prints each known advisory's severity and link. With nothing to show, a sentence says so.
+Goes to: the shell.
+
+## See why a package is installed
+Sees: `sharp why psr/log` prints each chain from the project to the package, and exits 0.
+Goes to: the shell.
+
+## Log in to a registry
+Sees: `sharp auth login repo.acme.com` asks "Token:", shows nothing typed, and prints "Saved the login for repo.acme.com.". With no keychain it names the file it wrote.
+Goes to: the shell.
+
+## Log out of a registry
+Sees: `sharp auth logout repo.acme.com` prints "Removed the login for repo.acme.com.", and exits 0.
+Goes to: the shell.
 
 ## Build a project
 Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line and what was expected, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
