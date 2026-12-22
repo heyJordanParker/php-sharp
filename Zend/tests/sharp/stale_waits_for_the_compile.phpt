@@ -61,6 +61,6 @@ two
 exit 0
 php app/Run.sharp < /dev/null
   started
-%A  error: CompileError: app/Greeting.sharp is out of date (app/Greeting.sharp changed). Run vendor/bin/sharp build.
+%A  error: CompileError: app/Greeting.sharp is out of date (app/Greeting.sharp changed). Run sharp build.
     at app/Run.sharp:18
 exit 101

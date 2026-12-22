@@ -44,4 +44,4 @@ object(Sharp\Security\Secret)#%d (1) {
   [0]=>
   string(10) "**********"
 }
-Sharp\InvalidOperationException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `vendor/bin/sharp new key`.
+Sharp\InvalidOperationException: a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with `sharp new key`.

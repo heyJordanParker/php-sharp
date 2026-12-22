@@ -7,7 +7,7 @@ use mago_reporting::Issue;
 use regex::Regex;
 
 /// What a `.sharp` message must not name, each with the pattern that finds it. Lean stays where a message is about the
-/// developer's own `.lean` file or the Lean install, and `vendor/bin/sharp build` stays as the command.
+/// developer's own `.lean` file or the Lean install, and `sharp build` stays as the command.
 static BANNED: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
         ("`mixed`", r"\bmixed\b"),

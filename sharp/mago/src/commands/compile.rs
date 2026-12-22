@@ -3941,8 +3941,7 @@ fn compiled_unless_overtaken(
         refused => refusals.push(format!("{refused} plain PHP files were refused")),
     }
     if !refusals.is_empty() {
-        summary
-            .push_str(&format!(" {}: fix the errors and run vendor/bin/sharp build again.", refusals.join(", and ")));
+        summary.push_str(&format!(" {}: fix the errors and run sharp build again.", refusals.join(", and ")));
     }
     let unreadable = read_errors(database);
     let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
@@ -4039,7 +4038,7 @@ fn outside_the_shape<'a>(
         1 => "1 PHP# file was refused".to_string(),
         count => format!("{count} PHP# files were refused"),
     };
-    let summary = format!("{refused}: fix the errors and run vendor/bin/sharp build again.");
+    let summary = format!("{refused}: fix the errors and run sharp build again.");
 
     Some(Outcome {
         refused: true,
@@ -4277,7 +4276,7 @@ impl Outcome {
         };
         self.issues.extend(errors);
         self.summary.push_str(&format!(
-            " The extension hosts reported {reported} in PHP# files: fix {them} and run vendor/bin/sharp build again."
+            " The extension hosts reported {reported} in PHP# files: fix {them} and run sharp build again."
         ));
         self.failed = true;
 

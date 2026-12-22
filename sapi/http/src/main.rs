@@ -2530,7 +2530,7 @@ fn main() -> ExitCode {
     let script_text = text(&script);
     // SAFETY: the SAPI's callbacks go in before the engine starts, on the main thread, once.
     if unsafe { http_sapi_init(script_text.as_ptr()) } != 0 {
-        eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run vendor/bin/sharp build");
+        eprintln!("php-http: no folder above {script} holds .sharp/autoload.php: run sharp build");
         return ExitCode::FAILURE;
     }
     // SAFETY: http_sapi_init found the project's .sharp folder, whose path lives as long as the process.
@@ -2548,7 +2548,7 @@ fn main() -> ExitCode {
         match read.and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).map_err(|error| error.to_string())) {
             Ok(settings) => SETTINGS.get_or_init(|| settings),
             Err(error) => {
-                eprintln!("php-http: {}: server.json: {error}: run vendor/bin/sharp build", newest.display());
+                eprintln!("php-http: {}: server.json: {error}: run sharp build", newest.display());
                 return ExitCode::FAILURE;
             }
         };

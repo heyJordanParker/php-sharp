@@ -20,5 +20,5 @@ remove_project($root);
 ?>
 --EXPECT--
 ran
-CompileError: Label.sharp is out of date (.sharp/generations/2/generation.inputs changed). Run vendor/bin/sharp build.
+CompileError: Label.sharp is out of date (.sharp/generations/2/generation.inputs changed). Run sharp build.
 ran
