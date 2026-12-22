@@ -44,7 +44,7 @@ Before your first check, read [checks.md](references/checks.md): it names the ch
 Build, test and measure on the test host, and on CI while it refuses ssh, as [test-host.md](references/test-host.md) says: read it on each dispatch.
 - Change only the files the brief lists, plus any test file, fixture or `[dev-dependencies]` line a criterion's test needs. A change that needs any other file is a question for the orchestrator, and so is a command, tool or measurement the orchestrator named that can't run: a builder never substitutes another.
 - Never edit `docs/spec.md` beyond the spec text the brief quotes. The spec is the language owner's: a rule it seems to need is a question for the orchestrator.
-- Make one branch per thread, named by its thread id, and never make another copy of the repository beyond your lane's test host tree and one MacBook worktree, `worktrees/<lane>`, and leave the main checkout on `master`. Each thread reuses that worktree: land the last thread's work, then `git switch -c <thread id> origin/master` there.
+- Work in your lane's one MacBook worktree, `worktrees/<lane>`, on its one branch, `<lane>`, for every thread. Make no other copy of the repository but your test host tree, and leave the main checkout on `master`.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Never start a subagent. Never write a memory file, a rule or an SOP change: a rule PHP#'s process seems to need goes to the orchestrator.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
@@ -54,10 +54,11 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 ## 5. Commit and land
 
 Commit each thread's work the moment its acceptance criteria pass, and land it.
-1. In your worktree, on the thread's branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
+1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, run `git push origin land/<thread id>:master`. When master moved first, repeat from step 3. A fix is a new commit, never a force-push. Start your next thread while CI runs: a failed job's fix goes first.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, run `git push origin land/<thread id>:master`. When master moved first, repeat from step 3. A fix is a new commit, never a force-push. Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first.
+5. With the next thread's commits on your branch, redo a land from `git switch -c redo origin/land/<thread id>`. Then `git switch <lane>`, `git rebase --no-keep-empty origin/master` and `git branch -D redo`.
 
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
 
