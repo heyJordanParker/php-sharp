@@ -23,6 +23,11 @@
 - A PHP# developer can format a project.
 - A PHP# developer can apply a project's fixes.
 - A PHP# developer can publish a project with only what the runtime reads.
+- A PHP# developer can publish an app as a container image, with no Dockerfile and no Docker.
+- A PHP# developer can push that image to a registry with the login Docker already keeps.
+- A PHP# developer can write that image to a file, or load it into a running Docker or Podman.
+- A PHP# developer can publish one image for several processor types.
+- A PHP# developer can set an image's name, tags, base image, ports, variables, labels and user in sharp.toml.
 - A PHP# developer can convert PHP files into PHP# files.
 - A PHP# developer can move a class into another namespace.
 - A PHP# developer can move every class of a namespace into another namespace.
