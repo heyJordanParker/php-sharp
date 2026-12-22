@@ -9,6 +9,7 @@ mod args;
 pub mod add;
 pub mod analyze;
 pub mod build;
+mod changes;
 pub mod compile;
 pub mod convert;
 pub mod cst;

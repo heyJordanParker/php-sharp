@@ -219,7 +219,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Task(cmd) => Ok(cmd.execute(&configuration.source.workspace)),
-        SharpCommand::Watch(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Watch(cmd) => cmd.execute(configuration),
         SharpCommand::Database(DatabaseCommand { command: DatabaseSubcommand::Update(cmd) }) => {
             cmd.execute(configuration, arguments.colors)
         }
