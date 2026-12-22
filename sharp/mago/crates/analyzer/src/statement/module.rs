@@ -326,6 +326,12 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
     check_class_services(context, &services, class, Builds::Filled(class.original_name), None);
 }
 
+/// Whether `class` comes from a library, an installed package or the standard library, so it has no folder in the
+/// project whose modules give its services.
+fn is_from_a_library(codebase: &CodebaseMetadata, class: &ClassLikeMetadata) -> bool {
+    !class.flags.is_user_defined() || codebase.is_standard_library_file(class.span.file_id)
+}
+
 /// Spec section 32: PHP# creates the classes a module binds, the classes of listeners and the class of a program
 /// through their main constructors, so each parameter needs a binding in the module of the class's namespace or of a
 /// namespace above it. A library's class, one outside the project's own files, that `binder` binds starts at
@@ -343,7 +349,7 @@ fn check_class_services(
         return;
     };
 
-    let listed = binder.filter(|_| !context.codebase.is_project_file(class.span.file_id));
+    let listed = binder.filter(|_| is_from_a_library(context.codebase, class));
     let namespace = services.start(class, listed);
     // The help names the listing module's file, unless it is the standard library's, which the project can't edit.
     let listed = listed.filter(|module| module.namespace.as_bytes() != STANDARD_LIBRARY_NAMESPACE.as_bytes());
@@ -553,7 +559,7 @@ impl<'ctx> Services<'ctx> {
             let class = codebase.get_class_like(class)?;
             let constructor = codebase.get_declaring_method(class.name, word("__construct"));
             let served = constructor.map_or_else(Vec::new, |constructor| {
-                let listed = (!codebase.is_project_file(class.span.file_id)).then_some(module);
+                let listed = is_from_a_library(codebase, class).then_some(module);
 
                 serve(&self.start(class, listed), Some(class.original_name), &constructor.parameters)
             });
