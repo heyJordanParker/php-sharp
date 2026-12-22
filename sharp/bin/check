@@ -973,6 +973,23 @@ network_retries() {
       return 1
     fi
   done
+  # ghcr.io answered the pull of an image it holds with "not found" after a read hung, on run 50998014147. A tag that is
+  # not found can be one nobody pushed.
+  local digest='ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9'
+  echo 0 > "$tries"
+  status=0
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 "ERROR: ghcr.io/example/scanner:1.12.0@sha256:$digest: not found" 1 > /dev/null 2>&1 || status=$?
+  if ((status != 0)) || [[ $(< "$tries") != 2 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a pull of an image named by its digest that was not found once, not 0 after 2." >&2
+    return 1
+  fi
+  echo 0 > "$tries"
+  status=0
+  "$root/sharp/bin/network" bash -c "$command" _ "$tries" 1 'ERROR: ghcr.io/example/scanner:1.12.0: not found' 1 > /dev/null 2>&1 || status=$?
+  if ((status != 1)) || [[ $(< "$tries") != 1 ]]; then
+    echo "sharp/bin/network exited $status after $(< "$tries") tries of a pull of a tag that was not found, not 1 after 1." >&2
+    return 1
+  fi
 }
 # Every network read CI runs goes through sharp/bin/network, so one HTTP 502, timeout or reset connection never fails a
 # job: COMPLETES' bare gh api read of the pull request's commits failed run 47772417208 on "gh: Server Error (HTTP
