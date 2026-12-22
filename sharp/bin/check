@@ -2023,6 +2023,46 @@ land_reads_its_own_threads_note() {
     fi
   done
 }
+# sharp/bin/land pushes the commit that was checked, so it rebases nothing: it refuses a commit that isn't on top of
+# origin/master, though its note passed, and a branch that still holds an earlier land's release commit.
+land_refuses_a_commit_not_on_master() {
+  local folder="$TMPDIR/land-behind" printed
+  land_fixture "$folder"
+  echo two > "$folder/tree/two"
+  git -C "$folder/tree" add two
+  git -C "$folder/tree" commit -q -m "chore: two"
+  note_passed "$folder" behind
+  git clone -q --branch master "$folder/origin.git" "$folder/other"
+  git -C "$folder/other" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "chore: theirs"
+  git -C "$folder/other" push -q origin master
+  if printed="$(land_in "$folder" behind "chore: two")"; then
+    echo "sharp/bin/land landed a commit that isn't on origin/master, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" behind
+  if [[ $printed != *"isn't on origin/master"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
+    echo "sharp/bin/land refused a commit behind origin/master without saying how to rebase it: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
+  git -C "$folder/tree" commit -q --allow-empty -m "release: 0.1.1" -m "Version: 0.1.1"
+  note_passed "$folder" behind
+  if printed="$(land_in "$folder" behind "chore: two")"; then
+    echo "sharp/bin/land landed a branch with an earlier land's release commit, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" behind
+  if [[ $printed != *"release commit"*"git rebase --force-rebase --no-keep-empty origin/master"* ]]; then
+    echo "sharp/bin/land refused a leftover release commit without saying how to drop it: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
+  note_passed "$folder" behind
+  if ! printed="$(land_in "$folder" behind "chore: two")"; then
+    echo "sharp/bin/land refused a rebased and noted commit: $printed" >&2
+    return 1
+  fi
+}
 # sharp/bin/check pre-land writes its note on the commit it checked, and none when a step failed or when the tree held
 # anything else while it ran: a changed file, a new one, or another commit.
 pre_land_notes_only_the_commit_it_checked() {
@@ -2090,6 +2130,8 @@ land_refuses_unformatted_sharp() {
   fi
   printf 'formatted\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" commit -q -am "chore: a formatted file"
+  # The branch still holds the first land's release commit, which the rebase drops.
+  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
   note_passed "$folder" formatted
   if ! printed="$(land_in "$folder" formatted "chore: one")"; then
     echo "sharp/bin/land refused a commit whose .sharp file is formatted: $printed" >&2
@@ -2129,6 +2171,7 @@ gate_mago_checks() {
   step land_refuses_unformatted_rust
   step land_refuses_a_commit_with_no_note
   step land_reads_its_own_threads_note
+  step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked
   step land_refuses_unformatted_sharp
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
