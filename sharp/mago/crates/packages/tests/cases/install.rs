@@ -46,7 +46,7 @@ fn hash_of(test: &str, archive: Vec<u8>) -> String {
     let registry = served(archive);
     let store = Store::new(cache(test));
 
-    store.add("psr/log", &format!("{}/log.zip", registry.url), None).unwrap().h1
+    store.add("psr/log", &format!("{}/log.zip", registry.url)).unwrap().h1
 }
 
 #[test]
@@ -56,10 +56,10 @@ fn a_locked_package_is_fetched_once_and_then_read_from_the_cache() {
     let store = Store::new(cache("install-once"));
     let package = locked(&registry.url, &h1);
 
-    let files = store.get(&package, None).unwrap();
+    let files = store.get(&package).unwrap();
 
     assert_eq!(std::fs::read_to_string(files.join("src/Log.php")).unwrap(), "<?php\n");
-    assert_eq!(store.get(&package, None).unwrap(), files);
+    assert_eq!(store.get(&package).unwrap(), files);
     assert_eq!(registry.requests.lock().unwrap().len(), 1);
 }
 
@@ -69,12 +69,12 @@ fn a_cached_file_that_changed_is_refused() {
     let registry = served(log());
     let store = Store::new(cache("install-changed"));
     let package = locked(&registry.url, &h1);
-    let files = store.get(&package, None).unwrap();
+    let files = store.get(&package).unwrap();
 
     std::fs::write(files.join("src/Log.php"), "<?php echo 1;\n").unwrap();
 
     assert_eq!(
-        store.get(&package, None).unwrap_err().to_string(),
+        store.get(&package).unwrap_err().to_string(),
         "psr/log 3.0.2 does not match sharp.lock. Its files changed since they were locked."
     );
 }
@@ -86,7 +86,7 @@ fn a_download_that_is_not_what_was_locked_is_refused_and_not_kept() {
     let folder = cache("install-other");
     let store = Store::new(folder.clone());
 
-    let error = store.get(&locked(&registry.url, &h1), None).unwrap_err();
+    let error = store.get(&locked(&registry.url, &h1)).unwrap_err();
 
     assert!(matches!(error, InstallError::Changed { .. }), "{error}");
     assert_eq!(std::fs::read_dir(folder.join("psr/log")).unwrap().count(), 0);
@@ -102,7 +102,7 @@ fn an_archive_that_reaches_outside_its_package_is_refused() {
         let registry = served(archive);
         let store = Store::new(cache(test));
 
-        let error = store.add("psr/log", &format!("{}/log.zip", registry.url), None).unwrap_err();
+        let error = store.add("psr/log", &format!("{}/log.zip", registry.url)).unwrap_err();
 
         assert!(matches!(error, InstallError::Archive { .. }), "{error}");
     }

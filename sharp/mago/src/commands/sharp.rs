@@ -18,6 +18,7 @@ use mago_php_version::PHPVersion;
 
 use crate::commands::CLAP_STYLING;
 use crate::commands::add::AddCommand;
+use crate::commands::auth::AuthCommand;
 use crate::commands::build::BuildCommand;
 use crate::commands::convert::ConvertCommand;
 use crate::commands::cst::CstCommand;
@@ -243,6 +244,12 @@ pub enum SharpCommand {
     #[command(name = "list")]
     List(ListCommand),
 
+    /// Log in to a package registry.
+    ///
+    /// **Usage**: `sharp auth login <host>`
+    #[command(name = "auth")]
+    Auth(AuthCommand),
+
     /// Say why a package is installed.
     ///
     /// **Usage**: `sharp why <name>`
@@ -439,6 +446,7 @@ impl SharpCommand {
             Self::Update(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::List(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Why(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Auth(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             _ => None,
         }

@@ -8,6 +8,7 @@ mod args;
 
 pub mod add;
 pub mod analyze;
+pub mod auth;
 pub mod build;
 pub mod compile;
 pub mod convert;

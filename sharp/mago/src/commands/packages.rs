@@ -18,6 +18,7 @@ use mago_database::project::read_packages;
 use mago_database::project::read_sharp_toml;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
+use mago_packages::login::Logins;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
@@ -235,7 +236,7 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
     let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
     let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
     let cache = cache()?;
-    let channels = open(channels(&listed, DateTime::<Utc>::from(SystemTime::now()))?, &cache)
+    let channels = open(channels(&listed, DateTime::<Utc>::from(SystemTime::now()))?, &cache, &logins(project))
         .map_err(|error| error.to_string())?;
     let names: Vec<&str> = lock.packages.iter().map(|package| package.name.as_str()).collect();
 
@@ -324,14 +325,20 @@ fn cache() -> Result<PathBuf, String> {
         .map_err(|error| format!("sharp can't find its cache folder: {error}."))
 }
 
+/// The logins of the registries, read for the project called `project`.
+fn logins(project: &str) -> Logins {
+    Logins::new(&crate::config::process_environment(), if project.is_empty() { "this project" } else { project })
+}
+
 fn open(
     channels: Vec<(String, String, Option<Cutoff>)>,
     cache: &Path,
+    logins: &Logins,
 ) -> Result<Vec<Channel>, mago_packages::source::SourceError> {
     channels
         .into_iter()
         .map(|(name, address, cutoff)| {
-            let registry = Registry::open(&address, cache.join("registry"), None)?;
+            let registry = Registry::open(&address, cache.join("registry"), logins)?;
 
             Ok(Channel { name, registry, cutoff })
         })
@@ -428,6 +435,7 @@ fn restored(
         })
         .collect();
     let channels = channels(packages, DateTime::<Utc>::from(SystemTime::now()))?;
+    let logins = logins(name);
     let project = Project {
         folder: workspace,
         root: Root { name, version, autoload: &autoload },
@@ -437,7 +445,7 @@ fn restored(
         production,
     };
     project
-        .restore(mode, &Store::new(cache.join("files")), || open(channels, &cache))
+        .restore(mode, &Store::new(cache.join("files")).logged_in(logins.clone()), || open(channels, &cache, &logins))
         .map_err(|error| error.to_string())
 }
 
