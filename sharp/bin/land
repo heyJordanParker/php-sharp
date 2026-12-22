@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # sharp/bin/land <thread id> <title>: pushes this branch's commits to land, as GitLab Flow lands a branch on its
-# development branch. It rebases the branch onto origin/master, adds one empty commit `release: <version>` whose Version
+# development branch. It takes only a commit that passed sharp/bin/check pre-land, run before it on the test host, so it
+# runs in under a minute, in the foreground, and nothing changes the tree while it does. It rebases the branch onto origin/master, adds one empty commit `release: <version>` whose Version
 # trailer is sharp/bin/next-version's version for <title>, as semantic-release's release commit names the version it
 # releases, and pushes the branch as land/<thread id>. sharp.yml and completes.yml run every check on that exact commit,
 # and once they pass, `git push origin land/<thread id>:master` lands it and landed.yml releases it. A run that lost the
@@ -22,6 +23,10 @@ if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
   echo "The worktree has changes no commit holds, so the land branch wouldn't hold the tree it checks." >&2
   exit 1
 fi
+branch=$(git rev-parse --abbrev-ref HEAD)
+# Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
+# land refuses that commit with the same check before any run starts (#2427).
+sharp/bin/release-notes --require origin/master
 # MAGO_CHECKS' format check cancels a land run whose Rust isn't formatted after its Mac and Linux jobs started, as it
 # cancelled land runs 50292521416 and 50299919820 on 12-18, so the land runs the same check before it pushes, as x.py
 # runs tidy before a push (#3103).
@@ -76,19 +81,15 @@ if ((${#sharp_files[@]} > 0)); then
 fi
 # BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' workspace-hack check, fail a land run whose tree
 # differs from what their generators write 15 minutes after its jobs started: the signal wait's land runs 50568519817,
-# 50575511091, 50579583270 and 50577104466. So the land runs the steps of them that read no build output before it
-# pushes, as x.py runs tidy. The files that differ are then in the working tree, to commit. None of them reads the frozen
-# project, whose folder sharp/docker/run would mount from a machine that has none.
-if ! env -u SHARP_FROZEN sharp/bin/check pre-land >&2; then
-  echo "The land run would fail: what is named above differs from what its generator writes." >&2
-  echo "Each generator has written its files into the working tree: commit them, and land again." >&2
+# 50575511091, 50579583270 and 50577104466. sharp/bin/check pre-land runs those checks, and writes its note on the
+# commit it passed, which the builder fetches into the thread's own ref.
+if ! git notes --ref="$thread" show HEAD 2> /dev/null | grep -qxF 'Verified+1: sharp/bin/check pre-land'; then
+  echo "$(git rev-parse --short HEAD) has no passed pre-land check. Run sharp/bin/check pre-land on that commit, on the test host, and" >&2
+  echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
   exit 1
 fi
 sharp/bin/network git fetch --quiet --no-tags origin master
 git rebase --quiet --force-rebase --no-keep-empty origin/master
-# Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
-# land refuses that commit with the same check before any run starts (#2427).
-sharp/bin/release-notes --require origin/master
 # A run of this land branch that already checks this patch on this master, running or passed, makes another run of the
 # same tree an extra one: four of 12-18's 47 extra land runs were (#2427). So the land names that run and stops.
 own=$(sharp/bin/land-patch HEAD)
@@ -102,8 +103,18 @@ done < <(sharp/bin/network gh api \
   --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | "\(.id) \(.head_sha)"')
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
+made=$(git rev-parse HEAD)
+# A branch switched or a file changed while the land ran would push something else than it checked, so the land stops.
+changed=$(git status --porcelain --untracked-files=no)
+now=$(git rev-parse --abbrev-ref HEAD)
+if [[ $now != "$branch" || -n $changed ]]; then
+  echo "The tree changed while this land ran, so nothing is pushed: it started on $branch, and holds $now." >&2
+  [[ -z $changed ]] || echo "$changed" >&2
+  exit 1
+fi
 if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread") ]]; then
   sharp/bin/network git push --quiet origin --delete "land/$thread"
 fi
-sharp/bin/network git push --quiet origin "HEAD:refs/heads/land/$thread"
-echo "land/$thread holds $(git rev-parse --short HEAD), release $version, on origin/master $(git rev-parse --short origin/master)."
+sharp/bin/network git push --quiet origin "$made:refs/heads/land/$thread"
+git update-ref -d "refs/notes/$thread"
+echo "land/$thread holds $(git rev-parse --short "$made"), release $version, on origin/master $(git rev-parse --short origin/master)."

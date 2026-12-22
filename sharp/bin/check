@@ -1903,14 +1903,16 @@ land_fixture() {
   cp "$root/sharp/mago/.rustfmt.toml" "$folder/tree/sharp/mago/"
   printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n' > "$folder/tree/sharp/mago/Cargo.toml"
   printf 'pub fn one() -> i32 {\n    1\n}\n' > "$folder/tree/sharp/mago/src/lib.rs"
+  git -C "$folder/tree" config user.name check
+  git -C "$folder/tree" config user.email check@example.com
   git -C "$folder/tree" add -A
-  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
+  git -C "$folder/tree" commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
   git -C "$folder/tree" remote add origin "file://$folder/origin.git"
   git -C "$folder/tree" push -q origin HEAD:refs/heads/master
   # The release a land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of gh is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   chmod +x "$folder/bin/gh"
 }
 land_in() {
@@ -1938,27 +1940,115 @@ land_refuses_unformatted_rust() {
     return 1
   fi
 }
-# sharp/bin/land, on a commit whose generated files differ from what their generators write, refuses before it pushes
-# and prints what sharp/bin/check pre-land names, since BUILD_LINUX's step that verifies them would fail the land run
-# 15 minutes after its jobs started. The fixture's sharp/bin/check is the one pre-land that finds a stale SHARP_NATIVE
-# fingerprint, which sharp/bin/check runs on the repository's own tree.
-land_refuses_stale_generated_files() {
-  local folder="$TMPDIR/land-generated" printed
+# Writes the note sharp/bin/check pre-land writes on the fixture's commit, where its land of <thread> reads it.
+note_passed() {
+  git -C "$1/tree" notes --ref="$2" add --force --message "Verified+1: sharp/bin/check pre-land"
+}
+# Fails when the fixture's origin holds land/<thread>.
+not_pushed() {
+  if [[ -n $(git -C "$1/tree" ls-remote --heads origin "refs/heads/land/$2") ]]; then
+    echo "sharp/bin/land pushed land/$2, where it should have refused first." >&2
+    return 1
+  fi
+}
+# sharp/bin/land takes only a commit that passed sharp/bin/check pre-land, which its note says, since BUILD_LINUX's step
+# that verifies the generated files would fail the land run 15 minutes after its jobs started. A commit with no
+# changelog entry is refused before the note is read, and a branch switched while the land runs stops it before it pushes.
+land_refuses_a_commit_with_no_note() {
+  local folder="$TMPDIR/land-note" printed
   land_fixture "$folder"
-  printf '#!/bin/sh\necho "These files differ from what their generator writes, which is now in the working tree: sharp/bin/native" >&2\necho "  ext/sharp/sharp_native.h" >&2\nexit 1\n' > "$folder/tree/sharp/bin/check"
-  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -am "chore: a stale fingerprint"
-  if printed="$(land_in "$folder" generated "chore: two")"; then
-    echo "sharp/bin/land landed a commit whose generated files are stale, and printed: $printed" >&2
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: noted"
+  note_passed "$folder" unnoted
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: after the note"
+  if printed="$(land_in "$folder" unnoted "chore: two")"; then
+    echo "sharp/bin/land landed a commit with no note, only an earlier one, and printed: $printed" >&2
     return 1
   fi
-  if [[ -n $(git -C "$folder/tree" ls-remote --heads origin refs/heads/land/generated) ]]; then
-    echo "sharp/bin/land pushed land/generated before it refused a commit whose generated files are stale." >&2
+  not_pushed "$folder" unnoted
+  if [[ $printed != *"has no passed pre-land check. Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
+    echo "sharp/bin/land refused a commit with no note without saying how to write one: $printed" >&2
     return 1
   fi
-  if [[ $printed != *"sharp/bin/native"* ]]; then
-    echo "sharp/bin/land refused a commit whose generated files are stale without naming the generator: $printed" >&2
+  git -C "$folder/tree" commit -q --allow-empty -m "feat: two"
+  if printed="$(land_in "$folder" unsaid "feat: two")"; then
+    echo "sharp/bin/land landed a feat with no changelog entry, and printed: $printed" >&2
     return 1
   fi
+  if [[ $printed != *"## Changelog"* || $printed == *"pre-land check"* ]]; then
+    echo "sharp/bin/land didn't refuse a feat with no changelog entry before it read the note: $printed" >&2
+    return 1
+  fi
+  # The rebase drops an empty commit, so the one that lands holds a file.
+  echo two > "$folder/tree/two"
+  git -C "$folder/tree" add two
+  git -C "$folder/tree" commit -q --amend --allow-empty -m "chore: two"
+  note_passed "$folder" switched
+  # The land asks gh for its branch's runs between the rebase and the push.
+  printf '#!/bin/sh\ngit switch -q -c other\n' > "$folder/bin/during"
+  chmod +x "$folder/bin/during"
+  if printed="$(land_in "$folder" switched "chore: two")"; then
+    echo "sharp/bin/land pushed after its branch was switched, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" switched
+  if [[ $printed != *"holds other"* ]]; then
+    echo "sharp/bin/land stopped a switched branch without naming it: $printed" >&2
+    return 1
+  fi
+}
+# Each lane's tree writes its own history of refs/notes/review, so the clone that lands keeps each thread's copy in a ref
+# of its own, and one lane's fetch never touches another's. The land deletes that ref once it has pushed.
+land_reads_its_own_threads_note() {
+  local folder="$TMPDIR/land-lanes" lane printed
+  land_fixture "$folder"
+  for lane in engine speed; do
+    git -C "$folder/tree" switch -q -c "$lane" origin/master
+    echo "$lane" > "$folder/tree/$lane"
+    git -C "$folder/tree" add "$lane"
+    git -C "$folder/tree" commit -q -m "chore: $lane"
+    git clone -q --branch "$lane" "$folder/tree" "$folder/$lane"
+    git -C "$folder/$lane" -c user.name=check -c user.email=check@example.com notes --ref=review add \
+      --message "Verified+1: sharp/bin/check pre-land"
+    git -C "$folder/tree" fetch -q "$folder/$lane" "+refs/notes/review:refs/notes/$lane"
+  done
+  for lane in engine speed; do
+    git -C "$folder/tree" switch -q "$lane"
+    if ! printed="$(land_in "$folder" "$lane" "chore: $lane")"; then
+      echo "sharp/bin/land refused $lane's noted commit beside another lane's note: $printed" >&2
+      return 1
+    fi
+    if git -C "$folder/tree" rev-parse -q --verify "refs/notes/$lane" > /dev/null; then
+      echo "sharp/bin/land left refs/notes/$lane after it pushed." >&2
+      return 1
+    fi
+  done
+}
+# sharp/bin/check pre-land writes its note on the commit it checked, and none when a step failed or when the tree held
+# anything else while it ran: a changed file, a new one, or another commit.
+pre_land_notes_only_the_commit_it_checked() {
+  local folder="$TMPDIR/pre-land-note" change checked
+  land_fixture "$folder"
+  root="$folder/tree"
+  generated_without_build_output() { :; }
+  workspace_hack() { :; }
+  gate_pre_land
+  if [[ $(git -C "$root" notes --ref=review show HEAD) != "Verified+1: sharp/bin/check pre-land" ]]; then
+    echo "sharp/bin/check pre-land passed on a clean tree and wrote no note." >&2
+    return 1
+  fi
+  for change in 'echo >> "$root/sharp/mago/src/lib.rs"' 'echo > "$root/new"' \
+    'git -C "$root" commit -q --allow-empty -m "chore: meanwhile"' 'return 1'; do
+    git -C "$root" commit -q --allow-empty -m "chore: unchecked"
+    checked=$(git -C "$root" rev-parse HEAD)
+    eval "workspace_hack() { $change; }"
+    gate_passed=true
+    gate_pre_land 2> /dev/null
+    if git -C "$root" notes --ref=review list "$checked" > /dev/null 2>&1; then
+      echo "sharp/bin/check pre-land wrote a note though '$change' ran during it." >&2
+      return 1
+    fi
+    git -C "$root" add -A
+  done
 }
 # sharp/bin/land refuses a commit with a .sharp file the latest release's `sharp format` would change, before it pushes
 # and before MAGO_CHECKS' format check fails the land run after its other jobs started, and names the file and the command
@@ -1967,13 +2057,10 @@ land_refuses_unformatted_sharp() {
   local folder="$TMPDIR/land-sharp" printed
   local -x XDG_CACHE_HOME="$folder/cache"
   land_fixture "$folder"
-  git -C "$folder/tree" config user.name check
-  git -C "$folder/tree" config user.email check@example.com
-  # The fixture has no generated files, so its pre-land finds nothing to refuse.
-  printf '#!/bin/sh\nexit 0\n' > "$folder/tree/sharp/bin/check"
   printf 'a note\n' > "$folder/tree/note.txt"
-  git -C "$folder/tree" add note.txt sharp/bin/check
+  git -C "$folder/tree" add note.txt
   git -C "$folder/tree" commit -q -m "docs: a note"
+  note_passed "$folder" note
   if ! printed="$(land_in "$folder" note "docs: a note")"; then
     echo "sharp/bin/land refused a commit with no .sharp file: $printed" >&2
     return 1
@@ -2003,6 +2090,7 @@ land_refuses_unformatted_sharp() {
   fi
   printf 'formatted\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" commit -q -am "chore: a formatted file"
+  note_passed "$folder" formatted
   if ! printed="$(land_in "$folder" formatted "chore: one")"; then
     echo "sharp/bin/land refused a commit whose .sharp file is formatted: $printed" >&2
     return 1
@@ -2039,7 +2127,9 @@ gate_mago_checks() {
   step unchanged_by php scripts/regen-sdk-node-kinds.php
   step rustup run "$rust" cargo fmt --all -- --check
   step land_refuses_unformatted_rust
-  step land_refuses_stale_generated_files
+  step land_refuses_a_commit_with_no_note
+  step land_reads_its_own_threads_note
+  step pre_land_notes_only_the_commit_it_checked
   step land_refuses_unformatted_sharp
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
@@ -2198,13 +2288,30 @@ gate_generated() {
   step sharp_unit_header
 }
 
-# What sharp/bin/land checks before it fetches or pushes, as rust-lang's x.py runs tidy before a push: a land whose
-# generated files, lockfiles or workspace-hack crate differ from what their generators write fails the same step of the
-# land run 15 minutes after every job started (50568519817, 50575511091, 50579583270, 50577104466).
+# The commit of the tree, and nothing while the tree holds a change or a new file that the commit doesn't.
+clean_commit() {
+  [[ -n $(git -C "$root" status --porcelain) ]] || git -C "$root" rev-parse HEAD
+}
+
+# What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
+# whose generated files, lockfiles or workspace-hack crate differ from what their generators write fails the same step of
+# the land run 15 minutes after every job started (50568519817, 50575511091, 50579583270, 50577104466). A pass is kept
+# as Gerrit's review notes keep a vote, a Git note on the commit in refs/notes/review, which the land fetches. It is
+# true of that commit alone, so it is written only when the tree was that commit at the start and at the end.
 gate_pre_land() {
+  local started
+  started="$(clean_commit)"
   generated_without_build_output
   cd "$root/sharp/mago"
   step workspace_hack
+  if ! $gate_passed; then
+    return
+  fi
+  if [[ -z $started || $(clean_commit) != "$started" ]]; then
+    echo "No note is written: the tree held more than one commit's files while the check ran. Commit, and run it again." >&2
+    return
+  fi
+  git -C "$root" notes --ref=review add --force --message "Verified+1: sharp/bin/check pre-land" "$started"
 }
 
 # sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's MAGO jobs and BUILD_LINUX run them in three slices.
