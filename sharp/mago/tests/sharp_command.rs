@@ -385,3 +385,23 @@ fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
     assert!(!printed.contains("PHPUnit"), "{printed}");
     assert!(!root.join("vendor").exists(), "{printed}");
 }
+
+/// A new project's `[dependencies]` lists nothing, and no restore has written a sharp.lock yet.
+#[test]
+fn list_package_of_a_project_that_lists_nothing_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(
+        root.join("sharp.toml"),
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+
+    for flags in [&["package"][..], &["package", "--outdated"], &["package", "--vulnerable"]] {
+        let output = run(root, "list", flags);
+
+        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.code(), Some(0), "{flags:?}: {printed}");
+        assert!(printed.contains("sharp.toml has no packages."), "{flags:?}: {printed}");
+    }
+}
