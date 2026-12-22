@@ -47,7 +47,7 @@ use crate::version::Version;
 use crate::version::constraint;
 
 /// How many packages are read at once, as Packagist asks of its clients.
-const READS: usize = 10;
+pub(crate) const READS: usize = 10;
 
 /// Which prereleases may be picked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
