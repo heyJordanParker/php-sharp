@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use chrono::DateTime;
+use chrono::TimeDelta;
 use chrono::Utc;
 use mago_hash::HashMap;
 use resolvo::Candidates;
@@ -61,6 +62,19 @@ pub enum Prerelease {
     IfNecessaryOrExplicit,
 }
 
+impl Prerelease {
+    /// The mode as `sharp.toml` writes it.
+    fn written(self) -> &'static str {
+        match self {
+            Self::Disallow => "disallow",
+            Self::Allow => "allow",
+            Self::IfNecessary => "if-necessary",
+            Self::Explicit => "explicit",
+            Self::IfNecessaryOrExplicit => "if-necessary-or-explicit",
+        }
+    }
+}
+
 /// Which of the versions that fit is picked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Strategy {
@@ -88,8 +102,15 @@ pub struct Channel {
     /// As the project writes it, `packagist` or an address.
     pub name: String,
     pub registry: Registry,
-    /// Releases published after this are left out. `None` holds nothing back.
-    pub cutoff: Option<DateTime<Utc>>,
+    /// Holds back what was published too recently. `None` holds nothing back.
+    pub cutoff: Option<Cutoff>,
+}
+
+/// How old a release must be to be picked, as `exclude-newer` writes it.
+#[derive(Debug, Clone, Copy)]
+pub struct Cutoff {
+    pub age: TimeDelta,
+    pub now: DateTime<Utc>,
 }
 
 /// A package the project lists.
@@ -143,6 +164,8 @@ pub enum SolveError {
     NoFit {
         name: String,
         askers: Vec<(String, String)>,
+        /// For each reason, the newest version that fits every asker and was left out, and the reason.
+        left_out: Vec<(String, String)>,
     },
     /// A channel holds releases back by date and gives no dates.
     NoDates {
@@ -159,12 +182,19 @@ pub enum SolveError {
 impl fmt::Display for SolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoFit { name, askers } => {
-                writeln!(f, "no version of {name} fits:")?;
+            Self::NoFit { name, askers, left_out } => {
+                write!(f, "no version of {name} fits:")?;
                 for (asker, asks) in askers {
-                    writeln!(f, "  {asker} {asks}")?;
+                    write!(f, "\n  {asker} {asks}")?;
                 }
-                write!(f, "  Change one, or force a version in [dependency-overrides].")
+                for (version, reason) in left_out {
+                    write!(f, "\n  {version} fits, {reason}")?;
+                }
+                if left_out.is_empty() {
+                    write!(f, "\n  Change one, or force a version in [dependency-overrides].")?;
+                }
+
+                Ok(())
             }
             Self::NoDates { channel } => write!(
                 f,
@@ -202,6 +232,7 @@ pub fn solve(request: &Request, channels: &[Channel]) -> Result<Vec<Chosen>, Sol
                 return Err(SolveError::NoFit {
                     name: listed.name.clone(),
                     askers: vec![(request.project.clone(), format!("asks for {}", listed.range))],
+                    left_out: Vec::new(),
                 });
             }
             continue;
@@ -345,7 +376,16 @@ struct Candidate {
     channel: Option<usize>,
     /// The version a branch stands for, as `2.x-dev`.
     alias: Option<Version>,
-    left_out: Option<String>,
+    left_out: Option<(Left, String)>,
+}
+
+/// Why a release can't be picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Prerelease,
+    Newer,
+    Vulnerable,
+    Engine,
 }
 
 impl Candidate {
@@ -514,8 +554,9 @@ impl VersionSet for Wanted {
     type V = Record;
 }
 
-/// What asks for one package, by the asking package: the highest of its versions that asks, and what it asks.
-type Askers = BTreeMap<String, (Option<Version>, String, Set)>;
+/// What asks for one package, by the asker and, for the project, by what it asks, since each of its tables may ask:
+/// the highest of the asker's versions that asks, and what it asks.
+type Askers = BTreeMap<(String, Option<String>), (Option<Version>, String, Set)>;
 
 /// Who stands in for a package.
 struct Stand {
@@ -583,14 +624,19 @@ impl<'request> Provider<'request> {
                 let mut left_out = None;
                 let stability = release.version.stability();
                 if stability < Stability::Stable && !provider.takes_prerelease(&name, stability, has_stable) {
-                    left_out = Some("it is a prerelease".to_owned());
+                    let mode = request.prerelease.written();
+                    let reason = format!("and is a prerelease. prerelease-mode in sharp.toml is \"{mode}\".");
+                    left_out = Some((Left::Prerelease, reason));
                 }
                 if let Some(from) = channel {
                     if let Some(cutoff) = channels[from].cutoff {
                         match release.released {
                             None => return Err(SolveError::NoDates { channel: channels[from].name.clone() }),
-                            Some(released) if released > cutoff => {
-                                left_out = Some("it is newer than exclude-newer allows".to_owned());
+                            Some(released) if released > cutoff.now - cutoff.age => {
+                                let until = (released + cutoff.age).date_naive();
+                                let reason =
+                                    format!("and exclude-newer holds it back until {until}. It is set in sharp.toml.");
+                                left_out = Some((Left::Newer, reason));
                             }
                             Some(_) => {}
                         }
@@ -604,12 +650,13 @@ impl<'request> Provider<'request> {
                     });
                     if let Some(advisory) = advisory {
                         let id = advisory.cve.as_deref().unwrap_or(&advisory.id);
-                        left_out = Some(format!("it has the known vulnerability {id}"));
+                        let allows = format!("[advisories] ignore = [\"{id}\"] allows it.");
+                        left_out = Some((Left::Vulnerable, format!("and has the known vulnerability {id}. {allows}")));
                     }
                 }
                 for (needed, written) in release.links("require") {
                     if is_platform(needed) && !platform_has(&request.platform, needed, written) {
-                        left_out = Some(format!("it needs {needed} {written}"));
+                        left_out = Some((Left::Engine, format!("and needs {needed} {written}.")));
                     }
                 }
 
@@ -771,50 +818,96 @@ impl<'request> Provider<'request> {
             };
             let Wanted::Versions { set, written } = self.pool.resolve_version_set(version_set) else { continue };
             let name = self.pool.resolve_package_name(self.pool.resolve_version_set_package_name(version_set));
-            let (asker, version) = match source {
-                None => (self.request.project.clone(), None),
-                Some(solvable) => {
-                    let candidate = self.candidate(*solvable);
-
-                    (candidate.name.clone(), Some(candidate.release.version.clone()))
-                }
-            };
+            let entries = asks.entry(name.clone()).or_default();
             let text = match written.strip_prefix("conflicts ") {
                 Some(range) => format!("conflicts with {range}"),
                 None => format!("asks for {written}"),
             };
-            let entry = asks.entry(name.clone()).or_default().entry(asker);
-            let entry = entry.or_insert_with(|| (version.clone(), text.clone(), set.clone()));
-            if entry.0 < version {
-                *entry = (version, text, set.clone());
+            match source {
+                None if matches!(edge, ConflictEdge::Requires(_)) => self.ask_by_table(name, entries),
+                None => {
+                    let project = self.request.project.clone();
+                    entries.insert((project, Some(text.clone())), (None, text, set.clone()));
+                }
+                Some(solvable) => {
+                    let candidate = self.candidate(*solvable);
+                    let version = Some(candidate.release.version.clone());
+                    let entry = entries.entry((candidate.name.clone(), None));
+                    let entry = entry.or_insert_with(|| (version.clone(), text.clone(), set.clone()));
+                    if entry.0 < version {
+                        *entry = (version, text, set.clone());
+                    }
+                }
             }
         }
 
-        let satisfiable = |name: &str, askers: &Askers| {
-            self.named.get(name).into_iter().flatten().any(|solvable| {
-                let candidate = self.candidate(*solvable);
+        let fits = |name: &str, askers: &Askers| -> Vec<&Candidate> {
+            let named = self.named.get(name).into_iter().flatten();
 
-                candidate.left_out.is_none() && askers.values().all(|(_, _, set)| candidate.is_in(set))
-            })
+            named
+                .map(|solvable| self.candidate(*solvable))
+                .filter(|candidate| askers.values().all(|(_, _, set)| candidate.is_in(set)))
+                .collect()
         };
         let Some((name, askers)) = asks.iter().max_by_key(|(name, askers)| {
-            (!satisfiable(name, askers), askers.len(), std::cmp::Reverse((*name).clone()))
+            let satisfiable = fits(name, askers).iter().any(|candidate| candidate.left_out.is_none());
+
+            (!satisfiable, askers.len(), std::cmp::Reverse((*name).clone()))
         }) else {
-            return SolveError::NoFit { name: self.request.project.clone(), askers: Vec::new() };
+            let name = self.request.project.clone();
+
+            return SolveError::NoFit { name, askers: Vec::new(), left_out: Vec::new() };
         };
 
-        let project = &self.request.project;
-        let mut askers: Vec<(String, String)> = askers
-            .iter()
-            .map(|(asker, (version, text, _))| {
-                let asker = version.as_ref().map_or_else(|| asker.clone(), |version| format!("{asker} {version}"));
+        let mut left_out = fits(name, askers);
+        left_out.sort_by(|a, b| b.release.version.cmp(&a.release.version));
+        let mut reasons = Vec::new();
+        let left_out = left_out
+            .into_iter()
+            .filter_map(|candidate| {
+                let (reason, text) = candidate.left_out.as_ref()?;
+                if reasons.contains(reason) {
+                    return None;
+                }
+                reasons.push(*reason);
 
-                (asker, text.clone())
+                Some((candidate.release.written.clone(), text.clone()))
             })
             .collect();
-        askers.sort_by_key(|(asker, _)| asker != project);
 
-        SolveError::NoFit { name: name.clone(), askers }
+        let project = &self.request.project;
+        let mut askers: Vec<(String, String, bool)> = askers
+            .iter()
+            .map(|((asker, _), (version, text, _))| {
+                let by_project = version.is_none() && asker.starts_with(project.as_str());
+                let asker = version.as_ref().map_or_else(|| asker.clone(), |version| format!("{asker} {version}"));
+
+                (asker, text.clone(), by_project)
+            })
+            .collect();
+        askers.sort_by_key(|(_, _, by_project)| !by_project);
+        let askers = askers.into_iter().map(|(asker, text, _)| (asker, text)).collect();
+
+        SolveError::NoFit { name: name.clone(), askers, left_out }
+    }
+
+    /// One line for each table of the project that lists `name`: `[dependencies]`, and each feature.
+    fn ask_by_table(&self, name: &str, askers: &mut Askers) {
+        for listed in self.request.requires.iter().filter(|listed| listed.name == name) {
+            let (set, range) = self
+                .ranges
+                .overrides
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| (constraint(&listed.range).unwrap_or_else(Set::empty), listed.range.clone()));
+            let project = &self.request.project;
+            let asker = listed
+                .feature
+                .as_ref()
+                .map_or_else(|| project.clone(), |feature| format!("{project}'s {feature} feature"));
+            let text = format!("asks for {range}");
+            askers.insert((asker, Some(text.clone())), (None, text, set));
+        }
     }
 }
 
@@ -891,7 +984,7 @@ impl DependencyProvider for Provider<'_> {
         for &solvable in self.named.get(name).into_iter().flatten() {
             let candidate = self.candidate(solvable);
             candidates.candidates.push(solvable);
-            if let Some(reason) = &candidate.left_out {
+            if let Some((_, reason)) = &candidate.left_out {
                 let mut reasons = self.reasons.borrow_mut();
                 let reason = *reasons.entry(reason.clone()).or_insert_with(|| self.pool.intern_string(reason.as_str()));
                 candidates.excluded.push((solvable, reason));
