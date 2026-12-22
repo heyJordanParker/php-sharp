@@ -196,7 +196,7 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
     let lock = lock(workspace)?;
     if !outdated && !vulnerable {
         let rows = lock.packages.iter().map(|package| vec![package.name.clone(), package.version.clone()]);
-        print_table(&["Package", "Locked"], rows.collect());
+        print_table(&["Package", "Locked"], rows.collect(), "sharp.toml has no packages.");
 
         return Ok(());
     }
@@ -217,15 +217,16 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
                 let Some(version) = Version::parse(&package.version) else { continue };
                 for advisory in advised.get(&package.name).into_iter().flatten() {
                     if advisory.affected.contains(&version) {
-                        let id = advisory.cve.clone().unwrap_or_else(|| advisory.id.clone());
-                        rows.push(vec![package.name.clone(), package.version.clone(), id]);
+                        let severity = advisory.severity.clone().unwrap_or_else(|| "unknown".to_owned());
+                        let named = advisory.link.as_ref().or(advisory.cve.as_ref()).unwrap_or(&advisory.id);
+                        rows.push(vec![package.name.clone(), package.version.clone(), severity, named.clone()]);
                     }
                 }
             }
         }
         rows.sort();
         rows.dedup();
-        print_table(&["Package", "Locked", "Advisory"], rows);
+        print_table(&["Package", "Locked", "Severity", "Advisory"], rows, "No package has a known advisory.");
 
         return Ok(());
     }
@@ -251,7 +252,7 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
             rows.push(vec![package.name.clone(), package.version.clone(), allowed, newest]);
         }
     }
-    print_table(&["Package", "Locked", "Allowed", "Newest"], rows);
+    print_table(&["Package", "Locked", "Allowed", "Newest"], rows, "Every package is at its newest version.");
 
     Ok(())
 }
@@ -266,8 +267,14 @@ fn lock(workspace: &Path) -> Result<Lock, String> {
     }
 }
 
-/// Prints `rows` under `heads`, each column as wide as what it holds.
-fn print_table(heads: &[&str], rows: Vec<Vec<String>>) {
+/// Prints `rows` under `heads`, each column as wide as what it holds, or `nothing` when there is no row.
+fn print_table(heads: &[&str], rows: Vec<Vec<String>>, nothing: &str) {
+    if rows.is_empty() {
+        println!("{nothing}");
+
+        return;
+    }
+
     let mut widths: Vec<usize> = heads.iter().map(|head| head.len()).collect();
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {

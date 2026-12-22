@@ -247,7 +247,6 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
             "app/Home/HomeRoutes.sharp",
             "app/Module.sharp",
             "app/Web.sharp",
-            "composer.json",
             "public/favicon.ico",
             "sharp.toml",
             "tests/Home/HomeTests.sharp",
@@ -256,9 +255,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
     let sharp_toml = std::fs::read_to_string(shop.join("sharp.toml")).unwrap();
     assert!(sharp_toml.contains("name = \"app/shop\""), "{sharp_toml}");
     assert!(!sharp_toml.contains("{{"), "{sharp_toml}");
-    let composer = std::fs::read_to_string(shop.join("composer.json")).unwrap();
-    assert!(!composer.contains("\"name\""), "{composer}");
-    assert!(!composer.contains("{{"), "{composer}");
+    assert!(sharp_toml.contains("[dependencies]\n\"heyjordanparker/php-sharp-composer\" = "), "{sharp_toml}");
 }
 
 /// `sharp init` moves a `composer.json` project to a `sharp.toml` once, and `composer.json` keeps what Composer installs.
@@ -296,6 +293,7 @@ fn new_console_writes_the_console_project_in_the_one_shape() {
     let files = files_under(&directory.path().join("tool"));
     assert!(files.contains(&"app/Commands.sharp".to_owned()), "{files:?}");
     assert!(files.contains(&"tests/CommandsTests.sharp".to_owned()), "{files:?}");
+    assert!(!files.contains(&"composer.json".to_owned()), "{files:?}");
     assert!(!files.iter().any(|file| file.starts_with("public/")), "{files:?}");
 }
 
