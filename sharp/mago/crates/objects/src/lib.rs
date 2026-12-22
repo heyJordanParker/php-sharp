@@ -26,8 +26,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use memmap2::Mmap;
 
@@ -40,9 +38,6 @@ pub use error::operation_error;
 
 /// The start of the name of a file [`Objects`] writes before it renames it to its object's name.
 const TEMPORARY_PREFIX: &str = "tmp_obj_";
-
-/// The files this process wrote, so each write's temporary file has a name of its own.
-static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// The name of an object: the BLAKE3 hash of its kind, its length and its bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -461,8 +456,7 @@ impl Objects {
         let path = self.path(id);
         let folder = path.parent().unwrap_or(&self.folder);
         fs::create_dir_all(folder).map_err(at(Operation::CreateFolder, folder))?;
-        let temporary = self.temporary();
-        let mut file = fs::File::create(&temporary).map_err(at(Operation::CreateFile, &temporary))?;
+        let (mut file, temporary) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
         file.write_all(&header).and_then(|()| file.write_all(content)).map_err(at(Operation::WriteFile, &temporary))?;
         drop(file);
         fs::rename(&temporary, &path).map_err(at(Operation::RenameFile, &temporary))?;
@@ -474,11 +468,6 @@ impl Objects {
     fn holds(&self, id: ObjectId) -> io::Result<bool> {
         Ok(self.packs()?.iter().any(|pack| pack.entries.binary_search_by_key(&id, |(entry, _)| *entry).is_ok())
             || self.path(id).exists())
-    }
-
-    /// A new file's name in the store's folder, for a write to rename once it is whole.
-    fn temporary(&self) -> PathBuf {
-        self.folder.join(format!("{TEMPORARY_PREFIX}{}_{}", std::process::id(), WRITES.fetch_add(1, Ordering::Relaxed)))
     }
 
     /// The content of the object `id`, of `kind`, from a pack that holds it, as Git looks in its packs first, or else
@@ -658,8 +647,8 @@ impl Objects {
         ids: &[ObjectId],
         mut object: impl FnMut(ObjectId) -> io::Result<(Kind, Vec<u8>)>,
     ) -> io::Result<(PathBuf, PathBuf)> {
-        let written = self.temporary();
-        let mut pack = PackWriter::new(fs::File::create(&written).map_err(at(Operation::CreateFile, &written))?);
+        let (file, written) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        let mut pack = PackWriter::new(file);
         pack.write_all(&pack_header(ids.len())).map_err(at(Operation::WriteFile, &written))?;
         let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
@@ -705,8 +694,9 @@ impl Objects {
         let name = format!("pack-{}", ObjectId(trailer));
         let (pack_path, index_path) = (folder.join(format!("{name}.pack")), folder.join(format!("{name}.idx")));
         fs::rename(written, &pack_path).map_err(at(Operation::RenameFile, written))?;
-        let temporary = self.temporary();
-        fs::write(&temporary, &index).map_err(at(Operation::WriteFile, &temporary))?;
+        let (mut file, temporary) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        file.write_all(&index).map_err(at(Operation::WriteFile, &temporary))?;
+        drop(file);
         fs::rename(&temporary, &index_path).map_err(at(Operation::RenameFile, &temporary))?;
 
         Ok((pack_path, index_path))
@@ -749,21 +739,15 @@ struct BatchPack {
 
 impl Objects {
     /// A batch whose objects [`Batch::finish`] puts in the store as one pack, which starts as a temporary file of the
-    /// store holding a pack's header. A name a file of an earlier process already holds is skipped for the next one.
+    /// store holding a pack's header.
     ///
     /// # Errors
     ///
     /// Returns the error of creating the store's folder or the pack's file.
     pub fn batch(&self) -> io::Result<Batch<'_>> {
         fs::create_dir_all(&self.folder).map_err(at(Operation::CreateFolder, &self.folder))?;
-        let (path, file) = loop {
-            let path = self.temporary();
-            match fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                file => break (path, file),
-            }
-        };
-        let mut file = io::BufWriter::new(file.map_err(at(Operation::CreateFile, &path))?);
+        let (file, path) = temporary_in(&self.folder, TEMPORARY_PREFIX)?;
+        let mut file = io::BufWriter::new(file);
         let header = pack_header(0);
         file.write_all(&header).map_err(at(Operation::WriteFile, &path))?;
 
@@ -936,11 +920,45 @@ pub fn read_ref(path: &Path) -> Option<ObjectId> {
 ///
 /// Returns the error of writing or renaming the file.
 pub fn write_ref(path: &Path, id: ObjectId) -> io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".lock");
-    fs::write(&temporary, format!("{id}\n")).map_err(at(Operation::WriteFile, Path::new(&temporary)))?;
+    let temporary = temporary_ref(path, id)?;
 
-    fs::rename(&temporary, path).map_err(at(Operation::RenameFile, Path::new(&temporary)))
+    fs::rename(&temporary, path).map_err(at(Operation::RenameFile, &temporary))
+}
+
+/// Makes the ref file at `path` name `id`, by linking a file written beside it to its name, so a reader finds the whole
+/// ref or none, and one writer alone makes it, on a folder two machines share too.
+///
+/// # Errors
+///
+/// Returns an error of kind [`io::ErrorKind::AlreadyExists`] when the name exists, or the error of writing the ref.
+pub fn create_ref(path: &Path, id: ObjectId) -> io::Result<()> {
+    let temporary = temporary_ref(path, id)?;
+    let linked = fs::hard_link(&temporary, path).map_err(at(Operation::CreateFile, path));
+    fs::remove_file(&temporary).map_err(at(Operation::DeleteFile, &temporary))?;
+
+    linked
+}
+
+/// A new file beside the ref file at `path`, which names `id`.
+fn temporary_ref(path: &Path, id: ObjectId) -> io::Result<PathBuf> {
+    let (mut file, temporary) = temporary_in(path.parent().unwrap_or(path), ".tmp")?;
+    file.write_all(format!("{id}\n").as_bytes()).map_err(at(Operation::WriteFile, &temporary))?;
+
+    Ok(temporary)
+}
+
+/// A new file in `folder` whose name is `prefix` and a random part, created only when no file has it, as `mkstemp`
+/// creates one, with the mode any new file gets. Two processes of one process id, as two containers can be, never get
+/// one name.
+fn temporary_in(folder: &Path, prefix: &str) -> io::Result<(fs::File, PathBuf)> {
+    loop {
+        let random = getrandom::u64().map_err(|error| at(Operation::CreateFile, folder)(io::Error::other(error)))?;
+        let path = folder.join(format!("{prefix}{random:016x}"));
+        match fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            file => return Ok((file.map_err(at(Operation::CreateFile, &path))?, path)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -963,25 +981,38 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_stores_its_pack_beside_the_leftover_files_of_a_killed_process() {
+    fn two_stores_of_one_folder_with_one_process_id_keep_each_temporary_file() {
         let folder = tempfile::tempdir().unwrap();
-        let objects = Objects::at(folder.path().join("objects"));
-        fs::create_dir_all(&objects.folder).unwrap();
-        let next = WRITES.load(Ordering::Relaxed);
-        let leftovers: Vec<PathBuf> = (0..1000)
-            .map(|count| objects.folder.join(format!("{TEMPORARY_PREFIX}{}_{}", std::process::id(), next + count)))
-            .collect();
-        for leftover in &leftovers {
-            fs::write(leftover, b"left by a killed build").unwrap();
+        let path = folder.path().join("objects");
+        fs::create_dir_all(&path).unwrap();
+        let other: Vec<PathBuf> =
+            (0..2100).map(|count| path.join(format!("{TEMPORARY_PREFIX}{}_{count}", std::process::id()))).collect();
+        for temporary in &other {
+            fs::write(temporary, b"another build's").unwrap();
         }
 
-        let batch = objects.batch().unwrap();
-        let id = batch.write_blob(b"bytes").unwrap();
-        batch.finish().unwrap();
+        std::thread::scope(|scope| {
+            for store in ["first", "second"] {
+                let path = &path;
+                scope.spawn(move || {
+                    let objects = Objects::at(path);
+                    let loose: Vec<ObjectId> = (0..1000)
+                        .map(|number| objects.write_blob(format!("{store} {number}").as_bytes()).unwrap())
+                        .collect();
+                    let batch = objects.batch().unwrap();
+                    let packed = batch.write_blob(format!("{store} packed").as_bytes()).unwrap();
+                    batch.finish().unwrap();
 
-        assert_eq!(objects.read_blob(id).unwrap(), b"bytes");
-        for leftover in &leftovers {
-            assert_eq!(fs::read(leftover).unwrap(), b"left by a killed build");
+                    assert_eq!(objects.read_blob(packed).unwrap(), format!("{store} packed").as_bytes());
+                    for (number, id) in loose.into_iter().enumerate() {
+                        assert_eq!(objects.read_blob(id).unwrap(), format!("{store} {number}").as_bytes());
+                    }
+                });
+            }
+        });
+
+        for temporary in &other {
+            assert_eq!(fs::read(temporary).unwrap(), b"another build's");
         }
     }
 
