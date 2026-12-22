@@ -1,3 +1,4 @@
+mod install;
 mod lock;
 mod registry;
 mod serve;
