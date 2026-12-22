@@ -263,19 +263,6 @@ impl PluginRegistry {
             .map_err(PluginError::from)
     }
 
-    /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: each extension host's
-    /// interpreter that loaded one starts again before its next request, so it loads the class as it is now.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer failed to start.
-    pub fn reload_external_workers_holding(&self, classes: &[&[u8]]) -> PluginResult<()> {
-        self.external_analyzer
-            .as_deref()
-            .map_or(Ok(()), |analyzer| analyzer.read(|analyzer| analyzer.reload_workers_holding(classes)))
-            .map_err(PluginError::from)
-    }
-
     /// Whether an external analyzer runs, so an analysis gives its hooks an [`ExternalAnalysisSession`].
     #[inline]
     #[must_use]

@@ -17,10 +17,10 @@ use notify::RecursiveMode;
 use notify::Watcher;
 use notify::event::ModifyKind;
 
-use mago_database::error::DatabaseError;
-use mago_database::error::IOAction;
 use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
+use mago_database::error::DatabaseError;
+use mago_database::error::IOAction;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_database::process;

@@ -92,7 +92,6 @@ use mago_word::word;
 
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
-use crate::commands::compile::HostsChange;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::library_codex;
 use crate::commands::compile::project_database;
@@ -640,7 +639,7 @@ impl<'configuration> Prover<'configuration> {
     /// files add, is logged as an error, as git holds their plain PHP.
     fn prove_written(&self, plain: &Proof, written: &[&Candidate]) -> bool {
         match compile_for_hosts(self.configuration) {
-            Ok((_, HostsChange::Unchanged)) => return true,
+            Ok((_, false)) => return true,
             Ok(_) => {}
             Err(error) => {
                 tracing::error!(
