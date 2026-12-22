@@ -20,6 +20,7 @@ pub mod format;
 pub mod generate_key;
 pub mod guard;
 pub mod lint;
+pub mod list;
 pub mod list_files;
 pub mod machine;
 pub mod r#move;
@@ -37,6 +38,7 @@ pub mod stdin_input;
 pub mod task;
 pub mod update;
 pub mod watch;
+pub mod why;
 
 /// ANSI color styling configuration for Mago's CLI output.
 ///

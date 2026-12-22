@@ -31,10 +31,12 @@ use mago_packages::solve::Prerelease;
 use mago_packages::solve::Priority;
 use mago_packages::solve::Request;
 use mago_packages::solve::Strategy;
+use mago_packages::solve::solve;
 use mago_packages::source::PACKAGIST;
 use mago_packages::source::Registry;
 use mago_packages::vendor::Root;
 use mago_packages::version::Version;
+use mago_packages::why::why;
 use serde_json::Map;
 use serde_json::Value;
 use toml_edit::DocumentMut;
@@ -167,6 +169,138 @@ pub fn update(workspace: &Path, name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Prints why the locked package `name` is installed.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the project has no lock, or the lock no such package.
+pub fn why_installed(workspace: &Path, name: &str) -> Result<(), String> {
+    let listed = listed(workspace)?;
+    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
+    let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
+    let lines = why(project, &request(project, &listed, Vec::new())?.requires, &lock(workspace)?, name);
+    for line in lines.ok_or_else(|| format!("{LOCK} has no package \"{name}\"."))? {
+        println!("{line}");
+    }
+
+    Ok(())
+}
+
+/// Prints each locked package with its version, and with `outdated` those behind, beside the newest version the
+/// project's ranges allow and the newest there is.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the project has no lock or a registry can't be read.
+pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), String> {
+    let lock = lock(workspace)?;
+    if !outdated && !vulnerable {
+        let rows = lock.packages.iter().map(|package| vec![package.name.clone(), package.version.clone()]);
+        print_table(&["Package", "Locked"], rows.collect());
+
+        return Ok(());
+    }
+
+    let listed = listed(workspace)?;
+    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
+    let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
+    let cache = cache()?;
+    let channels = open(channels(&listed, DateTime::<Utc>::from(SystemTime::now()))?, &cache)
+        .map_err(|error| error.to_string())?;
+    let names: Vec<&str> = lock.packages.iter().map(|package| package.name.as_str()).collect();
+
+    if vulnerable {
+        let mut rows = Vec::new();
+        for channel in &channels {
+            let advised = channel.registry.advisories(&names).map_err(|error| error.to_string())?;
+            for package in &lock.packages {
+                let Some(version) = Version::parse(&package.version) else { continue };
+                for advisory in advised.get(&package.name).into_iter().flatten() {
+                    if advisory.affected.contains(&version) {
+                        let id = advisory.cve.clone().unwrap_or_else(|| advisory.id.clone());
+                        rows.push(vec![package.name.clone(), package.version.clone(), id]);
+                    }
+                }
+            }
+        }
+        rows.sort();
+        rows.dedup();
+        print_table(&["Package", "Locked", "Advisory"], rows);
+
+        return Ok(());
+    }
+
+    // What a restore that keeps no locked version would pick.
+    let allowed =
+        solve(&request(project, &listed, platform(&cache)?)?, &channels).map_err(|error| error.to_string())?;
+    let mut rows = Vec::new();
+    for package in &lock.packages {
+        let mut newest: Option<(Version, String)> = None;
+        for channel in &channels {
+            let releases = channel.registry.releases(&package.name, false).map_err(|error| error.to_string())?;
+            for release in releases.into_iter().filter(|release| release.version.is_stable()) {
+                if newest.as_ref().is_none_or(|(version, _)| *version < release.version) {
+                    newest = Some((release.version, release.written));
+                }
+            }
+        }
+        let allowed = allowed.iter().find(|chosen| chosen.name == package.name);
+        let allowed = allowed.map_or_else(|| package.version.clone(), |chosen| chosen.release.written.clone());
+        let newest = newest.map_or_else(|| package.version.clone(), |(_, written)| written);
+        if allowed != package.version || newest != package.version {
+            rows.push(vec![package.name.clone(), package.version.clone(), allowed, newest]);
+        }
+    }
+    print_table(&["Package", "Locked", "Allowed", "Newest"], rows);
+
+    Ok(())
+}
+
+fn lock(workspace: &Path) -> Result<Lock, String> {
+    match std::fs::read_to_string(workspace.join(LOCK)) {
+        Ok(text) => Lock::parse(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("this project has no {LOCK}. Run `sharp restore`, and commit it."))
+        }
+        Err(error) => Err(format!("sharp can't read {LOCK}: {error}.")),
+    }
+}
+
+/// Prints `rows` under `heads`, each column as wide as what it holds.
+fn print_table(heads: &[&str], rows: Vec<Vec<String>>) {
+    let mut widths: Vec<usize> = heads.iter().map(|head| head.len()).collect();
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    let heads = heads.iter().map(|head| (*head).to_owned()).collect();
+    for row in std::iter::once(heads).chain(rows) {
+        let cells = row.iter().zip(&widths).map(|(cell, width)| format!("{cell:width$}"));
+        println!("{}", cells.collect::<Vec<_>>().join("  ").trim_end());
+    }
+}
+
+fn cache() -> Result<PathBuf, String> {
+    mago_sharp_lean::cache_root(&crate::config::process_environment())
+        .map(|cache| cache.join("packages"))
+        .map_err(|error| format!("sharp can't find its cache folder: {error}."))
+}
+
+fn open(
+    channels: Vec<(String, String, Option<Cutoff>)>,
+    cache: &Path,
+) -> Result<Vec<Channel>, mago_packages::source::SourceError> {
+    channels
+        .into_iter()
+        .map(|(name, address, cutoff)| {
+            let registry = Registry::open(&address, cache.join("registry"), None)?;
+
+            Ok(Channel { name, registry, cutoff })
+        })
+        .collect()
+}
+
 /// Whether the project's packages are Composer's: its `composer.json` asks for some.
 pub fn is_composers(workspace: &Path) -> Result<bool, String> {
     if read_sharp_toml(workspace)?.is_none() {
@@ -235,9 +369,7 @@ fn restored(workspace: &Path, packages: &Packages, mode: Mode, update: Update) -
     let name = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
     let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0+no-version-set");
     let autoload = autoload(&manifest);
-    let cache = mago_sharp_lean::cache_root(&crate::config::process_environment())
-        .map_err(|error| format!("sharp can't find its cache folder: {error}."))?
-        .join("packages");
+    let cache = cache()?;
     let request = request(name, packages, platform(&cache)?)?;
     let sources = packages
         .dependencies
@@ -256,16 +388,7 @@ fn restored(workspace: &Path, packages: &Packages, mode: Mode, update: Update) -
     let project =
         Project { folder: workspace, root: Root { name, version, autoload: &autoload }, request, sources, update };
     project
-        .restore(mode, &Store::new(cache.join("files")), || {
-            channels
-                .into_iter()
-                .map(|(name, address, cutoff)| {
-                    let registry = Registry::open(&address, cache.join("registry"), None)?;
-
-                    Ok(Channel { name, registry, cutoff })
-                })
-                .collect()
-        })
+        .restore(mode, &Store::new(cache.join("files")), || open(channels, &cache))
         .map_err(|error| error.to_string())
 }
 
