@@ -4,12 +4,18 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::hash::BuildHasher;
+use std::hash::RandomState;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::DateTime;
 use chrono::Utc;
+use mago_database::clock::Clock;
+use mago_database::clock::SystemClock;
 use serde_json::Map;
 use serde_json::Value;
 use ureq::Agent;
@@ -27,6 +33,9 @@ pub const PACKAGIST: &str = "https://repo.packagist.org";
 
 /// The largest answer read from a registry.
 const LARGEST: u64 = 256 << 20;
+
+/// How many times a request that fails in a way that may pass is sent again.
+const RETRIES: u32 = 3;
 
 /// Why a source could not be read.
 #[derive(Debug)]
@@ -170,6 +179,8 @@ pub struct Registry {
     agent: Agent,
     index: Index,
     advisories: Option<String>,
+    /// What each wait before a request is tried again sleeps on.
+    clock: Arc<dyn Clock>,
 }
 
 impl Registry {
@@ -179,10 +190,14 @@ impl Registry {
     ///
     /// When the registry gives no `packages.json`.
     pub fn open(url: &str, cache: PathBuf, logins: &Logins) -> Result<Self, SourceError> {
+        Self::opened(url, cache, logins, Arc::new(SystemClock))
+    }
+
+    fn opened(url: &str, cache: PathBuf, logins: &Logins, clock: Arc<dyn Clock>) -> Result<Self, SourceError> {
         let url = url.trim_end_matches('/').to_owned();
         let agent = agent();
-        let mut registry =
-            Self { url, cache, logins: logins.clone(), agent, index: Index::Files(String::new()), advisories: None };
+        let index = Index::Files(String::new());
+        let mut registry = Self { url, cache, logins: logins.clone(), agent, index, advisories: None, clock };
 
         let root = format!("{}/packages.json", registry.url);
         let document = registry.json(&root)?.ok_or_else(|| SourceError::Status { url: root.clone(), status: 404 })?;
@@ -263,7 +278,7 @@ impl Registry {
 
         let form: Vec<(&str, &str)> = names.iter().map(|name| ("packages[]", *name)).collect();
         let login = self.logins.of(url).map_err(SourceError::Login)?;
-        let answer = self.answer(url, || {
+        let answer = fetched(self.clock.as_ref(), url, || {
             let mut request = self.agent.post(url).header("User-Agent", self.logins.user_agent());
             if let Some(login) = &login {
                 request = request.header("Authorization", login.header());
@@ -271,7 +286,7 @@ impl Registry {
 
             request.send_form(form.iter().copied())
         })?;
-        let body = self.read(url, answer)?;
+        let body = answer.body(url, &self.logins)?;
         let document: Value = parse(url, &body)?;
 
         let mut advisories = BTreeMap::new();
@@ -320,7 +335,7 @@ impl Registry {
         let since = fs::read_to_string(&stamp).ok().filter(|_| file.exists());
 
         let login = self.logins.of(url).map_err(SourceError::Login)?;
-        let answer = self.answer(url, || {
+        let answer = fetched(self.clock.as_ref(), url, || {
             let mut request = self.agent.get(url).header("User-Agent", self.logins.user_agent());
             if let Some(login) = &login {
                 request = request.header("Authorization", login.header());
@@ -332,18 +347,17 @@ impl Registry {
             request.call()
         })?;
 
-        let status = answer.status().as_u16();
-        if status == 404 {
+        if answer.status == 404 {
             return Ok(None);
         }
-        if status == 304
+        if answer.status == 304
             && let Ok(body) = fs::read(&file)
         {
             return parse(url, &body).map(Some);
         }
 
-        let modified = answer.headers().get("last-modified").and_then(|value| value.to_str().ok()).map(str::to_owned);
-        let body = self.read(url, answer)?;
+        let modified = answer.modified.clone();
+        let body = answer.body(url, &self.logins)?;
         let document = parse(url, &body)?;
 
         // A cache that can't be written costs the next run a download, and nothing else.
@@ -355,36 +369,6 @@ impl Registry {
         }
 
         Ok(Some(document))
-    }
-
-    /// The body of an answer that holds what was asked for.
-    fn read(&self, url: &str, mut answer: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, SourceError> {
-        let status = answer.status().as_u16();
-        if matches!(status, 401 | 403) {
-            return Err(refused(url, &self.logins)?);
-        }
-        if status != 200 {
-            return Err(SourceError::Status { url: url.to_owned(), status });
-        }
-
-        answer
-            .body_mut()
-            .with_config()
-            .limit(LARGEST)
-            .read_to_vec()
-            .map_err(|error| SourceError::Unreachable { url: url.to_owned(), cause: error.to_string() })
-    }
-
-    /// The answer to the request `send` makes. A connection that drops is tried once more, since a server closes the
-    /// connections it kept open.
-    fn answer(
-        &self,
-        url: &str,
-        send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-    ) -> Result<ureq::http::Response<ureq::Body>, SourceError> {
-        send()
-            .or_else(|_| send())
-            .map_err(|error| SourceError::Unreachable { url: url.to_owned(), cause: error.to_string() })
     }
 }
 
@@ -399,22 +383,97 @@ fn parse(url: &str, body: &[u8]) -> Result<Value, SourceError> {
 ///
 /// When the address can't be reached, or gives no file.
 pub fn download(url: &str, logins: &Logins) -> Result<Vec<u8>, SourceError> {
-    let unreachable = |cause: ureq::Error| SourceError::Unreachable { url: url.to_owned(), cause: cause.to_string() };
-    let mut request = agent().get(url).header("User-Agent", logins.user_agent());
-    if let Some(login) = logins.of(url).map_err(SourceError::Login)? {
-        request = request.header("Authorization", login.header());
-    }
-    let mut answer = request.call().map_err(unreachable)?;
+    downloaded(url, logins, &SystemClock)
+}
 
-    let status = answer.status().as_u16();
-    if matches!(status, 401 | 403) {
-        return Err(refused(url, logins)?);
+fn downloaded(url: &str, logins: &Logins, clock: &dyn Clock) -> Result<Vec<u8>, SourceError> {
+    let agent = agent();
+    let login = logins.of(url).map_err(SourceError::Login)?;
+    let answer = fetched(clock, url, || {
+        let mut request = agent.get(url).header("User-Agent", logins.user_agent());
+        if let Some(login) = &login {
+            request = request.header("Authorization", login.header());
+        }
+
+        request.call()
+    })?;
+
+    answer.body(url, logins)
+}
+
+/// What a request got.
+struct Answer {
+    status: u16,
+    /// When the file last changed, as the server writes it.
+    modified: Option<String>,
+    /// The file of a 200, and nothing for any other status.
+    body: Vec<u8>,
+}
+
+impl Answer {
+    /// The file that was asked for.
+    fn body(self, url: &str, logins: &Logins) -> Result<Vec<u8>, SourceError> {
+        match self.status {
+            200 => Ok(self.body),
+            401 | 403 => Err(refused(url, logins)?),
+            status => Err(SourceError::Status { url: url.to_owned(), status }),
+        }
     }
-    if status != 200 {
-        return Err(SourceError::Status { url: url.to_owned(), status });
+}
+
+/// The answer to the request `send` makes, read whole.
+///
+/// A failure that may pass is tried again as pixi tries it, up to [`RETRIES`] more times, after at most 1, 2 and 4
+/// seconds of `clock`, each wait drawn at random up to that: a connection that fails or times out, a body that breaks
+/// off, and an answer of 408, 429 or 5xx. No other answer changes by asking again.
+fn fetched(
+    clock: &dyn Clock,
+    url: &str,
+    send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<Answer, SourceError> {
+    let attempt = || {
+        let mut answer = send()?;
+        let status = answer.status().as_u16();
+        let modified = answer.headers().get("last-modified").and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let body = match status {
+            200 => answer.body_mut().with_config().limit(LARGEST).read_to_vec()?,
+            _ => Vec::new(),
+        };
+
+        Ok::<_, ureq::Error>(Answer { status, modified, body })
+    };
+    let unreachable = |error: ureq::Error| SourceError::Unreachable { url: url.to_owned(), cause: error.to_string() };
+
+    for retry in 0..RETRIES {
+        match attempt() {
+            Ok(answer) if !matches!(answer.status, 408 | 429 | 500..=599) => return Ok(answer),
+            Err(error) if !may_pass(&error) => return Err(unreachable(error)),
+            _ => clock.sleep(up_to(Duration::from_secs(1 << retry))),
+        }
     }
 
-    answer.body_mut().with_config().limit(LARGEST).read_to_vec().map_err(unreachable)
+    attempt().map_err(unreachable)
+}
+
+/// Whether the failure is one of the connection, which the next try may not meet.
+fn may_pass(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::Io(_)
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectProxyFailed(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::Protocol(_)
+    )
+}
+
+/// A random time up to `longest`, so restores that failed together don't ask together again.
+fn up_to(longest: Duration) -> Duration {
+    let longest = u64::try_from(longest.as_nanos()).unwrap_or(u64::MAX);
+
+    // Each `RandomState` has its own random keys, so what it hashes a value to is a random number.
+    Duration::from_nanos(RandomState::new().hash_one(()) % longest.saturating_add(1))
 }
 
 /// A client whose redirects carry a login to the same host alone.
@@ -494,4 +553,134 @@ fn file_name(url: &str) -> String {
     let address = url.split_once("://").map_or(url, |(_, address)| address);
 
     address.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '~') { c } else { '_' }).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::io::BufRead;
+    use std::io::BufReader;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use mago_database::clock::FakeClock;
+
+    use super::*;
+
+    /// What the server does with one connection.
+    #[derive(Clone, Copy)]
+    enum Turn {
+        /// Closes it without an answer.
+        Drop,
+        /// Sends a 200 whose body breaks off.
+        Cut,
+        /// Answers this status.
+        Answer(u16),
+    }
+
+    /// A server that takes `turns` one connection at a time, and the last of them from then on, and counts them.
+    fn serve(turns: &[Turn]) -> (String, Arc<Mutex<usize>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/log.zip", listener.local_addr().unwrap());
+        let taken = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&taken);
+        let turns = turns.to_vec();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while line != "\r\n" {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                }
+                let turn = {
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    turns[(*count - 1).min(turns.len() - 1)]
+                };
+                let (status, length) = match turn {
+                    Turn::Drop => continue,
+                    Turn::Cut => (200, 1000),
+                    Turn::Answer(status) => (status, 3),
+                };
+                write!(stream, "HTTP/1.1 {status} -\r\nContent-Length: {length}\r\nConnection: close\r\n\r\nzip")
+                    .unwrap();
+            }
+        });
+
+        (url, taken)
+    }
+
+    #[test]
+    fn an_archive_whose_first_two_connections_drop_or_break_off_is_downloaded_on_the_third() {
+        let (url, taken) = serve(&[Turn::Drop, Turn::Cut, Turn::Answer(200)]);
+        let clock = FakeClock::new();
+
+        let archive = downloaded(&url, &Logins::none(), &clock).map_err(|error| error.to_string());
+
+        assert_eq!((archive, *taken.lock().unwrap()), (Ok(b"zip".to_vec()), 3));
+        assert!(clock.moved() <= Duration::from_secs(3), "{:?}", clock.moved());
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_three_more_times_and_the_last_answer_is_the_error() {
+        let (url, taken) = serve(&[Turn::Answer(503), Turn::Answer(429), Turn::Answer(408), Turn::Answer(500)]);
+        let clock = FakeClock::new();
+
+        let error = downloaded(&url, &Logins::none(), &clock).unwrap_err().to_string();
+
+        assert_eq!((error, *taken.lock().unwrap()), (format!("{url} answered 500."), 4));
+        assert!(clock.moved() <= Duration::from_secs(7), "{:?}", clock.moved());
+    }
+
+    #[test]
+    fn an_address_nothing_answers_at_is_named_after_the_fourth_try() {
+        let (url, taken) = serve(&[Turn::Drop]);
+
+        let error = downloaded(&url, &Logins::none(), &FakeClock::new()).unwrap_err().to_string();
+
+        assert!(error.starts_with(&format!("can't reach {url}: ")), "{error}");
+        assert_eq!(*taken.lock().unwrap(), 4);
+    }
+
+    #[test]
+    fn a_proxy_that_answers_no_tunnel_is_asked_again() {
+        let tries = std::cell::Cell::new(0);
+
+        let answer = fetched(&FakeClock::new(), "https://repo.test/log.zip", || {
+            tries.set(tries.get() + 1);
+
+            Err(ureq::Error::ConnectProxyFailed("proxy server did not respond".to_owned()))
+        });
+
+        assert!(answer.is_err());
+        assert_eq!(tries.get(), 4);
+    }
+
+    #[test]
+    fn a_registry_waits_on_its_clock_to_ask_again() {
+        let (url, taken) = serve(&[Turn::Answer(503)]);
+        let clock = Arc::new(FakeClock::new());
+
+        let cache = std::env::temp_dir().join("sharp-packages-busy-registry");
+        let opened = Registry::opened(&url, cache, &Logins::none(), Arc::clone(&clock) as Arc<dyn Clock>);
+
+        assert_eq!(opened.map(|_| ()).unwrap_err().to_string(), format!("{url}/packages.json answered 503."));
+        assert_eq!(*taken.lock().unwrap(), 4);
+        assert!(clock.moved() > Duration::ZERO);
+    }
+
+    #[test]
+    fn a_missing_or_refused_file_is_asked_for_once() {
+        for status in [404, 403] {
+            let (url, taken) = serve(&[Turn::Answer(status)]);
+            let clock = FakeClock::new();
+
+            assert!(downloaded(&url, &Logins::none(), &clock).is_err(), "{status}");
+            assert_eq!((*taken.lock().unwrap(), clock.moved()), (1, Duration::ZERO), "{status}");
+        }
+    }
 }
