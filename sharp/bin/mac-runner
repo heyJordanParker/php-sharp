@@ -53,7 +53,7 @@ usage() {
 steps=(clone sip boot sudoers tcc autologin work clt homebrew formulae runner lean path register check rename)
 runner=php-sharp-runner
 runner_name=php-sharp-mac
-lanes=(engine laws speed)
+lanes=(engine laws speed bugs)
 # The machine each job clones, the one a rebuild builds before it takes that name, and the clone a job runs in.
 built=$runner-image
 next=$runner-image-next

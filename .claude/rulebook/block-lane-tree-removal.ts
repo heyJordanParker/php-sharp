@@ -5,12 +5,12 @@ import { defineRule } from '@cmodjs/rulebook'
 // and the builder's next git ran in the main checkout and moved it off master. Only a process change's own tree,
 // worktrees/chore-<name>, is removed or moved. A lane's tree moves only to its lane's name, the layout the language
 // owner approved on 12-22 ("sure that's all fine; get it done").
-const NAMED_TREE = /(?:^|\/)worktrees\/(?:engine|laws|speed)\/?$/
+const NAMED_TREE = /(?:^|\/)worktrees\/(?:engine|laws|speed|bugs)\/?$/
 const LANE_TREE = /(?:^|\/)worktrees\/(?!chore-)[^/\s]+\/?$/
 
 export default defineRule({
   description: "Don't remove or move a lane's worktree.",
-  message: "Each lane's worktree is fixed, at worktrees/engine, worktrees/laws or worktrees/speed. Only a process change's own worktrees/chore-<name> is removed once merged.",
+  message: "Each lane's worktree is fixed, at worktrees/engine, worktrees/laws, worktrees/speed or worktrees/bugs. Only a process change's own worktrees/chore-<name> is removed once merged.",
   files: ['@command'],
   create(context) {
     return {
