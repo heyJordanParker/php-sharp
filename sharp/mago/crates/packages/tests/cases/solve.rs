@@ -1,4 +1,5 @@
 use chrono::TimeDelta;
+use mago_packages::login::Logins;
 use mago_packages::solve::Channel;
 use mago_packages::solve::Chosen;
 use mago_packages::solve::Cutoff;
@@ -36,7 +37,7 @@ fn channel(test: &str, packages: Value) -> Channel {
         .collect();
     let body = json!({ "packages": listed }).to_string();
     let served = serve(vec![("/packages.json".to_owned(), 200, body)]);
-    let registry = Registry::open(&served.url, cache(test), None).unwrap();
+    let registry = Registry::open(&served.url, cache(test), &Logins::none()).unwrap();
 
     Channel { name: test.to_owned(), registry, cutoff: None }
 }
@@ -288,7 +289,7 @@ fn a_version_with_a_known_vulnerability_is_picked_only_when_the_project_lists_it
                 .to_owned(),
         ),
     ]);
-    let registry = Registry::open(&served.url, cache("vulnerable"), None).unwrap();
+    let registry = Registry::open(&served.url, cache("vulnerable"), &Logins::none()).unwrap();
     let channels = [Channel { name: "packagist".to_owned(), registry, cutoff: None }];
     let mut request = request(&[("acme/a", "^1.0")]);
 
@@ -350,7 +351,7 @@ fn what_was_left_out_is_named_with_the_setting_that_holds_it_back() {
         ("/packages.json".to_owned(), 200, listed.to_string()),
         ("/advisories".to_owned(), 200, advisory.to_owned()),
     ]);
-    let registry = Registry::open(&served.url, cache("left-out"), None).unwrap();
+    let registry = Registry::open(&served.url, cache("left-out"), &Logins::none()).unwrap();
     let cutoff = Some(week_before("2026-12-22T00:00:00Z"));
     let channels = [Channel { name: "packagist".to_owned(), registry, cutoff }];
     let mut request = request(&[("acme/forms", "^3.0"), ("acme/forms", "^3.0")]);

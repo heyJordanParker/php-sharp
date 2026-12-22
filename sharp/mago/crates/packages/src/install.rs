@@ -17,6 +17,7 @@ use zip::ZipArchive;
 
 use crate::lock::Package;
 use crate::lock::hash;
+use crate::login::Logins;
 use crate::source::SourceError;
 use crate::source::download;
 use crate::source::is_package_name;
@@ -81,22 +82,30 @@ pub struct Added {
 /// The folder that keeps the files of each package fetched, `<name>/<hash>`.
 pub struct Store {
     folder: PathBuf,
+    logins: Logins,
 }
 
 impl Store {
     #[must_use]
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder }
+        Self { folder, logins: Logins::none() }
     }
 
-    /// Fetches the files at `url`, an archive's address or a git repository's `git+` address, and keeps them. `token` is
-    /// the login of the registry the address comes from.
+    /// Sends each host the login `logins` holds for it.
+    #[must_use]
+    pub fn logged_in(mut self, logins: Logins) -> Self {
+        self.logins = logins;
+
+        self
+    }
+
+    /// Fetches the files at `url`, an archive's address or a git repository's `git+` address, and keeps them.
     ///
     /// # Errors
     ///
     /// When the files can't be fetched or unpacked, or the cache can't be written.
-    pub fn add(&self, name: &str, url: &str, token: Option<&str>) -> Result<Added, InstallError> {
-        let (unpacked, h1, pinned, named) = self.unpack(name, url, token)?;
+    pub fn add(&self, name: &str, url: &str) -> Result<Added, InstallError> {
+        let (unpacked, h1, pinned, named) = self.unpack(name, url)?;
 
         Ok(Added { folder: self.keep(&unpacked, name, &h1)?, h1, url: pinned, named })
     }
@@ -106,7 +115,7 @@ impl Store {
     /// # Errors
     ///
     /// When the files are not the locked ones, or they can't be had.
-    pub fn get(&self, package: &Package, token: Option<&str>) -> Result<PathBuf, InstallError> {
+    pub fn get(&self, package: &Package) -> Result<PathBuf, InstallError> {
         if !is_package_name(&package.name) {
             return Err(InstallError::Name(package.name.clone()));
         }
@@ -119,7 +128,7 @@ impl Store {
             return if found == package.h1 { Ok(kept) } else { Err(changed()) };
         }
 
-        let (unpacked, h1, ..) = self.unpack(&package.name, &package.url, token)?;
+        let (unpacked, h1, ..) = self.unpack(&package.name, &package.url)?;
         if h1 != package.h1 {
             discard(&unpacked);
 
@@ -135,7 +144,7 @@ impl Store {
     }
 
     /// Puts the files at `url` into a folder of this run's own, and hashes them.
-    fn unpack(&self, name: &str, url: &str, token: Option<&str>) -> Result<Unpacked, InstallError> {
+    fn unpack(&self, name: &str, url: &str) -> Result<Unpacked, InstallError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
 
         if !is_package_name(name) {
@@ -146,7 +155,7 @@ impl Store {
         let folder = self.folder.join(name).join(part);
         let fetched = match url.strip_prefix("git+") {
             Some(repository) => clone(repository, &folder),
-            None => download(url, token)
+            None => download(url, &self.logins)
                 .map_err(InstallError::from)
                 .and_then(|archive| extract(&archive, &folder, url))
                 .map(|()| (url.to_owned(), None)),

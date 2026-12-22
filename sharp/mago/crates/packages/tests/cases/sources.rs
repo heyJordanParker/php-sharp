@@ -62,7 +62,7 @@ fn locked(folder: &Path, url: &str, h1: &str, named: Option<&str>) -> Package {
 fn a_git_package_is_locked_to_its_commit_and_restored_from_it() {
     let repository = repository("git-origin", "");
     let url = format!("git+{}?branch=trunk", repository.display());
-    let added = Store::new(cache("git-add")).add("acme/fork", &url, None).unwrap();
+    let added = Store::new(cache("git-add")).add("acme/fork", &url).unwrap();
     let package = locked(&added.folder, &added.url, &added.h1, added.named.as_deref());
 
     assert_eq!(package.version, "dev-trunk");
@@ -72,7 +72,7 @@ fn a_git_package_is_locked_to_its_commit_and_restored_from_it() {
 
     // The branch moves on, and the lock still restores the commit it names.
     commit(&repository, "", "second");
-    let restored = Store::new(cache("git-restore")).get(&package, None).unwrap();
+    let restored = Store::new(cache("git-restore")).get(&package).unwrap();
     assert_eq!(fs::read_to_string(restored.join("src/Says.php")).unwrap(), "first");
 }
 
@@ -83,7 +83,7 @@ fn a_git_package_takes_a_tag_and_a_subdirectory() {
     commit(&repository, "php", "second");
 
     let url = format!("git+{}?tag=v2.1.0&subdirectory=php", repository.display());
-    let added = Store::new(cache("git-tag")).add("acme/fork", &url, None).unwrap();
+    let added = Store::new(cache("git-tag")).add("acme/fork", &url).unwrap();
 
     assert_eq!(added.named.as_deref(), Some("v2.1.0"));
     assert_eq!(fs::read_to_string(added.folder.join("src/Says.php")).unwrap(), "first");
@@ -94,7 +94,7 @@ fn a_git_repository_that_cannot_be_cloned_says_so() {
     let nowhere = cache("git-nowhere");
     let url = format!("git+{}", nowhere.display());
 
-    let refused = Store::new(cache("git-refused")).add("acme/fork", &url, None).unwrap_err().to_string();
+    let refused = Store::new(cache("git-refused")).add("acme/fork", &url).unwrap_err().to_string();
 
     assert!(refused.starts_with(&format!("can't reach {url}: ")), "{refused}");
 }
@@ -125,9 +125,8 @@ fn an_editable_folder_is_linked_and_read_as_it_is() {
 #[test]
 fn installed_versions_gives_a_git_packages_commit() {
     let repository = repository("git-reference", "");
-    let added = Store::new(cache("git-reference-add"))
-        .add("acme/fork", &format!("git+{}", repository.display()), None)
-        .unwrap();
+    let added =
+        Store::new(cache("git-reference-add")).add("acme/fork", &format!("git+{}", repository.display())).unwrap();
     let package = locked(&added.folder, &added.url, &added.h1, added.named.as_deref());
     let project = cache("git-reference-project");
 
