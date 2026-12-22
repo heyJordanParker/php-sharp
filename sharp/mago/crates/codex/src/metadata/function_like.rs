@@ -57,6 +57,10 @@ pub struct MethodMetadata {
     /// For a PHP# constructor, main or named, the properties its body assigns on every path, as `$name`. A creation
     /// sets every required property the constructor that runs does not assign.
     pub assigned_properties: WordSet,
+
+    /// Marks whether the declaration has a body of its own: an abstract method, an `extern` one and an `[Import]` one
+    /// have none.
+    pub has_body: bool,
 }
 
 /// Distinguishes between different kinds of callable constructs in PHP.
@@ -300,6 +304,13 @@ impl FunctionLikeMetadata {
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),
         }
+    }
+
+    /// Whether this is a static method with a PHP# body. It holds no object of its class, so an effect class gives it no
+    /// effect: it has the effects of its body (spec section 29).
+    #[must_use]
+    pub fn is_static_with_sharp_body(&self) -> bool {
+        self.flags.is_sharp() && self.method_metadata.as_ref().is_some_and(|method| method.is_static && method.has_body)
     }
 
     /// Returns `true` when this function-like is available in the given PHP

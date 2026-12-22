@@ -2508,6 +2508,7 @@ fn create_static_method(
             visibility: Visibility::Public,
             where_constraints: WordMap::default(),
             assigned_properties: WordSet::default(),
+            has_body: false,
         }),
         listens: vec![],
         uses: vec![],
