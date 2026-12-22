@@ -1,9 +1,0 @@
-namespace Sharp.Testing;
-
-import Exception;
-
-// A check of a test that did not hold, which `sharp test` reports at the line of the check.
-public class ExpectationFailed : Exception
-{
-    public ExpectationFailed(string message) : super(message) {}
-}
