@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use mago_analyzer::smaller::Bound;
 use mago_analyzer::smaller::Smaller;
 use mago_analyzer::smaller::Step;
+use mago_codex::condition::takes;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::scanner::get_union_from_hint;
 use mago_codex::ttype::resolution::TypeResolutionContext;
@@ -736,6 +737,7 @@ impl Translator<'_, '_> {
                 parameters.push(format!("({} : {type})", names::identifier(name)));
             }
             if let MethodBody::Concrete(block) = &constructor.body {
+                body.when(constructor.condition);
                 if block.statements.iter().all(checks_and_throws) {
                     body.statements(&block.statements);
                 } else {
@@ -810,7 +812,7 @@ impl Translator<'_, '_> {
         let mut uses = Vec::new();
         if let Some(constructor) = constructor
             && let MethodBody::Concrete(block) = &constructor.body
-            && !block.statements.is_empty()
+            && (constructor.condition.is_some() || !block.statements.is_empty())
             && block.statements.iter().all(checks_and_throws)
         {
             let construct = names::member(lean, b"__construct");
@@ -1353,6 +1355,14 @@ impl Translator<'_, '_> {
         let void = method.return_type_hint.as_ref().is_none_or(|hint| matches!(hint.hint, Hint::Void(_)));
         let returns =
             method.return_type_hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(&hint.hint));
+
+        if !matches!(method.body, MethodBody::Abstract(_)) {
+            if method.condition.is_some() {
+                body.when(method.condition);
+            } else if !takes(self.codebase, full, word(method.name.value)).is_empty() {
+                body.unmodeled(method.name.span, format!("the method {place}"), issues::INHERITED_CONDITION);
+            }
+        }
 
         let translated = match &method.body {
             MethodBody::Concrete(block) => body.block_body(block, void),

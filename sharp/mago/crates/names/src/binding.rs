@@ -29,6 +29,7 @@ use mago_syntax::cst::Sequence;
 use mago_syntax::cst::TokenSeparatedSequence;
 use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::Uses;
+use mago_syntax::cst::WhenCondition;
 use mago_word::Word;
 use mago_word::concat_word;
 use mago_word::word;
@@ -159,6 +160,8 @@ pub struct MethodParts<'ast, 'arena> {
     /// The effects a method without a body allows, spec section 29. An operator and a named constructor have a body.
     pub uses: Option<&'ast Uses<'arena>>,
     pub body: &'ast MethodBody<'arena>,
+    /// What the method or constructor takes, its `when`. An operator and an indexer have none.
+    pub condition: Option<&'ast WhenCondition<'arena>>,
     pub returns_value: bool,
     pub returns_by_reference: bool,
     /// The type a static extension member extends, spec section 26, which a call names before `.`.
@@ -181,6 +184,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             on: method.on,
             uses: method.uses,
             body: &method.body,
+            condition: method.condition,
             returns_value: method.returns_value(),
             returns_by_reference: method.ampersand.is_some(),
             extension_receiver: None,
@@ -228,6 +232,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             on: None,
             uses: None,
             body: &operator.body,
+            condition: None,
             returns_value: true,
             returns_by_reference: false,
             extension_receiver: None,
@@ -292,6 +297,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             on: None,
             uses: None,
             body: &accessor.body,
+            condition: None,
             returns_value: name == b"offsetGet",
             returns_by_reference: false,
             extension_receiver: None,
@@ -315,6 +321,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             on: None,
             uses: None,
             body: &named_constructor.body,
+            condition: named_constructor.condition,
             returns_value: false,
             returns_by_reference: false,
             extension_receiver: None,
@@ -351,6 +358,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
             on: method.on,
             uses: method.uses,
             body: &method.body,
+            condition: method.condition,
             returns_value: method.returns_value(),
             returns_by_reference: method.ampersand.is_some(),
             extension_receiver: if method.modifiers.contains_static() { extension.receiver_hint() } else { None },
@@ -397,6 +405,7 @@ impl<'ast, 'arena> MethodParts<'ast, 'arena> {
                 expression: body.expression,
                 semicolon: body.semicolon,
             })),
+            condition: None,
             returns_value: true,
             returns_by_reference: false,
             extension_receiver: None,

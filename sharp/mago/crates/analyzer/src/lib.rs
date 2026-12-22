@@ -75,6 +75,7 @@ mod common;
 mod context;
 mod exception_names;
 mod expression;
+mod facts;
 mod formula;
 mod invocation;
 mod readonly;

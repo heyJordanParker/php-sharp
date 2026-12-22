@@ -681,7 +681,12 @@ impl Scanner {
                 computed.span(),
             );
         }
-        if !defaults.methods.is_empty() || gives_property {
+        // A method's `when` runs as a method of the trait, which the classes that implement it call.
+        let gives_condition = interface
+            .members
+            .iter()
+            .any(|member| matches!(member, ClassLikeMember::Method(method) if method.condition.is_some()));
+        if !defaults.methods.is_empty() || gives_property || gives_condition {
             self.codebase.symbols.add_class_like(name, SymbolKind::Trait, true);
             self.codebase.class_likes.insert(name, defaults.into());
         }

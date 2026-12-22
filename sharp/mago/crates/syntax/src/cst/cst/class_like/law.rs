@@ -30,16 +30,17 @@ pub struct Law<'arena> {
     pub law: Keyword<'arena>,
     pub name: LocalIdentifier<'arena>,
     pub parameter_list: FunctionLikeParameterList<'arena>,
-    pub condition: Option<LawCondition<'arena>>,
+    pub condition: Option<WhenCondition<'arena>>,
     pub arrow: Span,
     pub claim: &'arena Expression<'arena>,
     pub proof: LawProof<'arena>,
 }
 
-/// Represents `when` and the condition a law's parameters meet, as in `when paid >= 0 && refunded >= 0`.
+/// Represents `when` and the condition its parameters meet, on a law, a method or a constructor, as in
+/// `when paid >= 0 && refunded >= 0`.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct LawCondition<'arena> {
+pub struct WhenCondition<'arena> {
     pub when: Keyword<'arena>,
     pub expression: &'arena Expression<'arena>,
 }
@@ -58,7 +59,7 @@ impl HasSpan for Law<'_> {
     }
 }
 
-impl HasSpan for LawCondition<'_> {
+impl HasSpan for WhenCondition<'_> {
     fn span(&self) -> Span {
         Span::between(self.when.span(), self.expression.span())
     }

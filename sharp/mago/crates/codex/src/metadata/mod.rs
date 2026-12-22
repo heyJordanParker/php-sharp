@@ -303,6 +303,9 @@ pub struct CodebaseMetadata {
     /// its span and the static method it runs as, in span order.
     #[cfg_attr(feature = "serde", serde(default))]
     pub extensions: WordMap<Vec<(Span, MethodIdentifier)>>,
+    /// Whether any method states a `when`, spec section 7, so the checker follows what each path knows.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub has_conditions: bool,
     /// Map from class/interface FQCN to the set of all its descendants (recursive).
     pub all_class_like_descendants: WordMap<WordSet>,
     /// Map from class/interface FQCN to the set of its direct descendants (children).
@@ -542,6 +545,7 @@ impl CodebaseParts<'_> {
             namespace_imports: _,
             import_cycles,
             extensions: _,
+            has_conditions: _,
             all_class_like_descendants,
             direct_classlike_descendants,
             safe_symbols,
@@ -3734,6 +3738,7 @@ impl CodebaseMetadata {
                 project_files,
                 dev_packages,
                 scanned_class_likes,
+                has_conditions: _,
             } = part;
             self.class_likes.extend(class_likes);
             self.scanned_class_likes.extend(scanned_class_likes);

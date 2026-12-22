@@ -31,6 +31,8 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Law;
 use mago_syntax::cst::MethodBody;
+
+use crate::condition::TermSource;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
@@ -158,6 +160,22 @@ pub fn scan_method<'arena>(
             Some(parameter)
         })
         .collect();
+    if context.program.dialect.is_sharp() {
+        let parameters: Vec<u32> =
+            method.parameter_list.parameters.iter().map(|parameter| parameter.variable.span.start.offset).collect();
+        let source =
+            TermSource { names: context.resolved_names, code: context.file.contents(), parameters: &parameters };
+        metadata.condition = method.condition.map(|condition| Box::new(source.term(condition.expression)));
+        // A `when` is a throw, its method's first statement.
+        if metadata.condition.is_some() {
+            metadata.flags |= MetadataFlags::HAS_THROW;
+        }
+        if let MethodBody::Expression(body) = method.body
+            && method.returns_value
+        {
+            metadata.inline = Some(Box::new(source.term(body.expression)));
+        }
+    }
     // Spec section 13: a method marked `readonly` keeps `this` readonly, and so do `int hash()` and `string toString()`,
     // which the language calls for the user. The analysis of an operator's body reads its operands readonly.
     if context.program.dialect.is_sharp() && (method.readonly.is_some() || method.is_hash_or_to_string()) {

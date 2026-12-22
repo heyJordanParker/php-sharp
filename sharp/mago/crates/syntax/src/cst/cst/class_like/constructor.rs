@@ -3,6 +3,7 @@ use mago_span::Span;
 
 use crate::cst::cst::argument::ArgumentList;
 use crate::cst::cst::attribute::AttributeList;
+use crate::cst::cst::class_like::law::WhenCondition;
 use crate::cst::cst::class_like::method::MethodBody;
 use crate::cst::cst::function_like::parameter::FunctionLikeParameterList;
 use crate::cst::cst::identifier::LocalIdentifier;
@@ -45,6 +46,8 @@ pub struct NamedConstructor<'arena> {
     pub dot: Span,
     pub name: LocalIdentifier<'arena>,
     pub parameter_list: FunctionLikeParameterList<'arena>,
+    /// What the constructor takes, its `when` after its parameters.
+    pub condition: Option<&'arena WhenCondition<'arena>>,
     pub initializer: Option<ConstructorInitializer<'arena>>,
     pub body: MethodBody<'arena>,
 }

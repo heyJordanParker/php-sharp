@@ -8838,6 +8838,36 @@ fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
     assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
 }
 
+/// Spec section 7: a method's `when` is part of its signature, so a build after only the `when` changed checks its
+/// callers again, and a parameter only the `when` reads is used.
+#[test]
+fn a_changed_when_checks_the_callers_again() {
+    let desk = |condition: &str| {
+        format!(
+            "namespace App;\n\npublic class Desk\n{{\n    public int take(int beds, int limit) when {condition} => beds;\n}}\n"
+        )
+    };
+    let directory = lawful_project(&[
+        ("app/Desk.sharp", &desk("beds < limit")),
+        (
+            "app/Front.sharp",
+            "namespace App;\n\npublic class Front\n{\n    public int one(Desk desk) => desk.take(1, 2);\n}\n",
+        ),
+    ]);
+    let root = directory.path();
+
+    let first = compile(root);
+
+    assert!(first.status.success(), "{}", printed(&first));
+    assert!(!printed(&first).contains("unused-parameter"), "{}", printed(&first));
+
+    std::fs::write(root.join("app/Desk.sharp"), desk("beds + 1 < limit")).unwrap();
+    let second = compile(root);
+
+    assert_eq!(second.status.code(), Some(1), "{}", printed(&second));
+    assert!(printed(&second).contains("still to show for the call desk.take(1, 2)"), "{}", printed(&second));
+}
+
 /// Spec section 34: a sync method that calls its work inside a `try` with a `finally` gives back async work unstarted,
 /// and the `finally` runs before anything awaits it, so a call that hands it async work is refused, naming the async
 /// wrapper to write. The same call with sync work builds, and so does an async wrapper that awaits inside the `try`.

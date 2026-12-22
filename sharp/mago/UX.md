@@ -45,7 +45,7 @@ Sees: `sharp auth logout repo.acme.com` prints "Removed the login for repo.acme.
 Goes to: the shell.
 
 ## Build a project
-Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line and what was expected, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
+Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line and what was expected, and exits 1. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
 
 ## Format a project
