@@ -34,6 +34,12 @@
 - A PHP# developer can run a lone file with no project around it.
 - A PHP# developer can keep a project running and restart it when a file changes.
 - A PHP# developer can run a project's tests.
+- A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
+- A PHP# developer can give a task arguments, with defaults and a list of allowed values.
+- A PHP# developer can set a task's folder and its environment variables.
+- A PHP# developer can run any installed package's program in a task, test-only packages included.
+- A PHP# developer can skip a task when nothing it reads or writes changed.
+- A PHP# developer can list the project's tasks with their descriptions.
 
 ## Data
 - A PHP# developer can add an empty migration.
