@@ -136,6 +136,21 @@ impl Version {
     }
 }
 
+impl Version {
+    /// The version in the four numbers Composer compares, as `1.2.0.0`, `2.0.0.0-RC1` or `dev-main`.
+    #[must_use]
+    pub fn normalized(&self) -> String {
+        let Self::Release { numbers, .. } = self else {
+            return self.to_string();
+        };
+        let four = numbers.map(|number| if number == ANY { 9_999_999 } else { number });
+        let written = self.to_string();
+        let stability = written.find('-').map_or("", |at| &written[at..]);
+
+        format!("{}.{}.{}.{}{stability}", four[0], four[1], four[2], four[3])
+    }
+}
+
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (numbers, stability, suffix) = match self {

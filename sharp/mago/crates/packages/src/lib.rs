@@ -5,4 +5,5 @@ pub mod install;
 pub mod lock;
 pub mod solve;
 pub mod source;
+pub mod vendor;
 pub mod version;
