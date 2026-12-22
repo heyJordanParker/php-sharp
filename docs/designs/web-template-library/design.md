@@ -80,10 +80,11 @@ Run on the published 0.24.118 on macOS, with the line taken out by hand: `sharp 
 
 ## Done when
 
-1. On the published release, `sharp new web shop && cd shop && sharp restore && sharp test` exits 0 with Packagist out of reach.
+1. On a build whose version Packagist doesn't have, `sharp new web shop && cd shop && sharp restore && sharp test` exits 0, and neither sharp.toml nor sharp.lock names `heyjordanparker/php-sharp-composer`.
 2. `sharp run` in that project serves its page with status 200, on macOS, Linux arm64 and Linux x86_64.
 3. A `fix:` commit with its changelog.
 
 ## Revisions
 
 1. The first.
+2. Done when 1 asks for the case that failed, a version Packagist doesn't have yet. It asked for Packagist out of reach, which nobody hit, and which a new console project fails today too.
