@@ -414,7 +414,7 @@ impl Client {
         let basic =
             login.as_ref().map(|(user, secret)| format!("Basic {}", STANDARD.encode(format!("{user}:{secret}"))));
         let Some(parameters) = challenge.strip_prefix("Bearer ").or_else(|| challenge.strip_prefix("bearer ")) else {
-            return basic.ok_or_else(|| no_login(&reference.registry));
+            return basic.ok_or_else(|| if push { no_login(&reference.registry) } else { refused_pull(reference) });
         };
         let fields = challenge_fields(parameters);
         let realm = fields.get("realm").ok_or_else(|| format!("{} gave no realm to log in at.", reference.registry))?;
@@ -430,6 +430,12 @@ impl Client {
         let mut response =
             request.call().map_err(|error| format!("{} can't be reached: {error}", reference.registry))?;
         if response.status().as_u16() != 200 {
+            if !push {
+                return Err(match response.status().as_u16() {
+                    401 | 403 => refused_pull(reference),
+                    other => format!("{} answered {other} for {reference}.", reference.registry),
+                });
+            }
             return Err(match basic {
                 Some(_) => refused_login(reference, &mut response),
                 None => no_login(&reference.registry),
@@ -454,6 +460,18 @@ fn no_login(registry: &str) -> String {
     format!(
         "{registry} refused the push: no login for it. Run `docker login {registry}`, or set its credentials in \
          ~/.docker/config.json."
+    )
+}
+
+/// The refusal of a pull the registry doesn't allow, which it answers for an image it doesn't hold too.
+fn refused_pull(reference: &Reference) -> String {
+    let registry = &reference.registry;
+    let separator = if reference.reference.starts_with("sha256:") { '@' } else { ':' };
+
+    format!(
+        "{registry} refused the pull of {}{separator}{}: it doesn't exist, or it needs a login. For a private image, \
+         run `docker login {registry}`.",
+        reference.repository, reference.reference
     )
 }
 
@@ -520,7 +538,7 @@ fn expect(
 ) -> Result<(), String> {
     match response.status().as_u16() {
         found if found == status => Ok(()),
-        401 | 403 => Err(no_login(&reference.registry).replace("the push", "the pull")),
+        401 | 403 => Err(refused_pull(reference)),
         404 => Err(format!("{} {missing}.", reference.registry)),
         other => Err(format!("{} answered {other} for {reference}.", reference.registry)),
     }
@@ -571,8 +589,13 @@ mod tests {
     }
 
     fn registry_that_answers(probe: &'static str, upload: &'static str) -> String {
+        registry_that_challenges(probe, "Basic", upload)
+    }
+
+    fn registry_that_challenges(probe: &'static str, scheme: &'static str, upload: &'static str) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
+        let realm = format!("http://{address}/token");
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
@@ -581,7 +604,7 @@ mod tests {
                 let answer = if request[..read].starts_with(b"GET /v2/ ") { probe } else { upload };
                 let body = r#"{"errors":[{"code":"DENIED","message":"permission_denied: no write"}]}"#;
                 let head = format!(
-                    "HTTP/1.1 {answer}\r\nWWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {answer}\r\nWWW-Authenticate: {scheme} realm=\"{realm}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
@@ -601,6 +624,39 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
 
         client.upload(&reference, "sha256:aa", file.path(), 0).unwrap_err()
+    }
+
+    fn pull_refusal(address: &str, auth: Option<&str>) -> String {
+        let config = match auth {
+            Some(auth) => format!(r#"{{"auths":{{"{address}":{{"auth":"{auth}"}}}}}}"#),
+            None => "{}".to_owned(),
+        };
+        let mut client = Client::new(DockerConfig::from_json(config.as_bytes()));
+        let reference = Reference::parse(&format!("{address}/acme/base:1.0")).unwrap();
+
+        client.manifest(&reference).err().unwrap()
+    }
+
+    #[test]
+    fn a_refused_pull_says_the_image_may_not_exist_at_the_token_url_and_at_the_manifest() {
+        let auth = STANDARD.encode("u:p");
+        for (probe, challenge, refused) in [
+            ("401 Unauthorized", "Bearer", "403 Forbidden"),
+            ("401 Unauthorized", "Bearer", "401 Unauthorized"),
+            ("200 OK", "Basic", "403 Forbidden"),
+            ("401 Unauthorized", "Basic", "401 Unauthorized"),
+        ] {
+            for login in [None, Some(auth.as_str())] {
+                let address = registry_that_challenges(probe, challenge, refused);
+
+                assert_eq!(
+                    pull_refusal(&address, login),
+                    format!(
+                        "{address} refused the pull of acme/base:1.0: it doesn't exist, or it needs a login. For a private image, run `docker login {address}`."
+                    )
+                );
+            }
+        }
     }
 
     #[test]

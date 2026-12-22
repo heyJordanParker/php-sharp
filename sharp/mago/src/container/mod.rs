@@ -193,7 +193,8 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
 
     let mut client = Client::new(DockerConfig::read());
     let base = Reference::parse(&settings.base)?;
-    let layer = image::build_layer(workspace, compiled, settings.user)?;
+    let archive = options.archive.as_deref().map(resolved).transpose()?;
+    let layer = image::build_layer(workspace, compiled, archive.as_deref(), settings.user)?;
     let mut images = Vec::new();
     for platform in &settings.platforms {
         let from = image::fetch_base(&mut client, &base, platform)?;
@@ -264,6 +265,14 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
     }
 
     Ok(lines)
+}
+
+/// The path of the file `path` with its folder's links followed, as the project's own path has them.
+fn resolved(path: &Path) -> Result<PathBuf, String> {
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = folder.canonicalize().map_err(|error| format!("Failed to write {}: {error}", path.display()))?;
+
+    Ok(path.file_name().map_or(folder.clone(), |name| folder.join(name)))
 }
 
 /// Sends the images to the registry `registry`, as `host` or `host/namespace`, and returns the references it pushed.

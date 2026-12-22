@@ -70,19 +70,20 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
-/// The layer of the project in `project`, with the folder `compiled` as its `.sharp` folder, whose files belong to `user`.
+/// The layer of the project in `project`, with the folder `compiled` as its `.sharp` folder and without the file
+/// `archive` the image is written to, whose files belong to `user`.
 ///
 /// # Errors
 ///
 /// Returns the text of the first failure to read the project or to write the layer.
-pub fn build_layer(project: &Path, compiled: &Path, user: u32) -> Result<Layer, String> {
+pub fn build_layer(project: &Path, compiled: &Path, archive: Option<&Path>, user: u32) -> Result<Layer, String> {
     let file = NamedTempFile::new().map_err(|error| format!("Failed to create the layer's file: {error}"))?;
     let compressed = Hashing::new(file);
     let encoder = GzEncoder::new(compressed, Compression::default());
     let mut tar = tar::Builder::new(Hashing::new(encoder));
     tar.mode(tar::HeaderMode::Deterministic);
-    append_folder(&mut tar, project, Path::new(APP_FOLDER), user, true)?;
-    append_folder(&mut tar, compiled, &Path::new(APP_FOLDER).join(COMPILED_FOLDER), user, false)?;
+    append_folder(&mut tar, project, Path::new(APP_FOLDER), archive, user, true)?;
+    append_folder(&mut tar, compiled, &Path::new(APP_FOLDER).join(COMPILED_FOLDER), None, user, false)?;
     let tar = tar.into_inner().map_err(|error| format!("Failed to write the layer: {error}"))?;
     let (encoder, diff_id, _) = tar.finish();
     let compressed = encoder.finish().map_err(|error| format!("Failed to compress the layer: {error}"))?;
@@ -96,6 +97,7 @@ fn append_folder<W: Write>(
     tar: &mut tar::Builder<W>,
     folder: &Path,
     name: &Path,
+    archive: Option<&Path>,
     user: u32,
     is_root: bool,
 ) -> Result<(), String> {
@@ -111,11 +113,14 @@ fn append_folder<W: Write>(
             continue;
         }
         let path = entry.path();
+        if archive == Some(path.as_path()) {
+            continue;
+        }
         let target = name.join(&entry_name);
         let unreadable = |error: std::io::Error| format!("Failed to read {}: {error}", path.display());
         let metadata = std::fs::symlink_metadata(&path).map_err(unreadable)?;
         if metadata.is_dir() {
-            append_folder(tar, &path, &target, user, false)?;
+            append_folder(tar, &path, &target, archive, user, false)?;
         } else if metadata.is_symlink() {
             let link = std::fs::read_link(&path).map_err(unreadable)?;
             let mut header = tar::Header::new_gnu();
@@ -580,13 +585,28 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_written_into_the_project_is_left_out_of_the_layer() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        let compiled = directory.path().join(".sharp");
+        let archive = directory.path().join("public/shop.tar");
+
+        let first = build_layer(directory.path(), &compiled, Some(&archive), 0).unwrap();
+        std::fs::write(&archive, "the last publish").unwrap();
+        let second = build_layer(directory.path(), &compiled, Some(&archive), 0).unwrap();
+
+        assert_eq!(first.digest, second.digest);
+        assert!(entries(&second).iter().all(|(name, _, _)| !name.ends_with("shop.tar")));
+    }
+
+    #[test]
     fn the_layer_holds_the_published_folder_as_its_compiled_folder() {
         let directory = tempfile::tempdir().unwrap();
         let published = tempfile::tempdir().unwrap();
         project(directory.path());
         std::fs::write(published.path().join("classes.php"), "<?php").unwrap();
 
-        let layer = build_layer(directory.path(), published.path(), 0).unwrap();
+        let layer = build_layer(directory.path(), published.path(), None, 0).unwrap();
 
         let names = entries(&layer).into_iter().map(|(name, _, _)| name).collect::<Vec<_>>();
         assert!(names.contains(&"app/.sharp/classes.php".to_owned()));
@@ -601,8 +621,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         project(second.path());
 
-        let a = build_layer(first.path(), &first.path().join(".sharp"), 1000).unwrap();
-        let b = build_layer(second.path(), &second.path().join(".sharp"), 1000).unwrap();
+        let a = build_layer(first.path(), &first.path().join(".sharp"), None, 1000).unwrap();
+        let b = build_layer(second.path(), &second.path().join(".sharp"), None, 1000).unwrap();
 
         assert_eq!(a.digest, b.digest);
         assert_eq!(a.diff_id, b.diff_id);
@@ -614,7 +634,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
 
-        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
         let names = entries(&layer).into_iter().map(|entry| entry.0).collect::<Vec<_>>();
 
         assert!(names.contains(&"app/public/build/app.js".to_owned()));
@@ -628,7 +648,7 @@ mod tests {
         project(directory.path());
 
         for (name, user, time) in
-            entries(&build_layer(directory.path(), &directory.path().join(".sharp"), 1000).unwrap())
+            entries(&build_layer(directory.path(), &directory.path().join(".sharp"), None, 1000).unwrap())
         {
             assert_eq!((user, time), (1000, 0), "{name}");
         }
@@ -655,7 +675,7 @@ mod tests {
     fn an_image_is_the_base_with_the_app_on_it() {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
-        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 1000).unwrap();
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 1000).unwrap();
         let env = [("A".to_owned(), "2".to_owned()), ("B".to_owned(), "3".to_owned())];
         let command = ["sharp".to_owned(), "run".to_owned()];
 
@@ -680,7 +700,7 @@ mod tests {
     fn two_images_of_an_unchanged_project_have_one_digest() {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
-        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
         let command = ["sharp".to_owned()];
         let platform = Platform::parse("linux/amd64").unwrap();
 
@@ -694,7 +714,7 @@ mod tests {
     fn an_archive_is_an_image_layout_that_names_the_image_by_each_tag() {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
-        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
         let mut bare = base();
         bare.layers.clear();
         let command = ["sharp".to_owned()];
