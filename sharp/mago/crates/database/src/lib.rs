@@ -99,8 +99,6 @@ pub mod membership;
 pub mod process;
 #[cfg(feature = "loader")]
 pub mod project;
-#[cfg(feature = "watcher")]
-pub mod watcher;
 
 mod operation;
 
