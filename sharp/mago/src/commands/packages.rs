@@ -136,7 +136,7 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
     let before = listed.dependencies.len();
     listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
     if listed.dependencies.len() == before {
-        return Err(format!("sharp.toml lists no {name}."));
+        return Err(format!("sharp.toml has no package \"{name}\"."));
     }
     let restored = restored(workspace, &listed, Mode::Update, Update::Nothing)?;
     edit(workspace, |document| {

@@ -399,3 +399,14 @@ fn a_date_in_exclude_newer_is_named_when_it_holds_a_version_back() {
          1.0.0 fits, and was released after 2026-12-01, the exclude-newer in sharp.toml."
     );
 }
+
+#[test]
+fn a_package_no_registry_has_names_each_one_asked() {
+    let channels = [channel("missing-one", logs()), channel("missing-two", logs())];
+
+    let error = solve(&request(&[("nope/nope", "*")]), &channels).unwrap_err();
+    assert_eq!(error.to_string(), "missing-one and missing-two have no package \"nope/nope\".");
+
+    let error = solve(&request(&[("nope/nope", "*")]), &channels[..1]).unwrap_err();
+    assert_eq!(error.to_string(), "missing-one has no package \"nope/nope\".");
+}
