@@ -28,6 +28,7 @@ mago-allocator = { workspace = true }
 mago-database = { workspace = true }
 mago-syntax = { workspace = true }
 md-5 = { workspace = true }
+rayon = { workspace = true }
 regex = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
