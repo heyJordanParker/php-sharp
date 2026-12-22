@@ -42,6 +42,7 @@ use crate::commands::publish::PublishCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
+use crate::commands::task::TaskCommand;
 use crate::commands::watch::WatchCommand;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -201,6 +202,12 @@ pub enum SharpCommand {
     /// Run the project's tests.
     #[command(name = "test")]
     Test(TestCommand),
+
+    /// Run a task from sharp.toml's [tasks], after the tasks it depends on, or list them.
+    ///
+    /// **Usage**: `sharp task [<name> [<argument>...]]`
+    #[command(name = "task")]
+    Task(TaskCommand),
 
     /// Install the project's packages.
     ///
