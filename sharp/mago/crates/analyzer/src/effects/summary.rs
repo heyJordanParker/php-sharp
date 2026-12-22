@@ -10,6 +10,7 @@ use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::parameter::FunctionLikeParameterMetadata;
 use mago_codex::misc::GenericParent;
+use mago_codex::ttype::SharpType;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
@@ -20,6 +21,7 @@ use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::scalar::class_like_string::TClassLikeString;
 use mago_codex::ttype::get_array_parameters;
+use mago_codex::ttype::get_sharp_type;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -76,6 +78,7 @@ use crate::effects::Changed;
 use crate::effects::Effect;
 use crate::effects::EffectSummary;
 use crate::effects::FunctionValue;
+use crate::effects::Parallel;
 use crate::effects::Roots;
 use crate::effects::Runs;
 use crate::effects::TypeArgument;
@@ -119,7 +122,7 @@ pub(crate) fn record<'ast, 'arena>(
     let readonly_calls = std::mem::take(&mut artifacts.readonly_calls);
     let fixed_calls = std::mem::take(&mut artifacts.fixed_calls);
     let (mut summary, mut lambdas, listings) =
-        summarize(context, artifacts, class, body, member, parameters, initializer, code);
+        summarize(context, artifacts, class, body, member, parameters, initializer, code, None);
     artifacts.listings.extend(listings);
     summary.function_values = function_values;
     summary.readonly_calls = readonly_calls;
@@ -194,6 +197,10 @@ pub(crate) fn record_behaviors(
             calls,
             changes: Vec::new(),
             function_values: Vec::new(),
+            opaque_calls: Vec::new(),
+            abstract_calls: Vec::new(),
+            uncopied_reads: Vec::new(),
+            parallel: Vec::new(),
             readonly_calls: Vec::new(),
             fixed_calls: Vec::new(),
             undeclared: Vec::new(),
@@ -223,6 +230,10 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
+        opaque_calls: Vec::new(),
+        abstract_calls: Vec::new(),
+        uncopied_reads: Vec::new(),
+        parallel: Vec::new(),
         readonly_calls: Vec::new(),
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
@@ -454,6 +465,7 @@ fn summarize<'ast, 'arena>(
     parameters: Vec<Span>,
     initializer: Option<&'ast ConstructorInitializer<'arena>>,
     code: FunctionLikeBody<'ast, 'arena>,
+    lambda: Option<(Span, HashMap<Span, Option<&'ast Expression<'arena>>>)>,
 ) -> (EffectSummary, Vec<EffectSummary>, HashSet<Listing>) {
     let imports = Arc::clone(&context.imported_names);
     let scope = Arc::clone(&context.scope);
@@ -466,6 +478,10 @@ fn summarize<'ast, 'arena>(
         calls: Vec::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
+        opaque_calls: Vec::new(),
+        abstract_calls: Vec::new(),
+        uncopied_reads: Vec::new(),
+        parallel: Vec::new(),
         readonly_calls: Vec::new(),
         fixed_calls: Vec::new(),
         undeclared: Vec::new(),
@@ -493,6 +509,10 @@ fn summarize<'ast, 'arena>(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    let (captures_outside, lambdas) = match lambda {
+        Some((span, lambdas)) => (Some(span), lambdas),
+        None => (None, HashMap::default()),
+    };
     let mut recorder = Recorder {
         context,
         artifacts,
@@ -500,7 +520,8 @@ fn summarize<'ast, 'arena>(
         parameters,
         effect_taking_parameters,
         locals: HashMap::default(),
-        lambdas: HashMap::default(),
+        lambdas,
+        captures_outside,
         subjects: Vec::new(),
         inlining: Vec::new(),
         grew: false,
@@ -582,6 +603,8 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     /// The lambda literal each local holds, by where the local is declared: `None` once the local is assigned any other
     /// value, so a call through it has its declared type's effects.
     lambdas: HashMap<Span, Option<&'ast Expression<'arena>>>,
+    /// The span of the lambda the body is, so a local declared outside it is one it captures.
+    captures_outside: Option<Span>,
     /// The roots of each value an enclosing pattern tests, innermost last.
     subjects: Vec<Roots>,
     /// The lambdas being walked as part of a call, so a lambda that reaches itself is walked once.
@@ -678,7 +701,18 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         if is_object { place.into_iter().map(Changed::held).collect() } else { place }
     }
 
+    /// Whether the body is a lambda and `local` is declared outside it.
+    fn captures(&self, local: Local) -> bool {
+        self.captures_outside.is_some_and(|lambda| {
+            local.declaration.start.offset < lambda.start.offset || local.declaration.end.offset > lambda.end.offset
+        })
+    }
+
     fn local_roots(&self, local: Local) -> Roots {
+        if self.captures(local) {
+            return Roots::from([Changed::Captured(local.declaration.start.offset)]);
+        }
+
         let mut roots = self.locals.get(&local.declaration).cloned().unwrap_or_default();
         if let Some(index) = self.parameters.iter().position(|parameter| *parameter == local.declaration) {
             roots.insert(Changed::Parameter(index as u32));
@@ -730,8 +764,15 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         self.bind(declaration, roots);
     }
 
-    fn change(&mut self, roots: Roots, span: Span, place: &Expression<'arena>) {
+    fn change(&mut self, mut roots: Roots, span: Span, place: &Expression<'arena>) {
         let place = self.text(place.span());
+        // `TimeZone` keeps each zone's rules in a static. Each thread keeps its own, and they are the same everywhere,
+        // so the write changes nothing a program sees.
+        if place.as_bytes().starts_with(b"TimeZone.rulesByName")
+            && self.context.codebase.is_standard_library_file(self.context.source_file.id)
+        {
+            roots.remove(&Changed::Shared);
+        }
         for root in roots {
             self.summary.changes.push((root, span, place));
         }
@@ -741,6 +782,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         if let Expression::ConstantAccess(name) = assignment.lhs.unparenthesized()
             && let Some(Binding::Local(local)) = self.context.resolved_names.binding(&name.name)
         {
+            if self.captures(local) {
+                let captured = Changed::Captured(local.declaration.start.offset);
+                self.change(Roots::from([captured]), assignment.span(), assignment.lhs);
+            }
             self.store(local.declaration, assignment.rhs);
         } else {
             self.write(assignment.lhs, assignment.span(), Some(assignment.rhs));
@@ -750,11 +795,14 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     /// Records a write of `place`, with `value` when the write stores one.
     fn write(&mut self, place: &Expression<'arena>, span: Span, value: Option<&Expression<'arena>>) {
         match place.unparenthesized() {
-            Expression::ConstantAccess(name) => {
-                if let Some(Binding::Member | Binding::Field) = self.context.resolved_names.binding(&name.name) {
-                    self.change(Roots::from([Changed::This]), span, place);
+            Expression::ConstantAccess(name) => match self.context.resolved_names.binding(&name.name) {
+                Some(Binding::Member | Binding::Field) => self.change(Roots::from([Changed::This]), span, place),
+                // `count++` on a captured `count`.
+                Some(Binding::Local(local)) if self.captures(local) => {
+                    self.change(Roots::from([Changed::Captured(local.declaration.start.offset)]), span, place);
                 }
-            }
+                _ => {}
+            },
             Expression::Access(Access::Property(access)) => {
                 // A static is shared state, and a write of it is a use of its class's statics, spec section 6, which
                 // runs its `set` and its observers as an instance's write does, spec sections 6.2 and 6.4.
@@ -878,6 +926,12 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             }
         }
 
+        if matches!(object.unparenthesized(), Expression::ConstantAccess(name)
+            if self.context.resolved_names.binding(&name.name) == Some(Binding::This))
+        {
+            self.read_field(name.value, span);
+        }
+
         let receiver = self.roots(object);
         for callee in self.accessors(object, property, span, b"get") {
             self.summary.calls.push(Call {
@@ -932,6 +986,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     /// A member read without `this.` runs its `get` accessor as `this.member` does, and a static's uses its class's
     /// statics as `Class.member` does.
     fn read_member(&mut self, name: &ConstantAccess<'arena>) {
+        self.read_captured(name);
+        if matches!(self.context.resolved_names.binding(&name.name), Some(Binding::Member | Binding::Field)) {
+            self.read_field(name.name.value(), name.span());
+        }
         if self.context.resolved_names.binding(&name.name) != Some(Binding::Member) {
             return;
         }
@@ -1036,8 +1094,17 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
 
         let parameters = parameters.parameters.iter().map(|parameter| parameter.variable.span).collect();
-        let (summary, lambdas, listings) =
-            summarize(self.context, self.artifacts, self.class, body, empty_word(), parameters, None, code);
+        let (summary, lambdas, listings) = summarize(
+            self.context,
+            self.artifacts,
+            self.class,
+            body,
+            empty_word(),
+            parameters,
+            None,
+            code,
+            Some((span, self.lambdas.clone())),
+        );
         self.listings.extend(listings);
         self.lambda_summaries.push(summary);
         for lambda in lambdas {
@@ -1072,6 +1139,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             && let Some(function_type) = self.artifacts.get_expression_type(function)
         {
             let cause = (empty_word(), self.text(function.span()));
+            if function_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Callable(_))) {
+                self.summary.opaque_calls.push((None, span, cause, cause.1));
+            }
             for effect in declared_effects(self.context.codebase, function_type) {
                 self.summary.effects.push((Effect::Class(effect), span, cause));
             }
@@ -1097,6 +1167,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(function_name), .. } => {
                     let (cause, declaration) = function_extern(self.codebase(), function_name);
                     self.plain_php(declaration, span, cause, cause);
+                    self.given_to_plain_php(span, cause, None, Some(arguments));
                     self.callbacks(arguments);
                 }
                 CallTarget::FunctionLike {
@@ -1466,6 +1537,12 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             return;
         };
 
+        if codebase.class_key(declaring_class) == codebase.class_key(word("Sharp\\ParallelList"))
+            && matches!(method_name.as_bytes(), b"map" | b"filter")
+        {
+            self.parallel(method_name, receiver, arguments);
+        }
+
         let cause = self.member_cause(declaring_class, method_name, Some(class));
         let receiver_roots = receiver.map(|receiver| self.roots(receiver)).unwrap_or_default();
         // An extension's member takes its receiver as its first parameter, as its method value does, and the call's
@@ -1476,6 +1553,13 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         };
         let roots = self.argument_roots(arguments, parameters);
         self.passed_functions(arguments, parameters, &receiver_roots, &roots);
+        // A member that takes its receiver by `ref`, as `seen.add(x)`, changes what holds the receiver.
+        if extension
+            && metadata.parameters.first().is_some_and(|taken| taken.flags.is_by_reference())
+            && let Some(receiver) = receiver
+        {
+            self.change(receiver_roots.clone(), span, receiver);
+        }
         let (receiver_roots, roots) = if extension {
             (Roots::new(), std::iter::once(receiver_roots).chain(roots).collect())
         } else {
@@ -1493,6 +1577,15 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 for effect in &metadata.uses {
                     self.summary.effects.push((Effect::Class(*effect), span, cause));
                 }
+
+                let declaring_class = codebase.class_key(declaring_class);
+                let called = Body::Method(declaring_class, codebase.method_key(declaring_class, method_name));
+                let mut given: Vec<Option<Changed>> =
+                    receiver_roots.iter().chain(roots.iter().flatten()).copied().map(Some).collect();
+                if given.is_empty() {
+                    given.push(None);
+                }
+                self.summary.abstract_calls.extend(given.into_iter().map(|root| (root, span, cause, called)));
 
                 return;
             }
@@ -1520,6 +1613,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             // The line names the method as plain PHP declares it, as `__construct` for a `: super(…)` that runs it.
             let declaration = codebase.extern_of_method(declaring_class, metadata.original_name);
             self.plain_php(declaration, span, cause, class_line(codebase, declaring_class));
+            self.given_to_plain_php(span, cause, receiver, Some(arguments));
             self.callbacks(arguments);
         }
     }
@@ -1584,6 +1678,96 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
     }
 
+    /// Records `parallel().map` or `parallel().filter`, the `method`, whose function other threads run.
+    fn parallel(
+        &mut self,
+        method: Word,
+        receiver: Option<&'ast Expression<'arena>>,
+        arguments: &'ast ArgumentList<'arena>,
+    ) {
+        let Some(value) = arguments.arguments.iter().next().map(Argument::value) else {
+            return;
+        };
+        let codebase = self.context.codebase;
+        let value_type = self.artifacts.get_expression_type(value);
+        let signature = value_type.and_then(|value_type| {
+            value_type.types.iter().find_map(|atomic| match atomic {
+                TAtomic::Callable(TCallable::Signature(signature)) => Some(signature),
+                _ => None,
+            })
+        });
+        let runs = signature.and_then(|signature| match signature.source {
+            Some(FunctionLikeIdentifier::Closure(name)) => Some(Runs::Body(Body::Lambda(name))),
+            Some(FunctionLikeIdentifier::Method(class, method)) => method_value_runs(codebase, class, method),
+            Some(FunctionLikeIdentifier::Function(function)) => Some(function_value_runs(codebase, function)),
+            None => None,
+        });
+        let asynchronous = match lambda_literal(value) {
+            Some(Expression::ArrowFunction(arrow_function)) => arrow_function.r#async.is_some(),
+            Some(Expression::Closure(closure)) => closure.r#async.is_some(),
+            _ => false,
+        };
+        let items = receiver.and_then(|receiver| self.artifacts.get_expression_type(receiver)).and_then(|list| {
+            list.types.iter().find_map(|atomic| match atomic {
+                TAtomic::Object(TObject::Named(list)) => list.type_parameters.as_deref()?.first(),
+                _ => None,
+            })
+        });
+        let taken = items.and_then(|items| uncopiable(codebase, items, &mut Vec::new())).map(|class| ("takes", class));
+        let returned = signature
+            .filter(|_| method.as_bytes() == b"map")
+            .and_then(|signature| signature.return_type.as_deref())
+            .and_then(|returned| uncopiable(codebase, returned, &mut Vec::new()))
+            .map(|class| ("returns", class));
+
+        self.summary.parallel.push(Parallel {
+            method,
+            span: value.span(),
+            written: self.text(value.span()),
+            runs,
+            asynchronous,
+            uncopied: taken.or(returned).map(|(does, class)| (word(does), class)),
+        });
+    }
+
+    /// Records a read at `span` of a variable the lambda captures whose value can't be copied to another thread.
+    fn read_captured(&mut self, name: &ConstantAccess<'arena>) {
+        let Some(Binding::Local(local)) = self.context.resolved_names.binding(&name.name) else {
+            return;
+        };
+        if !self.captures(local) {
+            return;
+        }
+        let codebase = self.context.codebase;
+        if let Some(class) =
+            self.artifacts.get_expression_type(name).and_then(|read| uncopiable(codebase, read, &mut Vec::new()))
+        {
+            let span = name.span();
+            let captured = Changed::Captured(local.declaration.start.offset);
+            self.summary.uncopied_reads.push((captured, span, self.text(span), class));
+        }
+    }
+
+    /// Records a read at `span` of the field or property `property` of `this` whose value can't be copied to another
+    /// thread.
+    fn read_field(&mut self, property: &[u8], span: Span) {
+        let codebase = self.context.codebase;
+        let property = php_variable_name(property);
+        let Some(value) = codebase
+            .get_class_like(self.class)
+            .and_then(|class| class.declaring_property_ids.get(&property))
+            .and_then(|declaring| codebase.get_class_like(*declaring))
+            .and_then(|declaring| declaring.properties.get(&property))
+            .filter(|used| !used.flags.is_static())
+            .and_then(|used| used.type_metadata.as_ref())
+        else {
+            return;
+        };
+        if let Some(class) = uncopiable(codebase, &value.type_union, &mut Vec::new()) {
+            self.summary.uncopied_reads.push((Changed::This, span, self.text(span), class));
+        }
+    }
+
     /// Records each function a call passes to a function parameter that takes on its effects, spec section 29: one
     /// whose type states no effects, of a PHP# method or of a collection method. The method may run it on its receiver,
     /// with the roots `receiver`, and on anything it is given, with the roots `roots` by parameter.
@@ -1623,7 +1807,13 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
 
         let span = value.span();
-        self.method_value(value, span, reached);
+        if !self.method_value(value, span, reached)
+            && !self.is_effect_taking_parameter(value)
+            && self.is_function_value(value)
+        {
+            let cause = (empty_word(), self.text(span));
+            self.summary.opaque_calls.push((None, span, cause, cause.1));
+        }
 
         // A value the analysis gave no type passes no function type's effects.
         let codebase = self.context.codebase;
@@ -1734,6 +1924,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         } else if !is_prelude_stub(class.name) {
             self.constructor_line(class.name, declaring.name, constructor, span);
             if let Some(arguments) = &instantiation.argument_list {
+                self.given_to_plain_php(span, (class.original_name, empty_word()), None, Some(arguments));
                 self.callbacks(arguments);
             }
         }
@@ -1929,7 +2120,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     /// `elements`: a call of each method or function its type names the analysis resolved it to, with the object it is
     /// read from as the receiver, which has the effects a call of it has. An extension method takes that object as its
     /// first argument, spec section 26.
-    fn method_value(&mut self, value: &'ast Expression<'arena>, span: Span, elements: &Roots) {
+    ///
+    /// It says whether the value names a method or a function.
+    fn method_value(&mut self, value: &'ast Expression<'arena>, span: Span, elements: &Roots) -> bool {
         let receiver = match value.unparenthesized() {
             Expression::Access(Access::Property(access)) => self.roots(access.object),
             _ => Roots::new(),
@@ -1955,6 +2148,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 _ => None,
             })
             .collect();
+        let named = !runs.is_empty();
         for (runs, metadata) in runs {
             match runs {
                 Runs::Body(callee) if metadata.flags.is_extension_method() => {
@@ -1984,11 +2178,101 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     for effect in effects {
                         self.summary.effects.push((effect, span, callee));
                     }
+                    self.given_to_plain_php(span, callee, Some(value), None);
                 }
                 Runs::Undeclared { line, .. } => self.summary.undeclared.push((span, line)),
             }
         }
+
+        named
     }
+
+    fn is_function_value(&self, value: &Expression<'arena>) -> bool {
+        self.artifacts
+            .get_expression_type(value)
+            .is_some_and(|value| value.types.iter().any(|atomic| matches!(atomic, TAtomic::Callable(_))))
+    }
+
+    /// Records the call at `span` of the plain PHP `callee` on `receiver`, and on each argument, that holds an object
+    /// the body did not create, since plain PHP may change it, and an `extern` line states no changes. A string, a
+    /// number or a list of them is a copy. The standard library's calls change what its own signatures say.
+    fn given_to_plain_php(
+        &mut self,
+        span: Span,
+        callee: (Word, Word),
+        receiver: Option<&Expression<'arena>>,
+        arguments: Option<&ArgumentList<'arena>>,
+    ) {
+        if self.context.codebase.is_standard_library_file(self.context.source_file.id) {
+            return;
+        }
+
+        let arguments = arguments.into_iter().flat_map(|list| list.arguments.iter().map(Argument::value));
+        for value in receiver.into_iter().chain(arguments) {
+            let held = self.stored_roots(value);
+            let place = self.text(value.span());
+            for root in held {
+                self.summary.opaque_calls.push((Some(root), span, callee, place));
+            }
+        }
+    }
+}
+
+/// The class of the first value in `value`, at any depth, that can't be copied to another thread: one of PHP's own
+/// objects, or a resource. A collection holds its elements, and a PHP# class its fields. A type that doesn't name what
+/// it holds, as `Any`, an interface or a class below it, is only known when the program runs. `walked` holds the classes
+/// already walked.
+fn uncopiable(codebase: &CodebaseMetadata, value: &TUnion, walked: &mut Vec<Word>) -> Option<Word> {
+    value.types.iter().find_map(|atomic| match get_sharp_type(atomic) {
+        Some(SharpType::List(element) | SharpType::Set(element) | SharpType::Iterable(element)) => {
+            uncopiable(codebase, element, walked)
+        }
+        Some(SharpType::Map(key, held)) => {
+            uncopiable(codebase, key, walked).or_else(|| uncopiable(codebase, held, walked))
+        }
+        _ => match atomic {
+            TAtomic::Resource(_) => Some(word("resource")),
+            TAtomic::Object(TObject::Named(object)) => object
+                .type_parameters
+                .iter()
+                .flatten()
+                .find_map(|argument| uncopiable(codebase, argument, walked))
+                .or_else(|| uncopiable_class(codebase, object.name, walked)),
+            _ => None,
+        },
+    })
+}
+
+/// [`uncopiable`] of an object of the class `name`.
+fn uncopiable_class(codebase: &CodebaseMetadata, name: Word, walked: &mut Vec<Word>) -> Option<Word> {
+    let class = codebase.get_class_like(name)?;
+    let name = codebase.class_key(name);
+    if walked.contains(&name) || class.kind.is_interface() || class.kind.is_enum() {
+        return None;
+    }
+    walked.push(name);
+    if class.flags.is_built_in() && !class.flags.is_sharp() {
+        let copied = ["bcmath\\number", "stdclass", "closure", "exception", "error"]
+            .iter()
+            .any(|copied| name.as_bytes().eq_ignore_ascii_case(copied.as_bytes()))
+            || class.all_parent_interfaces.iter().any(|parent| parent.as_bytes().eq_ignore_ascii_case(b"throwable"))
+            || name.as_bytes().to_ascii_lowercase().starts_with(b"sharp\\");
+
+        return (!copied).then_some(class.original_name);
+    }
+    // An object of an effect class crosses as it is, since the function may not use it.
+    if effect_class(codebase, name).is_some() {
+        return None;
+    }
+
+    class.declaring_property_ids.iter().find_map(|(property, declaring)| {
+        let held = codebase.get_class_like(*declaring)?.properties.get(property)?;
+        if held.flags.is_static() {
+            return None;
+        }
+
+        uncopiable(codebase, &held.type_metadata.as_ref()?.type_union, walked)
+    })
 }
 
 /// Walks one body, leaving out the lambdas and classes written in it: a lambda runs only where it is called, so the walk

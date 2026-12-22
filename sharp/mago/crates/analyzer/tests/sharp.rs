@@ -29498,3 +29498,368 @@ fn facts_a_method_with_a_condition_is_never_passed() {
 
     assert_eq!(facts_errors(desk, &[]), ["`this.hold` has a `when`, so it is called, never passed."]);
 }
+
+/// Spec section 12: `ParallelList` as the standard library declares it.
+const PARALLEL_LIST: (&str, &str) = (
+    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParallelList.sharp",
+    "namespace Sharp;\n\npublic final class ParallelList<T>\n{\n    public List<TResult> map<TResult>(Function<TResult(T) uses none> transform) => [];\n\n    public List<T> filter(Function<bool(T) uses none> predicate) => [];\n}\n",
+);
+
+/// The parallel errors of `source`, the class `App.Report`, beside the files every case shares and `more`, as
+/// `code: message Help: help`.
+fn parallel_issues(source: &'static str, more: &[(&'static str, &'static str)]) -> Vec<String> {
+    let mut files = vec![
+        PARALLEL_LIST,
+        (
+            "src/Lib/Canvas.php",
+            "<?php\n\nnamespace Lib;\n\nclass Canvas\n{\n    public function thumb(int $width): void {}\n\n    public function save(): void {}\n}\n",
+        ),
+        (
+            "src/App/Stubs.sharp",
+            "namespace App.Stubs;\n\nimport Lib.Canvas;\n\nextern Canvas uses none;\nextern Canvas.save uses Database;\n",
+        ),
+        ("src/App/Size.sharp", "namespace App;\n\npublic class Size\n{\n    public int width { get; set; } = 0;\n}\n"),
+        (
+            "src/App/Image.sharp",
+            "namespace App;\n\nimport Lib.Canvas;\n\npublic class Image\n{\n    public int width { get; set; } = 0;\n\n    public Size size { get; } = new Size();\n\n    public Canvas picture { get; } = new Canvas();\n\n    public void resize(int width)\n    {\n        this.width = width;\n    }\n\n    public void grow()\n    {\n        this.resize(this.width * 2);\n    }\n}\n",
+        ),
+        ("src/App/Report.sharp", source),
+    ];
+    files.extend_from_slice(more);
+
+    effect_issues(&files)
+        .into_iter()
+        .map(|issue| issue.split_once(' ').map_or(issue.clone(), |(_, rest)| rest.to_string()))
+        .collect()
+}
+
+/// `App.Report` with `members`.
+macro_rules! report {
+    ($members:literal) => {
+        concat!("namespace App;\n\nimport DateTimeImmutable;\nimport Lib.Canvas;\nimport Sharp.ParallelList;\nimport Sharp.Time.DateTime;\nimport Dom.HTMLDocument;\n\npublic class Report\n{\n", $members, "}\n")
+    };
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_item() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { image.width = 1; return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes image.width, and image comes from the list, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_object_the_item_holds() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { image.size.width = 1; return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes image.size.width, and image comes from the list, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_to_this() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    private int count = 0;\n\n    public List<int> run(ParallelList<Image> images) => images.map((image) => { this.count += 1; return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes this.count, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_to_a_static() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    private static int total = 0;\n\n    public List<int> run(ParallelList<Image> images) => images.map((image) => { Report.total += 1; return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes Report.total, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_count_of_a_captured_variable() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images)\n    {\n        let count = 0;\n        let sizes = images.map((image) => { count += 1; return 1; });\n\n        return sizes;\n    }\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes count, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_add_to_a_captured_list() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images)\n    {\n        List<int> seen = [];\n        let sizes = images.map((image) => { seen.add(image.width); return 1; });\n\n        return sizes;\n    }\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs writes seen, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_two_calls_deep() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { image.grow(); return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().map runs reaches Image.resize, which writes this.width, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_in_one_override() {
+    let issues = parallel_issues(
+        report!("    public List<int> run(ParallelList<Shape> shapes) => shapes.map((shape) => shape.area());"),
+        &[
+            (
+                "src/App/Shape.sharp",
+                "namespace App;\n\npublic abstract class Shape\n{\n    public abstract int area();\n}\n",
+            ),
+            (
+                "src/App/Square.sharp",
+                "namespace App;\n\npublic class Square : Shape\n{\n    private int reads = 0;\n\n    public override int area()\n    {\n        this.reads += 1;\n        return 1;\n    }\n}\n",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        issues,
+        [
+            "parallel-shared-write: the lambda parallel().map runs reaches Square.area, which writes this.reads, which every core shares. Help: Return a new value instead."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_helpers_function_parameter() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images, Function<int(Image) uses none> measure) => images.map(measure);\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-unknown-call: parallel().map runs measure, a function value PHP# can't see into. Help: Write the lambda in the call to parallel().map."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_plain_php_method_on_an_item() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { image.picture.thumb(1); return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-unknown-call: the lambda parallel().map runs calls Canvas.thumb, which is plain PHP, on image.picture, which every core shares. PHP# can't see whether the call changes it. Help: Create the Canvas inside the lambda."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_effect() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { new Canvas().save(); return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-effect: the lambda parallel().map runs uses Database, an effect. Help: Run I/O with Async.parallel."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_async_lambda() {
+    assert_eq!(
+        parallel_issues(
+            report!("    public List<int> run(ParallelList<Image> images) => images.map(async (image) => 1);\n"),
+            &[]
+        ),
+        ["parallel-effect: the lambda parallel().map runs is async. Help: Run I/O with Async.parallel."]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_read_of_an_uncopiable_field() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public Report(private DateTimeImmutable opened) { }\n\n    public List<int> run(ParallelList<Image> images) => images.map((image) => { let year = this.opened.format(\"Y\"); return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs reads this.opened, a DateTimeImmutable, which can't move from one core to another. Help: Read it into a variable of another type before the call."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_a_read_of_an_uncopiable_field_two_calls_deep() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public Report(private DateTimeImmutable opened) { }\n\n    private string year() => this.clock();\n\n    private string clock() => this.opened.format(\"Y\");\n\n    public List<int> run(ParallelList<Image> images) => images.map((image) => { let year = this.year(); return 1; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs reaches Report.clock, which reads this.opened, a DateTimeImmutable, which can't move from one core to another. Help: Read it into a variable of another type before the call."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_uncopiable_item() {
+    assert_eq!(
+        parallel_issues(
+            report!("    public List<int> run(ParallelList<HTMLDocument> dates) => dates.map((date) => 1);\n"),
+            &[]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs takes a HTMLDocument, which can't move from one core to another. Help: Read what you need from it before the call, and pass that."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_uncopiable_result() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<HTMLDocument> run(ParallelList<Image> images) => images.map((image) => HTMLDocument.createEmpty());\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs returns a HTMLDocument, which can't move from one core to another. Help: Read what you need from it inside the lambda, and return that."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_uncopiable_field_of_the_result() {
+    assert_eq!(
+        parallel_issues(
+            report!("    public List<Stamp> run(ParallelList<Image> images) => images.map((image) => new Stamp());"),
+            &[(
+                "src/App/Stamp.sharp",
+                "namespace App;\n\nimport Dom.HTMLDocument;\n\npublic class Stamp\n{\n    public HTMLDocument at { get; } = HTMLDocument.createEmpty();\n}\n"
+            )]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs returns a HTMLDocument, which can't move from one core to another. Help: Read what you need from it inside the lambda, and return that."
+        ]
+    );
+}
+
+#[test]
+fn parallel_refuses_an_uncopiable_captured_variable() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images)\n    {\n        let opened = HTMLDocument.createEmpty();\n\n        return images.map((image) => opened.childElementCount);\n    }\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-not-copied: the lambda parallel().map runs reads opened, a HTMLDocument, which can't move from one core to another. Help: Read it into a variable of another type before the call."
+        ]
+    );
+}
+
+#[test]
+fn parallel_allows_reading_a_field_of_a_class_that_holds_objects_no_thread_copies() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    private int width = 1;\n\n    public Report(private DateTimeImmutable opened, private Database database) { }\n\n    public List<int> run(ParallelList<Image> images) => images.map((image) => { let width = this.width; return 1; });\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn parallel_allows_changing_an_object_the_lambda_made() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { let size = new Size(); size.width = 1; new Canvas().thumb(size.width); List<int> seen = []; seen.add(1); image.width.toString(); return 1; });\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn parallel_allows_parsing_a_page_inside_the_lambda() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<int> run(ParallelList<Image> images) => images.map((image) => { let page = HTMLDocument.createFromString(\"<p></p>\"); let count = page.childElementCount; return 1; });\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn parallel_allows_reading_a_zoned_date() {
+    assert_eq!(
+        parallel_issues(
+            report!("    public List<int> run(ParallelList<DateTime> dates) => dates.map((date) => date.year);\n"),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
