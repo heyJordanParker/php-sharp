@@ -2438,6 +2438,10 @@ ZEND_API zend_function *zend_std_get_static_method(zend_class_entry *ce, zend_st
 }
 /* }}} */
 
+/* PHP#: on a thread of list.parallel(), fills the statics of a class, built with their defaults, with the caller's, and
+ * says so. Given NULL, says whether the thread's statics are the caller's, so none of them runs its initial value. */
+ZEND_API bool (*zend_sharp_fill_statics)(zend_class_entry *class_type);
+
 /* PHP#: PHP gives a static only a constant default, so a PHP# class sets each static whose initial value isn't constant
  * in its hidden private static method `#statics`. It runs once each request, when the request first builds the class's
  * statics, after their constant defaults, so a class opcache preloads gets the values in every request too. A
@@ -2449,7 +2453,8 @@ ZEND_API zend_result zend_class_init_sharp_statics(zend_class_entry *class_type)
 	zend_function *initializer = zend_hash_str_find_ptr(&class_type->function_table, ZEND_STRL("#statics"));
 
 	if (EXPECTED(!initializer) || initializer->common.scope != class_type
-	 || sharp_static_constructor_state(class_type)) {
+	 || sharp_static_constructor_state(class_type)
+	 || (zend_sharp_fill_statics && zend_sharp_fill_statics(NULL))) {
 		return SUCCESS;
 	}
 	zend_call_known_function(initializer, NULL, class_type, NULL, 0, NULL, NULL);
@@ -2552,6 +2557,9 @@ ZEND_API void zend_class_init_statics(zend_class_entry *class_type) /* {{{ */
 			} else {
 				ZVAL_COPY_OR_DUP(&CE_STATIC_MEMBERS(class_type)[i], p);
 			}
+		}
+		if (UNEXPECTED(zend_sharp_fill_statics)) {
+			zend_sharp_fill_statics(class_type);
 		}
 		/* zend_update_class_constants runs `#statics` itself once it has evaluated the constant defaults. */
 		if (zend_class_constants_updated(class_type)) {

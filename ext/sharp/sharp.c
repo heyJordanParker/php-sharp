@@ -53,6 +53,7 @@
 #include "zend_system_id.h"
 #include "php_sharp.h"
 #include "sharp_table.h"
+#include "sharp_pool.h"
 #include "sharp_async.h"
 #include "sharp_exceptions.h"
 
@@ -4512,6 +4513,73 @@ ZEND_FUNCTION(Sharp_Internal_filterElements)
 		RETURN_THROWS();
 	}
 	sharp_table_filter(set, &fci, &fcc, return_value);
+}
+
+/* Spec section 12: list.parallel()'s map, the list `map` gives, its work on every core. */
+ZEND_FUNCTION(Sharp_Internal_parallelMap)
+{
+	HashTable *list;
+	zend_fcall_info fci;
+	zend_fcall_info_cache fcc;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_ARRAY_HT(list)
+		Z_PARAM_FUNC(fci, fcc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	uint32_t count = zend_hash_num_elements(list);
+	zval *results = safe_emalloc(count, sizeof(zval), 0);
+	for (uint32_t i = 0; i < count; i++) {
+		ZVAL_UNDEF(&results[i]);
+	}
+	sharp_pool_run(list, &fci, &fcc, results);
+	if (!EG(exception)) {
+		array_init_size(return_value, count);
+		for (uint32_t i = 0; i < count; i++) {
+			add_next_index_zval(return_value, &results[i]);
+		}
+	} else {
+		for (uint32_t i = 0; i < count; i++) {
+			zval_ptr_dtor(&results[i]);
+		}
+	}
+	efree(results);
+}
+
+/* Spec section 12: list.parallel()'s filter. The threads say which items to keep, and the list holds the caller's. */
+ZEND_FUNCTION(Sharp_Internal_parallelFilter)
+{
+	HashTable *list;
+	zend_fcall_info fci;
+	zend_fcall_info_cache fcc;
+
+	ZEND_PARSE_PARAMETERS_START(2, 2)
+		Z_PARAM_ARRAY_HT(list)
+		Z_PARAM_FUNC(fci, fcc)
+	ZEND_PARSE_PARAMETERS_END();
+
+	uint32_t count = zend_hash_num_elements(list);
+	zval *results = safe_emalloc(count, sizeof(zval), 0);
+	for (uint32_t i = 0; i < count; i++) {
+		ZVAL_UNDEF(&results[i]);
+	}
+	sharp_pool_run(list, &fci, &fcc, results);
+	if (!EG(exception)) {
+		uint32_t i = 0;
+		zval *value;
+
+		array_init(return_value);
+		ZEND_HASH_FOREACH_VAL(list, value) {
+			if (zend_is_true(&results[i++])) {
+				Z_TRY_ADDREF_P(value);
+				add_next_index_zval(return_value, value);
+			}
+		} ZEND_HASH_FOREACH_END();
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		zval_ptr_dtor(&results[i]);
+	}
+	efree(results);
 }
 
 ZEND_FUNCTION(Sharp_Internal_map)
@@ -16473,6 +16541,25 @@ ZEND_FUNCTION(Sharp_Internal_startProgram)
 	efree_size(op_array, sizeof(zend_op_array));
 }
 
+zend_string *sharp_autoload_of(const zend_string *file)
+{
+	size_t root_length = 0;
+
+	if (!sharp_find_root(file, &root_length)) {
+		return NULL;
+	}
+	zend_string *autoload = zend_string_concat3(ZSTR_VAL(file), root_length, "/", 1, SHARP_AUTOLOAD,
+		sizeof(SHARP_AUTOLOAD) - 1);
+	zend_stat_t status = {0};
+	if (VCWD_STAT(ZSTR_VAL(autoload), &status) != 0) {
+		zend_string_release(autoload);
+
+		return NULL;
+	}
+
+	return autoload;
+}
+
 /* The exit status a program ends with for `returned`, what its main returns, spec section 27, after Rust's Termination:
  * an ExitCode's code, a Result's Ok's code, and 1 for its Err, whose error's message it writes to stderr after
  * "Error: ". False for a void main's null, which returns to PHP, as a front controller's does. */
@@ -23041,6 +23128,7 @@ ZEND_FUNCTION(Sharp_Internal_silencedWarning)
 
 static PHP_MINIT_FUNCTION(sharp)
 {
+	sharp_pool_startup();
 	REGISTER_INI_ENTRIES();
 	sharp_find_executable_library_code();
 	sharp_resolve_library_folder();
@@ -23161,6 +23249,7 @@ static PHP_MINIT_FUNCTION(sharp)
 
 static PHP_MSHUTDOWN_FUNCTION(sharp)
 {
+	sharp_pool_shutdown();
 	UNREGISTER_INI_ENTRIES();
 	if (sharp_effect_report) {
 		pefree(sharp_effect_report, true);

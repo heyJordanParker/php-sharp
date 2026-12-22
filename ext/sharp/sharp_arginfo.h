@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: eb7c8c23e818b60c274a03fed237253e76d60a16 */
+ * Stub hash: 4930c35afbb9873d7a4167a54127e38f75218ca2 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -599,6 +599,16 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_map, 0, 2, IS_ARR
 	ZEND_ARG_OBJ_INFO(0, transform, Closure, 0)
 ZEND_END_ARG_INFO()
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_parallelMap, 0, 2, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, list, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, transform, IS_CALLABLE, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_parallelFilter, 0, 2, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, list, IS_ARRAY, 0)
+	ZEND_ARG_TYPE_INFO(0, predicate, IS_CALLABLE, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_flatMap, 0, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, list, IS_ARRAY, 0)
 	ZEND_ARG_OBJ_INFO(0, transform, Closure, 0)
@@ -844,6 +854,8 @@ ZEND_FUNCTION(Sharp_Internal_filter);
 ZEND_FUNCTION(Sharp_Internal_filterEntries);
 ZEND_FUNCTION(Sharp_Internal_filterElements);
 ZEND_FUNCTION(Sharp_Internal_map);
+ZEND_FUNCTION(Sharp_Internal_parallelMap);
+ZEND_FUNCTION(Sharp_Internal_parallelFilter);
 ZEND_FUNCTION(Sharp_Internal_flatMap);
 ZEND_FUNCTION(Sharp_Internal_sumOf);
 ZEND_FUNCTION(Sharp_Internal_first);
@@ -1010,6 +1022,8 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "filterEntries"), zif_Sharp_Internal_filterEntries, arginfo_Sharp_Internal_filterEntries, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "filterElements"), zif_Sharp_Internal_filterElements, arginfo_Sharp_Internal_filterElements, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "map"), zif_Sharp_Internal_map, arginfo_Sharp_Internal_map, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parallelMap"), zif_Sharp_Internal_parallelMap, arginfo_Sharp_Internal_parallelMap, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parallelFilter"), zif_Sharp_Internal_parallelFilter, arginfo_Sharp_Internal_parallelFilter, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "flatMap"), zif_Sharp_Internal_flatMap, arginfo_Sharp_Internal_flatMap, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "sumOf"), zif_Sharp_Internal_sumOf, arginfo_Sharp_Internal_sumOf, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "first"), zif_Sharp_Internal_first, arginfo_Sharp_Internal_first, 0, NULL, NULL)
