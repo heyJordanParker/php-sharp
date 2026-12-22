@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Prints the notes of the release of HEAD, whose Version trailer names it: the ## Changelog sections of the commits
-# since the previous commit with a Version trailer, each named by its short hash, as semantic-release builds a
-# release's notes from the commits it releases, so the list of releases on GitHub is the changelog. A feat, fix or perf
+# since production, which holds the last published release's commit, each named by its short hash, so the notes cover
+# every push the release ships, and the list of releases on GitHub is the changelog. A feat, fix or perf
 # commit carries the section in its body. Each section runs to the body's next ## heading, without the HTML comment in
 # which a commit can keep the template's headings. The notes hold every section's lines under its ### headings, one
 # heading for all the commits, Upgrading first, since users act on it, and each item names its commit. With no entry,
@@ -69,14 +69,7 @@ if (($# != 0)); then
   exit 2
 fi
 
-# git stops at the first match itself: an awk that ended the read at it broke git's pipe, and pipefail failed release
-# run 50260737735 with exit code 141.
-previous="$(git log -1 --first-parent --format=%H --grep='^Version: ' HEAD^)"
-if [[ -z $previous ]]; then
-  echo "No commit before HEAD holds a Version trailer, so the release's commits have no start." >&2
-  exit 1
-fi
-notes="$(messages "$previous..HEAD" | entries | awk -F '\t' '
+notes="$(messages origin/production..HEAD | entries | awk -F '\t' '
   $2 ~ /^\037/ { next }
   { sha = $1; text = $2 }
   text ~ /^### / { heading = text; if (!(heading in seen)) { seen[heading] = 1; order[++headings] = heading }; next }

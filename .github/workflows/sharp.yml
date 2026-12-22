@@ -2,7 +2,7 @@ name: PHP#
 on:
   # A builder's land/<thread id> branch holds master's tip with the builder's commits rebased onto it, and sharp/bin/land's
   # `release: <version>` commit on top, the tree that lands: its run runs every check, the Mac's among them, on that exact
-  # commit, and the builder then pushes it to master as a fast-forward, which landed.yml releases. master's own push
+  # commit, and the builder then pushes it to master as a fast-forward. master's own push
   # starts no run here, since its commit is one a land run already tested.
   push:
     branches:
@@ -56,7 +56,6 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
-      statuses: write
     outputs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
@@ -152,13 +151,6 @@ jobs:
             exit 1
           fi
           echo "This landing releases at $version."
-      # A land that ran again only because master moved carries the REVIEW of its patch, as sharp/bin/carry-review
-      # explains, so its builder pushes it the moment this run passes (#2427).
-      - name: A reland of a reviewed patch carries its REVIEW
-        if: *land
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sharp/bin/carry-review "$GITHUB_REF_NAME" "$GITHUB_SHA"
       # Every job needs CHANGES, so a renamed test that sharp/baseline/seconds still lists fails the run here, from the
       # tree, before any build or Mac job starts, as sharp/bin/check seconds explains.
       - name: Every test sharp/baseline/seconds lists exists

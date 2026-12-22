@@ -1,29 +1,31 @@
 name: Release
 
-# Builds and publishes the release of master's tip: the sharp binary per platform, Mago's source
-# archives, the SHA-256 of every asset, the release's notes, the runtime images, and the Composer packages' tags. PHP#
-# and Mago release at one version, which sharp/bin/land wrote into the tip's `release: <version>` commit as its Version
-# trailer, so the land run that checked the tip built its runtime images at that version, and PUBLISH tags those images
-# rather than build them again (#1454). VERSION reads it, and the build job sets it as MAGO_RELEASE, which
-# sharp/mago/build.rs builds into sharp and ext/sharp/Makefile.frag into the engine's sharp_version.h, as rustc's
-# release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its symbols, so the release's
-# symbols are its profile's wherever their code is the same (#1164). The notes are the ## Changelog sections of the commits since the previous
-# Version trailer, so the list of releases on GitHub is the changelog.
+# Builds and publishes the release of one commit of master, the one the land run it is given checked: the sharp binary
+# per platform, Mago's source archives, the SHA-256 of every asset, the release's notes, the runtime images, and the
+# Composer packages' tags. PHP# and Mago release at one version, which sharp/bin/land wrote into that
+# `release: <version>` commit as its Version trailer, so the land run that checked it built its runtime images at that version,
+# and PUBLISH tags those images rather than build them again (#1454). VERSION reads it, and the build job sets it as
+# MAGO_RELEASE, which sharp/mago/build.rs builds into sharp and ext/sharp/Makefile.frag into the engine's
+# sharp_version.h, as rustc's release builds take CFG_RELEASE: every crate stays 0.0.0, which cargo hashes into its
+# symbols, so the release's symbols are its profile's wherever their code is the same (#1164). The notes are the
+# ## Changelog sections of the commits since production, so the list of releases on GitHub is the changelog.
 #
-# landed.yml starts this workflow on master after each builder's push of a land commit whose land run passed, so each
-# landing releases. A release builds its binaries once, and its images once in the land run, as Humble and Farley's
-# Continuous Delivery asks, and RELEASE and PUBLISH publish exactly the files those runs built. A release of the newest
-# landed tree ships every landing before it, as continuous deployment ships the newest commit and skips the ones it
-# supersedes: the `release` group keeps the run in progress and one waiting, and a newer run waiting replaces the older
-# one. A pull request's run never builds a release. A failed release job opens the red-master issue from
-# red_master_issue and is fixed forward, and the next release of a newer tip takes that tip's version. PUBLISH then
-# moves the production branch to the released commit. install.sh and sharp self-update check each download against the
-# SHA-256 the release's sums file names for it, so a release depends on GitHub and these runners alone.
+# A push to master releases nothing. The orchestrator starts this workflow on master with the id of a land run, as
+# GitLab Flow's deployment is started by a person, and PUBLISH waits in the environment `production` for its required
+# reviewer, as GitLab's protected environment does, while the release is still a draft. A release builds its binaries
+# once, and its images once in the land run, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH
+# publish exactly the files those runs built. A release ships every push between production and its commit: the
+# `release` group keeps the run in progress and one waiting, and a newer run waiting replaces the older one. A pull
+# request's run never builds a release. A failed release job, a rejected PUBLISH among them, opens the red-master
+# issue from red_master_issue, which deletes the draft, and is fixed forward, and the next release of a newer commit
+# takes that commit's version. PUBLISH then moves the production branch to the released commit. install.sh and sharp
+# self-update check each download against the SHA-256 the release's sums file names for it, so a release depends on
+# GitHub and these runners alone.
 on:
   workflow_dispatch:
     inputs:
       land:
-        description: The id of the land run that checked master's tip, which built the engines and images this release ships
+        description: The id of the land run that checked the commit to release, which built the engines and images it ships
         required: true
         type: string
 
@@ -43,9 +45,10 @@ defaults:
     working-directory: sharp/mago
 
 jobs:
-  # sharp/bin/check --release prints the version this run releases: its tag's, when a tag already names master's tip,
+  # The release is the commit of the land run the input names, which every later job checks out.
+  # sharp/bin/check --release prints the version this run releases: its tag's, when a tag already names that commit,
   # or else its Version trailer's, and each part of the release not published yet, as sharp/bin/check --release explains. The `release` group runs one release at a
-  # time, so the next run looks once this one has published. A tip whose release is whole releases nothing.
+  # time, so the next run looks once this one has published. A commit whose release is whole releases nothing.
   VERSION:
     runs-on: ubuntu-24.04
     permissions:
@@ -53,6 +56,7 @@ jobs:
       contents: read
     outputs:
       bump: ${{ steps.version.outputs.bump }}
+      commit: ${{ steps.commit.outputs.commit }}
       missing: ${{ steps.version.outputs.missing }}
       version: ${{ steps.version.outputs.version }}
     defaults:
@@ -69,6 +73,34 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
+      # The commit must be on master, and must be production's or after it, so a release never takes back what users run.
+      # production's own commit is one, so a later run finishes its release.
+      - name: Check out the commit the land run checked
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAND: ${{ inputs.land }}
+        run: |
+          commit=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAND" --jq 'select(
+            .path == ".github/workflows/sharp.yml" and .conclusion == "success" and (.head_branch | startswith("land/")))
+            | .head_sha')
+          if [[ -z $commit ]]; then
+            echo "::error::Run $LAND is not a passed land run of sharp.yml, so there is nothing to release."
+            exit 1
+          fi
+          missing=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$commit...master" --jq .behind_by)
+          if [[ $missing != 0 ]]; then
+            echo "::error::Run $LAND checked $commit, which master doesn't hold."
+            exit 1
+          fi
+          dropped=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/production...$commit" --jq .behind_by)
+          if [[ $dropped != 0 ]]; then
+            echo "::error::Run $LAND checked $commit, which is before production's commit."
+            exit 1
+          fi
+          sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "$commit"
+          git switch --quiet --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Find the version, and what of its release is missing
         id: version
         env:
@@ -88,13 +120,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      # Every commit, with no tree but the tip's, so sharp/bin/release-notes reads the messages since the previous
-      # Version trailer: a shallow history ended a release's notes at its boundary (#966).
+      # Every commit, with no tree but the released one's, so sharp/bin/release-notes reads the messages since
+      # production: a shallow history ended a release's notes at its boundary (#966).
       - id: checkout
         timeout-minutes: 2 # its longest: 24 s
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &crate-metadata-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
           fetch-depth: 0
           filter: tree:0
       - if: steps.checkout.outcome == 'failure'
@@ -138,7 +171,7 @@ jobs:
   source_archive:
     name: Create source code archives
     runs-on: ubuntu-latest
-    needs: crate_metadata
+    needs: [VERSION, crate_metadata]
     permissions:
       contents: read
     steps:
@@ -147,10 +180,13 @@ jobs:
         timeout-minutes: 1 # its longest: 11 s
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &source-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
 
       - name: Checkout source code, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *source-checkout
 
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -209,7 +245,7 @@ jobs:
   build:
     name: ${{ matrix.job.target }} (${{ matrix.job.os }})
     runs-on: ${{ matrix.job.os }}
-    needs: crate_metadata
+    needs: [VERSION, crate_metadata]
     permissions:
       actions: read
       contents: read
@@ -232,10 +268,13 @@ jobs:
         timeout-minutes: 3 # its longest: 53 s, on aarch64-apple-darwin
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: &build-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
 
       - name: checkout source code, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: *build-checkout
 
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
@@ -576,12 +615,12 @@ jobs:
           if-no-files-found: error
 
   # Fills the draft GitHub release of the version VERSION found with the files this run built, once every job before it
-  # passed. The draft targets this run's commit, PUBLISH makes it public, which creates tag v<version> on that commit,
+  # passed. The draft targets the release's commit, PUBLISH makes it public, which creates tag v<version> on that commit,
   # then tags the images, and COMPOSER pushes the Composer packages' tags after it. So no part of a release is public
   # before every part is in, and no tag names a version that isn't public: v0.7.0 and v0.8.3 were tagged, never
   # published, and skipped for good, since each next run took the version after them (#854). A run that fails before
-  # PUBLISH leaves a draft, which the next release run of the same tip fills, and a newer tip releases at its own
-  # version. Each part
+  # PUBLISH leaves a draft, which the next release run of the same commit fills, and a newer commit releases at its
+  # own version. Each part
   # publishes once, as sharp/bin/check --release explains, and a later run leaves what an earlier one published.
   RELEASE:
     needs: [VERSION, sums]
@@ -598,6 +637,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ needs.VERSION.outputs.commit }}
       VERSION: ${{ needs.VERSION.outputs.version }}
       MISSING: ${{ needs.VERSION.outputs.missing }}
     defaults:
@@ -612,6 +652,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &release-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
           sparse-checkout: |
             .github/actions
             sharp/bin
@@ -619,14 +660,13 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *release-checkout
-      # The release is this run's commit, master's tip as landed.yml started the run, and this run and the commit's
-      # land run built what the release publishes, and the land run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
+      # This run and the commit's land run built what the release publishes, and the land run's IMAGE built the images PUBLISH tags. Each read of GitHub's API in RELEASE and PUBLISH
       # runs through sharp/bin/network, which runs it again on a server's error, and the read is assigned before it is
       # written, so a failed read stops the step and writes nothing: PUBLISH wrote gh's "Server Error" into its output
       # on run 46074219253 (#1111).
       - name: Name the release's commit
         run: |
-          echo "Release $VERSION is commit $GITHUB_SHA, and publishes:${MISSING:+ $MISSING}."
+          echo "Release $VERSION is commit $COMMIT, and publishes:${MISSING:+ $MISSING}."
       # Each download stops after 1 minute and runs once more, as LINUX's explain.
       - name: Download the assets
         id: assets
@@ -691,13 +731,12 @@ jobs:
           }
           (cd assets && sha256sum --check --strict "$sums")
           echo "Every asset matches its SHA-256."
-      # The release stays a draft that targets this run's commit until PUBLISH, so a failure anywhere leaves nothing
+      # The release stays a draft that targets the release's commit until PUBLISH, so a failure anywhere leaves nothing
       # public. A draft of the version that targets another commit is a failed run's, whose assets are another
       # tree's, so it is deleted and made again: only a token that may write sees a draft. GitHub refused this job's
       # token a release on a commit whose workflows differ from master's, with HTTP 403 on runs 45025602373 and
-      # 45027728255, as master moved during each run. Landings land while a release builds, so a landing that changes
-      # .github/workflows fails this step the same way, and the release of the newer tip, which landed.yml starts, takes
-      # the version. Each asset the draft lacks uploads
+      # 45027728255, as master moved during each run. So a release of a commit whose workflows differ from
+      # master's fails this step. Each asset the draft lacks uploads
       # alone, and one it holds at another size, or whose upload never finished, uploads again, so a later run
       # finishes an upload GitHub broke off: gh release upload --clobber stopped at its first failed asset on 0.8.3's
       # run 45637122432, with "HTTP 422: ReleaseAsset.name already exists" after a GitHub 500, and left the draft
@@ -718,13 +757,13 @@ jobs:
             echo "Release $tag is already published."
             exit 0
           fi
-          if [[ -n $release && $target != "$GITHUB_SHA" ]]; then
-            echo "Draft release $tag targets $target, not this run's $GITHUB_SHA, so it is made again."
+          if [[ -n $release && $target != "$COMMIT" ]]; then
+            echo "Draft release $tag targets $target, not this run's $COMMIT, so it is made again."
             gh release delete "$tag" --yes
             release=''
           fi
           if [[ -z $release ]]; then
-            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" --notes-file "$NOTES"
+            gh release create "$tag" --draft --target "$COMMIT" --title "$tag" --notes-file "$NOTES"
           fi
           sharp/bin/network gh release view "$tag" --json assets --jq '.assets[] | [.name, .size, .state] | @tsv' \
             > draft-assets.tsv
@@ -750,7 +789,7 @@ jobs:
           }
           gh release edit "$tag" --notes-file "$NOTES"
 
-  # Splits sharp/composer and sharp/mago at this run's commit, master's tip, and pushes them to master of
+  # Splits sharp/composer and sharp/mago at the release's commit and pushes them to master of
   # heyJordanParker/php-sharp-composer and heyJordanParker/mago-sharp, whose webhooks tell Packagist: it needs RELEASE
   # and PUBLISH, and a job's failure() counts every job before it. A staging run's COMPOSER pushed them to the mirrors'
   # staging, its own ref, which no one reads, so the mirrors' master stayed behind. For a release, it then pushes tag
@@ -778,6 +817,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &composer-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
           fetch-depth: 0
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
@@ -950,6 +990,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &boot-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
           sparse-checkout: |
             .github/actions
             sharp/bin
@@ -1019,8 +1060,9 @@ jobs:
         uses: ./.github/actions/usage
         with:
           end: true
-  # Makes the release public once RELEASE filled its draft: one call publishes the draft and creates tag v<version> on
-  # this run's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
+  # Waits for the required reviewer of the environment `production`, who checks the draft's files and approves or
+  # rejects it, then makes the release public once RELEASE filled its draft: one call publishes the draft and creates
+  # tag v<version> on the release's commit, which it targets, so the tag and the release go public together. It then tags the runtime image
   # the land run the input names built and checked at the release's version,
   # as ghcr.io/heyjordanparker/php-sharp:<version> and <major>.<minor>, never as latest, with its -dev image as
   # <version>-dev and <major>.<minor>-dev. It checks both platforms' digests before it publishes, so
@@ -1029,6 +1071,7 @@ jobs:
   # pushed them 0.5 to 0.9 min before the release went public on every release from v0.7.2 to v0.8.2 (#854).
   PUBLISH:
     needs: [VERSION, RELEASE, BOOT]
+    environment: production
     if: ${{ !failure() && !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.RELEASE.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -1038,6 +1081,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      COMMIT: ${{ needs.VERSION.outputs.commit }}
       VERSION: ${{ needs.RELEASE.outputs.version }}
       MISSING: ${{ needs.VERSION.outputs.missing }}
     defaults:
@@ -1052,6 +1096,7 @@ jobs:
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &publish-checkout
+          ref: ${{ needs.VERSION.outputs.commit }}
           sparse-checkout: |
             .github/actions
             sharp/bin
@@ -1064,7 +1109,7 @@ jobs:
       - name: Find the release's tree
         id: run
         run: |
-          tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          tree=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/git/commits/$COMMIT" --jq .tree.sha)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Download the platforms' digests
         id: digests
@@ -1143,17 +1188,17 @@ jobs:
             fi
             echo "$kind=${sources[*]}" >> "$GITHUB_OUTPUT"
           done
-      # GitHub creates tag v<version> on the commit the draft targets, this run's, as it publishes it.
-      - name: Publish the release on tag v<version> of this run's commit
+      # GitHub creates tag v<version> on the commit the draft targets, the release's, as it publishes it.
+      - name: Publish the release on tag v<version> of its commit
         if: contains(env.MISSING, 'assets')
         run: |
           gh release edit "v$VERSION" --draft=false
           tagged=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)
-          if [[ $tagged != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag v$VERSION names commit $tagged, not this run's $GITHUB_SHA."
+          if [[ $tagged != "$COMMIT" ]]; then
+            echo "::error::Tag v$VERSION names commit $tagged, not this run's $COMMIT."
             exit 1
           fi
-          echo "Release v$VERSION is public, and tag v$VERSION names $GITHUB_SHA."
+          echo "Release v$VERSION is public, and tag v$VERSION names $COMMIT."
       # sharp.yml's login: sharp/bin/network logs in again when the network drops it.
       - name: Log in to ghcr.io
         if: contains(env.MISSING, 'images')
@@ -1206,12 +1251,12 @@ jobs:
       # as git couldn't see that the commit descends from production's (#3087).
       - name: Move production to the released commit
         run: |
-          sharp/bin/network gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/production" -f "sha=$GITHUB_SHA" \
+          sharp/bin/network gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/production" -f "sha=$COMMIT" \
             -F force=false > /dev/null
-          echo "production holds $GITHUB_SHA, release v$VERSION."
+          echo "production holds $COMMIT, release v$VERSION."
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
-      # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago, as landed.yml
-      # dispatches this workflow. A day with no release runs none of them, since master's tree didn't change. They had a
+      # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago. A day with
+      # no release runs none of them. They had a
       # cron of their own, which GitHub started 7.5 to 25 hours late and later each day, so 12-02 and 12-05 had no run
       # (#1828).
       - name: Dispatch the daily checks on master
@@ -1261,13 +1306,14 @@ jobs:
         uses: ./.github/actions/red-master-issue
         with:
           title: A release run failed PHP# CI
-      # RELEASE makes the draft of v<version> that targets this run's commit, and a job after it that fails leaves it: the
-      # next run takes the next version, so no run fills it again, and 13 of the 17 drafts the repository held were
-      # such (#2884). Only a draft that targets this commit goes, and a release PUBLISH made public stays. Only a token
+      # RELEASE makes the draft of v<version> that targets the release's commit, and a job after it that fails leaves it:
+      # the next commit's run takes the next version, so no run fills it again, and 13 of the 17 drafts the repository held were
+      # such (#2884). Only a draft that targets that commit goes, and a release PUBLISH made public stays. Only a token
       # that may write sees a draft.
       - name: Delete the draft release this run made
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.VERSION.outputs.commit }}
           VERSION: ${{ needs.VERSION.outputs.version }}
         run: |
           [[ -n $VERSION ]] || exit 0
@@ -1278,6 +1324,6 @@ jobs:
             exit 0
           fi
           IFS=$'\t' read -r is_draft target <<< "$release"
-          if [[ $is_draft == true && $target == "$GITHUB_SHA" ]]; then
+          if [[ $is_draft == true && $target == "$COMMIT" ]]; then
             sharp/bin/network gh release delete "$tag" --yes
           fi

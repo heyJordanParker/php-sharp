@@ -457,10 +457,10 @@ sparse_checkouts_suit_their_mode() {
   return "$status"
 }
 # A release run finds no land run: release 49487859348 searched the staging runs for its commit's, and the search missed
-# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). landed.yml names the land run
-# that checked master's commit as release.yml's input, and every download of that run's artifacts reads it.
+# the run that had completed green 2.5 minutes earlier, so 0.16.55 didn't publish (#2823). Whoever starts a release names
+# the land run as release.yml's input, and every download of that run's artifacts reads it.
 release_takes_its_land_run_as_input() {
-  local workflow="$root/.github/workflows/release.yml" landed="$root/.github/workflows/landed.yml"
+  local workflow="$root/.github/workflows/release.yml"
   if ! awk '/^  workflow_dispatch:/{ in_dispatch = 1; next } in_dispatch && /^      land:/{ found = 1 } /^[a-z]/{ in_dispatch = 0 } END{ exit !found }' "$workflow"; then
     echo "release.yml's workflow_dispatch has no land input." >&2
     return 1
@@ -473,10 +473,71 @@ release_takes_its_land_run_as_input() {
     echo "release.yml downloads from a run a step found, not from its land input." >&2
     return 1
   fi
-  if ! grep -qE 'gh workflow run release\.yml .*-f "?land=' "$landed"; then
-    echo "landed.yml starts release.yml without the land run that checked master's commit." >&2
+}
+# release.yml releases the commit of the land run it is given, which need not be master's newest: the step that checks
+# that commit out runs in a checkout of master's tip, with a gh that answers from a fixture origin whose master is one
+# commit past the released one and whose production is one before it. It takes that commit and production itself, so a
+# later run finishes a release, and refuses a commit before production, one not on master, and a run that failed.
+release_takes_its_land_runs_commit() {
+  local folder="$TMPDIR/release-commit" origin seed older held released newest side case run commit
+  mkdir -p "$folder/bin" "$folder/runs"
+  origin="$folder/origin.git"
+  seed="$folder/seed"
+  git init -q --bare "$origin"
+  git init -q "$seed"
+  for commit in older held released newest; do
+    git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m "$commit"
+    printf -v "$commit" %s "$(git -C "$seed" rev-parse HEAD)"
+  done
+  git -C "$seed" push -q "$origin" HEAD:refs/heads/master "$held:refs/heads/production"
+  git -C "$seed" switch -q --detach "$held"
+  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
+  side="$(git -C "$seed" rev-parse HEAD)"
+  git -C "$seed" push -q "$origin" HEAD:refs/heads/land/side
+  for run in "1 success $released" "2 success $held" "3 success $older" "4 success $side" "5 failure $released"; do
+    read -r run case commit <<< "$run"
+    printf '{"path":".github/workflows/sharp.yml","conclusion":"%s","head_branch":"land/th_check","head_sha":"%s"}\n' \
+      "$case" "$commit" > "$folder/runs/$run"
+  done
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
+    'case $2 in' \
+    '  */actions/runs/*) json=$(cat "$RUNS/${2##*/}") ;;' \
+    '  */compare/*) range=${2##*/compare/}; json="{\"behind_by\":$(git -C "$RELEASE_ORIGIN" rev-list --count "${range#*...}..${range%...*}")}" ;;' \
+    '  *) exit 1 ;;' \
+    'esac' \
+    'jq -r "$4" <<< "$json"' > "$folder/bin/gh"
+  chmod +x "$folder/bin/gh"
+  awk '
+    /^      - name: Check out the commit the land run checked$/ { found = 1; next }
+    found && /^        run: [|]$/ { running = 1; next }
+    running && /^      [-#]/ { exit }
+    running { sub(/^          /, ""); print }
+  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "release.yml has no step that checks out the commit its land run checked." >&2
     return 1
   fi
+  for case in "1 $released" "2 $held" "3 refused" "4 refused" "5 refused"; do
+    read -r run commit <<< "$case"
+    git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout-$run"
+    mkdir -p "$folder/checkout-$run/sharp/bin"
+    cp "$root/sharp/bin/network" "$folder/checkout-$run/sharp/bin/"
+    : > "$folder/output-$run"
+    if (cd "$folder/checkout-$run" && PATH="$folder/bin:$PATH" RUNS="$folder/runs" RELEASE_ORIGIN="$origin" LAND="$run" \
+      GITHUB_REPOSITORY=example/repository GITHUB_OUTPUT="$folder/output-$run" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+      bash -eo pipefail "$folder/step.sh" > "$folder/step-$run.log" 2>&1); then
+      if [[ $commit == refused || $(< "$folder/output-$run") != "commit=$commit" \
+        || $(git -C "$folder/checkout-$run" rev-parse HEAD) != "$commit" ]]; then
+        echo "release.yml took land run $run as $(< "$folder/output-$run"), where it should be $commit." >&2
+        return 1
+      fi
+    elif [[ $commit != refused ]]; then
+      echo "release.yml refused land run $run, whose commit it should release, and printed:" >&2
+      tail -n 12 "$folder/step-$run.log" >&2
+      return 1
+    fi
+  done
 }
 # PUBLISH moves production to the released commit from its checkout of that commit alone, at depth 1, which holds no
 # copy of the commit production held: v0.24.14's git push was refused with "(fetch first)" (#3087). The step runs in such
@@ -513,7 +574,7 @@ publish_moves_production_without_its_history() {
     echo "release.yml has no step that moves production to the released commit." >&2
     return 1
   fi
-  if ! (cd "$folder/checkout" && PATH="$folder/bin:$PATH" PRODUCTION_ORIGIN="$origin" GITHUB_SHA="$released" \
+  if ! (cd "$folder/checkout" && PATH="$folder/bin:$PATH" PRODUCTION_ORIGIN="$origin" COMMIT="$released" \
     GITHUB_REPOSITORY=example/repository VERSION=1.2.3 __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
     bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
     echo "release.yml's step that moves production failed in a checkout of the released commit alone, and printed:" >&2
@@ -543,7 +604,7 @@ release_failure_deletes_only_its_own_draft() {
   fi
   for view in 'true\tabc' 'true\tother' 'false\tabc' ''; do
     : > "$folder/deleted"
-    if ! (cd "$root" && PATH="$fixtures/bin:$PATH" GITHUB_SHA=abc VERSION=1.2.3 RELEASE_VIEW="$view" DELETED_LOG="$folder/deleted" \
+    if ! (cd "$root" && PATH="$fixtures/bin:$PATH" COMMIT=abc VERSION=1.2.3 RELEASE_VIEW="$view" DELETED_LOG="$folder/deleted" \
       __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 bash -eo pipefail "$folder/step.sh" > "$folder/step.log" 2>&1); then
       echo "release.yml's step that deletes a failed run's draft failed on the release '$view', and printed:" >&2
       tail -n 12 "$folder/step.log" >&2
@@ -1111,9 +1172,8 @@ docker_run_pulls_first() {
   return 1
 }
 # sharp/bin/release-notes on a history as long as the repository's, as release.yml's checkout of every commit gives it:
-# a read that stopped at the previous Version trailer while git still wrote the older commits failed release run
-# 50260737735 with exit code 141. 5,000 commits before the previous trailer, made with git fast-import, write more than a
-# pipe holds.
+# a read that stopped early while git still wrote the older commits failed release run 50260737735 with exit code 141.
+# 5,000 commits before production, made with git fast-import, write more than a pipe holds.
 release_notes_reads_a_long_history() {
   local repository="$TMPDIR/release-notes-history" printed
   mkdir -p "$repository"
@@ -1122,17 +1182,18 @@ release_notes_reads_a_long_history() {
     | git -C "$repository" fast-import --quiet
   git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
     -m 'release: 0.0.1' -m 'Version: 0.0.1'
+  git -C "$repository" update-ref refs/remotes/origin/production HEAD
   git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
     -m 'fix: name a refusal' -m $'## Changelog\n\n### Fixed\n\n- A compile names its refusal.'
   git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
     -m 'release: 0.0.2' -m 'Version: 0.0.2'
   if ! printed="$(cd "$repository" && "$root/sharp/bin/release-notes" 2>&1)"; then
-    echo "sharp/bin/release-notes failed on 5,000 commits before the previous Version trailer, and printed:" >&2
+    echo "sharp/bin/release-notes failed on 5,000 commits before production, and printed:" >&2
     echo "$printed" >&2
     return 1
   fi
   if [[ $printed != *"- A compile names its refusal. ($(git -C "$repository" rev-parse --short HEAD^))"* ]]; then
-    echo "sharp/bin/release-notes printed, on 5,000 commits before the previous Version trailer:" >&2
+    echo "sharp/bin/release-notes printed, on 5,000 commits before production:" >&2
     echo "$printed" >&2
     return 1
   fi
@@ -1170,11 +1231,11 @@ land_patch_reaches_a_release_commit_beyond_a_shallow_fetch() {
     return 1
   fi
 }
-# sharp/bin/release-notes writes a release's notes from the ## Changelog sections of the commits since the previous
-# Version trailer, and with no entry prints its empty case (#1125). Each folder under sharp/bin/fixtures/release-notes
+# sharp/bin/release-notes writes a release's notes from the ## Changelog sections of the commits since production,
+# however many pushes they came in, and with no entry prints its empty case (#1125). Each folder under sharp/bin/fixtures/release-notes
 # holds commit messages, named by number, the notes in expected.md, each commit named by its number, and in
 # required.txt what --require prints when a feat, fix or perf commit has no entry. They are committed in order between
-# two release commits.
+# two release commits, the first of which production holds.
 release_notes() {
   local case repository base message name printed expected required
   for case in "$root"/sharp/bin/fixtures/release-notes/*/; do
@@ -1184,6 +1245,7 @@ release_notes() {
     git -C "$repository" -c user.name=check -c user.email=check@example.com commit -q --allow-empty \
       -m 'release: 0.0.1' -m 'Version: 0.0.1'
     base="$(git -C "$repository" rev-parse HEAD)"
+    git -C "$repository" update-ref refs/remotes/origin/production "$base"
     expected="$(< "$case/expected.md")"
     required=""
     [[ -f $case/required.txt ]] && required="$(< "$case/required.txt")"
@@ -1723,6 +1785,7 @@ gate_workflows() {
   step speed_project_needs_edit
   step sparse_checkouts_suit_their_mode
   step release_takes_its_land_run_as_input
+  step release_takes_its_land_runs_commit
   step release_failure_deletes_only_its_own_draft
   step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root

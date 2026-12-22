@@ -3,10 +3,10 @@ name: Landed
 # master moves only by a builder's fast-forward push of a land/<thread id> commit whose sharp.yml run passed, as GitLab
 # Flow moves its development branch: sharp/bin/land rebases the builder's commits onto master, adds the release commit
 # that names the landing's version, and pushes the land branch, whose run checks that exact commit. This workflow runs on
-# that push to master. It finds the land run that passed at master's new commit, starts release.yml with it, so the
-# release ships the engines, sharp, php-http and images that run built and tested, and then counts what the landing
-# cost: the rises the land run's SPEED and request bench counted, and the CPU of the newest landed runs, each a red-master
-# issue, as rustc-perf counts each merged commit and turns a rise into an issue.
+# that push to master. It finds the land run that passed at master's new commit, and then counts what the push cost: the
+# rises the land run's SPEED and request bench counted, and the CPU of the newest landed runs, each a red-master issue,
+# as rustc-perf counts each merged commit and turns a rise into an issue. A push releases nothing: release.yml's header
+# says how a release starts.
 on:
   push:
     branches:
@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 
-# Each landing releases, and release.yml's `release` group keeps one release in progress and the newest one waiting.
+# Each push counts its own cost, so no later push cancels its run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.sha }}
   cancel-in-progress: false
@@ -69,12 +69,12 @@ jobs:
               echo "Cancelled run $id on $branch: it lacks $behind commits of $GITHUB_SHA."
             fi
           done <<< "$runs"
-  RELEASE:
+  LAND_RUN:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: write
+      actions: read
       contents: read
       issues: write
     env:
@@ -88,7 +88,7 @@ jobs:
         timeout-minutes: 1 # its longest: 2 s
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &release-checkout
+        with: &land-run-checkout
           sparse-checkout: |
             .github/actions
             sharp/bin
@@ -96,7 +96,7 @@ jobs:
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *release-checkout
+        with: *land-run-checkout
       # The run of sharp.yml on a push to land/** whose commit is master's new one and which passed. master's ruleset
       # refuses a push of a commit with none, so a push this finds none for is one that bypassed it.
       - name: Find the land run that passed at master's commit
@@ -111,12 +111,8 @@ jobs:
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $GITHUB_SHA."
-      - name: Start the release of master's commit, with the land run's builds
-        env:
-          RUN: ${{ steps.run.outputs.id }}
-        run: gh workflow run release.yml --ref master -f land="$RUN"
       # As .github/actions/red-master-issue explains.
-      - name: Open an issue for a landing no release started for
+      - name: Open an issue for a push no land run checked
         if: failure()
         uses: ./.github/actions/red-master-issue
         with:
@@ -125,7 +121,7 @@ jobs:
   # The land run's SPEED counted the edit's instructions and its request bench a request's, each against the land run
   # before it, and wrote each count past its bar as a rise. One issue a commit, since its title names the commit.
   RISES:
-    needs: [RELEASE]
+    needs: [LAND_RUN]
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -157,7 +153,7 @@ jobs:
         with:
           name: speed
           path: ${{ runner.temp }}/speed
-          run-id: ${{ needs.RELEASE.outputs.run }}
+          run-id: ${{ needs.LAND_RUN.outputs.run }}
           github-token: ${{ github.token }}
       - name: Download what the land run's request bench counted
         timeout-minutes: 5
@@ -165,7 +161,7 @@ jobs:
         with:
           name: speed-request
           path: ${{ runner.temp }}/request
-          run-id: ${{ needs.RELEASE.outputs.run }}
+          run-id: ${{ needs.LAND_RUN.outputs.run }}
           github-token: ${{ github.token }}
       - name: Read each rise the land run counted
         id: rises
@@ -195,7 +191,7 @@ jobs:
   # landed. A pull request's run passes or fails on its tests alone, since one run's CPU moves with the hosted runner it
   # lands on, and the median of 5 runs does not (#2746). A later run past the bar comments on the issue still open.
   LANDED_COST:
-    needs: [RELEASE]
+    needs: [LAND_RUN]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -224,7 +220,7 @@ jobs:
       - name: Open an issue when the landed runs cost more than the ones before them
         env:
           TITLE: The CPU cost of the landed runs rose past its bar
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.RELEASE.outputs.run }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.LAND_RUN.outputs.run }}
         run: |
           status=0
           sharp/bin/check ci-cost --landed > "$RUNNER_TEMP/cost" 2>&1 || status=$?

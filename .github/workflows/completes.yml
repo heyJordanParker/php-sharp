@@ -3,8 +3,7 @@ name: Spec guard
 # sharp/bin/spec on it, with a read-only token and no secrets. It runs on pull_request and on a push to land/**, as
 # sharp.yml runs, so the commit a builder pushes to master passed it. On pull_request it runs the pull request's own
 # workflow file, as every other required check does: it needs no secret, and GitHub's policy for public repositories blocks the trigger that runs the
-# base branch's copy, which failed every run of this file from 12-02 23:50 at startup (#1521). A pull request that changed these jobs lands only
-# with REVIEW, the reading of its whole diff.
+# base branch's copy, which failed every run of this file from 12-02 23:50 at startup (#1521).
 on:
   push:
     branches:
