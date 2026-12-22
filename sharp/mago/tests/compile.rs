@@ -690,9 +690,12 @@ fn compile_counting_analyzed(root: &Path) -> (Vec<String>, Vec<usize>) {
     (issue_lines(&output), analyzed)
 }
 
-/// The compiled files of `root`'s `.sharp` folder, by name, with their bytes.
+/// The compiled files of `root`'s `.sharp` folder, by name, with their bytes. The extension list's scan is left out,
+/// since it records the status of each folder, which differs between two compiles of one tree.
 fn compiled_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    generation_files(&newest_generation(root))
+    let mut files = generation_files(&newest_generation(root));
+    files.retain(|(name, _)| name != Path::new("extension-scan"));
+    files
 }
 
 /// The issue lines and the compiled files of a compile of `root` from scratch, with no `.sharp` folder to start from.

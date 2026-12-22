@@ -161,6 +161,22 @@ type Lowering = (Result<LoweredUnit, IssueCollection>, Option<Translation>);
 /// A file a folder keeps or lowered, its compilation there, and what the next compile into the folder keeps of it.
 type Made<'files, Written> = (&'files Arc<File>, Compilation<Written>, Option<Record>);
 
+/// The errors that refuse each file of one set of lowerings, and each file's place among a compile's lowerings.
+type Taken<'lowering> = (&'lowering HashMap<FileId, IssueCollection>, &'lowering HashMap<FileId, usize>);
+
+/// The law check [`IncrementalAnalysisService::compile_ahead`] runs: none.
+type NoLawCheck =
+    fn(Vec<Arc<Translation>>, &Reach, &HashSet<FileId>) -> std::io::Result<HashMap<FileId, IssueCollection>>;
+
+/// What [`IncrementalAnalysisService::compile_ahead`] lowered, which the next compile takes.
+pub(super) struct Ahead {
+    lowerings: Vec<Lowering>,
+    errors: HashMap<FileId, IssueCollection>,
+    lowered: HashMap<FileId, usize>,
+    /// The fingerprint of each inline form the lowerings inlined from.
+    forms: HashMap<Vec<u8>, u64>,
+}
+
 /// What a compile holds of one folder it compiles into while it lowers.
 struct Target<'folder, Written> {
     folder: Folder<'folder, Written>,
@@ -1455,6 +1471,52 @@ impl IncrementalAnalysisService {
     where
         Written: Send,
     {
+        self.compile_checking(folder, hosts, stamp, Some(check), standard_library, refusing)
+    }
+
+    /// Lowers the files [`Self::set_lowering_files`] names into `folder` alone, as [`Self::compile`] lowers them into
+    /// the folder the extension hosts load from, checking no law and recording none. The next [`Self::compile`] takes
+    /// each of these lowerings in place of lowering its file again, where it would lower the file the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Self::compile`] returns.
+    pub fn compile_ahead<Written>(
+        &mut self,
+        folder: Folder<'_, Written>,
+        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
+        standard_library: &Library,
+    ) -> Result<Compiled<Written>, OrchestratorError>
+    where
+        Written: Send,
+    {
+        self.lowered_ahead = None;
+        let unchecked = None::<NoLawCheck>;
+        let none_refused = |_| IssueCollection::default();
+        let (compiled, _) = self.compile_checking(folder, None, stamp, unchecked, standard_library, none_refused)?;
+
+        Ok(compiled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_checking<'folder, Written>(
+        &mut self,
+        folder: Folder<'folder, Written>,
+        hosts: Option<Folder<'folder, Written>>,
+        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
+        check: Option<
+            impl FnOnce(
+                Vec<Arc<Translation>>,
+                &Reach,
+                &HashSet<FileId>,
+            ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        >,
+        standard_library: &Library,
+        refusing: impl FnOnce(IssueCollection) -> IssueCollection,
+    ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
+    where
+        Written: Send,
+    {
         if !self.initialized {
             return Err(OrchestratorError::General("analyze() must be called before compile()".to_string()));
         }
@@ -1469,12 +1531,15 @@ impl IncrementalAnalysisService {
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
+        let ahead = if check.is_some() { self.lowered_ahead.take() } else { None };
+        let (mut lowerings, ahead) = match ahead {
+            Some(Ahead { lowerings, errors, lowered, forms }) => (lowerings, Some((errors, lowered, forms))),
+            None => (Vec::new(), None),
+        };
         let declarations = self.declarations_name();
         let reach = self.reach(declarations);
         let effects = self.effects_over(declarations);
         let reads = self.reads(effects);
-        let mut lowerings: Vec<Lowering> = Vec::new();
-
         // A library file inlines the forms whose body is one call of an engine function, which call no other form, so
         // no library file's lowering is needed to take them. Whether it keeps its compiled file reads their
         // fingerprints, and the files that keep theirs give the forms the others' lowering and keys read.
@@ -1484,13 +1549,12 @@ impl IncrementalAnalysisService {
         for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
             self.keep(target, &library, &reads, &engine_fingerprints, effects)?;
         }
-        self.lower_into(&mut first, &library, None, &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        self.lower_into(&mut first, &library, &[], &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let Some(hosts) = hosts.as_mut() {
-            let lowered = Some(&first);
             self.lower_into(
                 hosts,
                 &library,
-                lowered,
+                &[(&first.errors, &first.lowered)],
                 &engine_forms,
                 &reach,
                 effects,
@@ -1505,15 +1569,30 @@ impl IncrementalAnalysisService {
         let hosts_fingerprints = hosts_forms.as_deref().map(|forms| Fingerprints::of(forms, codex));
         let forms = self.inline_forms(forms);
         self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
-        self.lower_into(&mut first, &rest, None, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+        let taken: Vec<Taken<'_>> = ahead
+            .iter()
+            .filter(|(.., forms)| *forms == fingerprints.own)
+            .map(|(errors, lowered, _)| (errors, lowered))
+            .collect();
+        self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
             (hosts.as_mut(), hosts_forms, hosts_fingerprints)
         {
             self.keep(hosts, &rest, &reads, &hosts_fingerprints, effects)?;
             // A file lowers the same for both folders when it inlines the same forms in both.
-            let lowered = hosts_fingerprints.same_forms(&fingerprints).then_some(&first);
+            let taken: Vec<Taken<'_>> = hosts_fingerprints
+                .same_forms(&fingerprints)
+                .then_some((&first.errors, &first.lowered))
+                .into_iter()
+                .chain(
+                    ahead
+                        .iter()
+                        .filter(|(.., forms)| *forms == hosts_fingerprints.own)
+                        .map(|(errors, lowered, _)| (errors, lowered)),
+                )
+                .collect();
             let hosts_forms = self.inline_forms(hosts_forms);
-            self.lower_into(hosts, &rest, lowered, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
+            self.lower_into(hosts, &rest, &taken, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
         }
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
@@ -1544,7 +1623,7 @@ impl IncrementalAnalysisService {
             self.lower_into(
                 &mut first,
                 &refusals_checked_again,
-                None,
+                &[],
                 &forms,
                 &reach,
                 effects,
@@ -1554,92 +1633,25 @@ impl IncrementalAnalysisService {
         };
         lowering.end();
 
-        let laws = Phase::start("laws");
-        let translated_only: Vec<&Arc<File>> =
-            files.iter().filter(|file| rechecked.contains(&file.id) && first.kept.contains_key(&file.id)).collect();
-        let refusals = &first.errors;
-        let translation = Phase::start("translation");
-        let translated =
-            self.checked_all(&translated_only, &forms, refusals, effects, session.as_ref(), |checked, _, _| {
-                translate(checked, &reach, &self.codebase)
-            })?;
-        translation.end();
-        tracing::debug!(
-            "Kept the compiled file of {} PHP# files, lowered {} again, and translated {} more for the laws that reach them. \
-             Kept the refusal of {} more.",
-            first.kept.len(),
-            lowered_again.len(),
-            translated_only.len(),
-            first.kept_refusals.len(),
-        );
-        // Past the laws' translation only `law_refusals` reads what the analysis gave the lowering, of each file a law
-        // reaches, until the next analysis replaces it all, so every other file's goes before the compile stamps and
-        // writes.
-        let (_, reached_by_laws) = self.law_reach(&reach);
-        for (file_id, state) in &mut self.file_states {
-            if !reached_by_laws.contains(file_id) && state.lowering_input.is_some() {
-                state.release_lowering_input();
-            }
-        }
-        // A file the last analysis kept no lowering input for is analyzed again against the codebase that analysis saw,
-        // so it sends the provider requests that analysis sent, and every read their answers rest on is one the
-        // analysis already holds.
-        debug_assert!(
-            session.as_ref().is_none_or(|session| {
-                let lowering = session.take_reads();
-                let held = super::code_reads(&self.file_states, &self.pass_reads);
-                let held_issues = super::extension_reads(&self.file_states, &self.pass_reads);
-                lowering
-                    .files
-                    .values()
-                    .chain([&lowering.before_analysis])
-                    .all(|reads| held.includes(&reads.code) && held_issues.includes(&reads.issues))
-            }),
-            "lowering read the codebase where the analysis it follows did not"
-        );
-        let mut translations: Vec<Arc<Translation>> = library
-            .iter()
-            .chain(&rest)
-            .filter_map(|file| first.lowered.get(&file.id))
-            .filter_map(|lowering| lowerings[*lowering].1.take())
-            .map(Arc::new)
-            .collect();
-        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
-        // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
-        if !rechecked.is_empty() {
-            translations.extend(self.codex_translations()?);
-        }
-        let refused = check(translations, &reach, &errored)
-            .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
-        // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
-        // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again. When no law is
-        // checked again over the reach the stored checks were made over, those are this compile's checks.
-        let (law_files, _) = self.law_reach(&reach);
-        let checked_again =
-            |law_file: FileId| reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
-        match &mut self.checked_laws.stored {
-            Some(stored)
-                if stored.reach == Some(declarations) && !law_files.iter().any(|law_file| checked_again(*law_file)) =>
-            {
-                stored.analyzed.clear();
-                self.checked_laws.held.clear();
-            }
-            _ => {
-                let held = law_files
-                    .into_iter()
-                    .map(|law_file| {
-                        let refusals = match first.kept_refusals.get(&law_file) {
-                            _ if checked_again(law_file) => refused.get(&law_file).cloned().unwrap_or_default(),
-                            Some(RefusedFile::Laws(_, issues)) => issues.clone(),
-                            _ => IssueCollection::default(),
-                        };
-                        (law_file, CheckedLaw::new(refusals, &reach, law_file))
-                    })
-                    .collect();
-                self.checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
-            }
-        }
-        laws.end();
+        let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
+        let refused = match check {
+            Some(check) => self.check_laws(
+                check,
+                &first,
+                &files,
+                &library,
+                &rest,
+                &forms,
+                &reach,
+                session.as_ref(),
+                declarations,
+                &errored,
+                &lowered_again,
+                &rechecked,
+                &mut lowerings,
+            )?,
+            None => HashMap::default(),
+        };
 
         let inputs = Phase::start("inputs");
         let read_by_every_file: HashSet<FileId> =
@@ -1774,6 +1786,7 @@ impl IncrementalAnalysisService {
         stamps.extend(stamp_each(&stamp, read_paths)?);
         inputs.end();
         let write = Phase::start("write");
+        let made_ahead = forms_ahead.map(|forms| (first.errors.clone(), first.lowered.clone(), forms));
         let compiled = self.compiled(
             first,
             first_inputs,
@@ -1800,8 +1813,124 @@ impl IncrementalAnalysisService {
             None => None,
         };
         write.end();
+        if let Some((errors, lowered, forms)) = made_ahead {
+            self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
+        }
 
         Ok((compiled, hosts))
+    }
+
+    /// Checks again, through `check`, the laws of each law file a file of `lowered_again` reaches, keeps each law
+    /// file's check, and gives the issues of each file whose law is not proved.
+    #[allow(clippy::too_many_arguments)]
+    fn check_laws<Written>(
+        &mut self,
+        check: impl FnOnce(
+            Vec<Arc<Translation>>,
+            &Reach,
+            &HashSet<FileId>,
+        ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
+        first: &Target<'_, Written>,
+        files: &[Arc<File>],
+        library: &[&Arc<File>],
+        rest: &[&Arc<File>],
+        forms: &InlineForms,
+        reach: &Reach,
+        session: Option<&ExternalAnalysisSession>,
+        declarations: ObjectId,
+        errored: &HashSet<FileId>,
+        lowered_again: &HashSet<FileId>,
+        rechecked: &HashSet<FileId>,
+        lowerings: &mut [Lowering],
+    ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
+        let laws = Phase::start("laws");
+        let translated_only: Vec<&Arc<File>> =
+            files.iter().filter(|file| rechecked.contains(&file.id) && first.kept.contains_key(&file.id)).collect();
+        let refusals = &first.errors;
+        let effects = self.effects_over(declarations);
+        let translation = Phase::start("translation");
+        let translated = self.checked_all(&translated_only, forms, refusals, effects, session, |checked, _, _| {
+            translate(checked, reach, &self.codebase)
+        })?;
+        translation.end();
+        tracing::debug!(
+            "Kept the compiled file of {} PHP# files, lowered {} again, and translated {} more for the laws that reach them. \
+             Kept the refusal of {} more.",
+            first.kept.len(),
+            lowered_again.len(),
+            translated_only.len(),
+            first.kept_refusals.len(),
+        );
+        // Past the laws' translation only `law_refusals` reads what the analysis gave the lowering, of each file a law
+        // reaches, until the next analysis replaces it all, so every other file's goes before the compile stamps and
+        // writes.
+        let (_, reached_by_laws) = self.law_reach(reach);
+        for (file_id, state) in &mut self.file_states {
+            if !reached_by_laws.contains(file_id) && state.lowering_input.is_some() {
+                state.release_lowering_input();
+            }
+        }
+        // A file the last analysis kept no lowering input for is analyzed again against the codebase that analysis saw,
+        // so it sends the provider requests that analysis sent, and every read their answers rest on is one the
+        // analysis already holds.
+        debug_assert!(
+            session.is_none_or(|session| {
+                let lowering = session.take_reads();
+                let held = super::code_reads(&self.file_states, &self.pass_reads);
+                let held_issues = super::extension_reads(&self.file_states, &self.pass_reads);
+                lowering
+                    .files
+                    .values()
+                    .chain([&lowering.before_analysis])
+                    .all(|reads| held.includes(&reads.code) && held_issues.includes(&reads.issues))
+            }),
+            "lowering read the codebase where the analysis it follows did not"
+        );
+        let mut translations: Vec<Arc<Translation>> = library
+            .iter()
+            .chain(rest)
+            .filter_map(|file| first.lowered.get(&file.id))
+            .filter_map(|lowering| lowerings[*lowering].1.take())
+            .map(Arc::new)
+            .collect();
+        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
+        // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
+        if !rechecked.is_empty() {
+            translations.extend(self.codex_translations()?);
+        }
+        let refused = check(translations, reach, errored)
+            .map_err(|error| OrchestratorError::General(format!("The laws could not be checked: {error}.")))?;
+        // Each law file's check: this one's for a law file whose laws were checked again, and its kept refusal for the
+        // rest, which [`Self::law_refusals`] answers from until a file it reaches is analyzed again. When no law is
+        // checked again over the reach the stored checks were made over, those are this compile's checks.
+        let (law_files, _) = self.law_reach(reach);
+        let checked_again =
+            |law_file: FileId| reach.files(law_file).iter().any(|file_id| lowered_again.contains(file_id));
+        match &mut self.checked_laws.stored {
+            Some(stored)
+                if stored.reach == Some(declarations) && !law_files.iter().any(|law_file| checked_again(*law_file)) =>
+            {
+                stored.analyzed.clear();
+                self.checked_laws.held.clear();
+            }
+            _ => {
+                let held = law_files
+                    .into_iter()
+                    .map(|law_file| {
+                        let refusals = match first.kept_refusals.get(&law_file) {
+                            _ if checked_again(law_file) => refused.get(&law_file).cloned().unwrap_or_default(),
+                            Some(RefusedFile::Laws(_, issues)) => issues.clone(),
+                            _ => IssueCollection::default(),
+                        };
+                        (law_file, CheckedLaw::new(refusals, reach, law_file))
+                    })
+                    .collect();
+                self.checked_laws = LawChecks { held, reach: Some(declarations), stored: None };
+            }
+        }
+        laws.end();
+
+        Ok(refused)
     }
 
     /// Keeps in `target` each of `files` whose key holds in its folder, as [`Self::kept`] finds it with `reads`, `forms`
@@ -1915,15 +2044,15 @@ impl IncrementalAnalysisService {
     }
 
     /// Lowers for `target` each of `files` its folder keeps no compiled file or refusal of, with `forms` to inline, as
-    /// [`Self::lower_all`] lowers it, into `lowerings`. A file `lowered` lowered and neither target refuses takes that
-    /// lowering instead, since a file's lowering rests only on its errors and the forms it inlines, which `lowered`
-    /// passes only when they are `target`'s.
+    /// [`Self::lower_all`] lowers it, into `lowerings`. A file one of `taken` lowered, which neither it nor `target`
+    /// refuses, takes that lowering instead, since a file's lowering rests only on its errors and the forms it inlines,
+    /// and `taken` holds only those that inline `target`'s.
     #[allow(clippy::too_many_arguments)]
     fn lower_into<Written>(
         &self,
         target: &mut Target<'_, Written>,
         files: &[&Arc<File>],
-        lowered: Option<&Target<'_, Written>>,
+        taken: &[Taken<'_>],
         forms: &InlineForms,
         reach: &Reach,
         effects: &Effects,
@@ -1935,16 +2064,19 @@ impl IncrementalAnalysisService {
             .iter()
             .filter(|file| !target.kept.contains_key(&file.id) && !target.kept_refusals.contains_key(&file.id))
         {
-            let taken = lowered
-                .filter(|lowered| !lowered.errors.contains_key(&file.id) && !target.errors.contains_key(&file.id))
-                .and_then(|lowered| lowered.lowered.get(&file.id));
-            match taken {
+            let found = taken.iter().find_map(|(errors, lowered)| {
+                let refused = errors.contains_key(&file.id) || target.errors.contains_key(&file.id);
+
+                lowered.get(&file.id).filter(|_| !refused)
+            });
+            match found {
                 Some(lowering) => {
                     target.lowered.insert(file.id, *lowering);
                 }
                 None => stale.push(*file),
             }
         }
+        self.count(|work| work.lowered.extend(stale.iter().map(|file| file.id)));
         let lowered = self.lower_all(&stale, forms, &target.errors, reach, effects, session)?;
         for (file, lowered) in stale.iter().zip(lowered) {
             target.lowered.insert(file.id, lowerings.len());

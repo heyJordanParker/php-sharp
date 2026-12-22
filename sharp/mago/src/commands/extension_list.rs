@@ -7,6 +7,7 @@
 //! lives in it.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -32,6 +33,8 @@ pub(crate) const EXTENSIONS: &str = "extensions.json";
 pub(crate) const SCAN: &str = "extension-scan";
 
 const OPTIONAL: [&str; 5] = ["gd", "igbinary", "imagick", "pgsql", "redis"];
+
+const PACKAGES: &str = "vendor";
 
 const SKIPPED_FOLDERS: [&str; 3] = [".sharp", ".git", "node_modules"];
 
@@ -112,28 +115,51 @@ struct Folder {
     files: Vec<String>,
 }
 
-fn entries_of(folders: &ListedFolders, path: &Path) -> Vec<(String, EntryKind)> {
-    if let Some(listed) = path.to_str().and_then(|key| folders.get(key)) {
-        return listed.entries().to_vec();
-    }
-    let Ok(read) = std::fs::read_dir(path) else {
-        return Vec::new();
-    };
-    read.flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let kind = entry.file_type().ok()?;
-            let kind = if kind.is_symlink() {
-                EntryKind::Link
-            } else if kind.is_dir() {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            };
+/// A folder's status before a build read it, and the names of its folders and of its source files, which the next build
+/// takes in place of opening it while its status holds.
+#[derive(Clone)]
+struct Kept {
+    status: Status,
+    folders: Vec<String>,
+    files: Vec<String>,
+}
 
-            Some((name, kind))
-        })
-        .collect()
+fn named(entries: impl IntoIterator<Item = (String, EntryKind)>) -> (Vec<String>, Vec<String>) {
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for (name, kind) in entries {
+        if kind == EntryKind::Folder {
+            if !SKIPPED_FOLDERS.contains(&name.as_str()) {
+                folders.push(name);
+            }
+        } else if is_source(&name) {
+            files.push(name);
+        }
+    }
+    folders.sort_unstable();
+    files.sort_unstable();
+
+    (folders, files)
+}
+
+fn read_folder(path: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(read) = std::fs::read_dir(path) else {
+        return (Vec::new(), Vec::new());
+    };
+
+    named(read.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let kind = entry.file_type().ok()?;
+        let kind = if kind.is_symlink() {
+            EntryKind::Link
+        } else if kind.is_dir() {
+            EntryKind::Folder
+        } else {
+            EntryKind::File
+        };
+
+        Some((name, kind))
+    }))
 }
 
 fn is_source(name: &str) -> bool {
@@ -143,29 +169,67 @@ fn is_source(name: &str) -> bool {
         .is_some_and(|extension| SOURCE_EXTENSIONS.contains(&extension))
 }
 
-fn source_folders(root: &Path, folders: &ListedFolders) -> Vec<Folder> {
-    let mut found = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(path) = pending.pop() {
-        let mut files = Vec::new();
-        for (name, kind) in entries_of(folders, &path) {
-            if kind == EntryKind::Folder {
-                if !SKIPPED_FOLDERS.contains(&name.as_str()) {
-                    pending.push(path.join(name));
+/// What a walk of `top`, a folder of the project at `root`, finds: each folder with a source file, and what the next
+/// build keeps of each folder `listed`, the build's walk, doesn't hold. A folder whose status is the one `last` holds is
+/// not opened. `skipped` is left out, with what it holds.
+struct Walk<'walk> {
+    root: &'walk Path,
+    listed: &'walk ListedFolders,
+    last: &'walk HashMap<&'walk str, Kept>,
+    started: i64,
+}
+
+impl Walk<'_> {
+    fn folders(&self, top: &Path, skipped: Option<&Path>) -> (Vec<Folder>, BTreeMap<String, Kept>) {
+        let mut found = Vec::new();
+        let mut kept = BTreeMap::new();
+        let mut pending = vec![top.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            if skipped == Some(path.as_path()) {
+                continue;
+            }
+            let relative = path.strip_prefix(self.root).unwrap_or(&path).to_string_lossy().into_owned();
+            let (folders, files) = if let Some(listed) = path.to_str().and_then(|key| self.listed.get(key)) {
+                named(listed.entries().iter().cloned())
+            } else if let Ok(metadata) = std::fs::metadata(&path) {
+                let status = Status::of(&metadata);
+                let held = match self.last.get(relative.as_str()) {
+                    Some(last) if last.status == status => last.clone(),
+                    _ => {
+                        let (folders, files) = read_folder(&path);
+
+                        Kept { status, folders, files }
+                    }
+                };
+                let names = (held.folders.clone(), held.files.clone());
+                if status.is_older_than(self.started) {
+                    kept.insert(relative.clone(), held);
                 }
-            } else if is_source(&name) {
-                files.push(name);
+
+                names
+            } else {
+                continue;
+            };
+            pending.extend(folders.iter().map(|name| path.join(name)));
+            if !files.is_empty() {
+                found.push(Folder { relative, path, files });
             }
         }
-        if !files.is_empty() {
-            files.sort_unstable();
-            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
-            found.push(Folder { relative, path, files });
-        }
-    }
-    found.sort_unstable_by(|left, right| left.relative.cmp(&right.relative));
+        found.sort_unstable_by(|left, right| left.relative.cmp(&right.relative));
 
-    found
+        (found, kept)
+    }
+}
+
+/// The hash of the set of packages installed at `root`, as `composer.lock` and Composer's record of what it installed
+/// say, or none where Composer installed none.
+fn installed_packages(root: &Path) -> Option<[u8; 16]> {
+    let installed = std::fs::read(root.join(PACKAGES).join("composer/installed.json")).ok()?;
+    let mut bytes = std::fs::read(root.join("composer.lock")).unwrap_or_default();
+    bytes.push(0);
+    bytes.extend(installed);
+
+    Some(unit::source_hash(&bytes))
 }
 
 fn required_extensions(manifest: &serde_json::Value, into: &mut BTreeSet<&'static str>) {
@@ -212,29 +276,108 @@ struct Scanned {
     uses: u8,
 }
 
+/// What the last build kept: the hash of the installed packages with the extensions they use, each folder's names, and
+/// each folder's files' digest with the extensions they use.
+#[derive(Default)]
 struct Previous<'bytes> {
-    folders: HashMap<&'bytes [u8], ([u8; 16], u8)>,
+    packages: Option<([u8; 16], u8)>,
+    kept: HashMap<&'bytes str, Kept>,
+    folders: HashMap<&'bytes str, ([u8; 16], u8)>,
 }
 
-fn previous_scan<'bytes>(bytes: Option<&'bytes [u8]>, checker: [u8; 16]) -> Previous<'bytes> {
-    let mut folders = HashMap::default();
-    let Some(mut rest) = bytes.and_then(|bytes| bytes.strip_prefix(checker.as_slice())) else {
-        return Previous { folders };
-    };
-    while rest.len() >= 4 {
-        let (length, after) = rest.split_at(4);
-        let length = u32::from_le_bytes([length[0], length[1], length[2], length[3]]) as usize;
-        if after.len() < length + 17 {
-            return Previous { folders: HashMap::default() };
-        }
-        let (path, after) = after.split_at(length);
-        let mut digest = [0; 16];
-        digest.copy_from_slice(&after[..16]);
-        folders.insert(path, (digest, after[16]));
-        rest = &after[17..];
+fn take<'bytes>(rest: &mut &'bytes [u8], length: usize) -> Option<&'bytes [u8]> {
+    let (taken, after) = rest.split_at_checked(length)?;
+    *rest = after;
+
+    Some(taken)
+}
+
+fn take_array<const LENGTH: usize>(rest: &mut &[u8]) -> Option<[u8; LENGTH]> {
+    take(rest, LENGTH)?.try_into().ok()
+}
+
+fn take_count(rest: &mut &[u8]) -> Option<usize> {
+    Some(u32::from_le_bytes(take_array(rest)?) as usize)
+}
+
+fn take_text<'bytes>(rest: &mut &'bytes [u8]) -> Option<&'bytes str> {
+    let length = take_count(rest)?;
+
+    std::str::from_utf8(take(rest, length)?).ok()
+}
+
+fn take_names(rest: &mut &[u8]) -> Option<Vec<String>> {
+    (0..take_count(rest)?).map(|_| take_text(rest).map(str::to_owned)).collect()
+}
+
+fn decode_scan(mut rest: &[u8]) -> Option<Previous<'_>> {
+    let rest = &mut rest;
+    let mut previous = Previous::default();
+    if take_array::<1>(rest)? == [1] {
+        previous.packages = Some((take_array(rest)?, take_array::<1>(rest)?[0]));
+    }
+    for _ in 0..take_count(rest)? {
+        let path = take_text(rest)?;
+        let size = u64::from_le_bytes(take_array(rest)?);
+        let modified = i64::from_le_bytes(take_array(rest)?);
+        let inode = u64::from_le_bytes(take_array(rest)?);
+        let device = u64::from_le_bytes(take_array(rest)?);
+        let status = Status(size, modified, inode, device);
+        previous.kept.insert(path, Kept { status, folders: take_names(rest)?, files: take_names(rest)? });
+    }
+    while !rest.is_empty() {
+        let path = take_text(rest)?;
+        previous.folders.insert(path, (take_array(rest)?, take_array::<1>(rest)?[0]));
     }
 
-    Previous { folders }
+    Some(previous)
+}
+
+fn put_count(into: &mut Vec<u8>, count: usize) {
+    into.extend_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
+}
+
+fn put_text(into: &mut Vec<u8>, text: &str) {
+    put_count(into, text.len());
+    into.extend_from_slice(text.as_bytes());
+}
+
+fn put_names(into: &mut Vec<u8>, names: &[String]) {
+    put_count(into, names.len());
+    for name in names {
+        put_text(into, name);
+    }
+}
+
+fn encode_scan(
+    checker: [u8; 16],
+    packages: Option<([u8; 16], u8)>,
+    kept: &BTreeMap<String, Kept>,
+    scanned: &[Scanned],
+) -> Vec<u8> {
+    let mut scan = checker.to_vec();
+    scan.push(u8::from(packages.is_some()));
+    if let Some((hash, uses)) = packages {
+        scan.extend_from_slice(&hash);
+        scan.push(uses);
+    }
+    put_count(&mut scan, kept.len());
+    for (path, folder) in kept {
+        put_text(&mut scan, path);
+        scan.extend_from_slice(&folder.status.0.to_le_bytes());
+        scan.extend_from_slice(&folder.status.1.to_le_bytes());
+        scan.extend_from_slice(&folder.status.2.to_le_bytes());
+        scan.extend_from_slice(&folder.status.3.to_le_bytes());
+        put_names(&mut scan, &folder.folders);
+        put_names(&mut scan, &folder.files);
+    }
+    for folder in scanned {
+        put_text(&mut scan, &folder.relative);
+        scan.extend_from_slice(&folder.digest);
+        scan.push(folder.uses);
+    }
+
+    scan
 }
 
 fn mask_of(used: &BTreeSet<&'static str>) -> u8 {
@@ -269,11 +412,16 @@ fn digest_of(folder: &Folder, started: i64) -> Option<[u8; 16]> {
 fn scan_folder(owners: &Owners, previous: &Previous<'_>, folder: &Folder, started: i64) -> Scanned {
     let digest = digest_of(folder, started);
     if let Some(digest) = digest
-        && let Some((held, uses)) = previous.folders.get(folder.relative.as_bytes())
+        && let Some((held, uses)) = previous.folders.get(folder.relative.as_str())
         && *held == digest
     {
         return Scanned { relative: folder.relative.clone(), digest, uses: *uses };
     }
+
+    Scanned { relative: folder.relative.clone(), digest: digest.unwrap_or([0; 16]), uses: uses_in(owners, folder) }
+}
+
+fn uses_in(owners: &Owners, folder: &Folder) -> u8 {
     let mut used = BTreeSet::new();
     for name in &folder.files {
         let path = folder.path.join(name);
@@ -282,13 +430,14 @@ fn scan_folder(owners: &Owners, previous: &Previous<'_>, folder: &Folder, starte
         }
     }
 
-    Scanned { relative: folder.relative.clone(), digest: digest.unwrap_or([0; 16]), uses: mask_of(&used) }
+    mask_of(&used)
 }
 
 /// The [`EXTENSIONS`] file of the project at `root`: the optional extensions, and the ones its build loads, with the
-/// scan of this build. A folder whose files' statuses are the ones `previous`, the scan of the last build made under
-/// `checker`, holds keeps the uses it holds, and every other folder's files are read again. `folders` are the folders
-/// the build's walk listed, whose entries the scan reads in place of walking them again.
+/// scan of this build. `previous` is the scan of the last build made under `checker`. While the installed packages are
+/// the ones it holds, no folder of a package is opened. A folder of the project whose files' statuses are the ones it
+/// holds keeps the uses it holds, and every other folder's files are read again. `folders` are the folders the build's
+/// walk listed, whose entries the scan reads in place of walking them again.
 ///
 /// # Errors
 ///
@@ -303,24 +452,33 @@ pub(crate) fn extensions_json(
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX));
-    let previous = previous_scan(previous, checker);
-    let scanned: Vec<Scanned> = source_folders(root, folders)
-        .par_iter()
-        .map(|folder| scan_folder(&owners, &previous, folder, started))
-        .collect();
+    let previous =
+        previous.and_then(|bytes| bytes.strip_prefix(checker.as_slice())).and_then(decode_scan).unwrap_or_default();
+    let walk = Walk { root, listed: folders, last: &previous.kept, started };
+    let installed = installed_packages(root);
+    let vendor = root.join(PACKAGES);
+    let (found, kept) = walk.folders(root, installed.is_some().then_some(vendor.as_path()));
+    let scanned: Vec<Scanned> =
+        found.par_iter().map(|folder| scan_folder(&owners, &previous, folder, started)).collect();
+    let packages = installed.map(|hash| {
+        let uses = match previous.packages {
+            Some((held, uses)) if held == hash => uses,
+            _ => {
+                let (found, _) = walk.folders(&vendor, None);
+
+                found.par_iter().map(|folder| uses_in(&owners, folder)).reduce(|| 0, |left, right| left | right)
+            }
+        };
+
+        (hash, uses)
+    });
     let mut load = required_by_composer(root);
-    let mut scan = checker.to_vec();
-    for folder in &scanned {
-        load.extend(uses_of(folder.uses));
-        scan.extend_from_slice(&u32::try_from(folder.relative.len()).unwrap_or(u32::MAX).to_le_bytes());
-        scan.extend_from_slice(folder.relative.as_bytes());
-        scan.extend_from_slice(&folder.digest);
-        scan.push(folder.uses);
-    }
+    load.extend(packages.iter().flat_map(|(_, uses)| uses_of(*uses)));
+    load.extend(scanned.iter().flat_map(|folder| uses_of(folder.uses)));
     let mut json = serde_json::to_vec_pretty(&serde_json::json!({"managed": OPTIONAL, "load": load}))?;
     json.push(b'\n');
 
-    Ok(ExtensionList { json, scan })
+    Ok(ExtensionList { json, scan: encode_scan(checker, packages, &kept, &scanned) })
 }
 
 #[cfg(test)]
@@ -398,6 +556,48 @@ mod tests {
         write(root, "app/b.phtml", "<?php\necho 3;\n\n");
         let fourth = extensions_json(root, &folders, Some(&third.scan), CHECKER).unwrap();
         assert!(loaded(&fourth).is_empty());
+    }
+
+    #[test]
+    fn a_package_file_changes_the_list_once_the_installed_packages_change() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let folders = ListedFolders::default();
+        write(root, "composer.lock", "{}\n");
+        write(root, "vendor/composer/installed.json", "{}\n");
+        write(root, "vendor/acme/kv/src/Kv.php", "<?php\necho 1;\n");
+        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        assert!(loaded(&first).is_empty());
+
+        write(root, "vendor/acme/kv/src/Kv.php", "<?php\nnew \\Redis();\n");
+        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        assert!(loaded(&second).is_empty());
+
+        write(root, "vendor/composer/installed.json", "{\"packages\": []}\n");
+        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        assert_eq!(loaded(&third), ["redis"]);
+
+        let fourth = extensions_json(root, &folders, Some(&third.scan), CHECKER).unwrap();
+        assert_eq!(loaded(&fourth), ["redis"]);
+        assert_eq!(fourth.scan, third.scan);
+    }
+
+    #[test]
+    fn a_file_added_in_a_folder_the_listing_does_not_cover_changes_the_list() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let folders = ListedFolders::default();
+        write(root, "tools/deep/a.php", "<?php\necho 1;\n");
+        let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+        assert!(loaded(&first).is_empty());
+
+        write(root, "tools/deep/made.php", "<?php\nimagecreate(1, 1);\n");
+        let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+        assert_eq!(loaded(&second), ["gd"]);
+
+        write(root, "tools/deep/er/kv.php", "<?php\nnew \\Redis();\n");
+        let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
+        assert_eq!(loaded(&third), ["gd", "redis"]);
     }
 
     #[test]

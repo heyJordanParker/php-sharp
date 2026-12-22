@@ -24,6 +24,7 @@ use mago_objects::Objects;
 use mago_orchestrator::error::OrchestratorError;
 use mago_orchestrator::service::incremental_analysis::IncrementalAnalysisService;
 use mago_orchestrator::service::incremental_analysis::Scans;
+use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
 use mago_orchestrator::service::incremental_analysis::compile::ExternAttributes;
@@ -55,10 +56,9 @@ pub struct Server {
     database: Database<'static>,
     service: IncrementalAnalysisService,
     scope: Option<Scope>,
-    lowering: Option<Scope>,
 }
 
-/// Whether a file is one [`Server::scoped_to`] reports in or [`Server::lowering_only`] lowers.
+/// Whether a file is one [`Server::scoped_to`] reports in.
 type Scope = Box<dyn Fn(&File) -> bool + Send + Sync>;
 
 impl Server {
@@ -79,7 +79,7 @@ impl Server {
             .with_progress_bars(use_progress_bars)
             .with_autoloader(autoloader);
 
-        Self { database, service, scope: None, lowering: None }
+        Self { database, service, scope: None }
     }
 
     /// Keep, from each analysis from scratch, what it gives the lowering of each PHP# file, so [`Server::compile`]
@@ -88,6 +88,19 @@ impl Server {
     pub fn keeping_lowering_inputs(mut self) -> Self {
         self.service = self.service.keeping_lowering_inputs();
         self
+    }
+
+    /// Keep a record of what the server analyzes and compiles again, which [`Server::work`] reads.
+    #[must_use]
+    pub fn recording_work(mut self) -> Self {
+        self.service = self.service.recording_work();
+        self
+    }
+
+    /// What the server did since [`Server::recording_work`], or nothing when no caller asked.
+    #[must_use]
+    pub fn work(&self) -> Work {
+        self.service.work()
     }
 
     /// Keep, from each analysis from scratch, the first scan of each file, which [`Server::take_scans`] hands to the
@@ -134,15 +147,6 @@ impl Server {
     #[must_use]
     pub fn scoped_to(mut self, scope: impl Fn(&File) -> bool + Send + Sync + 'static) -> Self {
         self.scope = Some(Box::new(scope));
-        self
-    }
-
-    /// Lower only the files `lowering` holds in [`Server::compile`], which still analyzes the whole workspace and
-    /// reports as [`Server::scoped_to`] says. A file outside it is in the analysis and is never lowered, kept or
-    /// written. A server with none lowers every PHP# file of the workspace.
-    #[must_use]
-    pub fn lowering_only(mut self, lowering: impl Fn(&File) -> bool + Send + Sync + 'static) -> Self {
-        self.lowering = Some(Box::new(lowering));
         self
     }
 
@@ -230,18 +234,6 @@ impl Server {
         folders: &CanonicalFolders,
     ) -> Result<bool, ServerError> {
         Ok(self.service.restore(objects, root, key, hosts, folders)?)
-    }
-
-    /// Take the analysis `restored` holds as the server's last, in memory, as [`IncrementalAnalysisService::start_from`]
-    /// does, so [`Server::analyze_changed`] rechecks only the files whose contents differ in this server's database.
-    /// Returns whether it took it: it takes none when `restored` holds no analysis, and the next pass analyzes the whole
-    /// workspace.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError`] when the extensions' codebase scan plan can't be made.
-    pub fn start_from(&mut self, restored: &Server) -> Result<bool, ServerError> {
-        Ok(self.service.start_from(&restored.service)?)
     }
 
     /// Analyze with the extension hosts of `plugin_registry`, whose key is `hosts`, as their own analysis over the one
@@ -345,13 +337,30 @@ impl Server {
     where
         Written: Send,
     {
-        let lowering = self
-            .lowering
-            .as_ref()
-            .map(|lowering| self.database.files().filter(|file| lowering(file)).map(|file| file.id).collect());
-        self.service.set_lowering_files(lowering);
+        self.service.set_lowering_files(None);
 
         self.service.compile(folder, hosts, stamp, check, standard_library, refusing).map_err(ServerError::from)
+    }
+
+    /// Lower the files of `files` alone into `folder`, before [`Server::compile`], as
+    /// [`IncrementalAnalysisService::compile_ahead`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors [`Server::compile`] returns.
+    pub fn compile_ahead<Written>(
+        &mut self,
+        files: HashSet<FileId>,
+        folder: Folder<'_, Written>,
+        stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
+        standard_library: &Library,
+    ) -> Result<Compiled<Written>, ServerError>
+    where
+        Written: Send,
+    {
+        self.service.set_lowering_files(Some(files));
+
+        self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
     }
 
     /// The issues that refuse the laws of the last analysis, as `mago compile` reports them: the refusals of each law

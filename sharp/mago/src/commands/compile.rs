@@ -1470,17 +1470,15 @@ fn holds_compiled(
 }
 
 /// Lowers what the extension hosts of `hosts` load as their workers start, [`hosts_reach`], alone into their folder of
-/// the project at `root`, whose source files are `sources`, against `library` and its codex `codex`, unless the folder
-/// holds a current compiled file of each of those files already, as `previous`, the record of the folder's last compile,
-/// says, [`holds_compiled`]: the compiled file of each of those files of
-/// `database`, the project's database as [`with_packages`] gives it, and the folder's [`REPORT`] of those it refuses,
-/// so a worker that loads one gets the checker's errors, published as the folder's newest generation, which keeps every
-/// other file of the generation before it, so the compile of the whole project that follows writes the rest of the
-/// folder and its record. The analysis keeps every file of `database` and lowers only the reach, so one restored from
-/// the project's stored analysis rechecks the files a save changed and the files that read them, and runs as the
-/// hosts' compile does, without the hosts, on an orchestrator of its own, since the compile's orchestrator records what
-/// the hosts are asked. Each input is stamped from the run's `stamps`. Returns that reach, with each file whose
-/// compiled file it wrote.
+/// the project at `root`, whose source files are `sources`, against `library`, unless the folder holds a current
+/// compiled file of each of those files already, as `previous`, the record of the folder's last compile, says,
+/// [`holds_compiled`]: the compiled file of each of those files of `server`'s database, and the folder's [`REPORT`] of
+/// those it refuses, so a worker that loads one gets the checker's errors, published as the folder's newest generation,
+/// which keeps every other file of the generation before it, so the compile of the whole project that follows writes
+/// the rest of the folder and its record. They are lowered from the analysis `server` holds, the one the compile of the
+/// whole project checks, which takes each lowering in place of lowering its file again, [`Server::compile_ahead`]. The
+/// files the hosts load are found from the analysis too when `restored` is the record it was restored under. Each input
+/// is stamped from the run's `stamps`. Returns that reach, with each file whose compiled file it wrote.
 ///
 /// # Errors
 ///
@@ -1492,39 +1490,28 @@ fn write_hosts_reach(
     hosts: &HostsCompile,
     previous: Option<&Record>,
     sources: &BTreeMap<String, Found>,
-    database: &Database<'static>,
+    server: &mut Server,
     library: &unit::Library,
-    codex: Option<Arc<LibraryCodex>>,
     verdicts: &Verdicts,
     stamps: &unit::Stamps,
-    restored: Option<&Restored<'_>>,
+    restored: Option<&Record>,
 ) -> Result<HostsReach, Error> {
-    let mut reach = hosts_reach(configuration, root, hosts, database, restored);
+    let restored = restored.map(|record| Restored {
+        server,
+        record,
+        root,
+        sources,
+        verdicts,
+        names: OnceLock::new(),
+        extern_files: OnceLock::new(),
+    });
+    let database = server.database();
+    let mut reach = hosts_reach(configuration, root, hosts, database, restored.as_ref());
+    drop(restored);
     if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
-    let alone = database.clone();
-    let orchestrator = whole_workspace(configuration, ColorChoice::Never, false)?;
-    let lowered = reach.files.clone();
-    let mut server = Server::new(alone, decode_prelude, server_settings(&orchestrator))
-        .with_library(codex)
-        .keeping_lowering_inputs()
-        .lowering_only(move |file: &File| lowered.contains(&file.id));
-    if let Some(restored) = restored {
-        server.start_from(restored.server)?;
-    }
-    server.analyze_changed()?;
     let held = server.database().read_only();
-    #[cfg(test)]
-    HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((
-        root.to_path_buf(),
-        server
-            .analyzed_files()
-            .iter()
-            .filter_map(|file_id| held.get_ref(file_id).ok())
-            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
-            .collect(),
-    ));
     let folder = &hosts.folder;
     make_hosts_folder(folder, root);
     let objects = Objects::at(folder.join(sharp::OBJECTS));
@@ -1548,17 +1535,15 @@ fn write_hosts_reach(
     // compile of the whole project reports it.
     let printing = std::panic::take_hook();
     std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
-    let compilations = server.compile(
+    let compilations = server.compile_ahead(
+        reach.files.clone(),
         Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
-        None,
         |path| stamps.stamp(path),
-        |_, _, _| Ok(Default::default()),
         library,
-        |_| IssueCollection::default(),
     );
     std::panic::set_hook(printing);
     drop((compiled, intact, write));
-    let ((compilations, compiled_files), _) = compilations?;
+    let (compilations, compiled_files) = compilations?;
     let mut refused = IssueCollection::default();
     #[cfg(test)]
     let mut lowered = BTreeSet::new();
@@ -1938,10 +1923,40 @@ struct EveryFile {
 #[cfg(test)]
 static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 
-/// The root of each compile [`write_hosts_reach`] ran and the names of the files its reach's analysis analyzed, which
-/// the tests of what an edit analyzes compare.
+/// The root of each analysis a compile ran and the names of the files it analyzed, which the tests of what an edit
+/// analyzes compare.
 #[cfg(test)]
-static HOSTS_ANALYZED: Mutex<Vec<(PathBuf, BTreeSet<String>)>> = Mutex::new(Vec::new());
+static ANALYZED: Mutex<Vec<(PathBuf, BTreeSet<String>)>> = Mutex::new(Vec::new());
+
+/// The root of each compile and the name of each file it lowered, once for each time, which the tests of what an edit
+/// lowers count.
+#[cfg(test)]
+static LOWERINGS: Mutex<Vec<(PathBuf, Vec<String>)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn record_analysis(root: &Path, server: &Server) {
+    let database = server.database().read_only();
+    let names = server
+        .analyzed_files()
+        .iter()
+        .filter_map(|file_id| database.get_ref(file_id).ok())
+        .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+        .collect();
+    ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), names));
+}
+
+#[cfg(test)]
+fn record_lowerings(root: &Path, server: &Server) {
+    let database = server.database().read_only();
+    let names = server
+        .work()
+        .lowered
+        .iter()
+        .filter_map(|file_id| database.get_ref(file_id).ok())
+        .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+        .collect();
+    LOWERINGS.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), names));
+}
 
 /// The root of each compile [`write_hosts_reach`] ran and the names of the files it lowered, which the tests of what an
 /// edit lowers compare.
@@ -2273,8 +2288,7 @@ fn publish_server_settings(
     let list = current.join(extension_list::EXTENSIONS);
     if read_ref(&current).is_none()
         || (read_in_generation(&current, &path)?.as_deref() == Some(settings.as_slice())
-            && read_in_generation(&current, &list)?.as_deref() == Some(extensions.json.as_slice())
-            && last_scan.as_deref() == Some(extensions.scan.as_slice()))
+            && read_in_generation(&current, &list)?.as_deref() == Some(extensions.json.as_slice()))
     {
         return Ok(true);
     }
@@ -3264,7 +3278,7 @@ fn compiled_unless_overtaken(
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
     // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
     // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
-    let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id));
+    let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
     // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
     // names of each file the last compile recorded as it is now. One it can't restore leaves the server to analyze the whole workspace.
     let restored = match &analysis {
@@ -3274,6 +3288,9 @@ fn compiled_unless_overtaken(
         }
         None => false,
     };
+    let issues = server.analyze_changed()?.issues;
+    #[cfg(test)]
+    record_analysis(&root, &server);
     let mut reach = None;
     if let Some((hosts, previous, ..)) = &hosts {
         let phase = Phase::start("hosts");
@@ -3284,23 +3301,11 @@ fn compiled_unless_overtaken(
                 hosts,
                 previous.as_ref(),
                 &sources,
-                server.database(),
+                &mut server,
                 &library,
-                codex.clone(),
                 &verdicts,
                 &stamps,
-                last.as_ref()
-                    .filter(|_| restored)
-                    .map(|record| Restored {
-                        server: &server,
-                        record,
-                        root: &root,
-                        sources: &sources,
-                        verdicts: &verdicts,
-                        names: OnceLock::new(),
-                        extern_files: OnceLock::new(),
-                    })
-                    .as_ref(),
+                last.as_ref().filter(|_| restored),
             )
         })?);
         phase.end();
@@ -3322,7 +3327,6 @@ fn compiled_unless_overtaken(
 
         Some(AnalysisError::from(error))
     });
-    let issues = server.analyze_changed()?.issues;
     let read_database = server.database().read_only();
     let lean = Lean::new(&root, configuration.threads, &configuration.environment);
     // A law Lean judged is an error of its program, which `PROOFS` keeps, as the record keeps every other refusal. A law
@@ -3410,6 +3414,8 @@ fn compiled_unless_overtaken(
         std::panic::set_hook(printing);
     }
     drop(hosts_files);
+    #[cfg(test)]
+    record_lowerings(&root, &server);
     let ((compilations, mut compiled_files), hosts_compiled) = compilations?;
     if !outcomes_kept {
         compiled_files.forget_law_refusals();
@@ -5907,7 +5913,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         );
         let analyzed = || {
             compile(&configuration, ColorChoice::Never).unwrap();
-            let mut compiles = HOSTS_ANALYZED.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut compiles = ANALYZED.lock().unwrap_or_else(PoisonError::into_inner);
             let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
             compiles.retain(|(compiled, _)| *compiled != root);
 
@@ -5957,7 +5963,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let run = || {
             compile(&configuration, ColorChoice::Never).unwrap();
 
-            (hosts_compile(&HOSTS_ANALYZED), hosts_compile(&HOSTS_LOWERED))
+            (hosts_compile(&ANALYZED), hosts_compile(&HOSTS_LOWERED))
         };
 
         let (_, cold) = run();
@@ -5980,6 +5986,71 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
             "the edit lowers the edited file alone"
         );
+    }
+
+    #[test]
+    fn a_law_broken_in_a_file_a_host_loads_is_refused_on_each_compile() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        let money = "namespace App;\n\npublic final class Money\n{\n    public Money(public int amount { get; }) { }\n\n    public static int operator <=>(Money a, Money b) => a.amount <=> b.amount;\n}\n";
+        write(&root, "app/Money.sharp", money);
+        write(
+            &root,
+            "app/Till.sharp",
+            "namespace App;\n\npublic final class Till\n{\n    law ordersByAmount(int low, int high) when low < high => new Money(low) < new Money(high);\n}\n",
+        );
+        write(&root, "tools/host.php", &BOX_HOST.replace("(new Worker", "\\App\\Till::class;\n\n(new Worker"));
+        let unproven = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let report = held_files(&root.join(unit::COMPILED_FOLDER)).remove(Path::new(REPORT)).unwrap_or_default();
+
+            String::from_utf8_lossy(&report).contains("law-unproven")
+        };
+
+        assert!(!unproven(), "the law holds");
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        assert!(held_files(&hosts).contains_key(Path::new("app/Till.sharpc")), "a host loads the law's file");
+        let held = held_files(&hosts).remove(Path::new("app/Money.sharpc")).expect("a host loads the rule's file");
+        write(&root, "app/Money.sharp", &money.replace("a.amount <=> b.amount", "b.amount <=> a.amount"));
+
+        assert!(unproven(), "the edit breaks the law");
+        assert_ne!(
+            held_files(&hosts).remove(Path::new("app/Money.sharpc")),
+            Some(held),
+            "the hosts get the edited rule"
+        );
+        assert!(unproven(), "the next compile refuses it again");
+    }
+
+    #[test]
+    fn after_an_edit_a_compile_with_a_host_analyzes_once_and_lowers_the_edited_file_once() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(&root, "tools/host.php", &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\n(new Worker"));
+        compile(&configuration, ColorChoice::Never).unwrap();
+        ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).retain(|(compiled, _)| *compiled != root);
+        LOWERINGS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(compiled, _)| *compiled != root);
+
+        append_newline(&root, "app/Order.sharp");
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        let analyses = ANALYZED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(compiled, _)| *compiled == root)
+            .count();
+        let lowerings = LOWERINGS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(compiled, _)| *compiled == root)
+            .flat_map(|(_, names)| names.clone())
+            .filter(|name| name == "app/Order.sharp")
+            .count();
+        assert_eq!((analyses, lowerings), (1, 1));
     }
 
     /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to

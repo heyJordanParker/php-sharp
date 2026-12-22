@@ -3,6 +3,7 @@
 - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
 - Laws: Dafny. The verifier runs inside the compiler on every build.
+- What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
 - What each word is: the semantic token types of the Language Server Protocol.
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
 - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
