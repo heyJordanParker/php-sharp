@@ -2579,6 +2579,174 @@ fn project_with_a_host_requiring_its_rule(marker: &str) -> tempfile::TempDir {
     directory
 }
 
+/// `sharp build --watch` in `root`, with its reports in `reports`.
+fn build_watch(root: &Path, reports: &tempfile::NamedTempFile) -> Watch {
+    Watch::start(command(root, "never").arg("--watch").stdout(reports.reopen().unwrap()), WATCH_DEADLINE)
+}
+
+/// Whether `watch` finished its build number `round`.
+fn finished(watch: &Watch, round: usize) -> bool {
+    watch.until(|seen| seen.matches("Watching for changes. Press Ctrl+C to stop.").count() >= round)
+}
+
+#[test]
+fn a_watch_compiles_each_save_and_refuses_the_file_with_an_error() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let word = |word: &str| {
+        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => {word};\n}}\n")
+    };
+    write(root, "app/Word.sharp", &word("\"first\""));
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    let compiled_word =
+        || generation_file(&compiled(root, "app/Word.sharp")).map(|file| String::from_utf8_lossy(&file).into_owned());
+
+    assert!(finished(&watch, 1), "{}", watch.log());
+    for (round, saved) in ["second", "third", "fourth"].into_iter().enumerate() {
+        write(root, "app/Word.sharp", &word(&format!("\"{saved}\"")));
+        assert!(finished(&watch, round + 2), "{}", watch.log());
+        assert!(compiled_word().is_some_and(|code| code.contains(saved)), "{saved}: {}", watch.log());
+    }
+    write(root, "app/Word.sharp", &word("1"));
+    assert!(finished(&watch, 5), "{}", watch.log());
+    assert!(compiled_word().is_none(), "{}", watch.log());
+    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some(), "{}", watch.log());
+    assert!(watch.log().contains("app/Word.sharp changed."), "{}", watch.log());
+}
+
+#[test]
+fn a_watch_prints_what_a_build_prints_for_each_kind_of_error() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    let class = |name: &str, body: &str| format!("namespace App;\n\npublic class {name}\n{{\n{body}}}\n");
+    let errors = [
+        ("a type error", "app/Wrong.sharp", class("Wrong", "    public static int no() => \"x\";\n")),
+        ("a lint error", "app/Loose.php", "<?php\n\nnamespace App;\n\neval('1;');\n".to_string()),
+        ("a file outside the shape", "app/Other.sharp", class("Elsewhere", "")),
+        ("a parse error", "app/Broken.sharp", "namespace App;\n\npublic class {\n".to_string()),
+    ];
+    let mut round = 1;
+    for (kind, path, source) in errors {
+        let (reported, logged) = (std::fs::read_to_string(reports.path()).unwrap().len(), watch.log().len());
+        write(root, path, &source);
+        round += 1;
+        assert!(finished(&watch, round), "{kind}: {}", watch.log());
+        let built = compile(root);
+        let seen = std::fs::read_to_string(reports.path()).unwrap();
+        assert_eq!(seen[reported..], String::from_utf8_lossy(&built.stdout), "{kind}");
+        for line in String::from_utf8_lossy(&built.stderr).lines() {
+            assert!(watch.log()[logged..].contains(line), "{kind}: `{line}` not in {}", &watch.log()[logged..]);
+        }
+        std::fs::remove_file(root.join(path)).unwrap();
+        round += 1;
+        assert!(finished(&watch, round), "{kind}: {}", watch.log());
+    }
+}
+
+#[test]
+fn a_watch_builds_on_a_change_to_anything_the_build_reads_and_not_on_a_log() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_requiring_its_rule("never-written-anywhere");
+    let root = directory.path();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    write(root, "app.log", "a request\n");
+    sharp_settings(root, r#"{"extension-hosts": {"acme": {"file": "tools/host.php"}}, "server": {}}"#);
+    assert!(finished(&watch, 2), "{}", watch.log());
+    assert!(watch.log().contains("composer.json changed."), "{}", watch.log());
+    write(root, "tools/rule.php", &host_with_its_rule_in_another_file("host-error-here").1);
+    assert!(finished(&watch, 3), "{}", watch.log());
+    assert!(watch.log().contains("tools/rule.php changed."), "{}", watch.log());
+    write(root, "app/Added.sharp", "namespace App;\n\npublic class Added {}\n");
+    assert!(finished(&watch, 4), "{}", watch.log());
+    assert!(watch.log().contains("app/Added.sharp changed."), "{}", watch.log());
+    assert!(!watch.log().contains("app.log"), "{}", watch.log());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watch_builds_a_save_made_during_a_build_and_a_stop_ends_the_build() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    write(root, "tools/host.php", HOST_WAITING_WHILE_HELD);
+    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let mut watched = command(root, "never");
+    std::os::unix::process::CommandExt::process_group(watched.arg("--watch"), 0);
+    let mut watch = Watch::start(watched.stdout(reports.reopen().unwrap()), WATCH_DEADLINE);
+    assert!(finished(&watch, 1), "{}", watch.log());
+    let host = || std::fs::read_to_string(root.join("host.pid")).ok()?.parse::<libc::pid_t>().ok();
+    let held = |name: &str| {
+        write(root, "held", "");
+        std::fs::remove_file(root.join("host.pid")).unwrap_or_default();
+        write(root, name, &format!("namespace App;\n\npublic class {} {{}}\n", &name[4..name.len() - 6]));
+        poll_until(WATCH_DEADLINE, || host().is_some())
+    };
+
+    let during = held("app/During.sharp");
+    write(root, "app/Later.sharp", "namespace App;\n\npublic class Later {}\n");
+    std::fs::remove_file(root.join("held")).unwrap();
+    assert!(during && finished(&watch, 3), "{}", watch.log());
+    assert!(generation_file(&compiled(root, "app/Later.sharp")).is_some(), "{}", watch.log());
+
+    assert!(held("app/Last.sharp"), "{}", watch.log());
+    let host = host().unwrap();
+    // SAFETY: `kill` only sends a signal, to the group of the watch, or asks whether the host's process is there.
+    unsafe { libc::kill(-libc::pid_t::try_from(watch.id()).unwrap(), libc::SIGINT) };
+    let ended = poll_until(WATCH_DEADLINE, || !watch.running());
+    let gone = poll_until(WATCH_DEADLINE, || unsafe { libc::kill(host, 0) } != 0);
+
+    assert!(ended && gone, "{}", watch.log());
+}
+
+/// An extension host that writes its process id to `host.pid` as a file's hooks run, then waits while `held` is there.
+const HOST_WAITING_WHILE_HELD: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class WaitsWhileHeld implements Plugin, BeforeAnalysisHook
+{
+    public PluginDefinition $definition { get
+    {
+        return new PluginDefinition('waits-while-held', 'Waits while held', 'Waits while the file `held` is there.');
+    } }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        file_put_contents('host.pid', (string) getmypid());
+        for ($polls = 0; $polls < 3000 && file_exists('held'); $polls++) {
+            usleep(10_000);
+            clearstatcache();
+        }
+    }
+}
+
+(new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new WaitsWhileHeld()])))->run();
+"#;
+
 /// A watch reports the file a new rule refuses, in the round after the save of the rule's file, though the host's worker
 /// loaded the file before and no edit touched the refused file.
 #[test]
@@ -2600,10 +2768,10 @@ fn a_watch_reports_a_new_rule_saved_into_a_file_a_host_requires_after_the_save()
     );
     let report = || std::fs::read_to_string(reports.path()).unwrap();
 
-    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
+    let started = watch.until(|seen| seen.contains("Watching for changes"));
     let quiet = !report().contains("acme/no-marker");
     write(root, "tools/rule.php", &host_with_its_rule_in_another_file("host-error-here").1);
-    let restarted = started && watch.until(|seen| seen.matches("Initial analysis complete").count() >= 2);
+    let restarted = started && watch.until(|seen| seen.matches("Watching for changes").count() >= 2);
     let reported = restarted && report().contains("acme/no-marker");
     let failure = format!("{}{}", report(), watch.stop());
 
@@ -2664,7 +2832,7 @@ fn a_watch_follows_a_rule_file_created_and_deleted_in_the_folder_a_host_loads() 
         WATCH_DEADLINE,
     );
     let report = || std::fs::read_to_string(reports.path()).unwrap();
-    let rounds = |seen: &str| seen.matches("Initial analysis complete").count();
+    let rounds = |seen: &str| seen.matches("Watching for changes").count();
 
     let started = watch.until(|seen| rounds(seen) >= 1);
     let quiet = !report().contains("acme/no-marker");
@@ -3021,130 +3189,6 @@ final class LogsItsProcess implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('logger', 'Logger', '0.0.0', analyzerPlugins: [new LogsItsProcess()])))->run();
 "#;
 
-/// A host's worker keeps each class it loaded, as PHP declares a class once, so `sharp build --watch` starts a host's
-/// worker again when the compiled file of a class it loaded changes.
-#[test]
-fn a_watch_starts_the_hosts_again_when_a_php_sharp_file_changes() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let word = |word: &str| {
-        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
-    };
-    write(root, "app/Word.sharp", &word("first"));
-    write(root, "tools/host.php", HOST_LOGGING_ITS_PROCESS);
-    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
-    let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
-
-    let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
-            .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
-            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
-            .current_dir(root)
-            .stdout(Stdio::null()),
-        WATCH_DEADLINE,
-    );
-    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
-    write(root, "app/Word.sharp", &word("second"));
-    let rechecked = started && watch.until(|seen| seen.contains("Analysis complete."));
-    let seen = watch.stop();
-
-    let hosts = log();
-    let runs: Vec<(&str, &str)> = hosts.lines().filter_map(|line| line.rsplit_once(' ')).collect();
-    let failure = format!("{hosts}\n{seen}");
-    assert!(rechecked && runs.len() >= 2, "{failure}");
-    assert_eq!(runs[0].1, "first", "{failure}");
-    assert_eq!(runs[1].1, "second", "{failure}");
-    assert_ne!(runs[0].0, runs[1].0, "{failure}");
-}
-
-/// An extension host whose worker loads only its own rule class, as a framework's rules do, and appends its process id
-/// to `host.log` as each file's hooks run.
-const HOST_LOADING_ONLY_ITS_RULE: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
-use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
-use Sharp\Analysis\Analyzer\Plugin;
-use Sharp\Analysis\Analyzer\PluginDefinition;
-use Sharp\Analysis\Analyzer\PluginRegistry;
-use Sharp\Analysis\Extension;
-use Sharp\Analysis\Worker;
-
-define('MAGO_TEST_WORKER', random_int(1, 0xFFFFFFFF));
-
-final class LogsEachFile implements Plugin, AfterFileAnalysisHook
-{
-    public PluginDefinition $definition { get
-    {
-        return new PluginDefinition('logs-each-file', 'Logs each file', 'Logs its process id for each file.');
-    } }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerAfterFileAnalysisHook($this);
-    }
-
-    public array $requirements { get
-    {
-        return [];
-    } }
-
-    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
-    {
-        file_put_contents('host.log', MAGO_TEST_WORKER . " {$context->analysis->file}\n", FILE_APPEND);
-    }
-}
-
-(new Worker(new Extension('rule', 'Rule', '0.0.0', analyzerPlugins: [new LogsEachFile()])))->run();
-"#;
-
-/// A worker that never loaded an app class keeps running through an edit of one: `sharp build --watch` checks the
-/// edit as any other edit, with no restart of the watch and no new worker, so its hooks run again on the edited file
-/// alone, in the same process.
-#[test]
-fn a_watch_keeps_a_worker_that_never_loaded_the_edited_class() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let word = |word: &str| {
-        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
-    };
-    write(root, "app/Word.sharp", &word("first"));
-    write(root, "tools/host.php", HOST_LOADING_ONLY_ITS_RULE);
-    sharp_settings(root, r#"{"extension-hosts": {"rule": {"file": "tools/host.php"}}}"#);
-    let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
-
-    let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
-            .env("MAGO_LOG", "info")
-            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
-            .current_dir(root)
-            .stdout(Stdio::null()),
-        WATCH_DEADLINE,
-    );
-    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
-    let first = log();
-    write(root, "app/Word.sharp", &word("second"));
-    let rechecked = started && watch.until(|seen| seen.contains("Analysis complete."));
-    let seen = watch.stop();
-
-    let failure = format!("{}\n{seen}", log());
-    assert!(rechecked, "{failure}");
-    assert!(!seen.contains("Restarting analysis"), "{failure}");
-    let after = log();
-    let recheck: Vec<&str> = after.strip_prefix(first.as_str()).unwrap_or_default().lines().collect();
-    let process = first.lines().next().and_then(|line| line.split_once(' ')).map(|(process, _)| process);
-    assert!(process.is_some(), "{failure}");
-    let edited = format!("{} app/Word.sharp", process.unwrap_or_default());
-    assert_eq!(recheck, [edited.as_str()], "the same worker checks the edited file alone: {failure}");
-}
-
 /// `sharp build --watch` keeps reporting the issues that point into a vendor file Composer's autoload maps served, round
 /// after round, while files are deleted, created, renamed and edited, as agents change a tree. Deleting a class's file
 /// analyzes the project from scratch inside the round, and the next release's watch then lost the served files and stopped with
@@ -3185,7 +3229,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
     let reports = tempfile::NamedTempFile::new().unwrap();
     let mut watch = Watch::start(analyze(true).stdout(reports.reopen().unwrap()), WATCH_DEADLINE);
     let reported = || std::fs::read_to_string(reports.path()).unwrap();
-    let started = watch.until(|seen| seen.contains("Initial analysis complete") || seen.contains("ERROR"));
+    let started = watch.until(|seen| seen.contains("Watching for changes") || seen.contains("ERROR"));
     let mut rounds: Vec<(&str, bool, String)> = Vec::new();
     let changes: [(&str, &dyn Fn()); 4] = [
         ("delete app/Extra.php", &|| std::fs::remove_file(root.join("app/Extra.php")).unwrap()),
@@ -3193,7 +3237,7 @@ fn a_watch_reports_the_vendor_files_the_autoload_maps_served_through_deletes_cre
         ("rename app/Added.php", &|| std::fs::rename(root.join("app/Added.php"), root.join("app/Moved.php")).unwrap()),
         ("edit app/Order.php", &|| write(root, "app/Order.php", &calling("total", 6))),
     ];
-    let completed = |seen: &str| seen.matches("Analysis complete.").count();
+    let completed = |seen: &str| seen.matches("Watching for changes").count();
     for (change, apply) in changes {
         let (before, rounds_before) = (reported().len(), completed(&watch.log()));
         apply();
@@ -3251,10 +3295,10 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
         WATCH_DEADLINE,
     );
     let report = || std::fs::read_to_string(reports.path()).unwrap();
-    let rounds = |seen: &str| seen.matches("Analysis complete.").count();
+    let rounds = |seen: &str| seen.matches("Watching for changes").count() - 1;
     let missing = "Cannot find type `App.Price`";
 
-    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
+    let started = watch.until(|seen| seen.contains("Watching for changes"));
     std::fs::remove_file(root.join("app/Price.sharp")).unwrap();
     let reported = started && watch.until(|seen| rounds(seen) >= 1) && report().contains(missing);
     let running = watch.running();
@@ -3266,83 +3310,6 @@ fn a_watch_whose_changes_hold_a_deleted_file_reports_its_dependents_and_keeps_wa
     assert!(reported, "{failure}");
     assert!(running, "{failure}");
     assert!(analyzed_again, "{failure}");
-}
-
-/// A terminal's run compiles an edit into the hosts' folder while a watch waits for a change, so the watch's own check
-/// then finds the folder current. The folder's record differs from the one the watch last held, so the watch starts its
-/// hosts' workers again, and they run the new class. The test stops the watch once it waits holding no lock of the
-/// folder, so the terminal's run compiles first, and lets it go on once that run is done.
-#[cfg(unix)]
-#[test]
-fn a_watch_starts_the_hosts_again_when_another_run_compiled_an_edit_while_it_waited() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-    let directory = project(ORDER, MONEY);
-    let root = directory.path();
-    let word = |word: &str| {
-        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
-    };
-    write(root, "app/Word.sharp", &word("first"));
-    write(root, "tools/host.php", HOST_LOGGING_ITS_PROCESS);
-    sharp_settings(root, r#"{"extension-hosts": {"logger": {"file": "tools/host.php"}}}"#);
-    let cache = tempfile::tempdir().unwrap();
-    let log = || std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
-
-    let watch = Watch::start(
-        Command::new(env!("CARGO_BIN_EXE_sharp"))
-            .args(["--no-version-check", "--colors", "never", "build", "--watch"])
-            .env("MAGO_LOG", "info,mago=debug,mago_database=debug")
-            .env("XDG_CACHE_HOME", cache.path())
-            .current_dir(root)
-            .stdout(Stdio::null()),
-        WATCH_DEADLINE,
-    );
-    let watch_id = libc::pid_t::try_from(watch.id()).unwrap();
-    // SAFETY: `kill` only sends a signal, to the watch alone.
-    let signal = |signal| unsafe { libc::kill(watch_id, signal) } == 0;
-    let started = watch.until(|seen| seen.contains("Initial analysis complete"));
-    // The watch lets the hosts' folder go once it waits for a change, so the exclusive lock is taken then, and the
-    // watch is stopped while it waits.
-    let idle = started && {
-        let hosts = std::fs::read_dir(cache.path().join("mago/hosts"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| path.is_dir())
-            .unwrap();
-        let lock = std::fs::File::options().write(true).open(hosts.join("compile.lock")).unwrap();
-        lock.lock().unwrap();
-        signal(libc::SIGSTOP)
-    };
-    let terminal = idle.then(|| {
-        write(root, "app/Word.sharp", &word("second"));
-        process::output(
-            Command::new(env!("CARGO_BIN_EXE_sharp"))
-                .args(["--no-version-check", "--colors", "never", "build"])
-                .env("XDG_CACHE_HOME", cache.path())
-                .current_dir(root),
-        )
-        .unwrap()
-    });
-    signal(libc::SIGCONT);
-    let restarted = idle && watch.until(|seen| seen.contains("Analysis complete."));
-    let seen = watch.stop();
-
-    let hosts = log();
-    let runs: Vec<(&str, &str)> = hosts.lines().filter_map(|line| line.rsplit_once(' ')).collect();
-    let failure = format!("{hosts}\n{seen}");
-    assert!(idle, "the watch never waited for a change: {failure}");
-    let terminal = terminal.unwrap();
-    assert!(terminal.status.success(), "{}", printed(&terminal));
-    assert!(restarted, "{failure}");
-    assert_eq!(
-        runs.iter().filter(|(_, word)| *word == "first").count(),
-        1,
-        "the watch's start ran one host: {failure}"
-    );
-    assert_eq!(runs[0].1, "first", "{failure}");
-    assert_eq!(runs[1].1, "second", "the terminal's run: {failure}");
-    assert_eq!(runs[2].1, "second", "{failure}");
-    assert_ne!(runs[2].0, runs[0].0, "the watch started its hosts again: {failure}");
 }
 
 /// A host that types the project's code, as one that gives a plain PHP helper its return type does, can load the

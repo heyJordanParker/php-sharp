@@ -148,6 +148,7 @@ use crate::config::extension::ExtensionHostConfiguration;
 use crate::consts::BUILD_ID;
 use crate::consts::VERSION;
 use crate::error::Error;
+use crate::extensions::host_code_folder;
 use crate::extensions::host_reads;
 use crate::extensions::host_source_files;
 use crate::extensions::start_external_analyzer;
@@ -3070,10 +3071,17 @@ fn keep_hosts_run(
         .filter_map(|annotation| database.get_ref(&annotation.span.file_id).ok())
         .map(|file| (file.id, String::from_utf8_lossy(&file.name).into_owned()))
         .collect();
+    let code = configuration
+        .extension_hosts
+        .iter()
+        .filter(|(_, host)| host.enabled)
+        .map(|(name, host)| host_code_folder(name, host).unwrap_or_else(|| host.host_file(name).file))
+        .collect();
     let hosted = Hosted {
         marker,
         key,
         paths,
+        code,
         variables: reads.variables.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
         errors: errors.clone(),
         files: files.into_iter().collect(),
@@ -4407,6 +4415,32 @@ type Outputs = BTreeMap<String, (Status, [u8; 16])>;
 /// never parses it.
 const HOSTED: &str = "hosted.json";
 
+pub(crate) struct ReadByABuild {
+    pub(crate) build: Vec<PathBuf>,
+    pub(crate) hosts: Vec<PathBuf>,
+    pub(crate) hosts_code: Vec<PathBuf>,
+}
+
+pub(crate) fn read_by_the_last_build(root: &Path) -> Option<ReadByABuild> {
+    let compiled_folder = root.join(unit::COMPILED_FOLDER);
+    let record = RecordFile::read(compiled_folder.join(INPUTS)).record?;
+    let hosted = std::fs::read(compiled_folder.join(HOSTED))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Hosted>(&bytes).ok());
+    let build = record
+        .files
+        .keys()
+        .chain(record.folders.keys())
+        .chain(record.inputs.iter().map(|(name, ..)| name))
+        .map(|name| root.join(name))
+        .collect();
+    let (hosts, hosts_code) = hosted.map_or_else(Default::default, |hosted| {
+        (hosted.paths.iter().map(|(name, ..)| root.join(name)).collect(), hosted.code)
+    });
+
+    Some(ReadByABuild { build, hosts, hosts_code })
+}
+
 /// What the extension hosts' analysis that followed a compile left in the `.sharp` folder's [`HOSTED`] file: the marker
 /// of the record it followed, the [`hosts_key`] the hosts ran under, the stamp of each path they read that the record's
 /// inputs and source files don't hold, each environment variable they read from the process's own with its value, or
@@ -4418,6 +4452,7 @@ struct Hosted {
     marker: i64,
     key: [u8; 16],
     paths: Vec<Stamp>,
+    code: Vec<PathBuf>,
     variables: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     errors: IssueCollection,
     files: Vec<(FileId, String)>,
