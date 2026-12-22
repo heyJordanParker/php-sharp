@@ -3,19 +3,27 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::SystemTime;
 
 use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::TimeDelta;
 use chrono::Utc;
+use mago_database::project::Dependency;
+use mago_database::project::FILE;
 use mago_database::project::From as Origin;
 use mago_database::project::Packages;
+use mago_database::project::read_packages;
 use mago_database::project::read_sharp_toml;
 use mago_packages::install::Store;
+use mago_packages::lock::Lock;
+use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
+use mago_packages::restore::Restored;
 use mago_packages::restore::Source;
+use mago_packages::restore::Update;
 use mago_packages::solve::Channel;
 use mago_packages::solve::Cutoff;
 use mago_packages::solve::Listed;
@@ -29,6 +37,9 @@ use mago_packages::vendor::Root;
 use mago_packages::version::Version;
 use serde_json::Map;
 use serde_json::Value;
+use toml_edit::DocumentMut;
+use toml_edit::Item;
+use toml_edit::Table;
 
 use crate::commands::restore::Install;
 
@@ -41,6 +52,185 @@ const PLATFORM: &str = include_str!("platform.php");
 ///
 /// With what `sharp` prints when the project can't be restored.
 pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), String> {
+    report(&restored(workspace, packages, mode, Update::Nothing)?);
+
+    Ok(())
+}
+
+/// Runs `ours` on a project whose packages `sharp.toml` lists, and Composer with `composers` on any other, and exits
+/// as whichever ran did.
+pub fn run(workspace: &Path, composers: &[&str], ours: impl FnOnce() -> Result<(), String>) -> ExitCode {
+    let done = match is_composers(workspace) {
+        Ok(true) => match Install::find() {
+            Ok(install) => return install.composer(workspace, composers),
+            Err(message) => Err(message),
+        },
+        Ok(false) => ours(),
+        Err(message) => Err(message),
+    };
+
+    exit(done)
+}
+
+/// Exits as a command that did `done` does, with what it refused printed.
+pub fn exit(done: Result<(), String>) -> ExitCode {
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            // `Install::find` words its own refusal as `sharp` prints it.
+            eprintln!("error: {}", message.strip_prefix("error: ").unwrap_or(&message));
+
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lists the package `name` in `sharp.toml`, in `feature`'s table when one is named, and installs it. With no range
+/// asked, the one written is the newest version's.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the package can't be installed, which leaves `sharp.toml` as it was.
+pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
+    let mut listed = listed(workspace)?;
+    listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
+    listed.dependencies.push(Dependency {
+        name: name.to_owned(),
+        feature: feature.map(str::to_owned),
+        from: Origin::Channel { range: range.unwrap_or("*").to_owned(), channel: None },
+    });
+    // The newest version that fits, whatever an earlier lock held.
+    let restored = restored(workspace, &listed, Mode::Update, Update::Only(vec![name.to_owned()]))?;
+    let range = match range {
+        Some(range) => range.to_owned(),
+        None => {
+            let path = workspace.join(LOCK);
+            let text = std::fs::read_to_string(&path).map_err(|error| format!("sharp can't read {LOCK}: {error}."))?;
+            let lock = Lock::parse(&text)?;
+            let locked = lock.packages.iter().find(|package| package.name == name);
+            caret(&locked.ok_or_else(|| format!("{name} is no package to add."))?.version)
+        }
+    };
+    edit(workspace, |document| {
+        let table = match feature {
+            None => table(document.as_table_mut(), "dependencies")?,
+            Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
+        };
+        table.insert(name, toml_edit::value(range.as_str()));
+
+        Ok(())
+    })?;
+    println!("Added {name} {range} to sharp.toml.");
+    report(&restored);
+
+    Ok(())
+}
+
+/// Takes the package `name` out of `sharp.toml`, from `feature`'s table when one is named, and out of the project.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the file lists no such package, or the rest can't be installed.
+pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(), String> {
+    let mut listed = listed(workspace)?;
+    let before = listed.dependencies.len();
+    listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
+    if listed.dependencies.len() == before {
+        return Err(format!("sharp.toml lists no {name}."));
+    }
+    let restored = restored(workspace, &listed, Mode::Update, Update::Nothing)?;
+    edit(workspace, |document| {
+        let table = match feature {
+            None => table(document.as_table_mut(), "dependencies")?,
+            Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
+        };
+        table.remove(name);
+
+        Ok(())
+    })?;
+    println!("Removed {name} from sharp.toml.");
+    report(&restored);
+
+    Ok(())
+}
+
+/// Locks the newest versions that fit, of the package `name` alone when one is named, and installs them.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the project can't be restored.
+pub fn update(workspace: &Path, name: Option<&str>) -> Result<(), String> {
+    let listed = listed(workspace)?;
+    let update = name.map_or(Update::Everything, |name| Update::Only(vec![name.to_owned()]));
+    report(&restored(workspace, &listed, Mode::Update, update)?);
+
+    Ok(())
+}
+
+/// Whether the project's packages are Composer's: its `composer.json` asks for some.
+pub fn is_composers(workspace: &Path) -> Result<bool, String> {
+    if read_sharp_toml(workspace)?.is_none() {
+        return Ok(true);
+    }
+    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
+
+    Ok(["require", "require-dev"].iter().any(|key| manifest.get(key).is_some()))
+}
+
+/// What `sharp.toml` says about packages, which for a file that says nothing is Packagist and no package.
+fn listed(workspace: &Path) -> Result<Packages, String> {
+    if let Some(listed) = read_packages(workspace)? {
+        return Ok(listed);
+    }
+
+    mago_database::project::packages("[dependencies]\n")?.ok_or_else(|| "sharp.toml lists no package.".to_owned())
+}
+
+/// The range that takes `version` and each later one that keeps what it has: `^3.8` of `v3.8.1`.
+fn caret(version: &str) -> String {
+    let numbers = version.trim_start_matches(['v', 'V']).split('-').next().unwrap_or_default();
+    let parts: Vec<&str> = numbers.split('.').collect();
+    match parts.as_slice() {
+        ["0", ..] if parts.iter().all(|part| part.parse::<u64>().is_ok()) => format!("^{numbers}"),
+        [major, minor, ..] if major.parse::<u64>().is_ok() && minor.parse::<u64>().is_ok() => {
+            format!("^{major}.{minor}")
+        }
+        _ => version.to_owned(),
+    }
+}
+
+/// Changes `sharp.toml`, keeping its comments and its layout.
+fn edit(workspace: &Path, change: impl FnOnce(&mut DocumentMut) -> Result<(), String>) -> Result<(), String> {
+    let path = workspace.join(FILE);
+    let text = std::fs::read_to_string(&path).map_err(|error| format!("sharp can't read {FILE}: {error}."))?;
+    let mut document: DocumentMut = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+    change(&mut document)?;
+
+    std::fs::write(&path, document.to_string()).map_err(|error| format!("sharp can't write {FILE}: {error}."))
+}
+
+/// The table `name` inside `parent`, made when it is not there.
+fn table<'parent>(parent: &'parent mut Table, name: &str) -> Result<&'parent mut Table, String> {
+    let entry = parent.entry(name).or_insert_with(|| {
+        let mut table = Table::new();
+        // `[feature.test.dependencies]` alone, with no empty tables above it.
+        table.set_implicit(name != "dependencies");
+
+        Item::Table(table)
+    });
+
+    entry.as_table_mut().ok_or_else(|| format!("{FILE}'s {name} is a table."))
+}
+
+fn report(restored: &Restored) {
+    let counted = |count: usize| format!("{count} package{}", if count == 1 { "" } else { "s" });
+    if let Some(locked) = restored.locked {
+        println!("Locked {} in sharp.lock.", counted(locked));
+    }
+    println!("Installed {}.", counted(restored.installed));
+}
+
+fn restored(workspace: &Path, packages: &Packages, mode: Mode, update: Update) -> Result<Restored, String> {
     let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
     let name = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
     let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0+no-version-set");
@@ -63,8 +253,9 @@ pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), 
         })
         .collect();
     let channels = channels(packages, DateTime::<Utc>::from(SystemTime::now()))?;
-    let project = Project { folder: workspace, root: Root { name, version, autoload: &autoload }, request, sources };
-    let restored = project
+    let project =
+        Project { folder: workspace, root: Root { name, version, autoload: &autoload }, request, sources, update };
+    project
         .restore(mode, &Store::new(cache.join("files")), || {
             channels
                 .into_iter()
@@ -75,15 +266,7 @@ pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), 
                 })
                 .collect()
         })
-        .map_err(|error| error.to_string())?;
-
-    let counted = |count: usize| format!("{count} package{}", if count == 1 { "" } else { "s" });
-    if let Some(locked) = restored.locked {
-        println!("Locked {} in sharp.lock.", counted(locked));
-    }
-    println!("Installed {}.", counted(restored.installed));
-
-    Ok(())
+        .map_err(|error| error.to_string())
 }
 
 /// Where the project's own classes are, its tests' among them.
@@ -226,6 +409,19 @@ mod tests {
     use super::*;
 
     const WORKSPACE: &str = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme.Shop\"\n";
+
+    #[test]
+    fn an_added_package_is_written_with_the_range_of_its_newest_version() {
+        for (version, range) in [
+            ("v3.8.1", "^3.8"),
+            ("3.0.2", "^3.0"),
+            ("0.2.5", "^0.2.5"),
+            ("2.0.0-beta1", "^2.0"),
+            ("dev-main", "dev-main"),
+        ] {
+            assert_eq!(caret(version), range);
+        }
+    }
 
     #[test]
     fn each_line_that_picks_versions_reaches_the_solver() {

@@ -6,6 +6,7 @@ use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
 use mago_packages::restore::Restored;
 use mago_packages::restore::Source;
+use mago_packages::restore::Update;
 use mago_packages::solve::Listed;
 use mago_packages::solve::Request;
 use mago_packages::vendor::Root;
@@ -30,6 +31,7 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
             ..Request::default()
         },
         sources: vec![Source { name: "acme/shared".to_owned(), address: format!("../{shared}"), folder: Some(false) }],
+        update: Update::Nothing,
     };
 
     project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).map_err(|error| error.to_string())

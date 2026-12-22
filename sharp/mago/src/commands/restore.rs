@@ -131,15 +131,6 @@ impl RestoreCommand {
             },
             Err(message) => Err(message),
         };
-        match restored {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                // `Install::find` words its own refusal as `sharp` prints it.
-                let message = message.strip_prefix("error: ").unwrap_or(&message);
-                eprintln!("error: {message}");
-
-                ExitCode::FAILURE
-            }
-        }
+        packages::exit(restored)
     }
 }

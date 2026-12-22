@@ -123,6 +123,17 @@ fn fetching() -> Result<ThreadPool, RestoreError> {
     ThreadPoolBuilder::new().num_threads(READS).build().map_err(|error| RestoreError::Threads(error.to_string()))
 }
 
+/// Which locked versions a restore lets go of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Update {
+    /// None: each stays while it fits.
+    #[default]
+    Nothing,
+    /// Those of the packages named.
+    Only(Vec<String>),
+    Everything,
+}
+
 /// One project being restored.
 pub struct Project<'project> {
     /// The folder of its `sharp.toml`.
@@ -131,6 +142,7 @@ pub struct Project<'project> {
     /// What it asks for. Its `fixed` and `locked` are filled here.
     pub request: Request,
     pub sources: Vec<Source>,
+    pub update: Update,
 }
 
 impl Project<'_> {
@@ -155,7 +167,7 @@ impl Project<'_> {
         let (lock, locked) = match (before, mode) {
             (None, Mode::Locked | Mode::Frozen) => return Err(RestoreError::Missing),
             (Some(lock), Mode::Frozen) => (lock, None),
-            (Some(lock), _) if self.answers(&lock) => (lock, None),
+            (Some(lock), _) if self.update == Update::Nothing && self.answers(&lock) => (lock, None),
             (Some(_), Mode::Locked) => return Err(RestoreError::Behind),
             (before, Mode::Update) => {
                 let lock = self.resolve(before.as_ref(), store, &channels()?)?;
@@ -186,6 +198,11 @@ impl Project<'_> {
 
         let mut request = self.request.clone();
         request.locked = before.map(Lock::versions).unwrap_or_default();
+        request.locked.retain(|(name, _)| match &self.update {
+            Update::Nothing => true,
+            Update::Only(updated) => !updated.contains(name),
+            Update::Everything => false,
+        });
         let mut hashes = HashMap::default();
         for source in &self.sources {
             let release = if source.folder.is_some() {
