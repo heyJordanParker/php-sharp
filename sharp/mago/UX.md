@@ -61,8 +61,8 @@ Sees: `sharp migrations add AddUsers` prints "Created app/Migrations/M2026122200
 Goes to: the new migration file.
 
 ## Update the database
-Sees: in a project that binds no `Migrations`, `sharp database update` prints an error naming the line to bind, and exits 1.
-Goes to: the shell, with the database unchanged.
+Sees: `sharp database update` prints "Applied M20261222000557_AddUsers." for each pending migration, and exits 0. A project that binds no `Migrations` prints an error naming the line to bind, and exits 1.
+Goes to: the shell, with the database holding the migrations.
 
 ## List the files
 Sees: `sharp debug list-files` prints one path per line, and exits 0.
