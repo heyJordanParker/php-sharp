@@ -99,6 +99,8 @@ pub struct Listed {
     pub range: String,
     /// The one channel to take it from.
     pub channel: Option<String>,
+    /// The feature that lists it. `None` for `[dependencies]`.
+    pub feature: Option<String>,
 }
 
 /// What a project asks the solver for.
@@ -130,6 +132,8 @@ pub struct Chosen {
     pub release: Release,
     /// The channel it comes from. `None` for a package from git, a folder or an archive.
     pub channel: Option<String>,
+    /// The features that ask for it, when `[dependencies]` doesn't.
+    pub features: Vec<String>,
 }
 
 /// Why no answer was found.
@@ -237,8 +241,41 @@ pub fn solve(request: &Request, channels: &[Channel]) -> Result<Vec<Chosen>, Sol
     let provider = solver.provider();
     let mut chosen: Vec<Chosen> = ids.into_iter().map(|solvable| provider.chosen(solvable)).collect();
     chosen.sort_by(|a, b| a.name.cmp(&b.name));
+    name_features(request, &mut chosen);
 
     Ok(chosen)
+}
+
+/// Writes on each package the features that ask for it, when nothing `[dependencies]` lists needs it. The project has
+/// one vendor/, so one solve answers `[dependencies]` and every feature together, and this tells them apart after.
+fn name_features(request: &Request, chosen: &mut [Chosen]) {
+    let reached = |feature: Option<&str>| {
+        let listed = request.requires.iter().filter(|listed| listed.feature.as_deref() == feature);
+        let mut pending: Vec<&str> = listed.map(|listed| listed.name.as_str()).collect();
+        let mut reached = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            for (index, package) in chosen.iter().enumerate() {
+                let stands = |kind| package.release.links(kind).any(|(linked, _)| linked == name);
+                if (package.name == name || stands("replace") || stands("provide")) && reached.insert(index) {
+                    pending.extend(package.release.links("require").map(|(needed, _)| needed));
+                }
+            }
+        }
+
+        reached
+    };
+    let needed = reached(None);
+    let mut features = vec![Vec::new(); chosen.len()];
+    let names: BTreeSet<&str> = request.requires.iter().filter_map(|listed| listed.feature.as_deref()).collect();
+    for name in names {
+        for index in reached(Some(name)).difference(&needed) {
+            features[*index].push(name.to_owned());
+        }
+    }
+
+    for (package, features) in chosen.iter_mut().zip(features) {
+        package.features = features;
+    }
 }
 
 /// The project's own ranges, read.
@@ -713,6 +750,7 @@ impl<'request> Provider<'request> {
             name: candidate.name.clone(),
             release: candidate.release.clone(),
             channel: candidate.channel.map(|channel| self.channels[channel].name.clone()),
+            features: Vec::new(),
         }
     }
 
