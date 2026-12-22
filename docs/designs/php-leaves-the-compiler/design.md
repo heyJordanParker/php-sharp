@@ -26,14 +26,16 @@ One release replaces the engine whole. Nothing of the native build shows before 
 
 Every other line stays. The `composer.json` lines go first, with #th_mxoecvugml7a.
 
-`sharp/README.md` documents four more things an app does today, and they change:
+`sharp/README.md` documents four more things an app does today:
 
 | Today | After |
 | --- | --- |
-| A project's own plain `.php` file runs, such as `php artisan queue:work` | No, as approved in #th_ika7yk3twbiz-752. The app writes a PHP# program that calls the package, such as `app/Artisan.sharp` over Laravel's console, and starts that |
-| An app sets PHP's settings in `php.ini` | No file. `[server]` already holds `heap-hard-limit`, `request-timeout` and `max-request-body-size`, which cover memory, time and upload size. A package's `ini_set` and `ini_get` work and start from `php.ini-production` |
-| An app's image adds a PHP extension of its own | No. An extension is machine code for PHP's engine. The build refuses a package that calls its functions, as approved in #th_ika7yk3twbiz-752 |
+| A project's own plain `.php` file runs, such as `php artisan queue:work` | Yes, with the same command. #th_ika7yk3twbiz-752 approved dropping it, but `artisan` is such a file, and without it Laravel's scheduler and `queue:listen` start nothing. PHP# code still can't name one. This differs from what was approved, so the language owner sees it in the proposal |
+| An app sets PHP's settings in `php.ini` and `conf.d` | Yes, from the same files in `$PHP_INI_DIR`, which the runtime image keeps. A setting of PHP's engine alone, such as `opcache.enable`, does nothing |
 | In development, a request after an edit runs the edited code, through `sharp.compile_command` | Yes, through `sharp watch`: a request that arrives after a save waits for that build. The setting goes |
+| An app's image adds a PHP extension of its own | **No.** An extension is machine code for PHP's engine. The build refuses a package that calls its functions, as approved in #th_ika7yk3twbiz-752 |
+
+The last row is the only thing an app loses.
 
 ### Precedent
 
@@ -47,7 +49,9 @@ Deviations, each forced by what PHP# promises today:
 
 - **Overflow throws,** since code can catch `OverflowException`. It costs `fib(30)` 4.4 ms against 4.2.
 - **Cycles of objects are collected,** by PHP's own algorithm. Only a class that can reach itself takes part.
-- **Imported PHP compiles too.** That part copies HipHop, which compiled all of Facebook's PHP to one native program and served the site with it. A value of no known type carries its type at run time. Tables made at build answer a class, a function or a file named in a string, and `Reflection` ([its paper](https://dl.acm.org/doi/10.1145/2384616.2384658), 3.3). It refused `eval`, as this does. Facebook [replaced it in 2012](https://engineering.fb.com/2012/11/29/open-source/speeding-up-php-based-development-with-hiphop-vm/) with an engine that compiles while it runs and sees each value's type, once that engine was as fast. So HipHop shows this can be built and can serve a large site. It doesn't show that package code beats today's PHP engine, and only a measurement can.
+- **Imported PHP compiles too.** That part copies HipHop, which compiled all of Facebook's PHP to one native program and served the site with it. A value of no known type carries its type at run time. Tables made at build answer a class, a function or a file named in a string, and `Reflection` ([its paper](https://dl.acm.org/doi/10.1145/2384616.2384658), 3.3). It refused `eval`, and the next line covers that. Facebook [replaced it in 2012](https://engineering.fb.com/2012/11/29/open-source/speeding-up-php-based-development-with-hiphop-vm/) with an engine that compiles while it runs and sees each value's type, once that engine was as fast. So HipHop shows this can be built and can serve a large site. It doesn't show that package code beats today's PHP engine, and only a measurement can.
+
+- **PHP code made while running is interpreted.** That copies .NET on iOS, where [Mono's interpreter](https://learn.microsoft.com/en-us/dotnet/maui/macios/interpreter) runs what the app makes while running and the rest is compiled ahead of time.
 
 ### API changes
 
@@ -60,15 +64,18 @@ Deviations, each forced by what PHP# promises today:
 
 ```sh
 shop --urls http://0.0.0.0:8080                # the web app
-shop app/Artisan.sharp queue:work              # a second container of the same image
+shop artisan queue:work                        # a second container of the same image
+shop artisan schedule:work                     # a third
 shop app/Console/Import.sharp data.csv
 ```
 
 So the server, the worker and the scheduler stay three containers of one image.
 
-Each platform has its own folder, as Swift's `.build/<triple>/` has. A Mac and a dev container that share a project's folder each build and run their own file, so a build on one leaves the app the other serves running (#th_5meai77hzcj5).
+**The file also answers to the name `php`,** as BusyBox answers to each command's name. For a project with packages, `sharp build` writes a link `php` beside the file, and `sharp publish` puts one on the image's `PATH`. Started by that name, it takes PHP's command line: a file, `-r`, `-d` and standard input. `PHP_BINARY` names the link, or the file itself where someone copied it alone.
 
-`[extension-hosts.<name>]` loses `ini`, which holds PHP's settings.
+Laravel's scheduler needs this. `schedule:work` starts `PHP_BINARY artisan schedule:run` each minute, and that starts each scheduled command the same way. `queue:listen` starts its worker so too.
+
+Each platform has its own folder, as Swift's `.build/<triple>/` has. A Mac and a dev container that share a project's folder each build and run their own file, so a build on one leaves the app the other serves running (#th_5meai77hzcj5).
 
 ### Depends on
 
@@ -85,27 +92,26 @@ sharp/runtime, LLVM and its linker. No longer the engine or Composer.
 + - A PHP# developer can replace a running web app's file with no request dropped.
 + - A PHP# developer can cap a web app's memory.
 + - A PHP# developer can cap a request's time.
-+ - A PHP# developer can use a PHP package whose files are all there at build.
++ - A PHP# developer can use a PHP package, with the PHP code it makes while running.
 ```
 
 | A PHP package | Native |
 | --- | --- |
 | calls PHP's functions and classes | yes: all 1,724 and 307 of 0.24.121, and those of `gd`, `imagick`, `redis`, `igbinary` and `pgsql` |
 | names a class or a function in a string, uses generators, fibers, references or `Reflection` | yes |
-| includes a file by a path it works out while running | yes, if the file is in the project's folder at build, such as a template or route cache a package wrote before it |
-| starts a `php` program | no: there is no `php` to start, and the package sees that its command is missing |
-| includes a PHP file written after the build, or calls `eval`, and the text only returns a value | yes: arrays, plain values, constants, enum cases, `__DIR__` and strings joined to it, such as a cached config |
-| the same, and the text runs code | no: the build warns at each such call, and the call throws |
+| starts a `php` program, by name or through `PHP_BINARY` | yes: the app's own file, started again |
+| includes a file by a path it works out while running | yes. A file that was in the project at build is compiled, such as a template or a config, route or view cache |
+| includes a PHP file written after the build, or runs PHP text with `eval` | yes, interpreted |
 
-The last row works today, and an app on Laravel meets it in ordinary use:
+An app on Laravel meets the last row in ordinary use, and each case keeps working:
 
-- **A view compiled on its first request throws.** One compiled before the build works, as `view:cache` leaves it, since a package that asks whether a file of the build exists is told yes.
-- **A queued closure throws in the worker,** since the queue stores its source as text. A queued job class works.
-- **A PHPUnit mock throws.**
+- a view compiled on its first request
+- a queued closure, and a cached route written as a closure: both are stored as source text, and `serializable-closure` includes that text
+- a PHPUnit mock
 
-#th_ika7yk3twbiz-752 approved refusing such a package at build. That refuses every Laravel app, since `laravel/framework`, `symfony/routing` and `nesbot/carbon` each hold an `eval`. So this copies .NET NativeAOT, that proposal's Precedent: a call that needs code made while running gives a build warning, `IL3050`, and throws where it runs. This differs from what was approved, so the language owner decides it before the build of task 4.
+**Interpreted code is slower than compiled code.** A closure or a mock is short. A view runs on every request, so a deploy runs `view:cache` before `sharp build`, and its views are compiled.
 
-The run in #th_ika7yk3twbiz-3f67 reached none of the 9 `eval`s, but it started no queued job and had no view, so it doesn't show that apps avoid this row.
+#th_ika7yk3twbiz-752 approved refusing a package that makes code while running. #th_ika7yk3twbiz-313p came after it and asks for everything the old builder supports, so this refuses none. The language owner sees this in the proposal too.
 
 ### Precedent
 
@@ -158,23 +164,11 @@ The server is `sapi/http`'s, and the natives are `ext/sharp`'s. Both move to `sh
 + Sees: a request sent after a save answers once that save's build ends, with the edited page.
 ```
 
-```text
-warning[uncompiled-php]: acme/forms runs PHP code it makes while running. A native program can't, so this
-call throws.
-  vendor/acme/forms/src/Renderer.php:41
-```
-
-```text
-UncompiledPhpException: acme/forms runs PHP code it made while running, and a native program
-holds only the code that was there at build.
-  vendor/acme/forms/src/Renderer.php:41
-```
-
 The sizes are examples.
 
 ## Architecture
 
-1. **One Precedent:** Swift. HipHop covers imported PHP, which Swift has no case for.
+1. **One Precedent:** Swift. HipHop covers imported PHP and Mono's interpreter covers PHP made while running, which Swift has no case for.
 2. **Each Module's Precedent still holds.** The .NET CLI names every command.
 3. **From first principles** it needs each expression's type, the services `main` needs, and each object's holders. The checker stores the first, and works out the second and drops it. The compiler places the third.
 4. **Today's Architecture supports it.** One `CheckedProgram` already feeds two back ends, the engine's and Lean's.
@@ -183,12 +177,15 @@ The sizes are examples.
 app/*.sharp, the library ─▶ checker ─▶ CheckedProgram ─┐
 a package's .php ─▶ parser ─▶ declared types ──────────┴▶ middle form ─▶ LLVM ─▶ an object per file
 objects + sharp/runtime ─▶ linker ─▶ bin/<platform>/<name>
+
+while running:
+PHP text ─▶ the same parser ─▶ the same middle form ─▶ interpreter in sharp/runtime
 ```
 
 ```diff
 + sharp/llvm/build                  LLVM and lld, static, X86 and AArch64
 + sharp/mago/crates/native/         the middle form, the PHP front, LLVM, the link
-+ sharp/runtime/                    values, tasks, the server, PHP's functions
++ sharp/runtime/                    values, tasks, the server, PHP's functions, the interpreter
   sharp/mago/crates/analyzer/       keeps the services it resolves for main
 - sharp/mago/crates/engine/
 - sharp/mago/crates/sharp-bridge/   its Lean translation gets its own crate
@@ -204,7 +201,9 @@ objects + sharp/runtime ─▶ linker ─▶ bin/<platform>/<name>
 **A package's PHP:**
 
 - Only types PHP enforces are trusted. PHPDoc isn't: the checker finds 24,844 errors in the 71 most installed packages.
-- Every file compiles, since a string can name any class. A table finds a class by name and a file by path. The file table also holds the project folder's other `.php` files, which only a package's `include` reaches: PHP# code can't name them, and one that doesn't parse throws where it is included, as in PHP. sharp's cache keeps each version's objects.
+- Every file compiles, since a string can name any class. A table finds a class by name and a file by path. The file table also holds the project folder's other PHP files, `artisan` among them. Only a package's `include` or a command line reaches them: PHP# code can't name them, and one that doesn't parse throws where it is included, as in PHP. sharp's cache keeps each version's objects.
+
+**PHP made while running:** the interpreter reads the middle form LLVM reads, and calls the same runtime functions on the same values. A class it declares goes into the same tables, so compiled code can hold and call it. HipHop's developers ran one engine and its servers another, and [Facebook named that as a risk](https://engineering.fb.com/2011/12/09/open-source/the-hiphop-virtual-machine/). Here every build holds both, and each PHP test runs through both. The parser and the interpreter are linked only into a project that has packages, so a program of PHP# alone holds neither. Their size and speed are not measured yet, and task 4 measures them.
 
 **PHP's functions:** the answer must be PHP's. Crates answered differently for 30 of the 73 functions run (#th_ika7yk3twbiz-3cd1). So a function PHP answers from a C library calls that library, and any other is PHP's algorithm in Rust. Regular expressions call PCRE2, as PHP does.
 
@@ -247,19 +246,17 @@ objects + sharp/runtime ─▶ linker ─▶ bin/<platform>/<name>
 
   Only the 35.6% is package code. At the smallest gain above, 1.9 times, the page takes 1.17 ms, and at the largest, 8.5 times, 0.97 ms. This holds only if the rest, such as the kernel, PHP's functions and hash tables, gets no slower in `sharp/runtime`. A native program compiles no class when it starts, so up to 60% of the first request can go. Task 4 measures both on the real compiler before the server is built.
 
-**Rejected:** a tracing collector, at 4.1 times the CPU of counting. Cranelift, whose code is slower. An interpreter for `eval`, which puts PHP back. A reader of values isn't one: it calls nothing and declares nothing, as a JSON reader does.
+**Rejected:** a tracing collector, at 4.1 times the CPU of counting. Cranelift, whose code is slower. Throwing where a package makes code while running, which stops queued closures, cached closure routes, PHPUnit mocks and any view not cached before the build. LLVM inside the app to compile that code: LLVM for both processors measured 46 MB in #th_ika7yk3twbiz.
 
 **Tasks,** each finishing its area. The last ships them all:
 
 1. The language: #th_ika7yk3twbiz.
 2. Tasks at once, and attributes: #th_wiuvoywillt3, after 1.
 3. The standard library: #th_u5zk27mnsqzl. Its Rust bodies start at once.
-4. Packages and PHP's functions: #th_kx3g52rdctdx. The functions start at once. Its first result is one package's test suite, compiled, against the CPU time of the release before. If that is slower, the design comes back before more of 4 is built. Before 5 starts, 4 also runs one whole page of a package-heavy app inside a console program, which needs no server: its first request and a warm one, against the same release. If either is slower, the design comes back.
+4. Packages and PHP's functions: #th_kx3g52rdctdx. The functions start at once. Its first result is one package's test suite, compiled, against the CPU time of the release before. If that is slower, the design comes back before more of 4 is built. Before 5 starts, 4 also runs one whole page of a package-heavy app inside a console program, which needs no server: its first request and a warm one, against the same release, with its views cached before the build. If either is slower, the design comes back. The page's views are then interpreted and measured too.
 5. The server, tests, hosts, publish and the switch: #th_zm44aim7crde, last.
 
 ## Verification
-
-The excepted package tests are listed by name before the native run, from a log of each `eval`, include and started program on PHP's engine. Each `eval` or include among them must end in `UncompiledPhpException`. 340 of the 4,401 test files make a PHPUnit mock, so most of the list is mocks.
 
 Until the switch, one CI job runs each test on both builds. Nothing else reaches the native one.
 
@@ -267,11 +264,13 @@ Until the switch, one CI job runs each test on both builds. Nothing else reaches
 | --- | --- | --- |
 | Language | the 146 spec examples that run | the same output |
 | PHP and PHP# together | `Zend/tests/sharp`, without the 56 files that test the engine itself. A test's PHP compiles as a package's does | the same output |
+| PHP made while running | PHP's own `Zend/tests`, without those that test the engine itself, each once compiled and once as text given to `eval` | PHP's expected output, both times |
 | PHP's functions | PHP's own tests of each | PHP's expected output |
-| Packages | the test suites of the 71 most installed, of which 51 ship one | every test that passes on PHP's engine passes, except one that runs code made while running or starts a `php` program |
+| Packages | the test suites of the 71 most installed, of which 51 ship one | every test that passes on PHP's engine passes, mocks included |
 | Server | the 146 tests of `sapi/http/tests/http.rs` | pass |
 | Replacing a running app | the file replaced in a container whose first process is the app, with 1,000 requests open or arriving | every one answers 200, and the container keeps running |
 | Programs | the web template with a console program and a worker, as three containers of one image | each runs |
+| Laravel | a new app as three containers of one image: a scheduled command and a scheduled closure, a queued closure under `queue:work` and `queue:listen`, a closure route after `route:cache`, a view first compiled on its request, and `memory_limit` set in `php.ini` | each job runs in its minute, each page answers 200, and a request over the limit ends with PHP's memory error |
 | Memory | 1,000,000 cycles, and 1,000,000 requests | flat |
 
 ## Done when
@@ -291,3 +290,4 @@ On the published release, on macOS and both Linux archives:
 
 - 1: one release replaces the whole engine, in place of a native build behind a key.
 - 2: HipHop in place of KPHP, one file for every program, what `sharp/README.md` documents and changes, a build warning for code made while running, HAProxy's way to replace a running app, numbers for a first build and for the speed of package code, which compiles at `-O1`, and a whole page, profiled on today's engine and measured again before the server is built.
+- 3: PHP made while running is interpreted, in place of throwing. The file answers to `php`, so Laravel's scheduler runs. `php.ini` and a project's own `.php` files keep working. The one loss left is an app's own PHP extension.
