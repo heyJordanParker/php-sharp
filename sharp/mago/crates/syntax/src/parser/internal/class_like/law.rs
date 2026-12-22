@@ -6,9 +6,9 @@ use crate::cst::cst::BinaryOperator;
 use crate::cst::cst::ClassLikeMember;
 use crate::cst::cst::Hint;
 use crate::cst::cst::Law;
-use crate::cst::cst::LawCondition;
 use crate::cst::cst::LawProof;
 use crate::cst::cst::Operator;
+use crate::cst::cst::WhenCondition;
 use crate::error::ParseError;
 use crate::parser::Parser;
 use crate::token::Precedence;
@@ -38,6 +38,19 @@ impl<'arena> Parser<'_, 'arena> {
         Ok(starts_with_law && named && self.stream.peek_kind(2)? == Some(T!["("]))
     }
 
+    /// Parses a PHP# `when` and its condition when one is here, after the parameters of a law, a method or a
+    /// constructor. It reads as a `match` arm's does, so an `=>` after it ends it.
+    pub(crate) fn parse_optional_when(&mut self) -> Result<Option<WhenCondition<'arena>>, ParseError<'arena>> {
+        if !self.stream.lookahead(0)?.is_some_and(|token| token.kind == T![Identifier] && token.value == b"when") {
+            return Ok(None);
+        }
+
+        let when = self.expect_any_keyword()?;
+        let condition = self.parse_expression_with_precedence(Precedence::NullCoalesce)?;
+
+        Ok(Some(WhenCondition { when, expression: self.parse_conditional_in_guard(condition)? }))
+    }
+
     /// Parses a PHP# law, spec section 28: `law`, its name, its parameters, an optional `when` condition, `=>` and its
     /// claim, then `;` or the body that proves it. The `when` condition reads as a `match` arm's does, so the `=>`
     /// after it ends it.
@@ -45,15 +58,7 @@ impl<'arena> Parser<'_, 'arena> {
         let law = self.expect_any_keyword()?;
         let name = self.parse_local_identifier()?;
         let parameter_list = self.parse_function_like_parameter_list()?;
-        let condition = match self.stream.lookahead(0)? {
-            Some(token) if token.kind == T![Identifier] && token.value == b"when" => {
-                let when = self.expect_any_keyword()?;
-                let condition = self.parse_expression_with_precedence(Precedence::NullCoalesce)?;
-
-                Some(LawCondition { when, expression: self.parse_conditional_in_guard(condition)? })
-            }
-            _ => None,
-        };
+        let condition = self.parse_optional_when()?;
         let arrow = self.stream.eat_span(T!["=>"])?;
         let claim = self.parse_expression()?;
         let proof = if self.stream.is_at(T!["{"])? {

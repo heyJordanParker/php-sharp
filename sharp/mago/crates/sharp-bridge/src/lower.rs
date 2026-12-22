@@ -281,6 +281,7 @@ use crate::store_text;
 use crate::unit::Read;
 
 pub(crate) mod checked;
+mod condition;
 pub(crate) mod inline;
 pub(crate) mod types;
 
@@ -1928,6 +1929,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                     self.method(method, modifier_flags_or_private(&method.modifiers), &[body])
                 }
                 ClassLikeMember::Method(method) => {
+                    members.extend(self.condition_helper(method, false));
+
                     self.method(method, modifier_flags_or_private(&method.modifiers), &[])
                 }
                 ClassLikeMember::Operator(operator) => self.operator(operator, None),
@@ -2459,6 +2462,9 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let mut members = Vec::new();
         let interface_name = word(self.class);
         for member in &interface.members {
+            if let ClassLikeMember::Method(method) = member {
+                members.extend(self.condition_helper(method, true));
+            }
             match member {
                 ClassLikeMember::Method(method) if !matches!(method.body, MethodBody::Abstract(_)) => {
                     members.push(self.method(method, ZEND_ACC_PUBLIC, &[]));
@@ -3159,6 +3165,16 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 } else {
                     self.collection_parameters(&method.parameter_list.parameters)
                 };
+                if !matches!(method.body, MethodBody::Abstract(_)) || !first_statements.is_empty() {
+                    let is_static = flags & ZEND_ACC_STATIC != 0;
+                    statements.extend(self.condition_checks(
+                        php_method_name(method),
+                        method.name.span,
+                        method.condition,
+                        &method.parameter_list,
+                        is_static,
+                    ));
+                }
                 statements.extend_from_slice(first_statements);
                 if let Some(initializer) = &method.initializer
                     && self.types.parent_constructor(word(self.class)).is_some()
@@ -3636,6 +3652,13 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         parameters.extend(self.parameter_metadata(metadata, line));
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &parameters);
         let mut statements = self.collection_parameters(&constructor.parameter_list.parameters);
+        statements.extend(self.condition_checks(
+            constructor.name.value,
+            constructor.name.span,
+            constructor.condition,
+            &constructor.parameter_list,
+            true,
+        ));
         let line = self.line(initializer);
         let object = self.variable(initializer.keyword.span, b"this#1");
         let class = self.string(ZEND_NAME_FQ, line, self.class);

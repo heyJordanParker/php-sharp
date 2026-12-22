@@ -1511,6 +1511,11 @@ generate_ast_walker! {
             walker.walk_function_like_parameter_list(&method.parameter_list, context);
         }
 
+        if let Some(condition) = &method.condition {
+            walker.walk_keyword(&condition.when, context);
+            walker.walk_expression(condition.expression, context);
+        }
+
         if let Some(readonly) = &method.readonly {
             walker.walk_keyword(readonly, context);
         }
@@ -1554,6 +1559,11 @@ generate_ast_walker! {
         walker.walk_local_identifier(&named_constructor.class, context);
         walker.walk_local_identifier(&named_constructor.name, context);
         walker.walk_function_like_parameter_list(&named_constructor.parameter_list, context);
+        if let Some(condition) = &named_constructor.condition {
+            walker.walk_keyword(&condition.when, context);
+            walker.walk_expression(condition.expression, context);
+        }
+
         if let Some(initializer) = &named_constructor.initializer {
             walker.walk_constructor_initializer(initializer, context);
         }

@@ -111,6 +111,8 @@ pub(crate) type Roots = BTreeSet<Changed>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Body {
     Method(Word, Word),
+    /// The `when` of a method, spec section 7, by its class and lowercase name.
+    Condition(Word, Word),
     Accessor(Word, Word, Word),
     Lambda(Word),
     InitialValue(Word, Word),
@@ -942,6 +944,7 @@ impl Effects {
                 .iter()
                 .map(|summary| match summary.body {
                     Body::Method(class, _)
+                    | Body::Condition(class, _)
                     | Body::Accessor(class, _, _)
                     | Body::InitialValue(class, _)
                     | Body::Default(class, _, _)
@@ -953,6 +956,7 @@ impl Effects {
                 .iter()
                 .map(|summary| match summary.body {
                     Body::Method(class, _)
+                    | Body::Condition(class, _)
                     | Body::Accessor(class, _, _)
                     | Body::InitialValue(class, _)
                     | Body::Default(class, _, _)
@@ -1007,7 +1011,7 @@ impl Effects {
     #[must_use]
     pub fn callee_files(&self, codebase: &CodebaseMetadata) -> HashMap<FileId, HashSet<FileId>> {
         let file_of = |body: Body| match body {
-            Body::Method(class, method) | Body::Default(class, method, _) => {
+            Body::Method(class, method) | Body::Condition(class, method) | Body::Default(class, method, _) => {
                 codebase.get_method(class, method).map(|method| method.span.file_id)
             }
             Body::Accessor(class, _, _) | Body::InitialValue(class, _) => {
@@ -1131,6 +1135,7 @@ impl Effects {
         let mut issues = check::plain_php_has_extern_lines(self, codebase);
         issues.extend(check::getters_never_write_this(self, codebase));
         issues.extend(check::laws_must_be_pure(self, codebase));
+        issues.extend(check::conditions_must_be_pure(self, codebase));
         issues.extend(check::function_values_must_fit_their_types(self, codebase));
         issues.extend(check::implementations_must_fit_their_declarations(self, codebase));
         issues.extend(check::bodies_write_no_uses_none(self, codebase));

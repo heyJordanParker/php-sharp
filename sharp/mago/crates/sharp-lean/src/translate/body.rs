@@ -71,6 +71,7 @@ use mago_syntax::cst::StringPart;
 use mago_syntax::cst::TypeOf;
 use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
+use mago_syntax::cst::WhenCondition;
 use mago_word::Word;
 use mago_word::word;
 
@@ -414,6 +415,18 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The body's statements so far, the declarations it uses, and each construct it cannot model.
     pub(crate) fn finish(self) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         (self.lines, self.uses, self.unmodeled)
+    }
+
+    /// A method's or a constructor's `when`, spec section 7: the `throw` it runs as first, as the same `if` written by
+    /// hand reads.
+    pub(super) fn when(&mut self, condition: Option<&'program WhenCondition<'program>>) {
+        let Some(condition) = condition else {
+            return;
+        };
+        let holds = self.value(condition.expression);
+        self.lines.push(format!("if (!{holds}) then"));
+        self.lines.push("  throw Throwable.Thrown".to_owned());
+        self.path = self.path.branch(condition.expression, true);
     }
 
     /// `statements` in order. The statements after an `if` whose block returns run where its condition does not hold.

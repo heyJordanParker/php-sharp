@@ -4,3 +4,4 @@
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
 - Laws: Dafny. The verifier runs inside the compiler on every build.
 - What each word is: the semantic token types of the Language Server Protocol.
+- A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.

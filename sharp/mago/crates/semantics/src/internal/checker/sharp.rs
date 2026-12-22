@@ -1814,6 +1814,8 @@ fn enter(node: Node<'_, '_>, place: Place, context: &mut Context<'_, '_, '_>) ->
         // An interface method's body is its default body, spec section 22, checked as a class method's body.
         (Node::Block(_), Method | Signature | Body) => Some(Body),
         (Node::MethodExpressionBody(_), Method | Signature) => Some(Body),
+        // Spec section 7: a method's or constructor's `when` is checked as a method body.
+        (Node::Expression(_), Method | Signature) => Some(Body),
         (Node::TryCatchClause(_), Body) => Some(TryCatchClause),
         // A generic class's type arguments in a catch clause are a parameter's types, alone or in a union.
         (Node::Hint(Hint::Generic(_)), TryCatchClause) => Some(Parameter),

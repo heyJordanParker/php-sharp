@@ -1164,6 +1164,35 @@ Tickets.take(10);   // 10
 Tickets.take();     // 2
 -->
 
+**A method or a constructor states what it takes with `when`,** after its parameters. `when` takes any `bool` test with no effect over the parameters, `this` and constants, and a test that calls what has an effect, or names a member a caller can't reach, is a compile error. The test is checked as the body's first statement, for every caller, plain PHP included, and throws `ArgumentException` naming the condition and the values, as `` `Room.book` takes adults <= this.capacity, and got adults = 3. `` `sharp build` also refuses each call that doesn't show it meets the condition, and prints what is still to show.
+
+<!-- example method-conditions -->
+```csharp
+public class Room(public int capacity { get; })
+{
+    public string book(int adults, int children) when adults >= 1 && children >= 0 && adults + children <= this.capacity => `booked`;
+
+    public static string whole(Room room, int guests)
+    {
+        if (guests < 1 || guests > room.capacity) {
+            return "no room";
+        }
+
+        return room.book(guests, 0);                 // compiles: the test before the call shows the condition
+    }
+
+    public static string any(Room room, int guests) => room.book(guests, 0);   // compile error: still to show for the call room.book(guests, 0)
+}
+```
+
+A call shows the condition from what its path knows: a plain number, text or list; each test the path passed, by `if`, `else`, `while`, `?:`, `match`, `&&`, or an early `return` or `throw`, until a local it names is written; the caller's own `when`; and what a value's constructor states with `when`, for a type whose stored properties never change. A test that reads a property that can change holds until the next write, `await` or call that isn't the method itself. The checker does whole-number arithmetic and compares tests, and searches for nothing.
+
+- An interface's, `abstract` or `virtual` method states its `when` for every class that implements or overrides it, and a `when` on the override is a compile error.
+- A method with two parents takes what either one takes, and with a parent that states none it takes anything.
+- A method with a `when` is called, never passed. Pass a lambda that calls it.
+- A value a call gives goes into a local first, which the caller tests and passes.
+- A law reads `when` as that `throw` written by hand (section 28), so it proves no more.
+
 **`callable` is only the type of a parameter an `extern` line states** (section 23), as plain PHP's `add_action` takes its callback. It takes any function value: a method value such as `this.saved`, a lambda, or a value of any `Function<…>` type. Plain PHP receives the closure the value already is, and nothing is checked once it crosses. Plain PHP calls a string as the function it names, and PHP# never does, so a string passed there is a compile error. Anywhere else, the type of a local, a property, a return type, a PHP# method's parameter or a type argument, `callable` is a compile error, because a PHP# function value has the `Function<…>` type that says what it takes and gives (section 14). A call that leaves out a parameter the line gives a default passes the line's default to plain PHP:
 
 <!-- example extern-callable -->

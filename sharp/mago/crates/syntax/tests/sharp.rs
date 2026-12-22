@@ -7422,3 +7422,29 @@ fn a_call_in_a_match_pattern_is_one_error_and_the_file_parses_on() {
         .collect();
     assert_eq!(methods, [b"label".as_slice(), b"at".as_slice()]);
 }
+
+/// Spec section 7: `when` after the parameters of a method and of a constructor states what it takes, before the body in
+/// each of its forms and before the method's other clauses.
+#[test]
+fn a_method_and_a_constructor_hold_their_when_condition() {
+    const CODE: &str = "public class Room\n{\n    public Room(int size) when size > 0 {}\n\n    public Room.of(int size) when size > 1 : this(size) {}\n\n    public void hold(int guests) when guests >= 1 && guests <= this.size {}\n\n    public static bool fits(string name) when !name.isEmpty() => true;\n\n    public abstract void book(int nights) when nights > 0;\n\n    public void pay(int cents) when cents >= 1 uses Db {}\n}\n";
+    let arena = LocalArena::new();
+    let program = parse(&arena, "app/Room.sharp", CODE);
+
+    assert!(program.errors.is_empty(), "{:#?}", program.errors);
+    let conditions: Vec<&str> = class_members(program)
+        .iter()
+        .map(|member| match member {
+            ClassLikeMember::Method(method) => source(CODE, method.condition.expect("a `when`").expression),
+            ClassLikeMember::NamedConstructor(constructor) => {
+                source(CODE, constructor.condition.expect("a `when`").expression)
+            }
+            other => panic!("expected a method or a constructor, got {other:#?}"),
+        })
+        .collect();
+
+    assert_eq!(
+        conditions,
+        ["size > 0", "size > 1", "guests >= 1 && guests <= this.size", "!name.isEmpty()", "nights > 0", "cents >= 1"]
+    );
+}

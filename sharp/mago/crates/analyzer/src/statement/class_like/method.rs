@@ -1,7 +1,9 @@
 use mago_codex::context::ScopeContext;
+use mago_codex::ttype::wrap_atomic;
 use mago_word::Word;
 use mago_word::concat_word;
 use mago_word::word;
+use std::rc::Rc;
 
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -61,9 +63,11 @@ use crate::statement::attributes::AttributeTarget;
 use crate::statement::attributes::analyze_attributes;
 use crate::statement::class_like::migration_signature;
 use crate::statement::function_like::FunctionLikeBody;
-use crate::statement::function_like::analyze_function_like;
+use crate::statement::function_like::add_parameter_types_to_context;
+use crate::statement::function_like::analyze_function_like_when;
 use crate::statement::function_like::analyze_parameter_default;
 use crate::statement::function_like::check_unused_function_template_parameters;
+use crate::statement::function_like::get_this_type;
 use crate::statement::function_like::record_signature_types;
 use crate::statement::function_like::rejected_nullable_parameter;
 use crate::statement::function_like::report_signature_refinements;
@@ -387,6 +391,7 @@ fn analyze_method<'ctx, 'ast, 'arena>(
         );
     }
 
+    let condition = method.condition.map(|condition| condition.expression);
     if context.dialect.is_sharp() {
         check_mcp_tool(context, method_metadata, method.name_span);
         check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, IMPORT, "Import");
@@ -419,6 +424,36 @@ fn analyze_method<'ctx, 'ast, 'arena>(
             }
         }
         report_signature_refinements(context, &defaults_context, artifacts, method_metadata);
+        if let Some(condition) = condition {
+            add_parameter_types_to_context(
+                context,
+                &mut defaults_context,
+                artifacts,
+                method_metadata,
+                method.parameter_list,
+                None,
+            )?;
+            if !method.modifiers.contains_static() {
+                let this = get_this_type(context, class_like_metadata, Some(method_metadata));
+                defaults_context.locals.insert(word("$this"), Rc::new(wrap_atomic(TAtomic::Object(this))));
+            }
+            condition.analyze(context, &mut defaults_context, artifacts)?;
+            crate::facts::check_condition(context, artifacts, class_like_metadata, method_metadata, condition);
+        }
+    }
+
+    if context.dialect.is_sharp()
+        && let Some(condition) = condition
+    {
+        effects::summary::record(
+            context,
+            artifacts,
+            Body::Condition(class_like_metadata.name, method_name_key),
+            member,
+            method.parameter_list.parameters.iter().map(|parameter| parameter.variable.span).collect(),
+            None,
+            FunctionLikeBody::Expression(condition),
+        );
     }
 
     let body = match method.body {
@@ -438,12 +473,13 @@ fn analyze_method<'ctx, 'ast, 'arena>(
 
         method_block_context.flags.set_collect_initializations(true);
 
-        let method_artifacts = analyze_function_like(
+        let method_artifacts = analyze_function_like_when(
             context,
             artifacts,
             &mut method_block_context,
             method_metadata,
             method.parameter_list,
+            condition,
             initializer,
             body,
             None,
@@ -520,7 +556,7 @@ fn analyze_method<'ctx, 'ast, 'arena>(
         }
 
         if context.settings.find_unused_parameters && !is_overriding {
-            // A parameter that `: super(…)` passes on is used.
+            // A parameter that `: super(…)` passes on or `when` reads is used.
             let parameters: Vec<FunctionLikeParameter<'arena>> = method
                 .parameter_list
                 .parameters
@@ -530,6 +566,8 @@ fn analyze_method<'ctx, 'ast, 'arena>(
                         initializer.argument_list.arguments.iter().any(|argument| {
                             is_variable_used_in_expression(argument.value(), context, parameter.variable.name)
                         })
+                    }) && !condition.is_some_and(|condition| {
+                        is_variable_used_in_expression(condition, context, parameter.variable.name)
                     })
                 })
                 .cloned()

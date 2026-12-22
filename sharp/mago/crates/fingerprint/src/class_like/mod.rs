@@ -689,6 +689,10 @@ impl Fingerprintable for Method<'_> {
         }
         self.on.fingerprint_with_hasher(hasher, resolved_names, options);
         self.uses.fingerprint_with_hasher(hasher, resolved_names, options);
+        if let Some(condition) = &self.condition {
+            "when".hash(hasher);
+            condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
 
         if !options.signature_only {
             self.initializer.fingerprint_with_hasher(hasher, resolved_names, options);
@@ -753,6 +757,10 @@ impl Fingerprintable for NamedConstructor<'_> {
         crate::modifier::fingerprint_modifiers(self.modifiers.iter(), hasher, resolved_names, options);
         self.name.fingerprint_with_hasher(hasher, resolved_names, options);
         self.parameter_list.fingerprint_with_hasher(hasher, resolved_names, options);
+        if let Some(condition) = &self.condition {
+            "when".hash(hasher);
+            condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
 
         if !options.signature_only {
             self.initializer.fingerprint_with_hasher(hasher, resolved_names, options);

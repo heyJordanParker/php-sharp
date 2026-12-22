@@ -1846,6 +1846,29 @@ fn a_law_builds_orders_and_moves_an_instant_through_its_constructor_s_checks() {
     }
 }
 
+/// Spec sections 7 and 28: a constructor's `when` is the same precondition its throw written by hand is, so a law reads
+/// that every value keeps it, and a claim it doesn't give is not proven.
+#[test]
+fn a_law_reads_a_constructor_s_when_as_the_precondition_of_its_value() {
+    let stay = |laws: &str| {
+        format!(
+            "namespace App.Booking;\n\npublic final class Stay\n{{\n    public Stay(public int first {{ get; }}, public int last {{ get; }}) when last > first {{ }}\n\n    {laws}\n}}\n"
+        )
+    };
+    let ordered = stay("law ordered(Stay stay) => stay.last > stay.first;");
+    let apart_by_two = stay("law apartByTwo(Stay stay) => stay.last > stay.first + 1;");
+    let mut files = apart("Ordered", &[("app/Booking/Stay.sharp", ordered.as_str())]);
+    files.extend(apart("Breaking", &[("app/Booking/Stay.sharp", apart_by_two.as_str())]));
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert_file_proven(root, &output, "app/Booking/Ordered/Stay.sharp");
+    assert!(printed(&output).contains("error[law-unproven]: law apartByTwo is not proven\n"), "{}", printed(&output));
+}
+
 /// Spec section 19: `<` on two values of a class that declares no `<=>` runs the one the sealed interface it implements
 /// declares, as the checker chose it. A false order is not proven.
 #[test]
