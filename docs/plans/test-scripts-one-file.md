@@ -44,7 +44,7 @@ sharp/mago/tests/common/compiling.rs       edit: cache_with_runner links it
 sharp/mago/tests/compile.rs                edit: the `lake` on the PATH links it
 sharp/mago/tests/task.rs                   edit: the package's program links it
 sharp/mago/tests/publish.rs                edit: the engine host links it, from #th_dljnuvv3gz2s
-sharp/mago/crates/sharp-lean/src/library.rs edit: lake_in links it
+sharp/mago/crates/sharp-lean/src/library.rs edit: lake_in, in its `#[cfg(test)] mod tests`, links it
 ```
 
 The script is two lines. It runs the shell file beside the link that started it:
@@ -55,6 +55,8 @@ The script is two lines. It runs the shell file beside the link that started it:
 ```
 
 One helper in `tests/common`, `script(path, steps)`, links `path` to the script and writes `<path>.steps`, which `sh` reads and macOS never checks. Each test that wrote an executable calls it, so no second way stays.
+
+`lake_in` is a helper of that file's own unit tests, below `#[cfg(test)]`, so the compiler leaves it out of every `sharp` a user runs. Nothing above that line changes. It is in another crate, so it links the same file by its path.
 
 The link is symbolic, so `$0` is the link's own path and each test keeps its own steps. A checkout's script is checked on its first start alone.
 
@@ -70,6 +72,7 @@ Rejected:
 
 - The deadline test, started 10 times while 60 new scripts start beside it in a loop: it passes 10 times. Before the change it fails under the same load, which is posted first.
 - `grep -rn 0o755 sharp/mago/tests sharp/mago/crates/sharp-lean/src` finds the helper's own files and `lean_archive`'s, and no test that writes a script to run.
+- `git diff` of the commit names no line above `#[cfg(test)]` in `library.rs`, and no other file outside `tests/`.
 
 ## Done when
 
