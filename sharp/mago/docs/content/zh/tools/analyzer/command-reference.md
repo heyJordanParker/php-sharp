@@ -30,7 +30,6 @@ Usage: mago analyze [OPTIONS] [PATHS]...
 | `--staged` | 仅分析 git 中暂存的文件。在非 git 仓库中运行会失败。 |
 | `--stdin-input` | 从 stdin 读取文件内容,使用单一路径参数进行 baseline 查找和报告。用于编辑器集成。 |
 | `--substitute <ORIG=TEMP>` | 在本次调用中以另一个文件替换某个宿主文件。用于变异测试。可重复使用。 |
-| `--watch` | 持续运行,在文件变化时重新分析。参见[监视模式](#watch-mode)。 |
 | `--list-codes` | 以 JSON 列出每一项分析器问题的代码。 |
 | `--scan-only` | 构建代码库并运行扩展的分析前 hook,但不分析任何文件。只报告这些 hook 提出的问题和每个文件的语法解析错误,不使用 baseline。 |
 | `-h`, `--help` | 打印帮助并退出。 |
@@ -45,7 +44,7 @@ Usage: mago analyze [OPTIONS] [PATHS]...
 cat src/Example.php | mago analyze --stdin-input src/Example.php
 ```
 
-需要恰好一个路径参数。它会作为逻辑(相对于工作区的)文件名,用于 baseline 匹配和诊断。路径会被规范化,因此 `./src/Example.php` 与 `src/Example.php` 等价。与 `--staged` 和 `--watch` 互斥。
+需要恰好一个路径参数。它会作为逻辑(相对于工作区的)文件名,用于 baseline 匹配和诊断。路径会被规范化,因此 `./src/Example.php` 与 `src/Example.php` 等价。与 `--staged` 互斥。
 
 ## 替换文件
 
@@ -63,25 +62,3 @@ mago analyze --substitute /abs/path/to/src/Foo.php=/tmp/mutation-42.php
 - 与 `--stdin-input` 和 `--staged` 互斥。
 
 `TEMP` 会完全按照 `ORIG` 在其路径上的方式接受检查,因此跨文件的类型推断会在 `ORIG` 的位置看到该变异。无论 `TEMP` 位于何处,它都会采用 `ORIG` 的包、文件夹命名空间和排除项,并保留自己的扩展名,因此 `Foo.php=Foo.sharp` 会按 PHP# 检查。报告的问题和 baseline 条目引用的是带有 `TEMP` 扩展名的 `ORIG` 路径。
-
-## 监视模式
-
-`--watch` 让分析器持续运行,在工作区中创建、修改或删除任何 PHP 文件时重新执行分析。
-
-```sh
-mago analyze --watch
-```
-
-### 自动重启
-
-分析器还会监视那些会改变其自身配置的文件:
-
-- 已加载的 `mago.toml`(或 Mago 选用的任何配置)。
-- `[analyzer].baseline` 引用的 baseline 文件。
-- `composer.json` 与 `composer.lock`。
-
-任何这些文件发生变化时,分析器会以重新加载的配置重启。因此你可以编辑 `mago.toml` 后保存,下一次分析就会使用新设置,无需手动重启。
-
-如果监视模式启动时不存在任何配置文件,分析器会等待任意一种受支持的配置文件(`mago.toml`、`mago.yaml`、`mago.json` 等)被创建,并在出现时重启。
-
-按 **Ctrl+C** 停止监视。

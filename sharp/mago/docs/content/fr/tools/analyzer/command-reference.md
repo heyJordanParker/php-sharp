@@ -30,7 +30,6 @@ Les indicateurs globaux doivent venir avant `analyze`. Voir l'[aperçu de la CLI
 | `--staged` | Analyse uniquement les fichiers stagés dans git. Échoue en dehors d'un dépôt git. |
 | `--stdin-input` | Lit le contenu du fichier depuis stdin et utilise l'unique argument de chemin pour la recherche de baseline et le rapport. Destiné aux intégrations d'éditeur. |
 | `--substitute <ORIG=TEMP>` | Remplace un fichier hôte par un autre pour cette invocation. Destiné aux tests de mutation. Répétable. |
-| `--watch` | Exécute en continu, ré-analysant aux changements de fichiers. Voir [mode watch](#watch-mode). |
 | `--list-codes` | Liste tous les codes de problèmes de l'analyseur en JSON. |
 | `--scan-only` | Construit la base de code et exécute les hooks avant-analyse des extensions, sans analyser aucun fichier. Signale uniquement les problèmes levés par ces hooks et les erreurs d'analyse syntaxique de chaque fichier, sans la baseline. |
 | `-h`, `--help` | Affiche l'aide et quitte. |
@@ -45,7 +44,7 @@ Pour les intégrations d'éditeur et d'IDE qui redirigent le contenu d'un buffer
 cat src/Example.php | mago analyze --stdin-input src/Example.php
 ```
 
-Exactement un argument de chemin est requis. Il est utilisé comme nom de fichier logique (relatif à l'espace de travail) pour la correspondance de baseline et les diagnostics. Le chemin est normalisé, donc `./src/Example.php` est traité de la même façon que `src/Example.php`. En conflit avec `--staged` et `--watch`.
+Exactement un argument de chemin est requis. Il est utilisé comme nom de fichier logique (relatif à l'espace de travail) pour la correspondance de baseline et les diagnostics. Le chemin est normalisé, donc `./src/Example.php` est traité de la même façon que `src/Example.php`. En conflit avec `--staged`.
 
 ## Substitution de fichiers
 
@@ -63,25 +62,3 @@ Règles :
 - En conflit avec `--stdin-input` et `--staged`.
 
 `TEMP` est vérifié exactement comme `ORIG` le serait au chemin de `ORIG`, de sorte que l'inférence de types inter-fichiers voit la mutation à sa place. Il prend le paquet, l'espace de noms du dossier et les exclusions de `ORIG`, où que se trouve `TEMP`, et garde sa propre extension, donc `Foo.php=Foo.sharp` vérifie du PHP#. Les problèmes signalés et les entrées de baseline référencent le chemin de `ORIG` avec l'extension de `TEMP`.
-
-## Mode watch
-
-`--watch` maintient l'analyseur en cours d'exécution et le ré-exécute chaque fois qu'un fichier PHP de l'espace de travail est créé, modifié ou supprimé.
-
-```sh
-mago analyze --watch
-```
-
-### Redémarrage automatique
-
-L'analyseur surveille également les fichiers qui modifient sa propre configuration :
-
-- Le `mago.toml` chargé (ou la configuration que Mago a récupérée).
-- Le fichier de baseline référencé depuis `[analyzer].baseline`.
-- `composer.json` et `composer.lock`.
-
-Lorsque l'un de ces fichiers change, l'analyseur redémarre avec la configuration rechargée. Vous pouvez donc modifier `mago.toml`, sauvegarder, et la passe d'analyse suivante utilise les nouveaux paramètres sans redémarrage manuel.
-
-Si aucun fichier de configuration n'existe lorsque le mode watch démarre, l'analyseur surveille la création de tout fichier de configuration pris en charge (`mago.toml`, `mago.yaml`, `mago.json`, …) et redémarre lorsqu'un fichier apparaît.
-
-Appuyez sur **Ctrl+C** pour arrêter la surveillance.

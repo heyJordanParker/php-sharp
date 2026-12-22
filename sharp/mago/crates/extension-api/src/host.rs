@@ -59,10 +59,6 @@ pub trait ExtensionHost: Debug + Send + Sync {
         handler: &mut dyn WorkerRequestHandler,
     ) -> Result<Vec<Value>, WorkerError>;
 
-    /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: each interpreter that loaded
-    /// one starts again before its next request, since PHP declares a class once.
-    fn reload_holding(&self, classes: &[&[u8]]);
-
     /// Has the host's worker reducers run when mago stops the hosts.
     fn enable_worker_reduction(&self);
 
@@ -92,10 +88,6 @@ impl ExtensionHost for Box<dyn ExtensionHost> {
         handler: &mut dyn WorkerRequestHandler,
     ) -> Result<Vec<Value>, WorkerError> {
         (**self).request(request, running, handler)
-    }
-
-    fn reload_holding(&self, classes: &[&[u8]]) {
-        (**self).reload_holding(classes);
     }
 
     fn enable_worker_reduction(&self) {
