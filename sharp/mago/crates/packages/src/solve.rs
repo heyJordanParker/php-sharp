@@ -106,11 +106,38 @@ pub struct Channel {
     pub cutoff: Option<Cutoff>,
 }
 
-/// How old a release must be to be picked, as `exclude-newer` writes it.
+/// The newest releases that may be picked, as `exclude-newer` writes it.
 #[derive(Debug, Clone, Copy)]
-pub struct Cutoff {
-    pub age: TimeDelta,
-    pub now: DateTime<Utc>,
+pub enum Cutoff {
+    /// Nothing published less than `age` before `now`.
+    Age { age: TimeDelta, now: DateTime<Utc> },
+    /// Nothing published after this date.
+    Date(DateTime<Utc>),
+}
+
+impl Cutoff {
+    fn holds(self, released: DateTime<Utc>) -> bool {
+        match self {
+            Self::Age { age, now } => released > now - age,
+            Self::Date(date) => released > date,
+        }
+    }
+
+    /// What holds back a release published at `released`.
+    fn reason(self, released: DateTime<Utc>) -> String {
+        match self {
+            Self::Age { age, .. } => {
+                let until = (released + age).date_naive();
+
+                format!("and exclude-newer holds it back until {until}. It is set in sharp.toml.")
+            }
+            Self::Date(date) => {
+                let date = date.date_naive();
+
+                format!("and was released after {date}, the exclude-newer in sharp.toml.")
+            }
+        }
+    }
 }
 
 /// A package the project lists.
@@ -632,10 +659,8 @@ impl<'request> Provider<'request> {
                     if let Some(cutoff) = channels[from].cutoff {
                         match release.released {
                             None => return Err(SolveError::NoDates { channel: channels[from].name.clone() }),
-                            Some(released) if released > cutoff.now - cutoff.age => {
-                                let until = (released + cutoff.age).date_naive();
-                                let reason =
-                                    format!("and exclude-newer holds it back until {until}. It is set in sharp.toml.");
+                            Some(released) if cutoff.holds(released) => {
+                                let reason = cutoff.reason(released);
                                 left_out = Some((Left::Newer, reason));
                             }
                             Some(_) => {}
@@ -656,7 +681,12 @@ impl<'request> Provider<'request> {
                 }
                 for (needed, written) in release.links("require") {
                     if is_platform(needed) && !platform_has(&request.platform, needed, written) {
-                        left_out = Some((Left::Engine, format!("and needs {needed} {written}.")));
+                        let mut reason = format!("and needs {needed} {written}.");
+                        let engine = request.platform.iter().find(|(name, _)| name == needed && name == "php");
+                        if let Some((_, Version::Release { numbers: [major, minor, ..], .. })) = engine {
+                            reason = format!("{reason} This sharp runs packages for php {major}.{minor}.");
+                        }
+                        left_out = Some((Left::Engine, reason));
                     }
                 }
 
