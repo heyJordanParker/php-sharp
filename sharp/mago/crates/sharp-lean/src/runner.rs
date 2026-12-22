@@ -455,6 +455,57 @@ mod tests {
         Check { modules: modules.iter().map(|module| (*module).to_owned()).collect(), theorems: Vec::new() }
     }
 
+    /// A proof that rests on an axiom outside Lean's three standard ones proves nothing, however it reaches the axiom:
+    /// the runner reads no proof of most library theorems, so it takes from its list which of them rest on one.
+    #[test]
+    fn a_proof_that_rests_on_an_axiom_is_refused_however_it_reaches_it() -> io::Result<()> {
+        let library = library()?;
+        let cheat = module("Code.Cheat", "import Sharp.Lean.Law\n\naxiom Code.Cheat.trusted : False\n");
+        let proofs = [
+            ("honest", "theorem honest.proof : \u{2200} n : Nat, n + 0 = n := by simp"),
+            ("left", "theorem left.proof : 1 + 1 = 3 := by sorry"),
+            ("native", "theorem native.proof : 10 * 10 = 100 := by native_decide"),
+            ("cited", "theorem cited.proof : True := Lean.trustCompiler"),
+            ("resting", "theorem resting.proof : Lean.reduceBool true = Lean.reduceBool true := rfl"),
+            ("generated", "theorem generated.proof : 1 + 1 = 3 := Code.Cheat.trusted.elim"),
+        ];
+        let theorems = proofs
+            .iter()
+            .map(|&(statement, text)| Theorem { statement, text, steps: None, judged: true, search: None })
+            .collect();
+        let checking = Check { modules: vec!["Sharp.Lean.Proof".to_owned(), "Code.Cheat".to_owned()], theorems };
+
+        let answers = check(&library, &[&cheat], &[checking], THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut Vec::new())?;
+
+        let Some(Some(judgments)) = untimed(&answers).into_iter().next() else {
+            return Err(io::Error::other(format!("the check was not judged: {answers:?}")));
+        };
+        let refused: Vec<(&str, bool)> = proofs
+            .iter()
+            .zip(&judgments)
+            .map(|(&(statement, _), judgment)| {
+                let gap = matches!(judgment, Judgment::Rejected(message) if message.contains("rests on the axioms"));
+
+                (statement, gap)
+            })
+            .collect();
+        assert_eq!(judgments.first(), Some(&Judgment::Proved), "{judgments:?}");
+        assert_eq!(
+            refused,
+            [
+                ("honest", false),
+                ("left", true),
+                ("native", true),
+                ("cited", true),
+                ("resting", true),
+                ("generated", true)
+            ],
+            "{judgments:?}"
+        );
+
+        Ok(())
+    }
+
     /// Lean compiles a module from its own imports alone, so a module that uses another without importing it is
     /// rejected, alone as beside the module it uses, and one that imports it is not.
     #[test]

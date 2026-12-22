@@ -33,9 +33,10 @@ use sha2::Sha256;
 pub(crate) const TOOLCHAIN: &str = include_str!("../lean/lean-toolchain");
 
 /// The library's Lake package, as `crates/sharp-lean/lean/` holds it.
-const PACKAGE: [(&str, &str); 10] = [
+const PACKAGE: [(&str, &str); 11] = [
     ("lakefile.toml", include_str!("../lean/lakefile.toml")),
     ("lean-toolchain", TOOLCHAIN),
+    ("Sharp/Lean/Imports.lean", include_str!("../lean/Sharp/Lean/Imports.lean")),
     ("Sharp/Lean/Int.lean", include_str!("../lean/Sharp/Lean/Int.lean")),
     ("Sharp/Lean/Interface.lean", include_str!("../lean/Sharp/Lean/Interface.lean")),
     ("Sharp/Lean/Law.lean", include_str!("../lean/Sharp/Lean/Law.lean")),

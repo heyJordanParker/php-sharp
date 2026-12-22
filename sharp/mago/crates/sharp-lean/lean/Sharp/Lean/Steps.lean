@@ -1,6 +1,13 @@
-import Lean.Meta.Tactic.Simp.RegisterCommand
-import Lean.Elab.Tactic.Simp
-import Lean.Meta.DiscrTree.Util
+module
+
+public import Lean.Meta.Tactic.Simp.RegisterCommand
+meta import Lean.Meta.Tactic.Simp.RegisterCommand
+public import Lean.Elab.Tactic.Simp
+meta import Lean.Elab.Tactic.Simp
+public import Lean.Meta.DiscrTree.Util
+meta import Lean.Meta.DiscrTree.Util
+
+public meta section
 
 /-!
 The simp sets the law checker's fixed steps rewrite with (spec section 28), one for the passes that keep an int step

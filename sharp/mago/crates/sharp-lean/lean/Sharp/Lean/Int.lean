@@ -1,3 +1,5 @@
+module
+
 /-!
 PHP# `int`, and the monad translated code runs in.
 
@@ -9,6 +11,8 @@ throws `ArithmeticError` when it leaves `[PHP_INT_MIN, PHP_INT_MAX]`, as PHP# th
 `IScalar.tryMk` shape on Lean core types. Core `Int64` already owns `+ - *` with wrapping semantics, so translated
 code calls `int.add`, `int.sub` and `int.mul` by name instead of using the operators.
 -/
+
+@[expose] public section
 
 namespace Sharp
 
