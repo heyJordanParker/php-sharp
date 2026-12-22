@@ -48,7 +48,7 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
 - Never start a subagent. Never write a memory file, a rule or an SOP change: a rule PHP#'s process seems to need goes to the orchestrator.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
-- Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits only through `sharp/bin/land`, which rebases it.
+- Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits only by section 5's rebase.
 - Delete only with plain `rm <literal path>`, or `/usr/bin/trash <literal path>` in a script, which move it to the Trash on both machines. Remove a worktree with `rm -r <literal path>`, then `git worktree prune`. Never `/bin/rm`, `git worktree remove`, `cargo clean` or any command that deletes outright.
 
 ## 5. Commit and land
@@ -56,8 +56,8 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 Commit each thread's work the moment its acceptance criteria pass, and land it.
 1. In your worktree, on the thread's branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits.
-3. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there: its pass is a note on the commit.
-4. In your worktree, run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground, under a minute. It pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, run `git push origin land/<thread id>:master`. When master moved first, repeat from step 3. A fix is a new commit, checked and landed, never a force-push. Start your next thread while CI runs: a failed job's fix goes first.
+3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, run `git push origin land/<thread id>:master`. When master moved first, repeat from step 3. A fix is a new commit, never a force-push. Start your next thread while CI runs: a failed job's fix goes first.
 
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
 

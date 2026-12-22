@@ -2,14 +2,16 @@
 set -euo pipefail
 
 # sharp/bin/land <thread id> <title>: pushes this branch's commits to land, as GitLab Flow lands a branch on its
-# development branch. It takes only a commit that passed sharp/bin/check pre-land, run before it on the test host, so it
-# runs in under a minute, in the foreground, and nothing changes the tree while it does. It rebases the branch onto origin/master, adds one empty commit `release: <version>` whose Version
-# trailer is sharp/bin/next-version's version for <title>, as semantic-release's release commit names the version it
-# releases, and pushes the branch as land/<thread id>. sharp.yml and completes.yml run every check on that exact commit,
-# and once they pass, `git push origin land/<thread id>:master` lands it and landed.yml releases it. A run that lost the
-# race to master runs again: the rebase drops the last run's release commit, which starts empty, the version counts
-# from the trailer the winner landed, and it deletes its own land/<thread id> and pushes the rebased branch in its place,
-# with no force: the ref is the builder's alone, and master takes only a commit with its own green run.
+# development branch. The commit it pushes is the commit that was checked: the builder first rebases the branch onto
+# origin/master and runs sharp/bin/check pre-land on that commit, on the test host, so the land rebases nothing, runs in
+# under a minute, in the foreground, and nothing changes the tree while it does. It adds one empty commit
+# `release: <version>` whose Version trailer is sharp/bin/next-version's version for <title>, as semantic-release's
+# release commit names the version it releases, and pushes the branch as land/<thread id>. sharp.yml and completes.yml
+# run every check on that exact commit, and once they pass, `git push origin land/<thread id>:master` lands it and
+# landed.yml releases it. A land that lost the race to master rebases again, which drops the last land's release commit,
+# since it is empty, and checks the new commit again. Its version counts from the trailer the winner landed, and it
+# deletes its own land/<thread id> and pushes the branch in its place, with no force: the ref is the builder's alone, and
+# master takes only a commit with its own green run.
 if (($# != 2)); then
   echo "usage: sharp/bin/land <thread id> <title>" >&2
   exit 2
@@ -79,6 +81,18 @@ if ((${#sharp_files[@]} > 0)); then
     exit 1
   fi
 fi
+sharp/bin/network git fetch --quiet --no-tags origin master
+rebase='git rebase --force-rebase --no-keep-empty origin/master'
+if ! git merge-base --is-ancestor origin/master HEAD; then
+  echo "$(git rev-parse --short HEAD) isn't on origin/master $(git rev-parse --short origin/master). Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
+  echo "$rebase" >&2
+  exit 1
+fi
+if [[ -n $(git log --format=%h --grep='^release: ' origin/master..HEAD) ]]; then
+  echo "$(git rev-parse --short HEAD) holds an earlier land's release commit. Rebase it, and run sharp/bin/check pre-land on the new commit:" >&2
+  echo "$rebase" >&2
+  exit 1
+fi
 # BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' workspace-hack check, fail a land run whose tree
 # differs from what their generators write 15 minutes after its jobs started: the signal wait's land runs 50568519817,
 # 50575511091, 50579583270 and 50577104466. sharp/bin/check pre-land runs those checks, and writes its note on the
@@ -88,8 +102,6 @@ if ! git notes --ref="$thread" show HEAD 2> /dev/null | grep -qxF 'Verified+1: s
   echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
   exit 1
 fi
-sharp/bin/network git fetch --quiet --no-tags origin master
-git rebase --quiet --force-rebase --no-keep-empty origin/master
 # A run of this land branch that already checks this patch on this master, running or passed, makes another run of the
 # same tree an extra one: four of 12-18's 47 extra land runs were (#2427). So the land names that run and stops.
 own=$(sharp/bin/land-patch HEAD)
