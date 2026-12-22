@@ -1,5 +1,7 @@
+use chrono::TimeDelta;
 use mago_packages::solve::Channel;
 use mago_packages::solve::Chosen;
+use mago_packages::solve::Cutoff;
 use mago_packages::solve::Listed;
 use mago_packages::solve::Prerelease;
 use mago_packages::solve::Priority;
@@ -242,6 +244,10 @@ fn channel_priority_and_a_pin_decide_where_a_package_comes_from() {
     assert_eq!(pick(Priority::Strict, "*", Some("second")), from("second", "2.0.0"));
 }
 
+fn week_before(now: &str) -> Cutoff {
+    Cutoff { age: TimeDelta::days(7), now: now.parse().unwrap() }
+}
+
 #[test]
 fn a_cutoff_holds_back_newer_releases_and_needs_dates_to_do_it() {
     let dated = json!({ "acme/a": {
@@ -249,12 +255,12 @@ fn a_cutoff_holds_back_newer_releases_and_needs_dates_to_do_it() {
         "1.1.0": { "time": "2024-06-01T00:00:00+00:00" },
     } });
     let mut channels = [channel("dated", dated)];
-    channels[0].cutoff = Some("2024-03-01T00:00:00Z".parse().unwrap());
+    channels[0].cutoff = Some(week_before("2024-03-08T00:00:00Z"));
     assert_eq!(answer(&request(&[("acme/a", "^1.0")]), &channels), ["acme/a 1.0.0"]);
 
     let mut channels = [channel("undated", json!({ "acme/a": { "1.0.0": {} } }))];
     channels[0].name = "https://repo.acme.com".to_owned();
-    channels[0].cutoff = Some("2024-03-01T00:00:00Z".parse().unwrap());
+    channels[0].cutoff = Some(week_before("2024-03-08T00:00:00Z"));
     let error = solve(&request(&[("acme/a", "^1.0")]), &channels).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -323,5 +329,58 @@ fn a_package_only_a_feature_asks_for_names_the_feature() {
     assert_eq!(
         features,
         [("acme/app", vec![]), ("acme/mock", vec!["test"]), ("acme/shared", vec![]), ("acme/testing", vec!["test"]),]
+    );
+}
+
+#[test]
+fn what_was_left_out_is_named_with_the_setting_that_holds_it_back() {
+    let versions = json!({
+        "3.0.0-beta.2": { "version": "3.0.0-beta.2", "time": "2026-01-01T00:00:00+00:00" },
+        "3.0.0": { "version": "3.0.0", "time": "2026-01-02T00:00:00+00:00", "require": { "php": ">=9.0" } },
+        "3.0.1": { "version": "3.0.1", "time": "2026-01-03T00:00:00+00:00" },
+        "3.1.0": { "version": "3.1.0", "time": "2026-12-20T00:00:00+00:00" },
+    });
+    let advisory = r#"{"advisories":{"acme/forms":[
+        {"advisoryId":"PKSA-1","cve":"CVE-2026-1234","affectedVersions":"3.0.1"}]}}"#;
+    let listed = json!({
+        "packages": { "acme/forms": versions },
+        "security-advisories": { "api-url": "/advisories" },
+    });
+    let served = serve(vec![
+        ("/packages.json".to_owned(), 200, listed.to_string()),
+        ("/advisories".to_owned(), 200, advisory.to_owned()),
+    ]);
+    let registry = Registry::open(&served.url, cache("left-out"), None).unwrap();
+    let cutoff = Some(week_before("2026-12-22T00:00:00Z"));
+    let channels = [Channel { name: "packagist".to_owned(), registry, cutoff }];
+    let mut request = request(&[("acme/forms", "^3.0"), ("acme/forms", "^3.0")]);
+    request.requires[1].feature = Some("test".to_owned());
+    request.prerelease = Prerelease::Disallow;
+    request.platform = engine();
+
+    let error = solve(&request, &channels).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "no version of acme/forms fits:\n  acme/shop asks for ^3.0\n  acme/shop's test feature asks for ^3.0\n  \
+         3.1.0 fits, and exclude-newer holds it back until 2026-12-27. It is set in sharp.toml.\n  \
+         3.0.1 fits, and has the known vulnerability CVE-2026-1234. [advisories] ignore = [\"CVE-2026-1234\"] allows \
+         it.\n  3.0.0 fits, and needs php >=9.0.\n  \
+         3.0.0-beta.2 fits, and is a prerelease. prerelease-mode in sharp.toml is \"disallow\"."
+    );
+}
+
+#[test]
+fn a_project_that_asks_twice_for_ranges_that_never_meet_prints_both() {
+    let channels = [channel("twice", logs())];
+    let mut request = request(&[("psr/log", "^2.0"), ("psr/log", "^3.0")]);
+    request.requires[1].feature = Some("test".to_owned());
+
+    let error = solve(&request, &channels).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "no version of psr/log fits:\n  acme/shop asks for ^2.0\n  acme/shop's test feature asks for ^3.0\n  \
+         Change one, or force a version in [dependency-overrides]."
     );
 }
