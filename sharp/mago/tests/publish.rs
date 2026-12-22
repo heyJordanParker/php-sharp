@@ -83,8 +83,6 @@ fn a_publish_with_a_refused_file_exits_1_and_deletes_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
-    use std::os::unix::fs::PermissionsExt;
-
     // An install as a release archive unpacks one, whose engine host only says which platform it is.
     let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let libexec = install.path().join("libexec/sharp");
@@ -92,8 +90,7 @@ fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
     std::fs::create_dir_all(&libexec).unwrap();
     let sharp = install.path().join("bin/sharp");
     std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), &sharp).unwrap();
-    std::fs::write(libexec.join("php-http"), "#!/bin/sh\necho '{\"php\":\"8.4.0\"}'\n").unwrap();
-    std::fs::set_permissions(libexec.join("php-http"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&libexec.join("php-http"), "echo '{\"php\":\"8.4.0\"}'\n");
     std::fs::write(libexec.join("composer.phar"), "").unwrap();
 
     let directory = tempfile::tempdir().unwrap();
