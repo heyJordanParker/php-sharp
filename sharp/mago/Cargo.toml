@@ -292,6 +292,8 @@ mago-formatter = { workspace = true, features = ["serde"] }
 mago-text-edit = { workspace = true }
 mago-php-version = { workspace = true }
 mago-composer = { workspace = true }
+mago-packages = { workspace = true }
+chrono = { workspace = true }
 mago-prelude = { workspace = true, features = ["serde"] }
 mago-analyzer = { workspace = true }
 mago-algebra = { workspace = true }

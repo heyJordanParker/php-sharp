@@ -4,6 +4,10 @@ use std::process::Command;
 use std::process::ExitCode;
 
 use clap::Parser;
+use mago_database::project::read_packages;
+use mago_packages::restore::Mode;
+
+use crate::commands::packages;
 
 /// The programs of the install a `sharp` runs from: an archive unpacks `bin/sharp` beside `libexec/sharp/`, which holds
 /// the engine host, `php-http`, and Composer, so `sharp` finds them by its own path.
@@ -94,17 +98,45 @@ fn composer_bootstrap() -> std::io::Result<PathBuf> {
     Ok(script)
 }
 
-/// Installs the project's packages from its `composer.lock`, with the Composer and the engine the install holds.
+/// Installs the project's packages: those `sharp.toml` lists as `sharp.lock` holds them, and otherwise those of its
+/// `composer.lock`, with the Composer and the engine the install holds.
 #[derive(Parser, Debug)]
 #[command(name = "restore", about = "Install the project's packages")]
-pub struct RestoreCommand;
+pub struct RestoreCommand {
+    /// Stop when sharp.lock is missing or behind sharp.toml, rather than write it.
+    #[arg(long, conflicts_with = "frozen")]
+    pub locked: bool,
+
+    /// Install sharp.lock as it is, and stop when it is missing.
+    #[arg(long)]
+    pub frozen: bool,
+}
 
 impl RestoreCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
-        match Install::find() {
-            Ok(install) => install.composer(workspace, &["install"]),
+        let mode = match (self.locked, self.frozen) {
+            (true, _) => Mode::Locked,
+            (_, true) => Mode::Frozen,
+            _ => Mode::Update,
+        };
+        let restored = match read_packages(workspace) {
+            Ok(Some(listed)) => packages::restore(workspace, &listed, mode),
+            Ok(None) => match Install::find() {
+                Ok(install) => return install.composer(workspace, &["install"]),
+                Err(message) => {
+                    eprintln!("{message}");
+
+                    return ExitCode::FAILURE;
+                }
+            },
+            Err(message) => Err(message),
+        };
+        match restored {
+            Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("{message}");
+                // `Install::find` words its own refusal as `sharp` prints it.
+                let message = message.strip_prefix("error: ").unwrap_or(&message);
+                eprintln!("error: {message}");
 
                 ExitCode::FAILURE
             }
