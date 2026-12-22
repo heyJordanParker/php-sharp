@@ -133,7 +133,7 @@ pub(crate) fn refused_reach(law: &Law, place: &str) -> Issue {
     unproven(
         law,
         format!(
-            "Law {} is not proven: it reaches {place}, whose file has errors. Fix them, then run vendor/bin/sharp build again.",
+            "Law {} is not proven: it reaches {place}, whose file has errors. Fix them, then run sharp build again.",
             law.name
         ),
     )

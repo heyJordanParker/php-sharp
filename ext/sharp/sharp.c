@@ -2043,7 +2043,7 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 					"starts, before sharp build compiles the files outside the host's code, which is the folder of the host's "
 					"file and every file named from there. Move it under that folder or name it from the host's code.",
 					name)
-				: zend_strpprintf(0, "%s isn't compiled. Run vendor/bin/sharp build.", name);
+				: zend_strpprintf(0, "%s isn't compiled. Run sharp build.", name);
 			if (hosts) {
 				zend_string_release(hosts);
 			}
@@ -2062,7 +2062,7 @@ static ZEND_COLD void sharp_refuse(const sharp_compiled *compiled, sharp_state s
 			refusal = sharp_native_refusal(ZSTR_VAL(compiled->library_version), ZSTR_LEN(compiled->library_version));
 			break;
 		case SHARP_OUT_OF_DATE:
-			refusal = zend_strpprintf(0, "%s is out of date (%.*s changed). Run vendor/bin/sharp build.",
+			refusal = zend_strpprintf(0, "%s is out of date (%.*s changed). Run sharp build.",
 				name, (int) compiled->changed_length, compiled->changed);
 			break;
 		EMPTY_SWITCH_DEFAULT_CASE();
@@ -16412,7 +16412,7 @@ ZEND_FUNCTION(Sharp_Internal_startProgram)
 	zend_stat_t status = {0};
 	if (!autoload || VCWD_STAT(ZSTR_VAL(autoload), &status) != 0) {
 		zend_throw_exception_ex(zend_ce_compile_error, 0, "%s runs as a program, and " SHARP_AUTOLOAD
-			", which loads the project's Composer autoloader, is missing. Run vendor/bin/sharp build.",
+			", which loads the project's Composer autoloader, is missing. Run sharp build.",
 			ZSTR_VAL(file) + (rooted ? root_length + 1 : 0));
 		if (autoload) {
 			zend_string_release(autoload);
@@ -17580,7 +17580,7 @@ static HashTable *sharp_listener_table(const char *path, size_t root_length)
 	} else if (Z_TYPE(table) != IS_ARRAY || EG(exception)) {
 		zend_string_release(table_path);
 		if (!EG(exception)) {
-			zend_throw_exception(zend_ce_compile_error, SHARP_LISTENER_TABLE " is damaged. Run vendor/bin/sharp build.", 0);
+			zend_throw_exception(zend_ce_compile_error, SHARP_LISTENER_TABLE " is damaged. Run sharp build.", 0);
 		}
 		return NULL;
 	}
@@ -18132,7 +18132,7 @@ static bool sharp_add_extern_attributes(HashTable *attributes, zend_string *key,
 	if (!holders) {
 		if (!EG(exception)) {
 			zend_throw_exception_ex(zend_ce_compile_error, 0,
-				"%s gives %s attributes and is not compiled. Run vendor/bin/sharp build.", ZSTR_VAL(source), ZSTR_VAL(key));
+				"%s gives %s attributes and is not compiled. Run sharp build.", ZSTR_VAL(source), ZSTR_VAL(key));
 		}
 		return false;
 	}
@@ -18440,7 +18440,7 @@ static void sharp_listener_table_out_of_date(const zend_string *name)
 		}
 	}
 	zend_throw_exception_ex(zend_ce_compile_error, 0,
-		SHARP_LISTENER_TABLE " is out of date: it lists %s, which no longer exists. Run vendor/bin/sharp build.",
+		SHARP_LISTENER_TABLE " is out of date: it lists %s, which no longer exists. Run sharp build.",
 		ZSTR_VAL(written));
 	zend_string_release(written);
 }
@@ -18472,7 +18472,7 @@ static HashTable *sharp_family_variants(const zend_class_entry *family, zend_str
 static ZEND_COLD void sharp_family_out_of_date(const zend_string *family)
 {
 	zend_throw_exception_ex(zend_ce_compile_error, 0,
-		SHARP_LISTENER_TABLE " is out of date: it lists no variants of the family %s. Run vendor/bin/sharp build.",
+		SHARP_LISTENER_TABLE " is out of date: it lists no variants of the family %s. Run sharp build.",
 		ZSTR_VAL(family));
 }
 
@@ -19052,7 +19052,7 @@ static HashTable *sharp_tool_rows(const zend_class_entry *tools)
 	zval *rows = listed && Z_TYPE_P(listed) == IS_ARRAY ? zend_hash_find(Z_ARRVAL_P(listed), tools->name) : NULL;
 	if (!rows && !EG(exception)) {
 		zend_throw_exception_ex(zend_ce_compile_error, 0,
-			SHARP_LISTENER_TABLE " is out of date: it lists no MCP tools of %s. Run vendor/bin/sharp build.",
+			SHARP_LISTENER_TABLE " is out of date: it lists no MCP tools of %s. Run sharp build.",
 			ZSTR_VAL(tools->name));
 	}
 
@@ -19086,7 +19086,7 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 		if (!argument_class) {
 			if (!EG(exception)) {
 				zend_throw_exception_ex(zend_ce_compile_error, 0,
-					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run vendor/bin/sharp build.",
+					SHARP_LISTENER_TABLE " is out of date: the MCP tool %s of %s takes %s, which doesn't load. Run sharp build.",
 					Z_STRVAL_P(sharp_element(row, 0, IS_STRING)), ZSTR_VAL(tools->ce->name), ZSTR_VAL(argument));
 			}
 			RETURN_THROWS();
@@ -19237,7 +19237,7 @@ static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval
 	zend_class_entry *ce = Z_TYPE_P(receiver) == IS_OBJECT ? Z_OBJCE_P(receiver) : zend_lookup_class(Z_STR_P(receiver));
 	zend_function *function = ce ? sharp_method_named(ce, method) : NULL;
 	if (!function) {
-		sharp_throw_invalid_operation("The route's handler %s.%s is gone: run vendor/bin/sharp build",
+		sharp_throw_invalid_operation("The route's handler %s.%s is gone: run sharp build",
 			ce ? ZSTR_VAL(ce->name) : "?", ZSTR_VAL(method));
 		return;
 	}
@@ -19689,7 +19689,7 @@ static zend_string *sharp_ring_key(const char *id, size_t id_length, zend_string
 	if (!ring || !*ring) {
 		sharp_throw_invalid_operation(
 			"a Secret is encrypted with the keys in SHARP_KEYS, which is not set. Generate a key with "
-			"`vendor/bin/sharp new key`.");
+			"`sharp new key`.");
 		if (ring) {
 			efree(ring);
 		}

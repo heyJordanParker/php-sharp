@@ -153,21 +153,21 @@ line 31: Invalid return type for method `Order.label`: expected `string`, but fo
   help: Change the return value to match `string`, or update the method's return type declaration.
 run
 run
-CompileError: Broken.sharp isn't compiled. Run vendor/bin/sharp build.
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build.
+CompileError: Broken.sharp isn't compiled. Run sharp build.
+CompileError: Torn.sharp isn't compiled. Run sharp build.
 run
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build.
+CompileError: Torn.sharp isn't compiled. Run sharp build.
 compiling=1
 CompileError: Torn.sharp has 1 error:
 line 5: Unexpected `=>`
 bool(false)
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3` failed with exit 3: line 3
+CompileError: Torn.sharp isn't compiled. Run sharp build. `for n in 1 2 3 4 5; do echo line $n >&2; done; exit 3` failed with exit 3: line 3
   line 4
   line 5
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `./no-such-sharp build` failed with exit 127: %s
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `kill -9 $$` was killed by signal 9
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1` failed with exit 1: x * 1019
+CompileError: Torn.sharp isn't compiled. Run sharp build. `./no-such-sharp build` failed with exit 127: %s
+CompileError: Torn.sharp isn't compiled. Run sharp build. `kill -9 $$` was killed by signal 9
+CompileError: Torn.sharp isn't compiled. Run sharp build. `printf %3000s | tr -c x x >&2; echo >&2; echo end >&2; exit 1` failed with exit 1: x * 1019
   end
-CompileError: Torn.sharp isn't compiled. Run vendor/bin/sharp build. `echo run` couldn't start in %s/sharp-test-compile-command-%d: posix_spawn failed: No such file or directory
-CompileError: /%s/sharp-test-compile-command-unrooted-%d/Shop.sharp isn't compiled. Run vendor/bin/sharp build.
+CompileError: Torn.sharp isn't compiled. Run sharp build. `echo run` couldn't start in %s/sharp-test-compile-command-%d: posix_spawn failed: No such file or directory
+CompileError: /%s/sharp-test-compile-command-unrooted-%d/Shop.sharp isn't compiled. Run sharp build.
 bool(false)

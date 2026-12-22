@@ -2516,7 +2516,7 @@ fn analyze_refuses_a_law_that_reaches_a_file_with_errors_for_its_errors() {
     assert_eq!(analyzed.status.code(), Some(1), "{}", printed(&analyzed));
     assert!(
         printed(&analyzed).contains(
-            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again."
+            "app/Shared/Ledger.sharp:5:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run sharp build again."
         ),
         "{}",
         printed(&analyzed)
@@ -2577,7 +2577,7 @@ fn build_refuses_a_law_that_reaches_a_package_file_with_errors_for_its_errors() 
     ]);
 
     let whole = analyze(directory.path());
-    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run vendor/bin/sharp build again.";
+    let refused = "app/Shared/Ledger.sharp:7:5: error[law-unproven]: Law addKeeps is not proven: it reaches Money.add, whose file has errors. Fix them, then run sharp build again.";
 
     assert_eq!(whole.status.code(), Some(1), "{}", printed(&whole));
     for issue in [
@@ -3719,7 +3719,7 @@ fn a_call_of_a_law_whose_file_has_errors_names_the_errors_to_fix() {
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(
         printed(&output).contains(
-            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run vendor/bin/sharp build again."
+            "app/Shared/Ledger.sharp:5:5:error - law-unproven: Law usesMoney is not proven: it reaches Money.same, whose file has errors. Fix them, then run sharp build again."
         ),
         "{}",
         printed(&output)

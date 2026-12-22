@@ -43,5 +43,5 @@ php -r 'require "vendor/autoload.php"; include "app/Console/Import.sharp"; var_d
   bool(true)
   still running
 exit 0
-Fatal error: app/Console/Import.sharp runs as a program, and .sharp/autoload.php, which loads the project's Composer autoloader, is missing. Run vendor/bin/sharp build. in %s/app/Console/Import.sharp on line %d
+Fatal error: app/Console/Import.sharp runs as a program, and .sharp/autoload.php, which loads the project's Composer autoloader, is missing. Run sharp build. in %s/app/Console/Import.sharp on line %d
 exit 255
