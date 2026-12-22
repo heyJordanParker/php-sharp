@@ -1,92 +1,131 @@
-# A developer can highlight PHP# anywhere, from the grammar PHP# publishes
+# A developer can color PHP# code with the grammar PHP# publishes
 
 The thread is #th_vl4kk4334t6s.
 
 ## Problem
 
-PHP# publishes nothing that says what its words are. An editor or a web app shows its code as plain text, or as C# with PHP#'s own words, such as `law`, `when` and `emit`, unmarked. The language owner asked in #th_3ldhhsuwrfz6-31bdpj for PHP# colors in the Board's web app, and for consumers to be able to write highlighters.
+PHP# publishes nothing that says what its words are. A web app shows its code as plain text, or as C# with PHP#'s own words, such as `law`, `when` and `emit`, unmarked. The language owner asked in #th_3ldhhsuwrfz6-31bdpj for PHP# colors in the Board's web app, and for consumers to be able to write highlighters.
 
-The command that shows a file's tokens is broken for PHP#. Run on 0.24.114, `sharp debug cst --tokens` reads a `.sharp` file as PHP, and answers one token that holds the whole file. Its JSON gives a token's text as a list of byte numbers.
+The one command that could help is broken for PHP#. Run on 0.24.114, `sharp debug cst --tokens` reads a `.sharp` file as PHP, and answers one token that holds the whole file. Its JSON gives a token's text as a list of byte numbers.
 
-## Modules
+## sharp/grammar
 
-- `sharp/mago`: Module.md gains the grammar as an entry point.
-  - Capabilities: "A PHP# developer can see a file's syntax tree" works for its tokens again. One line is new, below.
-  - Depends on: no change.
+A new Module, with its four files.
 
-Overlaps: none. The web app draws the colors. PHP# owns the grammar.
-
-## Capability changes
-
-In `sharp/mago/Capabilities.md`, under Inspect:
+### Capabilities
 
 ```diff
-+ - A developer can highlight PHP# code in any editor or web app that reads a TextMate grammar.
-+ - A developer can write a highlighter of their own from a file's tokens.
++ - A developer can color PHP# code in any highlighter that loads a TextMate grammar.
 ```
+
+### Precedent
+
+C#'s `dotnet/csharp-tmLanguage`: one TextMate grammar the language's owner writes, tests and publishes, and its editors and web highlighters load. One deviation: it lives in the language's repository, so a new word and its color land together.
+
+### API changes
+
+```diff
++ - sharp.tmLanguage.json, the grammar: scope `source.sharp`, name `sharp`, file type `sharp`. Each release carries it.
+```
+
+### Depends on
+
+- `sharp/mago`, whose tokens it is checked against.
+
+## sharp/mago
+
+### Capabilities
+
+Its Inspect group:
+
+```diff
+  - A PHP# developer can see a file's syntax tree.
++ - A developer can write a highlighter from what each word of a file is.
+  - A PHP# developer can see a file's outline.
+```
+
+### Precedent
+
+```diff
++ - What each word is: the semantic token types of the Language Server Protocol.
+```
+
+### API changes
+
+`sharp debug cst --tokens --json` gives each token's type, text and place. No other command or file reads its present form.
+
+### Depends on
+
+no change.
+
+## Overlaps
+
+none. The parser alone decides what a word is. The grammar repeats it for tools that can't run the parser, and the check below holds the two together. The Board's web app draws the colors, in #th_cg5xhrbnojoz.
 
 ## UX changes
 
-A web app that uses Shiki colors PHP# with the published file:
+A web app loads the published file. With Shiki:
 
 ```js
-import grammar from './sharp.tmLanguage.json' with { type: 'json' };
 const highlighter = await createHighlighter({ langs: [grammar], themes: ['github-dark'] });
 highlighter.codeToHtml(code, { lang: 'sharp', theme: 'github-dark' });
 ```
 
-VS Code, Sublime Text, JetBrains editors and GitHub read the same format. For any other kind of highlighter, the tokens:
+A VS Code extension is that file and this one, which the grammar's README.md shows:
 
-```text
-$ sharp debug cst --tokens --json app/Cents.sharp
-[{ "kind": "Namespace", "value": "namespace", "start": 0, "end": 9 }, …]
+```json
+{ "name": "sharp", "version": "1.0.0", "engines": { "vscode": "^1.80.0" },
+  "contributes": {
+    "languages": [{ "id": "sharp", "extensions": [".sharp"] }],
+    "grammars": [{ "language": "sharp", "scopeName": "source.sharp", "path": "./sharp.tmLanguage.json" }] } }
 ```
 
-In `sharp/mago/UX.md`, beside the syntax tree:
+A highlighter of any other kind is written from the words themselves:
 
-```diff
-+ Sees: `sharp debug cst --tokens app/Commands.sharp` prints each token with its place, and exits 0.
+```diff title="sharp/mago/UX.md, See a syntax tree"
++ Sees: with `--tokens`, each word with what it is, as `keyword law`, `type Cents` and `string "a"`, and exits 0.
 ```
 
-## Precedent
-
-C#'s `dotnet/csharp-tmLanguage`: one TextMate grammar the language's owner publishes with each release, which its editors and web highlighters read. One deviation: the grammar lives in PHP#'s own repository and is tested against its parser, so a new word and its color land together.
+```json
+[{ "type": "keyword", "text": "law", "start": 121, "end": 124 }]
+```
 
 ## Architecture
 
 ```text
 sharp/grammar/
-├── sharp.tmLanguage.json   new: the grammar, scope `source.sharp`, name `sharp`, file type `sharp`
-├── README.md               new: use it in Shiki and in VS Code, its scopes, and writing your own
-└── check.mjs               new: runs it over every spec example beside the syntax tree
-sharp/mago/src/commands/cst.rs          edit: `--tokens` reads a `.sharp` file as PHP#
-.github/workflows/sharp.yml             edit: runs check.mjs
-.github/workflows/release.yml           edit: attaches the grammar to each release
+├── Module.md, Capabilities.md, Precedent.md, README.md   new
+├── sharp.tmLanguage.json                                 new: the grammar
+├── check.mjs                                             new: the grammar beside the parser, over the spec
+└── package.json, package-lock.json                       new: vscode-textmate 9.4.1, vscode-oniguruma 2.0.1
+sharp/mago/src/commands/cst.rs     edit: `--tokens` of a `.sharp` file
+.github/workflows/sharp.yml        edit: `npm ci`, then check.mjs
+.github/workflows/release.yml      edit: the grammar beside the archives
 ```
 
-**The grammar names each scope as C#'s does,** `keyword.control`, `storage.modifier`, `entity.name.type`, `string.template`, so every theme already has a color for it.
+**The tokens come from the syntax tree.** `law`, `when`, `with`, `get` and `init` are keywords in one place and names in another, and the lexer can't tell which. The tree can: on 0.24.114 it holds `law`, `when` and `with` under fields of their own, apart from the names. So `--tokens` gives each word the type its place in the tree gives it: `keyword`, `type`, `method`, `property`, `variable`, `string`, `number`, `comment` or `operator`.
 
-**The parser stays the one judge of what a word is.** `law`, `when`, `with`, `get` and `init` are keywords in one place and names in another, so a list of words can't be compared. `check.mjs` reads each spec example's syntax tree from `sharp debug cst --json`, and the grammar's scopes from `vscode-textmate`, the engine VS Code and Shiki use. For each keyword, name, string, comment and number in the tree, the grammar's scope is of the same kind. A new keyword with no color fails the check by its name and example.
+**The grammar is checked against those tokens.** `check.mjs` colors every example of docs/spec.md with `vscode-textmate`, the engine VS Code runs, and compares each keyword, type, string, number and comment with `--tokens --json`. A new word with no color fails the check, which names the word and the example.
 
-**Left out:** a VS Code extension. Nobody asked for one, and the grammar is the part it would hold.
+**Scopes are C#'s,** as `keyword.control`, `storage.modifier`, `entity.name.type` and `string.interpolated`, so every theme has a color for them.
 
 Rejected:
 
-- **A grammar generated from the lexer's list.** The list holds the 54 reserved words, and none of the words that are keywords only in their place.
-- **A tree-sitter grammar.** It is a second parser of the whole language, and Shiki and VS Code don't read it.
+- **A grammar generated from the lexer's list.** It holds the 54 reserved words, and none that is a keyword only in its place.
+- **A tree-sitter grammar.** It is a second parser of the whole language.
 
 ## Verification
 
-- `node sharp/grammar/check.mjs <sharp>`: every example of docs/spec.md, with the count of words compared of each kind. Taking `law` out of the grammar fails it.
-- `cargo test -p mago cst`: `--tokens --json` of a `.sharp` file with a comment, a template and a number gives each token's kind, text and place. It fails today.
+- `node sharp/grammar/check.mjs <sharp>`: every spec example, with the count of words compared of each type. With `law` taken out of the grammar it fails.
+- `cargo test -p mago cst`: the tokens of a `.sharp` file where `when` is a keyword once and a name once, with a comment, a template and a number. It fails today.
 
 ## Done when
 
 On the published release:
 
-1. Shiki, given the release's `sharp.tmLanguage.json`, colors a file with a law, a template string and a comment. The page is attached as a screenshot.
-2. VS Code, given the same file, colors the same words.
+1. Shiki, given the release's `sharp.tmLanguage.json`, colors a file with a law, a template string and a comment. The page is posted.
+2. VS Code, started with the two-file extension above, colors the same words. The window is posted.
 3. `check.mjs` passes on every spec example.
-4. `sharp debug cst --tokens` prints the tokens of a `.sharp` file, and `--json` gives each one's text.
-5. The grammar is one of the release's files, and the Board's web app can read it from its release URL.
+4. `sharp debug cst --tokens` prints each word of a `.sharp` file with what it is, and `--json` gives its text.
+5. `releases/latest/download/sharp.tmLanguage.json` answers with the grammar.
 6. A `feat:` commit with its changelog.
