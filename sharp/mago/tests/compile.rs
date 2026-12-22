@@ -2709,6 +2709,55 @@ fn a_watch_builds_a_save_made_during_a_build_and_a_stop_ends_the_build() {
     assert!(ended && gone, "{}", watch.log());
 }
 
+#[test]
+fn a_watch_builds_a_new_file_of_a_folder_sharp_toml_no_longer_excludes() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut new = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    new.args(["--no-version-check", "new", "console", "shop"]).current_dir(directory.path());
+    assert!(process::output(&mut new).unwrap().status.success());
+    let root = directory.path().join("shop");
+    let settings = std::fs::read_to_string(root.join("sharp.toml")).unwrap();
+    let excluding = settings.replace("[workspace]\n", "[workspace]\nexclude = [\"app/Drafts\"]\n");
+    write(&root, "sharp.toml", &excluding);
+    std::fs::create_dir(root.join("app/Drafts")).unwrap();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(&root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    write(&root, "sharp.toml", &settings);
+    assert!(finished(&watch, 2), "{}", watch.log());
+    write(&root, "app/Drafts/Draft.sharp", "namespace App.Drafts;\n\npublic class Draft {}\n");
+
+    assert!(finished(&watch, 3), "{}", watch.log());
+    assert!(watch.log().contains("app/Drafts/Draft.sharp changed."), "{}", watch.log());
+}
+
+#[test]
+fn a_watch_builds_a_save_while_the_project_writes_a_log_without_pause() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+    let built = std::sync::atomic::AtomicBool::new(false);
+
+    let built_while_logging = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut log = std::fs::File::create(root.join("app.log")).unwrap();
+            while !built.load(std::sync::atomic::Ordering::SeqCst) {
+                std::io::Write::write_all(&mut log, b"a request\n").unwrap();
+                log.set_len(0).unwrap();
+            }
+        });
+        write(root, "app/Added.sharp", "namespace App;\n\npublic class Added {}\n");
+        let finished = finished(&watch, 2);
+        built.store(true, std::sync::atomic::Ordering::SeqCst);
+        finished
+    });
+
+    assert!(built_while_logging, "{}", watch.log());
+}
+
 /// An extension host that writes its process id to `host.pid` as a file's hooks run, then waits while `held` is there.
 const HOST_WAITING_WHILE_HELD: &str = r#"<?php
 
