@@ -3264,8 +3264,6 @@ pub(crate) fn compile_with_hosts(
 /// vendor file the restored analysis reads is classified with `folders`, the run's real paths. The compile reads each
 /// record of either folder once, and never reads back one it wrote.
 ///
-/// # Errors
-///
 /// A compile another publish overtook, as on a folder two machines share, whose write lock holds off neither, starts
 /// again from its read of the project.
 ///
@@ -3345,6 +3343,10 @@ fn compiled_unless_overtaken(
         .any(|name| is_project_sharp_name(name))
         .then(|| mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK)))
         .transpose()?;
+    // A run that published while this one waited for the lock overtook it: it starts again here, before it analyzes.
+    if writing.is_some() && sharp::generation_number(&unit::newest_generation(&compiled_folder)) != from {
+        return Ok(None);
+    }
     file.read_again();
     stamps.read_generation_again();
     let mut last = file.record;
