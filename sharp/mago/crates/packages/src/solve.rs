@@ -194,6 +194,11 @@ pub enum SolveError {
         /// For each reason, the newest version that fits every asker and was left out, and the reason.
         left_out: Vec<(String, String)>,
     },
+    /// None of the channels asked has the package.
+    NoPackage {
+        name: String,
+        channels: Vec<String>,
+    },
     /// A channel holds releases back by date and gives no dates.
     NoDates {
         channel: String,
@@ -223,6 +228,10 @@ impl fmt::Display for SolveError {
 
                 Ok(())
             }
+            Self::NoPackage { name, channels } => {
+                let has = if channels.len() == 1 { "has" } else { "have" };
+                write!(f, "{} {has} no package \"{name}\".", channels.join(" and "))
+            }
             Self::NoDates { channel } => write!(
                 f,
                 "{channel} gives no release dates, so exclude-newer can't hold there.\n  Write it as {{ channel = \
@@ -250,6 +259,7 @@ impl From<SourceError> for SolveError {
 pub fn solve(request: &Request, channels: &[Channel]) -> Result<Vec<Chosen>, SolveError> {
     let ranges = Ranges::read(request)?;
     let loaded = load(request, &ranges, channels)?;
+    missing(request, channels, &loaded)?;
     let provider = Provider::new(request, &ranges, channels, loaded)?;
 
     let mut requirements = Vec::new();
@@ -428,6 +438,38 @@ impl Candidate {
 
 /// Each package read, with the channel of each release.
 type Loaded = BTreeMap<String, Vec<(Option<usize>, Release)>>;
+
+/// Refuses a package the project lists that no channel asked has, and that no release read stands in for.
+fn missing(request: &Request, channels: &[Channel], loaded: &Loaded) -> Result<(), SolveError> {
+    let stands_in = |name: &str| {
+        loaded.values().flatten().any(|(_, release)| {
+            ["replace", "provide"].iter().any(|kind| release.links(kind).any(|(linked, _)| linked == name))
+        })
+    };
+    for listed in request.requires.iter().filter(|listed| !is_platform(&listed.name)) {
+        if loaded.get(&listed.name).is_some_and(|releases| !releases.is_empty()) || stands_in(&listed.name) {
+            continue;
+        }
+
+        let asked: Vec<&Channel> =
+            channels.iter().filter(|channel| listed.channel.as_ref().is_none_or(|pin| *pin == channel.name)).collect();
+        // Its branches are read only when a range asks for one, so a package of branches alone is looked for again.
+        let mut found = asked.is_empty();
+        for channel in &asked {
+            found |= !channel.registry.releases(&listed.name, true)?.is_empty();
+        }
+        if !found {
+            let channels = asked
+                .iter()
+                .map(|channel| if channel.name == "packagist" { "packagist.org" } else { &channel.name }.to_owned())
+                .collect();
+
+            return Err(SolveError::NoPackage { name: listed.name.clone(), channels });
+        }
+    }
+
+    Ok(())
+}
 
 #[derive(Default)]
 struct Queue {
