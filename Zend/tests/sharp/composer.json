@@ -169,6 +169,7 @@
             "Orchard\\": "Orchard/",
             "Overrides\\": "Overrides/",
             "Paging\\": "Generics/",
+            "ParallelList\\": "ParallelList/",
             "ParameterDefaults\\": "ParameterDefaults/",
             "ParameterProperties\\": "ParameterProperties/",
             "Payloads\\": "Payloads/",
