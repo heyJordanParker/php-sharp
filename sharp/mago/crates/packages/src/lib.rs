@@ -3,6 +3,7 @@
 
 pub mod install;
 pub mod lock;
+pub mod restore;
 pub mod solve;
 pub mod source;
 pub mod vendor;

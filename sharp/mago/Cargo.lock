@@ -2347,6 +2347,7 @@ dependencies = [
  "mago-hash",
  "mago-syntax",
  "md-5 0.10.6",
+ "rayon",
  "regex",
  "resolvo",
  "serde",
