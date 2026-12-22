@@ -755,6 +755,8 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /benchmark/laws/
+            /sharp/grammar/
+            /docs/spec.md
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -800,6 +802,11 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
           MAGO_REPORTING_FORMAT: github
         run: sharp/bin/check mago-checks
+      # sharp/grammar's colors against the words the release sharp reads in every example of docs/spec.md.
+      - name: The grammar colors each word as the parser reads it
+        run: |
+          npm ci --prefix sharp/grammar --no-audit --no-fund
+          node sharp/grammar/check.mjs "$RUNNER_TEMP/target/release/sharp"
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage

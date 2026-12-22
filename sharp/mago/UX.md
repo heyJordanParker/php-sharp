@@ -110,6 +110,7 @@ Goes to: the shell.
 
 ## See a syntax tree
 Sees: `sharp debug cst app/Commands.sharp` prints the tree, and exits 0.
+Sees: with `--tokens`, each word with what it is, as `keyword law`, `type Cents` and `string "a"`, and exits 0.
 Goes to: the shell.
 
 ## See an outline
