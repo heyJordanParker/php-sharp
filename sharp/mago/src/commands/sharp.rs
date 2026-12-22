@@ -26,6 +26,7 @@ use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
+use crate::commands::list::ListCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
 use crate::commands::r#move::MoveCommand;
@@ -46,6 +47,7 @@ use crate::commands::run::RunCommand;
 use crate::commands::task::TaskCommand;
 use crate::commands::update::UpdateCommand;
 use crate::commands::watch::WatchCommand;
+use crate::commands::why::WhyCommand;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -234,6 +236,18 @@ pub enum SharpCommand {
     /// **Usage**: `sharp update [<name>]`
     #[command(name = "update")]
     Update(UpdateCommand),
+
+    /// List the project's packages.
+    ///
+    /// **Usage**: `sharp list package [--outdated|--vulnerable]`
+    #[command(name = "list")]
+    List(ListCommand),
+
+    /// Say why a package is installed.
+    ///
+    /// **Usage**: `sharp why <name>`
+    #[command(name = "why")]
+    Why(WhyCommand),
 }
 
 /// The checks that show what the checker sees.
@@ -423,6 +437,8 @@ impl SharpCommand {
             Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Remove(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Update(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::List(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Why(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
             _ => None,
         }

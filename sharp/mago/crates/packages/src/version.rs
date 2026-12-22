@@ -137,6 +137,12 @@ impl Version {
 }
 
 impl Version {
+    /// Whether it is a release with no prerelease part.
+    #[must_use]
+    pub fn is_stable(&self) -> bool {
+        matches!(self, Self::Release { stability: Stability::Stable | Stability::Patch, .. })
+    }
+
     /// The version in the four numbers Composer compares, as `1.2.0.0`, `2.0.0.0-RC1` or `dev-main`.
     #[must_use]
     pub fn normalized(&self) -> String {
