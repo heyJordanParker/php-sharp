@@ -1,4 +1,4 @@
-# A class of a library gets its services from the app
+# A library's class gets its services from the module that lists it
 
 The thread is #th_nymvatfw4quj.
 
@@ -29,7 +29,29 @@ transient Migrations(Database database, Console console, List<Migration> all) = 
 
 Named locks stop the same way. docs/spec.md tells a developer to write `singleton Locks = SystemLocks;`, and on 0.24.115 that gives "`SystemLocks` needs a `Database`, and no module binds one".
 
-## sharp/mago
+## PHP#'s dependency injection
+
+The compiler, sharp/mago, reports a class whose service is missing. The runtime, ext/sharp, builds each class by the same rule. A `.phpt` holds the two to the same answers.
+
+**The rule.** A class asks one module for each service, then each module above it, then the standard library's defaults. Where it starts:
+
+| The class | Starts at |
+| --- | --- |
+| A class of the project | the module of its own folder, as today |
+| A class of a library | the module that lists it |
+
+A library's class is in no folder of the project, so the line that lists it is its only place there.
+
+```diff
+  app/Module.sharp:  transient Migrations = Migrations;
+
+  Migrations needs a Database:
+- 1. Sharp/Data/, Migrations' own folder, which has no module
++ 1. app/Module.sharp, which lists Migrations
+  2. Sharp/Module.sharp, the defaults
+```
+
+A library class that Sharp/Module.sharp lists, such as the `Logger`, starts there, as today. So an app's own `Environment` or `Console` does not reach the defaults, and no program gains a cycle.
 
 ### Capabilities
 
@@ -39,42 +61,50 @@ No line is added, removed or reworded. This mends one line of the Data group:
 
 ### Precedent
 
+Uber's Needle, dependency injection for Swift, checked when it compiles. It is recorded nowhere today, so this change adds it to sharp/mago/Precedent.md and to decision 56:
+
 ```diff
-+ - Modules: Uber's Needle. The modules are a tree, and a class asks the nearest one, then each one above it.
++ - Dependency injection: Uber's Needle. A tree of modules, and a class asks the nearest one, then each one above it.
 ```
 
-Needle is dependency injection for Swift, checked when it compiles. Its API.md: "for each item that this scope requires, we walk up the chain of parents. The nearest parent that is able to provide an item […] is the one we fetch that property from."
+```text
+PHP#'s dependency injection                  <- Precedent: Needle
+├── Component                  -> Module.sharp
+├── shared { }                 -> singleton
+├── a computed property        -> transient
+├── the parent component       -> the module above
+├── "the nearest parent"       -> the same walk
+└── its generator's check      -> the missing-service error
+```
 
-**Who is whose parent.** In Needle the parent is the scope that builds the child: "You specify these relationships by simply writing a constructor for a child component in the parent." An app builds a library's classes, by listing them in its module, as `transient Migrations = Migrations;` does. So the app is the library's parent. No library builds an app's class, so it is never the other way round.
+Its API.md: "You specify these relationships by simply writing a constructor for a child component in the parent", and "for each item that this scope requires, we walk up the chain of parents. The nearest parent that is able to provide an item […] is the one we fetch that property from." The component that constructs a class passes it its own items and its parents'. That is the new row of the table.
 
-Two deviations, and PHP# has both today:
+Deviations, each in PHP# today:
 
-- **Inside one project, a folder's parent is the folder above it.** Needle writes each parent in code. A library's folders are in no project's tree, so there the parent is the app, which builds the class, as in Needle.
-- **There are defaults.** PHP# asks the standard library's module when no module in the tree has the service. Needle has none, and a missing item is an error.
+- The outer folder's module is above the inner one's. <- a folder states its services beside its classes.
+- A project's class starts at its own folder, wherever it is listed. <- a folder keeps its services from the folders above it.
+- The standard library's defaults come last. <- `Console` and `Clock` work with no line.
+- `scoped`. <- one object for each request or job.
+- A module for one environment or test replaces services. <- a test gets a fake.
 
-The checker's comments name Dagger. Dagger refuses a nested module that binds a service again, and PHP# has allowed it since decision 56. One container for the whole app, as .NET has, would take away a folder's own services.
+The checker's and the container's comments that name Dagger go.
 
 ### API changes
 
-none
+The spec's section 32:
 
-### Depends on
-
-no change.
-
-## ext/sharp
-
-The container, which follows the same walk at run time. Its Module files are #th_jif5tcvfqq43's, and none of its Capabilities, Public API or dependencies change.
-
-## Overlaps
-
-none. The checker and the container each walk the tree, as today, and one `.phpt` holds them to the same answers.
+```diff
+- Every parameter of their constructors, and every binding parameter, needs a binding in the module of its
+- namespace or of a namespace above it.
++ Every parameter of their constructors, and every binding parameter, needs a binding in the module of its
++ namespace or of a namespace above it. A library's class has no folder in the project, so its parameters
++ start at the module that binds it.
+```
 
 ## UX changes
 
-- The module above builds.
-- An app that binds its own `Console`, `Http` or any other default gives it to the library's classes too. Today they keep the library's own, with no message.
-- The error for a library's class names a file the developer has:
+- Step 2's file builds, and so does `singleton Locks = SystemLocks;` in the module of any folder that has a `Database` in it or above it.
+- The error for a library's class names the file that lists it:
 
 ```text
    = Help: Bind `Database` in app/Module.sharp, as in `singleton Database = …;`.
@@ -82,70 +112,39 @@ none. The checker and the container each walk the tree, as today, and one `.phpt
 
 ## Architecture
 
-**The tree, and the branch it gains:**
-
-```diff
-  App                   app/Module.sharp
-  ├── App.Orders        app/Orders/Module.sharp
-  ├── App.Shop          app/Shop/Module.sharp
-+ └── Sharp.Data, and every other library's folders
-
-  no module has it: the defaults, Sharp/Module.sharp
-```
-
-**What `Migrations` needs, and which module answers:**
-
 ```text
-                    today                 with the branch
-  Database          none, an error        app/Module.sharp, the developer's line
-  List<Migration>   none, an error        app/Module.sharp, where the compiler puts it from app/Migrations/
-  Console           Sharp/Module.sharp    Sharp/Module.sharp
+sharp/mago/crates/analyzer/src/statement/module.rs   edit: check_class_services and built_by start a library's class at the binding's module, and the error's help
+ext/sharp/sharp.c                                    edit: sharp_container_build and sharp_reach_class take the row's module for a library's class
+docs/spec.md                                         edit: the sentence above, and the migrations example
+docs/decisions/056-modules.md                        edit: Needle, its deviations, and the rule
+sharp/mago/Precedent.md                              edit: the line above
 ```
 
-```text
-sharp/mago/crates/analyzer/src/statement/module.rs   edit: binding_for's walk, and the error's help
-ext/sharp/sharp.c                                    edit: the same walk where the container reads modules
-docs/spec.md                                         edit: the sentence below, and the migrations example
-docs/decisions/056-modules.md                        edit: Needle, and the tree
-```
+- `binding_for`'s walk is unchanged. Only the namespace it starts from changes, for one kind of class.
+- A library's class is one outside the project's own namespaces.
+- `container_activations` caches a class's constructor by class alone. Two modules may list one library class with different services, so a library class's key holds the module too.
+- A listener, a program and a test class are listed by no module, and start at their own namespace, as today. `SharpDatabaseUpdate` is `App`'s, so `Migrations` is listed in app/Module.sharp.
+- `Container.get` is unchanged.
 
-- `binding_for` walks the namespaces of a class. For a class outside the project's namespace, the project's follows its own, and `Sharp`, the defaults, stays last. A binding in a library's module asks the same way.
-- The class alone still decides its services, so the container's record of a class's constructor stays keyed by class.
-- `get(id)` walks the same way, so asking by name and by constructor give the same.
-
-The spec:
-
-```diff
-- Every parameter of their constructors, and every binding parameter, needs a binding in the module of its
-- namespace or of a namespace above it.
-+ Every parameter of their constructors, and every binding parameter, needs a binding in the module of its
-+ namespace or of one above it. The app builds a library's classes, so its root namespace is above every
-+ library's. A service none of them binds comes from the standard library's module, which holds the defaults.
-```
-
-**A module never supplies another folder's class.** When App.Shop binds App.Orders' `Checkout`, `Checkout` keeps App.Orders' services. App.Shop gives it others by saying so: `transient Checkout(Gateway gateway) = new Checkout(gateway);`.
-
-**One program can stop building:** an app whose own `Environment` takes the `Logger`. The library's `Logger` takes an `Environment`, and will get the app's, so the two need each other. The cycle error names both. No project counted below does it.
-
-**The count** (#th_nymvatfw4quj-33v4pj), with the checker's rule changed in scratch: over our large test project, both templates and 485 spec examples, no lookup answers from another module, and no error appears or goes. The module above goes from two errors to none.
+**The count** is #th_nymvatfw4quj-2tytpj, which started every listed class at the module that lists it, the library's included. Over the standard library, both templates and 485 spec examples nothing changed. In our large test project 17 classes stopped compiling, all of them the project's own, which this rule leaves as they are. No library class got another service.
 
 Rejected:
 
-- **The module that binds a class supplies it** (Dagger). 17 classes of our large test project stop compiling, and a folder's internal services become public.
-- **Both, with an error when they differ.** Two places to look, and a rule no system has.
+- **Every class starts at the module that lists it,** Needle with one deviation fewer. Those 17 classes stop compiling, and a folder's internal services move to the folder above.
+- **app/Module.sharp is above every library** (revisions 1 to 4). `SystemLocks` listed in app/Data/Module.sharp, beside its `Database`, still fails, and an app's `Environment` that takes the `Logger` stops building.
 
 ## Verification
 
-- `cargo test -p mago-analyzer module`: `Migrations` gets app/Module.sharp's `Database`; a library's class gets the app's `Console` before the default; an app's class gets what it gets today.
-- A `.phpt` runs the same three in the container.
+- `cargo test -p mago-analyzer module`: `Migrations` gets app/Module.sharp's `Database`; `SystemLocks` in a folder's module gets that folder's; one library class listed in two folders gets each folder's; a default's class and a project's class get what they get today.
+- A `.phpt` runs the same in the container.
 - The count again, on the commit that lands.
 
 ## Done when
 
 On the published release:
 
-1. In a new console project, `sharp migrations add AddUsers`, the module above, then `sharp database update` prints `Applied`, and exits 0.
-2. In a new console project, `singleton Locks = SystemLocks;` beside a `Database` builds.
-3. With `Database` left out, the help says `Bind Database in app/Module.sharp`, and doing so works.
-4. A folder's own binding still wins over the app's, for that folder alone.
+1. In a new console project, `sharp migrations add AddUsers`, step 2's file, then `sharp database update` prints `Applied`, and exits 0.
+2. `singleton Locks = SystemLocks;` beside a `Database` builds, in app/Module.sharp and in app/Data/Module.sharp.
+3. With `Database` left out, the help says ``Bind `Database` in app/Module.sharp``, and doing so works.
+4. A folder's own binding still wins over the one above it, for that folder alone.
 5. A `fix:` commit with its changelog, once the language owner approved the rule.
