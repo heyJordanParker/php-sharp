@@ -2351,6 +2351,7 @@ dependencies = [
  "ureq",
  "version-ranges",
  "workspace-hack",
+ "zip",
 ]
 
 [[package]]

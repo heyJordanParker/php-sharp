@@ -336,6 +336,31 @@ fn parse(url: &str, body: &[u8]) -> Result<Value, SourceError> {
         .map_err(|error| SourceError::Malformed { url: url.to_owned(), cause: error.to_string() })
 }
 
+/// The bytes at `url`, an archive a registry's release names. `token` is that registry's login.
+///
+/// # Errors
+///
+/// When the address can't be reached, or gives no file.
+pub fn download(url: &str, token: Option<&str>) -> Result<Vec<u8>, SourceError> {
+    let unreachable = |cause: ureq::Error| SourceError::Unreachable { url: url.to_owned(), cause: cause.to_string() };
+    let agent: Agent = Agent::config_builder().http_status_as_error(false).build().into();
+    let mut request = agent.get(url).header("User-Agent", "mago");
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let mut answer = request.call().map_err(unreachable)?;
+
+    let status = answer.status().as_u16();
+    if matches!(status, 401 | 403) {
+        return Err(SourceError::Refused { url: url.to_owned(), registry: url.to_owned() });
+    }
+    if status != 200 {
+        return Err(SourceError::Status { url: url.to_owned(), status });
+    }
+
+    answer.body_mut().with_config().limit(LARGEST).read_to_vec().map_err(unreachable)
+}
+
 /// The releases a package's file lists. A minified list writes, after the first release, only what each changes, and
 /// `__unset` for a field it drops.
 fn expanded(changes: Option<&Value>, minified: bool) -> Vec<Map<String, Value>> {
