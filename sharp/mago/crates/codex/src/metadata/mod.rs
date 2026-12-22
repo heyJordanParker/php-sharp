@@ -1764,14 +1764,14 @@ impl CodebaseMetadata {
         self.project_files.contains(&file_id)
     }
 
-    /// The name of the dev-only package that installs the file `declared_in`, when the production PHP# file `user`
+    /// The dev-only package that installs the file `declared_in`, when the production PHP# file `user`
     /// can't use what it declares, since a production install leaves the package out, spec section 5.
     #[must_use]
-    pub fn dev_package(&self, user: FileId, declared_in: FileId) -> Option<&str> {
+    pub fn dev_package(&self, user: FileId, declared_in: FileId) -> Option<&DevPackage> {
         let packages = self.dev_packages.get(&user)?;
         let name = self.file_name(declared_in)?;
 
-        packages.iter().find(|package| name.as_bytes().starts_with(&package.folder)).map(|package| &*package.name)
+        packages.iter().find(|package| name.as_bytes().starts_with(&package.folder))
     }
 
     /// The folder whose classes, functions and constants of PHP's root namespace `declaration` gives its namespace, spec
