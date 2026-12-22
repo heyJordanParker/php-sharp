@@ -32,6 +32,7 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
         },
         sources: vec![Source { name: "acme/shared".to_owned(), address: format!("../{shared}"), folder: Some(false) }],
         update: Update::Nothing,
+        production: false,
     };
 
     project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).map_err(|error| error.to_string())
@@ -82,4 +83,49 @@ fn a_lock_behind_the_project_is_written_again_refused_or_installed_as_it_is() {
     assert_eq!(restore(&folder, &shared, "^2.0", Mode::Update).unwrap(), Restored { locked: Some(1), installed: 1 });
     let lock = fs::read_to_string(folder.join("sharp.lock")).unwrap();
     assert!(lock.contains("version: 2.0.0"), "{lock}");
+}
+
+#[test]
+fn a_production_restore_leaves_out_what_only_a_feature_lists() {
+    let folder = cache("restore-production");
+    for name in ["shared", "fixtures"] {
+        let package = cache(&format!("restore-production-{name}"));
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("composer.json"), format!(r#"{{"name": "acme/{name}", "version": "1.0.0"}}"#)).unwrap();
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let listed = |name: &str, feature: Option<&str>| Listed {
+        name: format!("acme/{name}"),
+        range: "*".to_owned(),
+        channel: None,
+        feature: feature.map(str::to_owned),
+    };
+    let source = |name: &str| Source {
+        name: format!("acme/{name}"),
+        address: format!("../restore-production-{name}"),
+        folder: Some(false),
+    };
+    let restore = |mode: Mode, production: bool| {
+        let project = Project {
+            folder: &folder,
+            root: Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) },
+            request: Request {
+                project: "acme/shop".to_owned(),
+                requires: vec![listed("shared", None), listed("fixtures", Some("test"))],
+                ..Request::default()
+            },
+            sources: vec![source("shared"), source("fixtures")],
+            update: Update::Nothing,
+            production,
+        };
+
+        project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).unwrap().installed
+    };
+
+    assert_eq!(restore(Mode::Update, false), 2);
+    assert!(folder.join("vendor/acme/fixtures/composer.json").is_file());
+
+    assert_eq!(restore(Mode::Frozen, true), 1);
+    assert!(folder.join("vendor/acme/shared/composer.json").is_file());
+    assert!(!folder.join("vendor/acme/fixtures").exists());
 }
