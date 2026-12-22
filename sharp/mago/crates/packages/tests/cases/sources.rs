@@ -114,7 +114,7 @@ fn an_editable_folder_is_linked_and_read_as_it_is() {
         let project = cache(if editable { "folder-linked" } else { "folder-copied" });
         fs::write(shared.join("src/Says.php"), "first").unwrap();
         let fetched = [Fetched { package: &package, files: &shared, editable }];
-        write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched).unwrap();
+        write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
         fs::write(shared.join("src/Says.php"), "second").unwrap();
 
@@ -131,7 +131,7 @@ fn installed_versions_gives_a_git_packages_commit() {
     let project = cache("git-reference-project");
 
     let fetched = [Fetched { package: &package, files: &added.folder, editable: false }];
-    write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched).unwrap();
+    write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
     let commit = added.url.rsplit_once('#').unwrap().1;
     let installed = fs::read_to_string(project.join("vendor/composer/installed.php")).unwrap();
@@ -165,10 +165,29 @@ fn a_source_that_names_no_package_takes_its_key() {
         let project = cache(&format!("{test}-project"));
 
         let fetched = [Fetched { package: &package, files: &folder, editable: false }];
-        write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched).unwrap();
+        write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
         assert_eq!(package.name, "acme/fork");
         let installed = fs::read_to_string(project.join("vendor/composer/installed.php")).unwrap();
         assert!(installed.contains("'acme/fork' => array("), "{installed}");
     }
+}
+
+/// A restore that was killed leaves its folder behind, and in a container the next one has the same process id.
+#[test]
+fn a_folder_a_killed_restore_left_is_no_part_of_the_next_package() {
+    let repository = repository("sources-leftover", "");
+    let url = format!("git+{}?branch=trunk", repository.display());
+    let clean = Store::new(cache("leftover-clean")).add("acme/fork", &url).unwrap();
+
+    let store = cache("leftover-store");
+    for number in 0..512 {
+        let left = store.join("acme/fork").join(format!(".part-{}-{number}", std::process::id()));
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("left.txt"), "half a file").unwrap();
+    }
+    let added = Store::new(store).add("acme/fork", &url).unwrap();
+
+    assert_eq!(added.h1, clean.h1);
+    assert!(!added.folder.join("left.txt").exists());
 }

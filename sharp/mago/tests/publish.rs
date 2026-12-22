@@ -78,3 +78,67 @@ fn a_publish_with_a_refused_file_exits_1_and_deletes_nothing() {
     assert_eq!(issue_lines(&output), issue_lines(&refused));
     assert_eq!(files_under(&root.join(".sharp")), before);
 }
+
+/// The refused push of an image leaves the project with what its tests use.
+#[cfg(unix)]
+#[test]
+fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // An install as a release archive unpacks one, whose engine host only says which platform it is.
+    let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let libexec = install.path().join("libexec/sharp");
+    std::fs::create_dir_all(install.path().join("bin")).unwrap();
+    std::fs::create_dir_all(&libexec).unwrap();
+    let sharp = install.path().join("bin/sharp");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), &sharp).unwrap();
+    std::fs::write(libexec.join("php-http"), "#!/bin/sh\necho '{\"php\":\"8.4.0\"}'\n").unwrap();
+    std::fs::set_permissions(libexec.join("php-http"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(libexec.join("composer.phar"), "").unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("shop");
+    write(directory.path(), "fixtures/composer.json", "{\"name\": \"acme/fixtures\", \"version\": \"1.0.0\"}\n");
+    write(
+        &root,
+        "sharp.toml",
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n\
+         [feature.test.dependencies]\n\"acme/fixtures\" = { path = \"../fixtures\" }\n\n\
+         [container]\nbase-image = \"127.0.0.1:1/php:1\"\n",
+    );
+    write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
+    let sharp = |arguments: &[&str]| {
+        process::output(
+            Command::new(&sharp)
+                .args(["--no-version-check", "--colors", "never"])
+                .args(arguments)
+                .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+                .current_dir(&root),
+        )
+        .unwrap()
+    };
+    let restored = sharp(&["restore"]);
+    assert!(restored.status.success(), "{}", printed(&restored));
+    let fixtures = root.join("vendor/acme/fixtures/composer.json");
+    assert!(fixtures.is_file());
+
+    let output = sharp(&["publish", "--container", "--registry", "127.0.0.1:1"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("127.0.0.1:1"), "{}", printed(&output));
+    assert!(fixtures.is_file(), "{}", printed(&output));
+}
+
+/// A new console project lists no package, so it has no sharp.lock to install from.
+#[test]
+fn a_project_with_a_dependencies_table_and_no_lock_publishes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[dependencies]\n");
+    write(root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
+
+    let output = publish(root);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(!root.join("sharp.lock").exists());
+}

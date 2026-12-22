@@ -124,15 +124,20 @@ impl PublishCommand {
             platforms: self.platforms,
             archive: self.archive,
         };
-        // The image takes vendor/ without what only a feature lists, which the project gets back after.
+        // The image takes vendor/ without what only a feature lists, which the project gets back whether or not the
+        // image was built.
         let built = packages::leave_out_features(&root).and_then(|()| container::publish(&root, &published, &options));
-        match built.and_then(|lines| packages::bring_back_features(&root).map(|()| lines)) {
+        let brought_back = packages::bring_back_features(&root);
+        match built {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(message) => {
                 eprintln!("error: {message}");
-
-                return Ok(CommandOutcome { exit_code: ExitCode::FAILURE, ..outcome });
+                outcome.exit_code = ExitCode::FAILURE;
             }
+        }
+        if let Err(message) = brought_back {
+            eprintln!("error: {message}");
+            outcome.exit_code = ExitCode::FAILURE;
         }
 
         Ok(outcome)

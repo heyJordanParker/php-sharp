@@ -22,6 +22,7 @@ mago-hash = { workspace = true }
 resolvo = { workspace = true }
 chrono = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 ureq = { workspace = true }
 version-ranges = { workspace = true }
 zip = { workspace = true }

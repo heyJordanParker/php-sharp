@@ -22,11 +22,20 @@ function template_files(string $kind): array
 
 foreach (['web', 'console'] as $kind) {
     $files = template_files($kind);
-    $root = program_project("template-$kind", 'vendor', $files);
+    // As `sharp new` leaves it: sharp.toml and no composer.json.
+    $root = sys_get_temp_dir() . "/sharp-test-template-$kind-" . getmypid();
+    remove_project($root);
+    mkdir($root);
+    $root = realpath($root);
+    foreach (install_library('vendor') + $files as $path => $contents) {
+        is_dir(dirname("$root/$path")) || mkdir(dirname("$root/$path"), recursive: true);
+        file_put_contents("$root/$path", $contents);
+    }
+    run_mago($root);
     echo $kind, ": ", count(array_filter(array_keys($files), fn ($name) => !str_starts_with($name, 'vendor/'))), " files compile\n";
     remove_project($root);
 }
 ?>
 --EXPECT--
-web: 11 files compile
-console: 7 files compile
+web: 10 files compile
+console: 6 files compile

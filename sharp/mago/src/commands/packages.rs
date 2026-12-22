@@ -88,7 +88,8 @@ pub fn exit(done: Result<(), String>) -> ExitCode {
     }
 }
 
-/// Takes out of `vendor/` each package only a feature lists, which a published app never loads.
+/// Installs into `vendor/` what a published app loads: no package only a feature lists, and `InstalledVersions` then
+/// reports no development install.
 ///
 /// # Errors
 ///
@@ -97,7 +98,7 @@ pub fn leave_out_features(workspace: &Path) -> Result<(), String> {
     install_locked(workspace, true)
 }
 
-/// Puts back into `vendor/` what [`leave_out_features`] took out.
+/// Puts `vendor/` back as `sharp restore` leaves it, after [`leave_out_features`].
 ///
 /// # Errors
 ///
@@ -106,10 +107,10 @@ pub fn bring_back_features(workspace: &Path) -> Result<(), String> {
     install_locked(workspace, false)
 }
 
-/// Installs `sharp.lock` as it is, when a feature lists a package, with or without what only a feature lists.
+/// Installs `sharp.lock` as it is, when the project has one, with or without what only a feature lists.
 fn install_locked(workspace: &Path, production: bool) -> Result<(), String> {
     match read_packages(workspace)? {
-        Some(listed) if listed.dependencies.iter().any(|one| one.feature.is_some()) => {
+        Some(listed) if workspace.join(LOCK).is_file() => {
             restored(workspace, &listed, Mode::Frozen, Update::Nothing, production)?;
 
             Ok(())

@@ -2632,6 +2632,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sha2 0.11.0",
+ "tempfile",
  "ureq",
  "version-ranges",
  "workspace-hack",

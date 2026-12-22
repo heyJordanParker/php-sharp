@@ -272,7 +272,7 @@ impl Project<'_> {
             .map(|(package, (files, editable))| Fetched { package, files, editable: *editable })
             .collect();
 
-        write(self.folder, &self.root, &fetched)?;
+        write(self.folder, &self.root, &fetched, self.production)?;
 
         Ok(fetched.len())
     }

@@ -52,7 +52,7 @@ fn restore(project: &Path, lock: &str) {
         .collect();
     let autoload = json!({"psr-4": {"App\\": "app/"}, "files": ["boot.php"], "classmap": ["database/"]});
 
-    write(project, &Root { name: "acme/shop", version: "1.0.0", autoload: &autoload }, &fetched).unwrap();
+    write(project, &Root { name: "acme/shop", version: "1.0.0", autoload: &autoload }, &fetched, false).unwrap();
 }
 
 /// What `text` holds, with the end of its autoloader's class names taken out.
