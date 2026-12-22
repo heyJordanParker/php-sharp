@@ -33,11 +33,9 @@ Named locks stop the same way. docs/spec.md tells a developer to write `singleto
 
 ### Capabilities
 
-Its Data group, unchanged. The line this mends:
+No line is added, removed or reworded. This mends one line of the Data group:
 
-```diff
-  - A PHP# developer can apply a project's pending migrations.
-```
+> A PHP# developer can apply a project's pending migrations.
 
 ### Precedent
 
@@ -51,7 +49,7 @@ Needle is dependency injection for Swift, checked when it compiles. Its API.md: 
 
 Two deviations, and PHP# has both today:
 
-- **A folder's parent is the folder above it.** Needle writes each parent in code.
+- **Inside one project, a folder's parent is the folder above it.** Needle writes each parent in code. A library's folders are in no project's tree, so there the parent is the app, which builds the class, as in Needle.
 - **There are defaults.** PHP# asks the standard library's module when no module in the tree has the service. Needle has none, and a missing item is an error.
 
 The checker's comments name Dagger. Dagger refuses a nested module that binds a service again, and PHP# has allowed it since decision 56. One container for the whole app, as .NET has, would take away a folder's own services.
@@ -93,6 +91,15 @@ none. The checker and the container each walk the tree, as today, and one `.phpt
 + └── Sharp.Data, and every other library's folders
 
   no module has it: the defaults, Sharp/Module.sharp
+```
+
+**What `Migrations` needs, and which module answers:**
+
+```text
+                    today                 with the branch
+  Database          none, an error        app/Module.sharp, the developer's line
+  List<Migration>   none, an error        app/Module.sharp, where the compiler puts it from app/Migrations/
+  Console           Sharp/Module.sharp    Sharp/Module.sharp
 ```
 
 ```text
