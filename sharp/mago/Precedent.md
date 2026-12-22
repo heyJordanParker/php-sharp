@@ -1,0 +1,5 @@
+# sharp
+
+- The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
+- Migrations: Entity Framework Core. `migrations add` and `database update`.
+- Laws: Dafny. The verifier runs inside the compiler on every build.
