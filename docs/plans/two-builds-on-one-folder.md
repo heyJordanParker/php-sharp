@@ -48,12 +48,13 @@ sharp/mago/crates/objects
 └── src/lib.rs                       edit: a random part in each temporary name. create_ref is new: link,
                                            or an error when the name exists. The WRITES counter goes.
 ext/sharp/src/generation.rs          edit: publish_generation takes the generation its caller started from
-sharp/mago/src/commands/compile.rs   edit: a build that was overtaken starts again
+sharp/mago/src/commands/compile.rs   edit: a build that was overtaken starts again, and the cleanup leaves a young temporary file
 ```
 
 - **A build publishes only on the generation it started from.** `Generation::start` already reads it. `publish_generation` numbers the new one after it, and fails when the newest is another one or the new name exists.
 - **An overtaken build starts again from its read of the project.** So the last build to publish read the project after the one before it published, and every save up to then is in it. It ends, because each new start means another build published.
-- **The same rule covers what a build deletes.** A build deletes files and objects only after it published. A build that loses one to it was overtaken, so a failed read or write in `.sharp/` with a newer generation there starts the build again too. Any other failure is reported as today.
+- **A build's cleanup leaves a temporary file younger than an hour.** Once it published, a build deletes each file of `.sharp/` that it neither wrote nor keeps. Beside `generations/` and the object stores, which it keeps whole, the only files another running build has there under names of its own are the temporary ones of `write_by_rename`, `.tmp` and a random part. A build that started after the publish needs them, and no newer generation would tell it that it lost one. So their age decides, as `git gc` leaves recent files "that another process is using but hasn't created a reference to". A build lasts seconds to a few minutes, so an hour is past any of them, and the next build after it takes what a killed one left.
+- **What a cleanup deletes besides those** is a file this build has no use for, such as `hosted.json` once the project has no extension host. When the other build wrote it from a newer sharp.toml, that build's record names it, and the next build compiles again.
 - Under a lock that holds, no build is ever overtaken, so nothing changes on one machine.
 - `replace_generation_file`, with which the engine publishes one file, follows the same rule.
 - `tempfile` is what `write_by_rename` already uses in `.sharp/`, with the mode any new file gets, so a server that runs as another user reads each file.
@@ -61,6 +62,8 @@ sharp/mago/src/commands/compile.rs   edit: a build that was overtaken starts aga
 **`link` has one winner across the share.** A Mac and a container linked the same 500 names of one shared folder at once, on the test host: the Mac won 483, the container 17, and no name had two winners. The mount is `virtiofs`, the one where `flock` doesn't hold.
 
 What is left: after it published, a build still writes `classes.php` and its record, a few milliseconds. An overtaken build that starts and ends within them could have its own replaced. The record then doesn't match the newest generation, so the next build compiles again.
+
+Left out, as in revision 1: `sharp publish`, and a store past Git's `gc.auto` of 6,700 loose objects or 50 packs, delete temporary files and objects no generation reaches while they hold the lock. Nobody has hit it there.
 
 Rejected:
 
@@ -72,6 +75,7 @@ Rejected:
 
 - `cargo test -p mago-objects`: a test gives two stores of one folder the same process id, and writes 1,000 objects and a pack from each at once. It fails before the change with today's error.
 - `cargo test -p mago --test compile`: a test publishes a generation from another process between a build's start and its publish, with a source saved in between. The build starts again, and its generation holds the saved source.
+- `cargo test -p mago --test compile`: a build leaves a new `.tmp` file in `.sharp/`, and deletes one two hours old.
 - On the test host, a build on the Mac and one in a container, on one folder shared into it: 20 pairs started together after an edit, and 20 pairs with a second save between the two starts.
 
 ## Done when
