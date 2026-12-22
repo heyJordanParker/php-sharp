@@ -87,7 +87,8 @@ impl PublishCommand {
     /// code, or of writing a file.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let workspace = configuration.source.workspace.clone();
-        if self.container && (RestoreCommand { locked: false, frozen: false }).execute(&workspace) != ExitCode::SUCCESS {
+        if self.container && (RestoreCommand { locked: false, frozen: false }).execute(&workspace) != ExitCode::SUCCESS
+        {
             return Ok(CommandOutcome {
                 exit_code: ExitCode::FAILURE,
                 changed_files: std::collections::BTreeMap::new(),
@@ -124,8 +125,7 @@ impl PublishCommand {
             archive: self.archive,
         };
         // The image takes vendor/ without what only a feature lists, which the project gets back after.
-        let built =
-            packages::leave_out_features(&root).and_then(|()| container::publish(&root, &published, &options));
+        let built = packages::leave_out_features(&root).and_then(|()| container::publish(&root, &published, &options));
         match built.and_then(|lines| packages::bring_back_features(&root).map(|()| lines)) {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
             Err(message) => {
