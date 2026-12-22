@@ -29,6 +29,10 @@ digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-core = { version = "0.3" }
+futures-sink = { version = "0.3" }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 hashbrown = { version = "0.17", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -51,7 +55,9 @@ serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
@@ -69,6 +75,10 @@ digest = { version = "0.11", features = ["alloc", "mac", "oid"] }
 either = { version = "1", default-features = false, features = ["use_std"] }
 flate2 = { version = "1", features = ["zlib-rs"] }
 foldhash = { version = "0.2" }
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-core = { version = "0.3" }
+futures-sink = { version = "0.3" }
+futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["std"] }
 hashbrown = { version = "0.17", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -93,9 +103,11 @@ serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", default-features = false, features = ["alloc", "rc", "result", "std"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 simd-adler32 = { version = "0.3", default-features = false, features = ["std"] }
+slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "serde"] }
 syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3", features = ["full", "visit-mut"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-core = { version = "0.1" }
 unicode-width = { version = "0.2" }
 zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }

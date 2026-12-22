@@ -141,6 +141,7 @@ use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::project_shape;
+use crate::commands::task;
 use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
@@ -1346,10 +1347,11 @@ fn write_hosts(
         record.output(&newest, unit::source_hash(&bytes));
     }
 
-    let mut kept: BTreeSet<PathBuf> = [COMPILE_LOCK, WRITE_LOCK, INPUTS, ROOT, unit::GENERATIONS, sharp::OBJECTS]
-        .into_iter()
-        .map(|name| folder.join(name))
-        .collect();
+    let mut kept: BTreeSet<PathBuf> =
+        [COMPILE_LOCK, WRITE_LOCK, INPUTS, ROOT, unit::GENERATIONS, sharp::OBJECTS, task::RECORDS]
+            .into_iter()
+            .map(|name| folder.join(name))
+            .collect();
     kept.extend(record.as_ref().and_then(Record::marker_path));
     let next_outputs = record.as_ref().map(|record| record.outputs.clone()).unwrap_or_default();
     let deleted = if outputs.is_empty() {
@@ -3850,6 +3852,7 @@ fn compiled(
                 compiled_folder.join(WRITE_LOCK),
                 compiled_folder.join(unit::GENERATIONS),
                 compiled_folder.join(sharp::OBJECTS),
+                compiled_folder.join(task::RECORDS),
             ])
             .chain(old_generations(&compiled_folder)?)
             // The program a design-time build generates there is a source of the compile, which it never wrote.
