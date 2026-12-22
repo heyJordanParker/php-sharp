@@ -1,1 +1,0 @@
-- 12-17 edit of app/BuildBootCaches.sharp on the frozen project: release v0.19.4, the format loop shape (#3023): 10,623,582,751 instructions, 1.36 s edit to feedback, 727.9 MiB peak; kept: the release's count, the base for v0.19.5.

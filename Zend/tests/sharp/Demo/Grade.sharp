@@ -1,9 +1,0 @@
-namespace Demo;
-
-internal enum Grade : string
-{
-    case Invalid = "invalid";
-    case Top = "top";
-    case Pass = "pass";
-    case Fail = "fail";
-}
