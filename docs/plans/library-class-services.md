@@ -4,22 +4,30 @@ The thread is #th_nymvatfw4quj.
 
 ## Problem
 
-A developer's first migration can't be applied. On 0.24.114, in a new console project after `sharp migrations add AddUsers`, this is the whole of app/Module.sharp beside its imports:
+**Who:** a PHP# developer who starts a project and adds a database. **When:** at the first `sharp database update`, in every new project. **Cost:** they can't create their tables, so nothing that uses the database runs.
 
-```sharp
-module
-{
-    singleton Database = new SystemSqliteDatabase("app.sqlite");
-    transient Migrations = Migrations;
-}
-```
+Each error tells them the next step, and the steps end at a dead end. Run on 0.24.115, in a new console project after `sharp migrations add AddUsers`:
 
 ```text
-error[missing-service]: `Migrations` needs a `Database`, and no module binds one
-   = Help: Bind `Database` in a module of `Migrations`'s namespace or one above it
+1. app/Module.sharp is empty, as `sharp new` writes it
+   error: `SharpDatabaseUpdate` needs a `Migrations`
+   Help:  Bind `Migrations` ..., as in `transient Migrations = Migrations;`
+
+2. They add that line, beside `singleton Database = new SystemSqliteDatabase("app.sqlite");`
+   error: `Migrations` needs a `Database`, and no module binds one
+   error: `Migrations` needs a `List<Migration>`, and no module binds one
+   Help:  Bind `Database` ...; Bind `List<Migration>` ...
 ```
 
-`Database` is bound one line above. `Migrations` is a class of `Sharp.Data`, so its folders are the standard library's, and the developer can't add a module there. The second service it needs, `List<Migration>`, the compiler already binds in the app's module from app/Migrations/, and `Migrations` doesn't find that one either.
+`Database` is already bound. Binding `List<Migration>` is itself a compile error, since the compiler binds it from app/Migrations/. `Migrations` is a class of `Sharp.Data`, so the checker looks only in the standard library's folders, where the developer can't add a module.
+
+One line works, and prints `Applied`. No error, template or page of the spec shows it:
+
+```sharp
+transient Migrations(Database database, Console console, List<Migration> all) = new Migrations(database, console, all);
+```
+
+Named locks stop the same way. docs/spec.md tells a developer to write `singleton Locks = SystemLocks;`, and on 0.24.115 that gives "`SystemLocks` needs a `Database`, and no module binds one".
 
 ## sharp/mago
 
@@ -130,6 +138,7 @@ Rejected:
 On the published release:
 
 1. In a new console project, `sharp migrations add AddUsers`, the module above, then `sharp database update` prints `Applied`, and exits 0.
-2. With `Database` left out, the help says `Bind Database in app/Module.sharp`, and doing so works.
-3. A folder's own binding still wins over the app's, for that folder alone.
-4. A `fix:` commit with its changelog, once the language owner approved the rule.
+2. In a new console project, `singleton Locks = SystemLocks;` beside a `Database` builds.
+3. With `Database` left out, the help says `Bind Database in app/Module.sharp`, and doing so works.
+4. A folder's own binding still wins over the app's, for that folder alone.
+5. A `fix:` commit with its changelog, once the language owner approved the rule.
