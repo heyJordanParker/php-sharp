@@ -54,7 +54,7 @@ const PLATFORM: &str = include_str!("platform.php");
 ///
 /// With what `sharp` prints when the project can't be restored.
 pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), String> {
-    report(&restored(workspace, packages, mode, Update::Nothing)?);
+    report(&restored(workspace, packages, mode, Update::Nothing, false)?);
 
     Ok(())
 }
@@ -87,6 +87,36 @@ pub fn exit(done: Result<(), String>) -> ExitCode {
     }
 }
 
+/// Takes out of `vendor/` each package only a feature lists, which a published app never loads.
+///
+/// # Errors
+///
+/// With what `sharp` prints when the packages `sharp.lock` holds can't be installed.
+pub fn leave_out_features(workspace: &Path) -> Result<(), String> {
+    install_locked(workspace, true)
+}
+
+/// Puts back into `vendor/` what [`leave_out_features`] took out.
+///
+/// # Errors
+///
+/// As [`leave_out_features`].
+pub fn bring_back_features(workspace: &Path) -> Result<(), String> {
+    install_locked(workspace, false)
+}
+
+/// Installs `sharp.lock` as it is, when a feature lists a package, with or without what only a feature lists.
+fn install_locked(workspace: &Path, production: bool) -> Result<(), String> {
+    match read_packages(workspace)? {
+        Some(listed) if listed.dependencies.iter().any(|one| one.feature.is_some()) => {
+            restored(workspace, &listed, Mode::Frozen, Update::Nothing, production)?;
+
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Lists the package `name` in `sharp.toml`, in `feature`'s table when one is named, and installs it. With no range
 /// asked, the one written is the newest version's.
 ///
@@ -102,7 +132,7 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
         from: Origin::Channel { range: range.unwrap_or("*").to_owned(), channel: None },
     });
     // The newest version that fits, whatever an earlier lock held.
-    let restored = restored(workspace, &listed, Mode::Update, Update::Only(vec![name.to_owned()]))?;
+    let restored = restored(workspace, &listed, Mode::Update, Update::Only(vec![name.to_owned()]), false)?;
     let range = match range {
         Some(range) => range.to_owned(),
         None => {
@@ -140,7 +170,7 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
     if listed.dependencies.len() == before {
         return Err(format!("sharp.toml has no package \"{name}\"."));
     }
-    let restored = restored(workspace, &listed, Mode::Update, Update::Nothing)?;
+    let restored = restored(workspace, &listed, Mode::Update, Update::Nothing, false)?;
     edit(workspace, |document| {
         let table = match feature {
             None => table(document.as_table_mut(), "dependencies")?,
@@ -164,7 +194,7 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
 pub fn update(workspace: &Path, name: Option<&str>) -> Result<(), String> {
     let listed = listed(workspace)?;
     let update = name.map_or(Update::Everything, |name| Update::Only(vec![name.to_owned()]));
-    report(&restored(workspace, &listed, Mode::Update, update)?);
+    report(&restored(workspace, &listed, Mode::Update, update, false)?);
 
     Ok(())
 }
@@ -371,7 +401,13 @@ fn report(restored: &Restored) {
     println!("Installed {}.", counted(restored.installed));
 }
 
-fn restored(workspace: &Path, packages: &Packages, mode: Mode, update: Update) -> Result<Restored, String> {
+fn restored(
+    workspace: &Path,
+    packages: &Packages,
+    mode: Mode,
+    update: Update,
+    production: bool,
+) -> Result<Restored, String> {
     let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
     let name = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
     let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0+no-version-set");
@@ -392,8 +428,14 @@ fn restored(workspace: &Path, packages: &Packages, mode: Mode, update: Update) -
         })
         .collect();
     let channels = channels(packages, DateTime::<Utc>::from(SystemTime::now()))?;
-    let project =
-        Project { folder: workspace, root: Root { name, version, autoload: &autoload }, request, sources, update };
+    let project = Project {
+        folder: workspace,
+        root: Root { name, version, autoload: &autoload },
+        request,
+        sources,
+        update,
+        production,
+    };
     project
         .restore(mode, &Store::new(cache.join("files")), || open(channels, &cache))
         .map_err(|error| error.to_string())
