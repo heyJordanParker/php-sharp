@@ -50,17 +50,17 @@ none. Releases come less often, and a release's notes list every change since th
 
 1. **One Precedent?** Yes, GitLab Flow. Today it is mixed with semantic-release, and this removes the second one.
 2. **Does it still hold?** Yes, for the branches, the release and the version.
-3. **From first principles:** a push says "this is finished", and a release says "users may have this". Those are two facts, so they are two steps. A release needs the newest finished commit, its built files, and a verdict on those exact files.
+3. **From first principles:** a push says "this is finished", and a release says "users may have this". Those are two facts, so they are two steps. A release needs the newest verified commit, its built files, and a verdict on those exact files.
 4. **Does today's Architecture support that?** Mostly. `release.yml` already ships every push since the last release, already fills a draft before it publishes, and already moves `production`. Only its start and its missing stop are wrong.
 
 ```text
 today   push to master -> release.yml builds -> published -> orchestrator checks
-after   push to master (many)
-        orchestrator starts release.yml on master's newest commit
+after   push to master -> orchestrator verifies that one thread -> thread done
+        orchestrator starts release.yml on the newest commit with every thread up to it done
           -> builds -> draft -> BOOT -> PUBLISH waits
-             orchestrator checks the draft's files
+             orchestrator checks the draft's files, not its threads
              approve -> published, production moves
-             reject  -> the draft is deleted, nothing is public
+             reject  -> the draft is deleted, no version is public
 ```
 
 What changes:
@@ -68,7 +68,8 @@ What changes:
 ```text
 .github/workflows/
 ├── landed.yml          <- no longer starts release.yml. It still finds the land run and counts its cost
-├── release.yml         <- PUBLISH names the environment `production`, so it waits for approval
+├── release.yml         <- it releases the commit its land run checked, not master's newest one.
+│                          PUBLISH names the environment `production`, so it waits for approval
 └── sharp.yml           <- the step that carries REVIEW to a new land run goes
 sharp/bin/
 ├── carry-review        <- deleted
@@ -86,7 +87,15 @@ docs/how-we-work.md     <- a push and a release are two sections, and no status 
 
 **When a release starts.** Once a day, and at once when a project is stopped by a bug whose fix is on `master`, or when a builder needs the new `sharp format`, which `sharp/bin/land` takes from the newest release. Each release is a thread of its own that lists the threads it ships.
 
-**What the orchestrator checks on the draft:** each shipped thread's Done when, run on the draft's `sharp` on macOS and Linux, and a build of the frozen project, which holds its own analysis rules.
+**What a release may hold.** Each thread is verified once, right after its push: the orchestrator checks the builder's Proof and spot checks it, on the `sharp` that push's own CI run built. Then the thread is done. A release takes the newest commit where every thread between `production` and it is done. A newer commit that isn't verified waits for the next release.
+
+So `release.yml` releases the commit of the land run it is given, which must be on `master` and after `production`. Today it takes master's newest commit, whatever was pushed since.
+
+**When a bug stops a project,** its fix is verified first and ships at once. The changes pushed before it are in the same history, so they ship with it and must be done too. Each one is verified as it is pushed, so at most the last few are open. One that can't be verified quickly is reverted on `master`, and the fix doesn't wait for it.
+
+**What the orchestrator checks on the draft** is only what no thread's Proof covers, the files themselves: the archive unpacks and prints its version, a new web project restores, tests and serves its page, and the frozen project builds with its own analysis rules. It runs on macOS and Linux. No thread's Done when is run again.
+
+**What a rejected release leaves.** GitHub fails a job whose approval is refused, so the run's last job deletes the draft, as it does for any failed release. The version's tag, its image tags, its packages' tags and `production` are all written in or after `PUBLISH`, so none of them exists. No person has rejected one yet, so the first release under this design is rejected on purpose, and started again only after Done when 5 holds.
 
 ### Rejected
 
@@ -105,9 +114,12 @@ docs/how-we-work.md     <- a push and a release are two sections, and no status 
 2. That push starts no run of `release.yml`, and `gh release list` shows no new release.
 3. A release started on `master` stops at `PUBLISH`. `gh release view v<version> --json isDraft` prints `true`, and `gh release download` gets its files.
 4. Approved, it is public, `production` holds its commit, and its notes hold an entry from each push since the last release.
-5. `git grep -nE 'carry-review|\bREVIEW\b' origin/master -- .github sharp/bin docs/how-we-work.md .claude .agents` prints nothing.
-6. docs/how-we-work.md and the orchestrator's instructions say when a release starts and what is checked before it is public.
+5. The first release is rejected at `PUBLISH`. After its run ends, `gh release view v<version>` finds no release, `git ls-remote origin refs/tags/v<version>` prints nothing, `docker manifest inspect` finds no image of that version, neither package mirror has its tag, and `production` holds the commit it held before.
+6. With one unverified commit on top of `master`, a release of the commit below it publishes without that commit.
+7. `git grep -nE 'carry-review|\bREVIEW\b' origin/master -- .github sharp/bin docs/how-we-work.md .claude .agents` prints nothing.
+8. docs/how-we-work.md and the orchestrator's instructions say when a release starts and what is checked before it is public.
 
 ## Revisions
 
 1. First version.
+2. A release holds only verified threads, and the draft check no longer repeats their Done when. A rejection is tried before the first real release.
