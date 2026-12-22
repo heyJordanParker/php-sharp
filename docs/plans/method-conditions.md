@@ -17,7 +17,7 @@ public static int refund(int paid, int cents)
 Refunds.refund(5, 10);   // compiles, then exits 101
 ```
 
-The developer, most often an agent, learns of it when a user hits that line. The library does the same: `[1, 2, 3].chunked(0)` builds with no issue and exits 101 (#th_3ldhhsuwrfz6-2lpbpj). Source: the language owner's 12-19 words in the thread's first post.
+The developer learns of it when a user hits that line. The library does the same: `[1, 2, 3].chunked(0)` builds with no issue and exits 101 (#th_3ldhhsuwrfz6-2lpbpj). Source: the language owner's 12-19 words in the thread's first post.
 
 ## Modules
 
@@ -90,7 +90,7 @@ Dafny, which PHP# copies for laws, leaves no check in the compiled code, because
 
 Two deviations:
 
-- **The check always runs.** Ada lets a build turn it off. PHP# has one behavior, and the check compares two ints.
+- **The check always runs.** Ada lets a build turn it off. Here it compares two ints.
 - **`sharp build` shows it.** GNATprove is a tool of its own. PHP# checks types and laws in the build.
 
 ## Architecture
@@ -110,7 +110,7 @@ docs/spec.md                edit: the text below, in the section on methods
 
 - The lowering writes that check through `method_body`, where a parameter's own entry statements already go.
 - The analyzer starts the body with what holds after it, as after any `if` that throws.
-- The law checker reads it as that throw written by hand. For a constructor it is then a fact of every value, so `law neverNegative(Cents c) => c.value >= 0` proves. A throw breaks no law, so a law's own calls have nothing to show.
+- The law checker reads it as that throw written by hand, and proves what it proves of one today, no more: `new Cents(n).value >= 0` always, and `c.value >= 0` for any `Cents c` only when each stored property of `Cents` is get-only, so no `with`, `set` or `Field.set` writes one. `checks_arguments` in `reach.rs` decides that today. A throw breaks no law, so a law's own calls have nothing to show.
 
 **The data** is a list of comparisons in the codex, so a call never reads another file's syntax:
 
@@ -121,7 +121,7 @@ Term       = Parameter(index) | Literal(i64)
 
 **At a call,** `analyze_invocation`, which a method call and `new` share, puts each argument in place of its parameter. `: super(…)` and `: this(…)` are calls too. It decides each comparison from what the analyzer already holds there: the int range in the argument's type, and the relations between locals in `BlockContext.clauses`.
 
-Each fact bounds a difference: `cents <= paid` is `cents - paid <= 0`, and `n >= 1` is `0 - n <= -1`. A comparison holds when the shortest path through those bounds gives it, the textbook method for difference constraints. It finds everything these facts imply, as `a <= c` from `a <= b` and `b <= c`. `!=` holds when a bound keeps the two apart, or the path tested that value away.
+Each fact bounds a difference: `cents <= paid` is `cents - paid <= 0`, and `n >= 1` is `0 - n <= -1`. A comparison holds when the shortest path through those bounds gives it, the textbook method for difference constraints. So `a <= b` and `b <= c` give `a <= c`. `!=` holds when a bound keeps the two apart, or the path tested that value away.
 
 **The relation the checker forgets.** `remove_reconciled_clauses` drops every clause about a local whose type a test narrowed, because the type now says the same. That is so for `cents < 0`, and not for `cents <= paid`, which no type can say. A clause that relates two locals will stay until either is written.
 
@@ -139,20 +139,19 @@ Left out, each a thread of its own:
 - **The library's throws**, 40 on a range and 4 on two arguments. Each one that moves is a new compile error in projects that build today.
 - **"Not empty"**, 65 throws, and an object's state, 41. The checker knows nothing of a text after `isEmpty()`.
 
-A `with` copy runs a property's `init` and no constructor, so it runs no `when`, as it runs no constructor's throw today.
+A `with` copy runs a property's `init` and no constructor, so it runs no `when`, as it runs no constructor's throw today, and no law counts on one there.
 
 Rejected:
 
 - **Lean for each call.** It adds 0.6 s to a project with no law, and comparing whole numbers doesn't need it.
 - **`requires`.** A second word for what `when` says.
-- **A warning.** The caller would ship the crash this removes.
 
 ## Verification
 
 - `cargo test -p mago-analyzer`: each cell of the "What a call knows" table, the joined `||` test, which fails today, and a chain of two relations.
 - `cargo test -p mago-semantics`: each place and form that is refused, with its error.
 - `cargo test -p mago --test compile`: plain PHP calls the compiled `refund(5, 10)` and gets the `ArgumentException` above.
-- `cargo test -p mago-sharp-lean`: `neverNegative` proves for a constructor with `when value >= 0`.
+- `cargo test -p mago-sharp-lean`: with `when value >= 0`, `neverNegative(Cents c) => c.value >= 0` proves for `value { get; }` and is refused for `{ get; init; }` and `{ get; set; }`. Released 0.24.110 gives those three answers for the throw.
 
 ## Done when
 
