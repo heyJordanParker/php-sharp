@@ -308,8 +308,8 @@ impl Client {
     pub fn mount(&mut self, reference: &Reference, digest: &str, from: &Reference) -> Result<bool, String> {
         let url = self.url(reference, &format!("blobs/uploads/?mount={digest}&from={}", from.repository));
         let authorization = self.authorize(reference, true)?;
-        let response = post(self.agent.post(&url), authorization)?;
-        expect_push(&response, reference, &[201, 202])?;
+        let mut response = post(self.agent.post(&url), authorization)?;
+        self.expect_push(&mut response, reference, &[201, 202])?;
 
         Ok(response.status().as_u16() == 201)
     }
@@ -323,8 +323,8 @@ impl Client {
     pub fn upload(&mut self, reference: &Reference, digest: &str, path: &Path, size: u64) -> Result<(), String> {
         let url = self.url(reference, "blobs/uploads/");
         let authorization = self.authorize(reference, true)?;
-        let response = post(self.agent.post(&url), authorization.clone())?;
-        expect_push(&response, reference, &[202])?;
+        let mut response = post(self.agent.post(&url), authorization.clone())?;
+        self.expect_push(&mut response, reference, &[202])?;
         let location = header(&response, "location");
         let joiner = if location.contains('?') { '&' } else { '?' };
         let target =
@@ -336,8 +336,8 @@ impl Client {
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let request = with_authorization(request, authorization);
-        let response = request.send(file).map_err(|error| format!("The registry can't be reached: {error}"))?;
-        expect_push(&response, reference, &[201])
+        let mut response = request.send(file).map_err(|error| format!("The registry can't be reached: {error}"))?;
+        self.expect_push(&mut response, reference, &[201])
     }
 
     /// Puts the manifest `bytes` as `reference`'s tag or digest.
@@ -350,8 +350,23 @@ impl Client {
         let authorization = self.authorize(reference, true)?;
         let request = self.agent.put(&url).header("Content-Type", media_type);
         let request = with_authorization(request, authorization);
-        let response = request.send(bytes).map_err(|error| format!("The registry can't be reached: {error}"))?;
-        expect_push(&response, reference, &[201])
+        let mut response = request.send(bytes).map_err(|error| format!("The registry can't be reached: {error}"))?;
+        self.expect_push(&mut response, reference, &[201])
+    }
+
+    /// Refuses a push `response` whose status isn't `accepted`.
+    fn expect_push(
+        &self,
+        response: &mut ureq::http::Response<ureq::Body>,
+        reference: &Reference,
+        accepted: &[u16],
+    ) -> Result<(), String> {
+        match response.status().as_u16() {
+            found if accepted.contains(&found) => Ok(()),
+            401 | 403 if self.config.login(&reference.registry).is_some() => Err(refused_login(reference, response)),
+            401 | 403 => Err(no_login(&reference.registry)),
+            other => Err(format!("{} answered {other} to the push of {reference}.", reference.registry)),
+        }
     }
 
     fn base(&self, reference: &Reference) -> String {
@@ -415,7 +430,10 @@ impl Client {
         let mut response =
             request.call().map_err(|error| format!("{} can't be reached: {error}", reference.registry))?;
         if response.status().as_u16() != 200 {
-            return Err(no_login(&reference.registry));
+            return Err(match basic {
+                Some(_) => refused_login(reference, &mut response),
+                None => no_login(&reference.registry),
+            });
         }
         let answer = response
             .body_mut()
@@ -436,6 +454,22 @@ fn no_login(registry: &str) -> String {
     format!(
         "{registry} refused the push: no login for it. Run `docker login {registry}`, or set its credentials in \
          ~/.docker/config.json."
+    )
+}
+
+/// The refusal for a login the registry took and then refused, with the words it answered.
+fn refused_login(reference: &Reference, response: &mut ureq::http::Response<ureq::Body>) -> String {
+    let status = response.status();
+    let words = response
+        .body_mut()
+        .read_json::<Value>()
+        .ok()
+        .and_then(|answer| answer.pointer("/errors/0/message")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| status.to_string());
+
+    format!(
+        "{} refused the push: this login may not write {}. It answered: {words}",
+        reference.registry, reference.repository
     )
 }
 
@@ -492,18 +526,6 @@ fn expect(
     }
 }
 
-fn expect_push(
-    response: &ureq::http::Response<ureq::Body>,
-    reference: &Reference,
-    accepted: &[u16],
-) -> Result<(), String> {
-    match response.status().as_u16() {
-        found if accepted.contains(&found) => Ok(()),
-        401 | 403 => Err(no_login(&reference.registry)),
-        other => Err(format!("{} answered {other} to the push of {reference}.", reference.registry)),
-    }
-}
-
 /// The lowercase hexadecimal digits of `bytes`.
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -516,6 +538,9 @@ pub fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+    use std::io::Write;
+
     use super::*;
 
     #[test]
@@ -543,5 +568,60 @@ mod tests {
 
         assert_eq!(config.login("ghcr.io"), Some(("jordan".to_owned(), "secret".to_owned())));
         assert_eq!(config.login("quay.io"), None);
+    }
+
+    fn registry_that_answers(probe: &'static str, upload: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap();
+                let answer = if request[..read].starts_with(b"GET /v2/ ") { probe } else { upload };
+                let body = r#"{"errors":[{"code":"DENIED","message":"permission_denied: no write"}]}"#;
+                let head = format!(
+                    "HTTP/1.1 {answer}\r\nWWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(format!("{head}{body}").as_bytes()).unwrap();
+            }
+        });
+
+        address
+    }
+
+    fn refusal(address: &str, auth: Option<&str>) -> String {
+        let config = match auth {
+            Some(auth) => format!(r#"{{"auths":{{"{address}":{{"auth":"{auth}"}}}}}}"#),
+            None => "{}".to_owned(),
+        };
+        let mut client = Client::new(DockerConfig::from_json(config.as_bytes()));
+        let reference = Reference::parse(&format!("{address}/acme/shop")).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        client.upload(&reference, "sha256:aa", file.path(), 0).unwrap_err()
+    }
+
+    #[test]
+    fn a_login_the_registry_refuses_says_it_may_not_write_and_what_the_registry_answered() {
+        let auth = STANDARD.encode("u:p");
+        for (probe, upload) in [("200 OK", "403 Forbidden"), ("401 Unauthorized", "401 Unauthorized")] {
+            let address = registry_that_answers(probe, upload);
+
+            assert_eq!(
+                refusal(&address, Some(&auth)),
+                format!(
+                    "{address} refused the push: this login may not write acme/shop. It answered: permission_denied: no write"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_registry_that_wants_a_login_and_finds_none_says_to_log_in() {
+        let address = registry_that_answers("401 Unauthorized", "401 Unauthorized");
+
+        assert_eq!(refusal(&address, None), no_login(&address));
     }
 }
