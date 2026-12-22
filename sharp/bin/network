@@ -31,8 +31,10 @@ fi
 # fails at once. gh decodes a response with Go's JSON reader, which names a body that isn't JSON, as the error page a
 # server answers a fault with, "invalid character 'S' looking for beginning of value": the BATCH job of queue run
 # 49917520080 ended on it after it pushed staging (#2989). It is matched on the command's standard error, so a command
-# whose own output isn't JSON, as jq's "parse error", fails at once.
-failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: (403|429|5[0-9][0-9])|invalid character .{3,12} looking for beginning of value'
+# whose own output isn't JSON, as jq's "parse error", fails at once. ghcr.io answered the pull of an image it holds with
+# "not found" after a read hung, on run 50998014147. Only an image named by its digest is tried again, since a tag that
+# is not found can be one nobody pushed.
+failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: (403|429|5[0-9][0-9])|invalid character .{3,12} looking for beginning of value|@sha256:[0-9a-f]{64}: not found'
 log="$(mktemp)"
 output="$(mktemp)"
 trap 'rm -f "$log" "$output"' EXIT
