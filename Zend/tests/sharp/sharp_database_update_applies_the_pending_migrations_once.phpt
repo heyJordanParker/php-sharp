@@ -11,16 +11,13 @@ $root = program_project('sharp-database-update', 'vendor', [
 namespace App;
 
 import Sharp.Data.Database;
-import Sharp.Data.Migration;
 import Sharp.Data.Migrations;
 import Sharp.Data.SystemSqliteDatabase;
-import Sharp.IO.Console;
 
 module
 {
     singleton Database = new SystemSqliteDatabase("app.sqlite");
-    transient Migrations(Database database, Console console, List<Migration> all) =
-        new Migrations(database, console, all);
+    transient Migrations = Migrations;
 }
 SHARP,
     'app/Migrations/M20261213153000_CreateUsers.sharp' => <<<'SHARP'

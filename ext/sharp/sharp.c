@@ -15874,9 +15874,36 @@ static bool sharp_container_recorded_arguments(HashTable *rows, zval *arguments)
 	return true;
 }
 
-/* Builds ce through its constructor, each parameter filled from the modules of its namespace. The first build of ce
- * records each parameter's binding row, and a later one binds those rows again, so each service keeps its lifetime. */
-static bool sharp_container_build(zend_class_entry *ce, zval *object)
+static bool sharp_project_file(const zval *file);
+static zend_string *sharp_package_folder(const zend_string *file);
+
+/* Spec section 32: a library's class, one outside the project's own code, has no folder in it, so its services start at
+ * listed, the namespace of the module that lists it, and two modules may list one with different services. The key it is
+ * kept under for that module, or NULL for any other class, and then listed becomes NULL: the class starts at its own
+ * namespace. */
+static zend_string *sharp_container_library_key(const zend_class_entry *ce, zend_string **listed)
+{
+	if (*listed && ce->type == ZEND_USER_CLASS) {
+		zval file;
+		ZVAL_STR(&file, ce->info.user.filename);
+		if (sharp_project_file(&file)) {
+			/* A project may name its vendor folder anything, so its packages' folders are the listener table's. */
+			zend_string *package = sharp_package_folder(ce->info.user.filename);
+			if (package) {
+				zend_string_release(package);
+			} else {
+				*listed = NULL;
+			}
+		}
+	}
+
+	return *listed ? zend_strpprintf(0, "%p %s", (void *) ce, ZSTR_VAL(*listed)) : NULL;
+}
+
+/* Builds ce through its constructor, each parameter filled from the modules of its namespace, or of listed for a
+ * library's class. The first build records each parameter's binding row, and a later one binds those rows again, so
+ * each service keeps its lifetime. */
+static bool sharp_container_build(zend_class_entry *ce, zend_string *listed, zval *object)
 {
 	HashTable *building = &sharp_running_fiber_scopes()->building;
 	if (!zend_hash_index_add_empty_element(building, sharp_address_key(ce))) {
@@ -15889,7 +15916,9 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 	ZVAL_UNDEF(&rows);
 	bool built = true;
 	uint32_t cleared = SHARP_G(container_activations_cleared);
-	zval *recorded = zend_hash_index_find(&SHARP_G(container_activations), sharp_address_key(ce));
+	zend_string *activation = sharp_container_library_key(ce, &listed);
+	zval *recorded = activation ? zend_hash_find(&SHARP_G(container_activations), activation)
+		: zend_hash_index_find(&SHARP_G(container_activations), sharp_address_key(ce));
 	if (recorded) {
 		/* A module a service reads as it builds empties the records, so the build holds its own reference. */
 		HashTable *recorded_rows = Z_ARRVAL_P(recorded);
@@ -15897,7 +15926,7 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 		built = sharp_container_recorded_arguments(recorded_rows, &arguments);
 		zend_array_release(recorded_rows);
 	} else {
-		zend_string *namespace = sharp_container_namespace(ce->name);
+		zend_string *namespace = listed ? zend_string_copy(listed) : sharp_container_namespace(ce->name);
 		if (ce->type == ZEND_USER_CLASS) {
 			sharp_container_read_modules(ce->info.user.filename, namespace);
 		}
@@ -15922,11 +15951,18 @@ static bool sharp_container_build(zend_class_entry *ce, zval *object)
 	}
 
 	if (built && !Z_ISUNDEF(rows) && !EG(exception) && cleared == SHARP_G(container_activations_cleared)) {
-		zend_hash_index_update(&SHARP_G(container_activations), sharp_address_key(ce), &rows);
+		if (activation) {
+			zend_hash_update(&SHARP_G(container_activations), activation, &rows);
+		} else {
+			zend_hash_index_update(&SHARP_G(container_activations), sharp_address_key(ce), &rows);
+		}
 	} else {
 		zval_ptr_dtor(&rows);
 	}
 	zval_ptr_dtor(&arguments);
+	if (activation) {
+		zend_string_release(activation);
+	}
 	zend_hash_index_del(building, sharp_address_key(ce));
 
 	return built;
@@ -15944,11 +15980,11 @@ static zend_class_entry *sharp_container_class_named(zend_string *name)
 }
 
 /* Builds the class named name. */
-static bool sharp_container_build_named(zend_string *name, zval *object)
+static bool sharp_container_build_named(zend_string *name, zend_string *listed, zval *object)
 {
 	zend_class_entry *ce = sharp_container_class_named(name);
 
-	return ce && sharp_container_build(ce, object);
+	return ce && sharp_container_build(ce, listed, object);
 }
 
 /* The service row binds: a class, a list of classes, or the result of its closure over its parameters, which
@@ -15989,13 +16025,13 @@ static bool sharp_container_bound(zval *row, zval *service)
 
 	bool built = true;
 	if (Z_TYPE_P(value) == IS_STRING) {
-		built = sharp_container_build_named(Z_STR_P(value), service);
+		built = sharp_container_build_named(Z_STR_P(value), namespace, service);
 	} else if (Z_TYPE_P(value) == IS_ARRAY) {
 		array_init(service);
 		zval *class;
 		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), class) {
 			zval object;
-			if (!sharp_container_build_named(Z_STR_P(class), &object)) {
+			if (!sharp_container_build_named(Z_STR_P(class), namespace, &object)) {
 				built = false;
 				break;
 			}
@@ -16519,16 +16555,22 @@ static bool sharp_reach_parameters(const zend_function *function, const zend_str
 }
 
 /* Builds each singleton the constructor of the class named name reaches. */
-static bool sharp_reach_class(zend_string *name, HashTable *reached)
+static bool sharp_reach_class(zend_string *name, zend_string *listed, HashTable *reached)
 {
 	zend_class_entry *ce = zend_lookup_class(name);
-	if (!ce || EG(exception) || !zend_hash_index_add_empty_element(reached, sharp_address_key(ce))) {
+	if (!ce || EG(exception) || !ce->constructor) {
 		return !EG(exception);
 	}
-	if (!ce->constructor) {
+	zend_string *visit = sharp_container_library_key(ce, &listed);
+	bool first = visit ? zend_hash_add_empty_element(reached, visit) != NULL
+		: zend_hash_index_add_empty_element(reached, sharp_address_key(ce)) != NULL;
+	if (visit) {
+		zend_string_release(visit);
+	}
+	if (!first) {
 		return true;
 	}
-	zend_string *namespace = sharp_container_namespace(ce->name);
+	zend_string *namespace = listed ? zend_string_copy(listed) : sharp_container_namespace(ce->name);
 	if (ce->type == ZEND_USER_CLASS) {
 		sharp_container_read_modules(ce->info.user.filename, namespace);
 	}
@@ -16539,8 +16581,8 @@ static bool sharp_reach_class(zend_string *name, HashTable *reached)
 }
 
 /* Spec section 32: builds the service of row when it is a singleton, and else each singleton its service would take,
- * through the class, the classes or the closure it binds, building no scoped or transient service, as a Dagger
- * component builds what its entry points need. False after the throw of a singleton that can't be built. */
+ * through the class, the classes or the closure it binds, building no scoped or transient service. False
+ * after the throw of a singleton that can't be built. */
 static bool sharp_reach_row(zval *row, HashTable *reached)
 {
 	if (!zend_hash_index_add_empty_element(reached, sharp_address_key(Z_ARRVAL_P(row)))) {
@@ -16561,12 +16603,12 @@ static bool sharp_reach_row(zval *row, HashTable *reached)
 		return true;
 	}
 	if (Z_TYPE_P(value) == IS_STRING) {
-		return sharp_reach_class(Z_STR_P(value), reached);
+		return sharp_reach_class(Z_STR_P(value), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0)), reached);
 	}
 	if (Z_TYPE_P(value) == IS_ARRAY) {
 		zval *class;
 		ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), class) {
-			if (!sharp_reach_class(Z_STR_P(class), reached)) {
+			if (!sharp_reach_class(Z_STR_P(class), Z_STR_P(zend_hash_index_find(Z_ARRVAL_P(row), 0)), reached)) {
 				return false;
 			}
 		} ZEND_HASH_FOREACH_END();
@@ -16629,7 +16671,7 @@ static bool sharp_start_singletons(const zend_class_entry *program_class, bool s
 
 	HashTable reached;
 	zend_hash_init(&reached, 8, NULL, NULL, false);
-	bool built = sharp_reach_class(program_class->name, &reached) && !EG(exception);
+	bool built = sharp_reach_class(program_class->name, NULL, &reached) && !EG(exception);
 	if (built && serves_requests) {
 		zend_string *logger = zend_string_init(ZEND_STRL("Sharp\\Logging\\Logger"), 0);
 		/* A class's service id is its declared name once it loads, as a constructor's parameter loads it. */
@@ -16934,7 +16976,7 @@ ZEND_API void sharp_run_program(zend_class_entry *program_class, zval *context)
 	}
 	/* A service that throws as it is built, as a tenant's service for a host no tenant serves, ends the program as a throw
 	 * that escapes main does. */
-	bool built = sharp_container_build(program_class, &program);
+	bool built = sharp_container_build(program_class, NULL, &program);
 	if (!built && !EG(exception)) {
 		return;
 	}
@@ -20820,7 +20862,7 @@ static void sharp_listener_call(sharp_listener *listener, zval *event, zval *ret
 		zend_string_release(member);
 		return;
 	}
-	if (!sharp_container_build(ce, &object)) {
+	if (!sharp_container_build(ce, NULL, &object)) {
 		return;
 	}
 	zend_call_known_instance_method(method, Z_OBJ(object), return_value,
