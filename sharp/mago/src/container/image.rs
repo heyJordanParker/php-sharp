@@ -480,7 +480,7 @@ pub fn write_archive(
     let failed = |error: std::io::Error| format!("Failed to write {}: {error}", destination.display());
     let mut tar = tar::Builder::new(File::create(destination).map_err(failed)?);
     tar.mode(tar::HeaderMode::Deterministic);
-    let mut written = std::collections::HashSet::new();
+    let mut written = mago_hash::HashSet::default();
     let bytes = |tar: &mut tar::Builder<File>, name: &str, content: &[u8]| -> Result<(), String> {
         let mut header = tar::Header::new_gnu();
         header.set_mode(0o644);
@@ -618,8 +618,14 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         project(first.path());
-        std::thread::sleep(std::time::Duration::from_millis(1100));
         project(second.path());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(second.path().join("public/build/app.js"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
 
         let a = build_layer(first.path(), &first.path().join(".sharp"), None, 1000).unwrap();
         let b = build_layer(second.path(), &second.path().join(".sharp"), None, 1000).unwrap();

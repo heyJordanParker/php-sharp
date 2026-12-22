@@ -5,13 +5,15 @@
 //! name a program `docker-credential-<name>`, or whose `auths` hold the login itself. A registry answers a request with
 //! `401` and the way to log in, which is `Basic` or a `Bearer` token fetched from the realm it names.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
+
+use mago_database::process;
+use mago_hash::HashMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -181,13 +183,14 @@ fn decode(auth: &str) -> Option<(String, String)> {
 /// The login the program `docker-credential-<helper>` gives for `registry`.
 fn helper_login(helper: &str, registry: &str) -> Option<(String, String)> {
     let server = if registry == DOCKER_HUB { "https://index.docker.io/v1/" } else { registry };
-    let mut child = Command::new(format!("docker-credential-{helper}"))
-        .arg("get")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child = process::spawn(
+        Command::new(format!("docker-credential-{helper}"))
+            .arg("get")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .ok()?;
     child.stdin.take()?.write_all(server.as_bytes()).ok()?;
     let output = child.wait_with_output().ok()?;
     if !output.status.success() {
@@ -210,7 +213,7 @@ impl Client {
     pub fn new(config: DockerConfig) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
 
-        Self { agent, config, authorizations: HashMap::new() }
+        Self { agent, config, authorizations: HashMap::default() }
     }
 
     /// The manifest `reference` names.

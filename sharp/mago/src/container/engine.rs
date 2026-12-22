@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+use mago_database::process;
+
 /// A program that runs containers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -34,13 +36,14 @@ impl Engine {
     #[must_use]
     pub fn find() -> Option<Self> {
         [Self::Docker, Self::Podman].into_iter().find(|engine| {
-            Command::new(engine.program())
-                .arg("info")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
+            process::status(
+                Command::new(engine.program())
+                    .arg("info")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null()),
+            )
+            .is_ok_and(|status| status.success())
         })
     }
 
@@ -50,12 +53,7 @@ impl Engine {
     ///
     /// Returns the refusal's text when the engine can't be started or refuses the archive.
     pub fn load(self, archive: &Path) -> Result<(), String> {
-        let output = Command::new(self.program())
-            .arg("load")
-            .arg("-i")
-            .arg(archive)
-            .stdin(Stdio::null())
-            .output()
+        let output = process::output(Command::new(self.program()).arg("load").arg("-i").arg(archive))
             .map_err(|error| format!("{} can't be started: {error}", self.name()))?;
         if output.status.success() {
             return Ok(());
