@@ -220,17 +220,20 @@ RUN --mount=type=bind,source=sharp/build,target=/engine \
 			strip --strip-all "$@" || : \
 		' -- '{}' + \
 	; \
-# the install's layout, as the release archive's: the engine's php and the standard library's code in libexec/sharp, where
-# php-http and Composer join them, and the engine reads its code from library-code beside its own executable, which
+# the install's layout, as the release archive's: the engine's php and each folder the build laid beside sharp, which the
+# layout file lists, in libexec/sharp, where php-http and Composer join them, and the engine reads its code from
+# library-code beside its own executable, which
 # realpath resolves from the php that bin links, so an app's image that runs php, install-php-extensions or
 # docker-php-ext-install on bin/php runs the one engine
 	mkdir -p /usr/local/libexec/sharp; \
 	mv /usr/local/bin/php /usr/local/libexec/sharp/php; \
 	ln -s ../libexec/sharp/php /usr/local/bin/php; \
-	mv /usr/local/bin/library-code /usr/local/libexec/sharp/library-code; \
-	ln -s ../libexec/sharp/library-code /usr/local/bin/library-code; \
-	mv /usr/local/bin/library /usr/local/libexec/sharp/library; \
-	ln -s ../libexec/sharp/library /usr/local/bin/library; \
+	while read -r name; do \
+		if [ "$name" != sharp ]; then \
+			mv "/usr/local/bin/$name" "/usr/local/libexec/sharp/$name"; \
+			ln -s "../libexec/sharp/$name" "/usr/local/bin/$name"; \
+		fi; \
+	done < /usr/local/bin/layout; \
 # update pecl channel definitions https://github.com/docker-library/php/issues/443
 	pecl update-channels; \
 	rm -rf /tmp/pear ~/.pearrc; \
@@ -337,7 +340,7 @@ ENV XDG_CACHE_HOME=/var/cache
 EXPOSE 8080
 STOPSIGNAL SIGTERM
 
-# PHP#: php-build's /usr/local as the images run it: sharp and the library links are the only programs in its bin, and
+# PHP#: php-build's /usr/local as the images run it: its bin holds sharp and the links the layout file lists alone, and
 # libexec/sharp holds php-http, Composer and the library, with no php, pecl, pear, phpize, php-config, docker-php-*
 # script or install-php-extensions, which only the build stages above run.
 FROM php-build AS install
@@ -346,7 +349,9 @@ RUN set -eux; \
 	mkdir /install/; \
 	tar -C /usr/local --exclude='./bin/*' --exclude=./libexec/sharp/php -cf - . | tar -C /install -xf -; \
 	mkdir -p /install/bin; \
-	cp -a /usr/local/bin/sharp /usr/local/bin/library /usr/local/bin/library-code /install/bin/
+	while read -r name; do \
+		cp -a "/usr/local/bin/$name" /install/bin/; \
+	done < /usr/local/bin/layout
 
 # PHP#: the runtime image: the fixed layers, then what each release's build writes, the install, the extensions and
 # php-http.

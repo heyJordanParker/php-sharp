@@ -410,9 +410,9 @@ jobs:
           SHARP: ${{ steps.bin.outputs.BIN_PATH }}
         run: |
           mkdir -p "$RUNNER_TEMP/target/release"
-          cp "$SHARP" "$RUNNER_TEMP/target/release/sharp"
-          cp -R "$(dirname "$SHARP")/library-code" "$RUNNER_TEMP/target/release/library-code"
-          cp -R "$(dirname "$SHARP")/library" "$RUNNER_TEMP/target/release/library"
+          while read -r name; do
+            cp -R "$(dirname "$SHARP")/$name" "$RUNNER_TEMP/target/release/$name"
+          done < "$(dirname "$SHARP")/layout"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
 
       # php-http, the server an app runs in. A Linux archive ships the one the land run's PHP_HTTP built against the

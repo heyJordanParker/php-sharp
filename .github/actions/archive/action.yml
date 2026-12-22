@@ -1,15 +1,15 @@
 name: Assemble the sharp install archive
 description: >-
   Lays out the install one archive unpacks, as the dotnet SDK's archive does: bin/sharp, and beside it in
-  libexec/sharp the engine's one host, php-http, a pinned Composer release, library, the standard library sharp reads, and
-  library-code, the standard library's code
-  that every engine executable of the install loads from beside itself. bin/library-code and bin/library link to them, since sharp's own
-  engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
+  libexec/sharp the engine's one host, php-http, a pinned Composer release, and each folder the build laid beside sharp,
+  which its layout file lists: library, the standard library sharp reads, library-code, the standard library's code that
+  every engine executable of the install loads from beside itself, and analysis-code, the analysis SDK's code that
+  sharp's extension hosts run. bin links to each, since sharp's own engine reads the folders beside sharp. release.yml packs the folder as the release's asset, and sharp.yml's ARCHIVE
   unpacks the same layout on a clean machine, so an install is one thing in both.
 
 inputs:
   sharp:
-    description: The sharp binary, with the standard library's code in the folder library-code beside it, as every build writes it.
+    description: The sharp binary, with the file layout and each folder it lists beside it, as every build writes them.
     required: true
   php-http:
     description: The engine's one host, which serves an app and runs a program, built against the engine.
@@ -38,7 +38,9 @@ runs:
         echo "$COMPOSER_SHA256  $FOLDER/libexec/sharp/composer.phar" | shasum -a 256 --check --strict
         install -m 755 "$SHARP" "$FOLDER/bin/sharp"
         install -m 755 "$PHP_HTTP" "$FOLDER/libexec/sharp/php-http"
-        cp -R "$(dirname "$SHARP")/library-code" "$FOLDER/libexec/sharp/library-code"
-        cp -R "$(dirname "$SHARP")/library" "$FOLDER/libexec/sharp/library"
-        ln -s ../libexec/sharp/library-code "$FOLDER/bin/library-code"
-        ln -s ../libexec/sharp/library "$FOLDER/bin/library"
+        while read -r name; do
+          if [[ $name != sharp ]]; then
+            cp -R "$(dirname "$SHARP")/$name" "$FOLDER/libexec/sharp/$name"
+            ln -s "../libexec/sharp/$name" "$FOLDER/bin/$name"
+          fi
+        done < "$(dirname "$SHARP")/layout"
