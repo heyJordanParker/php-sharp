@@ -308,18 +308,6 @@ impl Server {
         }
     }
 
-    /// Take in that the compiled files of `classes`, each a lowercase class name, changed: start again each extension
-    /// worker that loaded one, and give up what the last pass found in each file whose extension callbacks read one.
-    /// Returns those files, for the next [`Self::analyze_incremental`] to analyze again, or `None` when only a pass
-    /// over the whole workspace is exact.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServerError`] when a worker cannot answer whether it loaded one, or cannot start again.
-    pub fn reload_classes(&mut self, classes: impl IntoIterator<Item = Word>) -> Result<Vec<FileId>, ServerError> {
-        Ok(self.service.reload_classes(&classes.into_iter().collect())?)
-    }
-
     /// Compile each `.sharp` file of the last analysis into the bytes of its `.sharpc` file in `folder`, which the
     /// folder's `write` takes as soon as they are made, or the errors that refuse it there, and give the
     /// [`CompiledFiles`] the next compile into it keeps files by. A file whose key

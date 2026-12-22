@@ -1724,12 +1724,6 @@ where
         scan::dispatch(&self.backends, files)
     }
 
-    pub(crate) fn reload_workers_holding(&self, classes: &[&[u8]]) {
-        for backend in &self.backends {
-            backend.transport.reload_holding(classes);
-        }
-    }
-
     pub(crate) fn filter_issues(
         &self,
         file: &File,
