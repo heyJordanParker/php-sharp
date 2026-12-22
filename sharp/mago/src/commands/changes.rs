@@ -203,7 +203,11 @@ impl Changes {
             }
         }
 
-        Ok(changed.strip_prefix(&self.root).map(Path::to_path_buf).unwrap_or(changed))
+        Ok(match changed.strip_prefix(&self.root) {
+            Ok(path) if path.as_os_str().is_empty() => self.root.file_name().map_or_else(PathBuf::new, PathBuf::from),
+            Ok(path) => path.to_path_buf(),
+            Err(_) => changed,
+        })
     }
 
     fn changed(&self, event: &notify::Event) -> Option<PathBuf> {
