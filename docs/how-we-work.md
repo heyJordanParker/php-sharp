@@ -6,7 +6,7 @@ The language owner, the maintainer and a team of builders build PHP#. This file 
 
 - **The language owner** decides the language: `docs/spec.md` and the proposals in `docs/decisions/`. The language owner approves or corrects proposals, and doesn't review code or plan work.
 - **The maintainer** owns everything else: the plan, the order of work, the architecture, and this file. It starts every agent, reviews each task's architecture and capabilities before it starts, and checks that what lands meets its Verification.
-- **A builder** is an agent that does one task: one PR, from a new branch to its approval.
+- **A builder** is a long-lived agent that does its lane's tasks one after another. The lanes are `engine`, `laws` and `speed`. Each builder works in its own worktree, `worktrees/<lane>`, on the branch `<lane>`, so the builder, its folder and its branch share one name.
 - **A helper** is an agent that reads, searches or researches for the maintainer, and changes nothing.
 
 ## A PR's path to master
@@ -14,7 +14,7 @@ The language owner, the maintainer and a team of builders build PHP#. This file 
 No agent reviews code. The review happens before the code exists, and the check after it is the task's Verification.
 
 0. Before the maintainer founds the builder, it reviews the task's architecture and capabilities: every file and public API it changes, every capability it must keep, and the Verification that proves it. Verification names each case where the change could give a wrong result, a crash or a cost, as an input and the output it must give, in every mode CI runs. It is the check a code reviewer would have made.
-1. The builder builds the task on its own branch `issue/<number>` off master, in its lane's own worktree, and opens the PR into master with auto-merge on. CI must pass, and its report shows each Verification condition met, with the command and the output it observed.
+1. The builder builds the task in its lane's worktree, on its lane's branch, and pushes it as `land/<thread id>`, as step 4 says. CI must pass, and its report shows each Verification condition met, with the command and the output it observed.
 2. The maintainer checks that Evidence against each condition, and checks the PR's shape against the task: the files and public APIs it changes, and no stopgap. A miss goes back to the same builder, and the maintainer checks its fix the same way.
 3. When every condition is met, the maintainer posts an approval on the PR.
 4. The builder lands it, as GitLab Flow lands a branch on its development branch (#3080). `sharp/bin/land <thread id> <title>` rebases the branch onto master's tip, adds one empty commit `release: <version>` whose `Version:` trailer names the version the landing releases at, and pushes it as `land/<thread id>`. `sharp.yml` and `completes.yml` run every check on that exact commit, the Mac's among them. Once `CI_PASSED`, `SPEC_GUARD` and `COMPLETES` pass, the builder pushes it to master with `git push origin land/<thread id>:master`, a fast-forward, and its task ends with that push. `master merge gate` refuses a push to master of a commit with no passed land run, and `master history` refuses any force-push or deletion of master. `landed.yml` then starts `release.yml`'s release of that commit, so each landing releases.

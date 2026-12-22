@@ -30,7 +30,7 @@ function inMainCheckout(folder: string): boolean {
 
 export default defineRule({
   description: "Don't change the main checkout's branch or commits as a PHP# builder.",
-  message: 'Work in your own worktree, `git worktree add worktrees/<issue> issue/<issue>`, and leave the main checkout on master.',
+  message: 'Work in your own worktree, `worktrees/<lane>`, on its branch `<lane>`, and leave the main checkout on master.',
   files: ['@command'],
   // Only the commands this rule guards read state.md, so a broken setting refuses those and no others.
   matchConditions: [{ name: 'names-git', expression: (context) => /\bgit\b/.test(context.sourceCode.text) }],
