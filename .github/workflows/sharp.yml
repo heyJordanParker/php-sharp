@@ -125,8 +125,9 @@ jobs:
           sha=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "This push's changes start at $sha."
-      # A land that changes Lean's version or PHP#'s Lean library writes Sharp/Lean/Imports.lean again in MAC_TESTS.
-      - name: Find whether the land changes Lean's version or PHP#'s Lean library
+      # A land that changes what Sharp/Lean/Imports.lean is made from writes it again in MAC_TESTS: Lean's version,
+      # PHP#'s Lean library, and the translator's files, whose names generate-imports.lean reads.
+      - name: Find whether the land changes what the law checker's lists are made from
         id: lean
         if: *land
         env:
@@ -134,8 +135,10 @@ jobs:
           BASE: ${{ steps.base.outputs.sha }}
         run: |
           files=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$GITHUB_SHA" --jq '.files[].filename')
-          library='^sharp/mago/crates/sharp-lean/lean/(lean-toolchain|Sharp/Lean/(Int|Interface|Law|Map|Proof|Steps|String)\.lean)$'
-          if grep -qE "$library" <<< "$files"; then changed=true; else changed=false; fi
+          library='lean/(lean-toolchain|Sharp/Lean/(Int|Interface|Law|Map|Proof|Steps|String)\.lean)'
+          translator='src/(translate/[^/]+|lean|library|package)\.rs'
+          made_from="^sharp/mago/crates/sharp-lean/($library|$translator)\$"
+          if grep -qE "$made_from" <<< "$files"; then changed=true; else changed=false; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
       # A landing releases at the version of its tip's Version trailer, which sharp/bin/land's `release: <version>`
       # commit writes and BUILD_MAGO_ENGINE, BUILD_RELEASE and IMAGE build at, as semantic-release's release commit names
