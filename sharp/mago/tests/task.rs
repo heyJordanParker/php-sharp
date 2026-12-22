@@ -158,14 +158,10 @@ fn a_task_with_inputs_and_outputs_is_skipped_until_one_changes() {
 
 #[test]
 fn a_task_has_its_folder_its_variables_and_the_packages_programs() {
-    use std::os::unix::fs::PermissionsExt;
-
     let directory = project(TASKS);
     let root = directory.path();
-    let tool = root.join("vendor/bin/tool");
     std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
-    std::fs::write(&tool, "#!/bin/sh\necho from the package\n").unwrap();
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::script(&root.join("vendor/bin/tool"), "echo from the package\n");
 
     let (_, stdout, stderr) = ran(root, &["lint"]);
     assert!(stdout.starts_with("1 in ") && stdout.ends_with("/web\n"), "{stdout}{stderr}");
