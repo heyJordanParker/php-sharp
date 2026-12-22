@@ -1465,23 +1465,23 @@ if $differential; then
 fi
 
 # The project sharp new web writes passes its own test: in an empty folder, sharp new web shop, the PHP# package from
-# this tree installed as a path repository in place of the release its composer.json names, then sharp test, which
+# this tree installed from its folder in place of the release its sharp.toml names, then sharp test, which
 # builds the project and runs its HomeTests on the built engine. A failing test that declares another namespace than its
 # folder's must fail the run too.
 check_new_project() {
-  local scratch="$TMPDIR/new-project" shop repository install
+  local scratch="$TMPDIR/new-project" shop install
   rm -rf "$scratch"
   mkdir -p "$scratch"
   shop="$scratch/shop"
-  repository="{\"type\": \"path\", \"url\": \"$root/sharp/composer\", \"options\": {\"symlink\": false, \"versions\": {\"heyjordanparker/php-sharp-composer\": \"dev-master\"}}}"
-  if ! (cd "$scratch" && "$sharp_executable" --no-version-check --colors never new web shop) \
-    || ! composer config --no-interaction --working-dir="$shop" --json repositories.tree "$repository" \
-    || ! composer require --no-interaction --no-progress --quiet --working-dir="$shop" 'heyjordanparker/php-sharp-composer:*@dev' \
-    || ! composer run-script --no-interaction post-autoload-dump --working-dir="$shop"; then
+  install=$(lay_out_install "$scratch/install")
+  if ! (cd "$scratch" && "$install/bin/sharp" --no-version-check --colors never new web shop) \
+    || ! sed "s|^\"heyjordanparker/php-sharp-composer\" = .*|\"heyjordanparker/php-sharp-composer\" = { path = \"$root/sharp/composer\" }|" \
+      "$shop/sharp.toml" > "$scratch/sharp.toml" \
+    || ! cp "$scratch/sharp.toml" "$shop/sharp.toml" \
+    || ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" restore; then
     failed+=("sharp new web shop and its install")
     return
   fi
-  install=$(lay_out_install "$scratch/install")
   if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$shop" test; then
     failed+=("sharp test in the project sharp new web wrote")
   fi
