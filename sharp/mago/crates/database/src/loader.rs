@@ -1100,6 +1100,7 @@ struct InstalledPackage {
     name: String,
     folder: PathBuf,
     is_dev: bool,
+    features: Vec<Box<str>>,
 }
 
 impl Manifest {
@@ -1223,6 +1224,7 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
             .map(|package| DevPackage {
                 name: package.name.as_str().into(),
                 folder: folder_name(&package_root.join(&package.folder)),
+                features: package.features.clone(),
             })
             .collect()
     });
@@ -1329,10 +1331,18 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
         is_standard_library,
         is_project: !is_standard_library && package.get("type").and_then(serde_json::Value::as_str) != Some("library"),
         folders,
-        packages: installed_packages(directory, package)
-            .into_iter()
-            .map(|(name, is_dev)| InstalledPackage { folder: vendor.join(&name), name, is_dev })
-            .collect(),
+        packages: match features_of_locked_packages(directory) {
+            Some(locked) => {
+                locked.into_iter().map(|(name, features)| (name, !features.is_empty(), features)).collect::<Vec<_>>()
+            }
+            None => installed_packages(directory, package)
+                .into_iter()
+                .map(|(name, is_dev)| (name, is_dev, Vec::new()))
+                .collect(),
+        }
+        .into_iter()
+        .map(|(name, is_dev, features)| InstalledPackage { folder: vendor.join(&name), name, is_dev, features })
+        .collect(),
         dev_packages: OnceLock::new(),
     }
 }
@@ -1378,6 +1388,35 @@ pub fn plain_php_package_folders(vendor: &Path) -> Vec<PathBuf> {
         })
         .filter_map(|package| Some(composer.join(package.get("install-path")?.as_str()?)))
         .collect()
+}
+
+/// Each package the `sharp.lock` of the `sharp.toml` project in `directory` locks, with the features that alone list it,
+/// which `sharp publish` leaves out. `None` for any other folder.
+fn features_of_locked_packages(directory: &Path) -> Option<Vec<(String, Vec<Box<str>>)>> {
+    if !directory.join(crate::project::FILE).is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(directory.join(crate::project::LOCK)).ok()?;
+    let lock: serde_json::Value = serde_norway::from_str(&text)
+        .inspect_err(|error| {
+            tracing::warn!("Failed to parse `{}`: {error}.", directory.join(crate::project::LOCK).display())
+        })
+        .ok()?;
+
+    let packages = lock.get("packages")?.as_array()?;
+    Some(
+        packages
+            .iter()
+            .filter_map(|package| {
+                let features = package.get("features").and_then(serde_json::Value::as_array).into_iter().flatten();
+
+                Some((
+                    package.get("composer")?.as_str()?.to_owned(),
+                    features.filter_map(serde_json::Value::as_str).map(Box::from).collect(),
+                ))
+            })
+            .collect(),
+    )
 }
 
 /// The name of each package the `composer.json` `package` in `directory` installs, and whether it is dev-only: those its

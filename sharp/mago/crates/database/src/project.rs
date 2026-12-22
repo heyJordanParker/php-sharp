@@ -18,6 +18,9 @@ use serde_json::Value;
 /// The file that holds a PHP# project's settings.
 pub const FILE: &str = "sharp.toml";
 
+/// The file beside it that holds the version of each package it installs.
+pub const LOCK: &str = "sharp.lock";
+
 /// The tables `sharp.toml` takes.
 const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
 

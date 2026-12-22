@@ -289,6 +289,8 @@ pub enum FolderNamespace {
 pub struct DevPackage {
     pub name: Box<str>,
     pub folder: Box<[u8]>,
+    /// The features of `sharp.toml` that alone list it. Empty for a package of a `composer.json` project.
+    pub features: Vec<Box<str>>,
 }
 
 pub trait HasFileId {

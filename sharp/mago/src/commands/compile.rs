@@ -4489,6 +4489,7 @@ impl Record {
                 let sharp_toml = folder.join(mago_database::project::FILE);
                 inputs.push(stamp(source_name(root, &manifest).as_bytes())?);
                 inputs.push(stamp(source_name(root, &sharp_toml).as_bytes())?);
+                inputs.push(stamp(source_name(root, &folder.join(mago_database::project::LOCK)).as_bytes())?);
                 let holds = |file: &Path| {
                     !std::fs::metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
                 };
