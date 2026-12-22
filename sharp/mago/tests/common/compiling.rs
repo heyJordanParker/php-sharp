@@ -385,8 +385,6 @@ pub fn compile_without_lean(root: &Path) -> Output {
 /// tests' build, so a compile with this cache builds nothing.
 #[cfg(unix)]
 pub fn cache_with_runner(folder: &Path, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     compile_succeeds(lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]).path());
     let builds = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache/mago/lean");
     let runner = Path::new(".lake/build/bin/sharp-lean");
@@ -409,8 +407,7 @@ pub fn cache_with_runner(folder: &Path, script: &str) -> PathBuf {
         }
     }
     let real = built.join(runner);
-    std::fs::write(library.join(runner), format!("#!/bin/sh\nreal='{}'\n{script}\n", real.display())).unwrap();
-    std::fs::set_permissions(library.join(runner), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::script(&library.join(runner), &format!("real='{}'\n{script}\n", real.display()));
 
     cache
 }

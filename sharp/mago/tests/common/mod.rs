@@ -108,6 +108,17 @@ impl Drop for Watch {
     }
 }
 
+/// Makes `path` a program that runs `steps` with `sh`: a link to the one checked-in script, which reads them from
+/// `<path>.steps`. macOS checks each new executable file the first time it starts, one at a time for the whole machine,
+/// so a test that wrote its own would wait behind every other program a busy machine starts.
+#[cfg(unix)]
+pub fn script(path: &Path, steps: &str) {
+    let mut read = path.as_os_str().to_owned();
+    read.push(".steps");
+    std::fs::write(read, steps).unwrap();
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/script"), path).unwrap();
+}
+
 /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
 pub fn require_php_sdk(repository: &std::path::Path) {
     assert!(

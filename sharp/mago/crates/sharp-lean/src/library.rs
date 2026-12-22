@@ -1065,15 +1065,16 @@ mod tests {
     /// The `lake` of the archive `lean_archive` makes, which prints `lake`.
     const LAKE: &str = "#!/bin/sh\necho lake\n";
 
-    /// The `lake` of a Lean in `lean` whose `bin/lake` runs `script`.
+    /// The `lake` of a Lean in `lean` whose `bin/lake` runs `script`: a link to the script the tests check in, which
+    /// reads it from `bin/lake.steps`, as `sharp`'s integration tests make their programs.
     fn lake_in(lean: &Path, script: &str) -> io::Result<Lake> {
-        use std::os::unix::fs::PermissionsExt;
-
         let lake = Lake { lean: lean.to_path_buf() };
         fs::create_dir_all(lean.join("bin"))?;
         fs::create_dir_all(lean.join("lib").join("lean"))?;
-        fs::write(lake.program(), script)?;
-        fs::set_permissions(lake.program(), fs::Permissions::from_mode(0o755))?;
+        let mut steps = lake.program().into_os_string();
+        steps.push(".steps");
+        fs::write(steps, script)?;
+        std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/common/script"), lake.program())?;
 
         Ok(lake)
     }

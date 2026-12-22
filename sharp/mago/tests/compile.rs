@@ -6165,12 +6165,9 @@ fn compile_proves_the_laws_of_two_stale_files_with_one_runner() {
 #[cfg(unix)]
 #[test]
 fn a_law_never_runs_on_the_lake_on_the_path() {
-    use std::os::unix::fs::PermissionsExt;
-
     let lake = tempfile::tempdir().unwrap();
     let started = lake.path().join("started");
-    write(lake.path(), "lake", &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", started.display()));
-    std::fs::set_permissions(lake.path().join("lake"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::script(&lake.path().join("lake"), &format!("echo \"$*\" >> '{}'\nexit 1\n", started.display()));
     let path = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(lake.path().to_path_buf()).chain(std::env::split_paths(&path))).unwrap();
