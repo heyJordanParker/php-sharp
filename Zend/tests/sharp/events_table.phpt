@@ -68,25 +68,25 @@ remove_project($root);
 --EXPECT--
 the compiled registry: heard 7
 no registry: heard 0
-a registry that is not JSON: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry that is not a list: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its listeners: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its dispatcher: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a dispatcher that is not a namespace: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a row with three fields: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a listed type that is not a name: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a row that does not say whether the method takes the event: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-an input with three fields: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-an input whose hash is not 32 hex digits: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its packages: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-packages that are not folders: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its attributes: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-attributes that are not lists of paths: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its effects: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-effects that are not lists of names: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its tags: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a family row that is not a key and its variants: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a registry without its modules: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-modules that are not lists of classes: CompileError: .sharp/registry.json is damaged. Run vendor/bin/sharp build.
-a listener class that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Gone, which no longer exists. Run vendor/bin/sharp build.
-a listener method that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Notices.gone, which no longer exists. Run vendor/bin/sharp build.
+a registry that is not JSON: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry that is not a list: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its listeners: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its dispatcher: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a dispatcher that is not a namespace: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a row with three fields: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a listed type that is not a name: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a row that does not say whether the method takes the event: CompileError: .sharp/registry.json is damaged. Run sharp build.
+an input with three fields: CompileError: .sharp/registry.json is damaged. Run sharp build.
+an input whose hash is not 32 hex digits: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its packages: CompileError: .sharp/registry.json is damaged. Run sharp build.
+packages that are not folders: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its attributes: CompileError: .sharp/registry.json is damaged. Run sharp build.
+attributes that are not lists of paths: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its effects: CompileError: .sharp/registry.json is damaged. Run sharp build.
+effects that are not lists of names: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its tags: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a family row that is not a key and its variants: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a registry without its modules: CompileError: .sharp/registry.json is damaged. Run sharp build.
+modules that are not lists of classes: CompileError: .sharp/registry.json is damaged. Run sharp build.
+a listener class that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Gone, which no longer exists. Run sharp build.
+a listener method that is gone: CompileError: .sharp/registry.json is out of date: it lists App.Demo.Notices.gone, which no longer exists. Run sharp build.

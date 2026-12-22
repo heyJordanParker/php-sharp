@@ -55,12 +55,12 @@ remove_project($root);
 ?>
 --EXPECT--
 ran
-CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/sharp build.
+CompileError: Report.sharp is out of date (Pdf.php changed). Run sharp build.
 the clean compile refuses Report.sharp
 ran
-CompileError: Report.sharp is out of date (Pdf.php changed). Run vendor/bin/sharp build.
+CompileError: Report.sharp is out of date (Pdf.php changed). Run sharp build.
 the clean compile refuses Report.sharp
 ran
-CompileError: Report.sharp is out of date (version.php changed). Run vendor/bin/sharp build.
+CompileError: Report.sharp is out of date (version.php changed). Run sharp build.
 the clean compile refuses Report.sharp
 ran

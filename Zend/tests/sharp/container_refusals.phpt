@@ -100,6 +100,6 @@ GuardedReceipt: RuntimeException: the guard failed
 bool(false)
 bool(false)
 bool(true)
-Panel, attempt 1: CompileError: app/Shop/Admin/Module.sharp isn't compiled. Run vendor/bin/sharp build.
-Panel, attempt 2: CompileError: app/Shop/Admin/Module.sharp isn't compiled. Run vendor/bin/sharp build.
+Panel, attempt 1: CompileError: app/Shop/Admin/Module.sharp isn't compiled. Run sharp build.
+Panel, attempt 2: CompileError: app/Shop/Admin/Module.sharp isn't compiled. Run sharp build.
 the request goes on

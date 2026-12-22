@@ -55,5 +55,5 @@ remove_project($outside);
 ?>
 --EXPECTF--
 ran
-CompileError: src/Shop.sharp is out of date (%slib/Helper.php changed). Run vendor/bin/sharp build.
+CompileError: src/Shop.sharp is out of date (%slib/Helper.php changed). Run sharp build.
 ran

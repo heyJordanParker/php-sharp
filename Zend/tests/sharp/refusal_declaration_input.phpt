@@ -29,8 +29,8 @@ remove_project($root);
 --EXPECT--
 ran
 ran
-CompileError: Money.sharp is out of date (Money.sharp changed). Run vendor/bin/sharp build.
+CompileError: Money.sharp is out of date (Money.sharp changed). Run sharp build.
 the compile leaves Label.sharp's compiled file as it was
 ran
 ran
-CompileError: Label.sharp is out of date (Money.sharp changed). Run vendor/bin/sharp build.
+CompileError: Label.sharp is out of date (Money.sharp changed). Run sharp build.

@@ -1096,9 +1096,9 @@ mod tests {
         assert_eq!(
             refused.values().flat_map(|issues| issues.iter()).map(|issue| issue.message.as_str()).collect::<Vec<_>>(),
             [
-                "Law addKeepsCurrency is not proven: it reaches Broken.holds, whose file has errors. Fix them, then run vendor/bin/sharp build again.",
+                "Law addKeepsCurrency is not proven: it reaches Broken.holds, whose file has errors. Fix them, then run sharp build again.",
                 "Law addKeepsCurrency is not proven: the checker left out Clean.holds, which the law reaches. This is a bug in the PHP# checker; report it to its maintainers.",
-                "Law addKeepsCurrency is not proven: it reaches Unknown.holds, whose file has errors. Fix them, then run vendor/bin/sharp build again.",
+                "Law addKeepsCurrency is not proven: it reaches Unknown.holds, whose file has errors. Fix them, then run sharp build again.",
             ]
         );
     }

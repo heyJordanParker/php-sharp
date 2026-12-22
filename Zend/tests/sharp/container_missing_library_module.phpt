@@ -19,4 +19,4 @@ remove_project(dirname($library));
 ?>
 --EXPECT--
 named
-CompileError: library/Sharp/InvalidOperationException.sharp is out of date (library/Sharp/Module.sharp changed). Run vendor/bin/sharp build.
+CompileError: library/Sharp/InvalidOperationException.sharp is out of date (library/Sharp/Module.sharp changed). Run sharp build.

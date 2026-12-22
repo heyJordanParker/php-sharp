@@ -204,7 +204,7 @@ fn failure(output: &Output, waited: bool) -> io::Error {
         format!("failed with {}", output.status)
     };
 
-    io::Error::other(format!("the law checker {failure}. Run vendor/bin/sharp build with MAGO_LOG=debug to see why"))
+    io::Error::other(format!("the law checker {failure}. Run sharp build with MAGO_LOG=debug to see why"))
 }
 
 /// Runs the runner on one request, with Lean's task pool held to the `threads` the request answers on, and returns how
