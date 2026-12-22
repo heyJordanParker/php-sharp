@@ -10,9 +10,16 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use serde_json::Value;
+use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 use tempfile::NamedTempFile;
+
+use super::registry::Client;
+use super::registry::Reference;
+use super::registry::hex;
+use mago_sharp_bridge::unit::COMPILED_FOLDER;
 
 /// The folder of the image the project's files go in.
 pub const APP_FOLDER: &str = "app";
@@ -63,18 +70,19 @@ impl<W: Write> Write for Hashing<W> {
     }
 }
 
-/// The layer of the project in `project`, whose files belong to `user`.
+/// The layer of the project in `project`, with the folder `compiled` as its `.sharp` folder, whose files belong to `user`.
 ///
 /// # Errors
 ///
 /// Returns the text of the first failure to read the project or to write the layer.
-pub fn build_layer(project: &Path, user: u32) -> Result<Layer, String> {
+pub fn build_layer(project: &Path, compiled: &Path, user: u32) -> Result<Layer, String> {
     let file = NamedTempFile::new().map_err(|error| format!("Failed to create the layer's file: {error}"))?;
     let compressed = Hashing::new(file);
     let encoder = GzEncoder::new(compressed, Compression::default());
     let mut tar = tar::Builder::new(Hashing::new(encoder));
     tar.mode(tar::HeaderMode::Deterministic);
     append_folder(&mut tar, project, Path::new(APP_FOLDER), user, true)?;
+    append_folder(&mut tar, compiled, &Path::new(APP_FOLDER).join(COMPILED_FOLDER), user, false)?;
     let tar = tar.into_inner().map_err(|error| format!("Failed to write the layer: {error}"))?;
     let (encoder, diff_id, _) = tar.finish();
     let compressed = encoder.finish().map_err(|error| format!("Failed to compress the layer: {error}"))?;
@@ -99,7 +107,7 @@ fn append_folder<W: Write>(
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let entry_name = entry.file_name();
-        if is_root && LEFT_OUT.iter().any(|left_out| entry_name == *left_out) {
+        if is_root && (entry_name == COMPILED_FOLDER || LEFT_OUT.iter().any(|left_out| entry_name == *left_out)) {
             continue;
         }
         let path = entry.path();
@@ -156,17 +164,389 @@ fn file_mode(metadata: &std::fs::Metadata) -> u32 {
     if metadata.permissions().mode() & 0o111 == 0 { 0o644 } else { 0o755 }
 }
 
-/// The lowercase hexadecimal digits of `bytes`.
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
+/// The media type of a layer.
+pub const LAYER_TYPE: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
 
-    bytes.iter().fold(String::new(), |mut digits, byte| {
-        let _ = write!(digits, "{byte:02x}");
-        digits
-    })
+/// The media type of an image's config.
+pub const CONFIG_TYPE: &str = "application/vnd.oci.image.config.v1+json";
+
+/// The media type of an image's manifest.
+pub const MANIFEST_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+
+/// The media type of an index, which lists an image for each processor.
+pub const INDEX_TYPE: &str = "application/vnd.oci.image.index.v1+json";
+
+/// The time every image says it was made at, so two publishes of an unchanged project give one digest.
+const CREATED: &str = "1970-01-01T00:00:00Z";
+
+/// What an image runs on: an operating system and a processor, as `linux/arm64`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Platform {
+    pub os: String,
+    pub architecture: String,
+}
+
+impl Platform {
+    /// The platform `text` names, as `linux/amd64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal's text for a name that isn't `os/architecture`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text.split('/').collect::<Vec<_>>().as_slice() {
+            [os, architecture] | [os, architecture, _] if !os.is_empty() && !architecture.is_empty() => {
+                Ok(Self { os: (*os).to_owned(), architecture: (*architecture).to_owned() })
+            }
+            _ => Err(format!("`{text}` is no platform. Write it as linux/amd64 or linux/arm64.")),
+        }
+    }
+
+    /// Linux on this machine's processor.
+    #[must_use]
+    pub fn this_machine() -> Self {
+        let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+
+        Self { os: "linux".to_owned(), architecture: architecture.to_owned() }
+    }
+
+    /// Whether code the running `sharp` writes runs on this platform: it is Linux on this machine's processor, and this
+    /// machine is Linux too.
+    #[must_use]
+    pub fn runs_compiled_code(&self) -> bool {
+        cfg!(target_os = "linux") && *self == Self::this_machine()
+    }
+}
+
+impl std::fmt::Display for Platform {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}/{}", self.os, self.architecture)
+    }
+}
+
+/// A blob an image names: its media type, digest and size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub media_type: String,
+    pub digest: String,
+    pub size: u64,
+}
+
+impl Descriptor {
+    /// The descriptor of `bytes`.
+    #[must_use]
+    pub fn of(media_type: &str, bytes: &[u8]) -> Self {
+        Self { media_type: media_type.to_owned(), digest: digest_of(bytes), size: bytes.len() as u64 }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        Some(Self {
+            media_type: value.get("mediaType")?.as_str()?.to_owned(),
+            digest: value.get("digest")?.as_str()?.to_owned(),
+            size: value.get("size")?.as_u64()?,
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"mediaType": self.media_type, "digest": self.digest, "size": self.size})
+    }
+}
+
+/// `sha256:` and the hexadecimal digest of `bytes`.
+#[must_use]
+pub fn digest_of(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex(&Sha256::digest(bytes)))
+}
+
+/// The image an app's image is built on, for one platform: its config and the layers it holds.
+pub struct Base {
+    pub reference: Reference,
+    pub config: Value,
+    pub layers: Vec<Descriptor>,
+}
+
+/// The image `reference` names, for `platform`, read from its registry: only its manifest and its config.
+///
+/// # Errors
+///
+/// Returns the refusal's text when the registry can't be reached, has no such image, or holds none for the platform.
+pub fn fetch_base(client: &mut Client, reference: &Reference, platform: &Platform) -> Result<Base, String> {
+    let mut manifest = client.manifest(reference)?;
+    let mut from = reference.clone();
+    if manifest.media_type.ends_with("index.v1+json") || manifest.media_type.ends_with("manifest.list.v2+json") {
+        let index = parse(&manifest.bytes, reference)?;
+        let digest = index
+            .get("manifests")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|entry| {
+                entry.pointer("/platform/os").and_then(Value::as_str) == Some(&platform.os)
+                    && entry.pointer("/platform/architecture").and_then(Value::as_str) == Some(&platform.architecture)
+            })
+            .and_then(|entry| entry.get("digest")?.as_str().map(str::to_owned))
+            .ok_or_else(|| format!("{reference} has no image for {platform}."))?;
+        from = reference.with_reference(&digest);
+        manifest = client.manifest(&from)?;
+    }
+    let image = parse(&manifest.bytes, reference)?;
+    let config = image
+        .get("config")
+        .and_then(Descriptor::from_json)
+        .ok_or_else(|| format!("{reference} has no config for {platform}."))?;
+    let config = parse(&client.blob_bytes(&from, &config.digest)?, reference)?;
+    let layers = image
+        .get("layers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|layer| Descriptor::from_json(layer).ok_or_else(|| format!("{reference} lists a layer with no digest.")))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(Base { reference: reference.clone(), config, layers })
+}
+
+fn parse(bytes: &[u8], reference: &Reference) -> Result<Value, String> {
+    serde_json::from_slice(bytes).map_err(|error| format!("{reference} sent JSON that can't be read: {error}"))
+}
+
+/// What an image runs and how it starts.
+pub struct Run<'a> {
+    pub user: u32,
+    pub env: &'a [(String, String)],
+    pub labels: &'a [(String, String)],
+    pub ports: &'a [u16],
+    pub command: &'a [String],
+}
+
+/// One image for one platform: its config and its manifest, which name the base's layers and the app's layer.
+pub struct Image {
+    pub platform: Platform,
+    pub config: Vec<u8>,
+    pub manifest: Vec<u8>,
+    pub layers: Vec<Descriptor>,
+}
+
+impl Image {
+    /// The base's config with the app on it: the working folder, the user, the variables, the ports, the labels and the
+    /// command, and the app's layer after the base's.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal's text when the base's config isn't the JSON object an image's config is.
+    pub fn build(base: &Base, platform: &Platform, layer: &Layer, run: &Run) -> Result<Self, String> {
+        let reference = &base.reference;
+        let mut config = base.config.clone();
+        let root = object(&mut config, reference)?;
+        root.insert("architecture".to_owned(), json!(platform.architecture));
+        root.insert("os".to_owned(), json!(platform.os));
+        root.insert("created".to_owned(), json!(CREATED));
+        let settings = child(root, "config", json!({}), reference)?;
+        settings.insert("WorkingDir".to_owned(), json!(format!("/{APP_FOLDER}")));
+        settings.insert("Cmd".to_owned(), json!(run.command));
+        settings.remove("Entrypoint");
+        if run.user != 0 {
+            settings.insert("User".to_owned(), json!(run.user.to_string()));
+        }
+        let mut env = settings
+            .get("Env")
+            .and_then(Value::as_array)
+            .map(|entries| entries.iter().filter_map(|entry| entry.as_str().map(str::to_owned)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for (name, value) in run.env {
+            env.retain(|entry| !entry.starts_with(&format!("{name}=")));
+            env.push(format!("{name}={value}"));
+        }
+        if !env.is_empty() {
+            settings.insert("Env".to_owned(), json!(env));
+        }
+        if !run.ports.is_empty() {
+            let ports = child(settings, "ExposedPorts", json!({}), reference)?;
+            for port in run.ports {
+                ports.insert(format!("{port}/tcp"), json!({}));
+            }
+        }
+        if !run.labels.is_empty() {
+            let labels = child(settings, "Labels", json!({}), reference)?;
+            for (name, value) in run.labels {
+                labels.insert(name.clone(), json!(value));
+            }
+        }
+        let rootfs = child(root, "rootfs", json!({"type": "layers", "diff_ids": []}), reference)?;
+        let mut diff_ids = rootfs.get("diff_ids").and_then(Value::as_array).cloned().unwrap_or_default();
+        diff_ids.push(json!(layer.diff_id));
+        rootfs.insert("diff_ids".to_owned(), Value::Array(diff_ids));
+        let mut history = root.get("history").and_then(Value::as_array).cloned().unwrap_or_default();
+        history.push(json!({"created": CREATED, "created_by": "sharp publish --container"}));
+        root.insert("history".to_owned(), Value::Array(history));
+        let config =
+            serde_json::to_vec(&config).map_err(|error| format!("Failed to write the image's config: {error}"))?;
+
+        let mut layers = base.layers.clone();
+        layers.push(Descriptor { media_type: LAYER_TYPE.to_owned(), digest: layer.digest.clone(), size: layer.size });
+        let manifest = json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_TYPE,
+            "config": Descriptor::of(CONFIG_TYPE, &config).to_json(),
+            "layers": layers.iter().map(Descriptor::to_json).collect::<Vec<_>>(),
+        });
+        let manifest =
+            serde_json::to_vec(&manifest).map_err(|error| format!("Failed to write the image's manifest: {error}"))?;
+
+        Ok(Self { platform: platform.clone(), config, manifest, layers })
+    }
+
+    #[must_use]
+    pub fn config_descriptor(&self) -> Descriptor {
+        Descriptor::of(CONFIG_TYPE, &self.config)
+    }
+
+    #[must_use]
+    pub fn manifest_descriptor(&self) -> Descriptor {
+        Descriptor::of(MANIFEST_TYPE, &self.manifest)
+    }
+}
+
+fn object<'a>(value: &'a mut Value, reference: &Reference) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    value.as_object_mut().ok_or_else(|| format!("{reference} has a config that is no JSON object."))
+}
+
+fn child<'a>(
+    parent: &'a mut serde_json::Map<String, Value>,
+    key: &str,
+    default: Value,
+    reference: &Reference,
+) -> Result<&'a mut serde_json::Map<String, Value>, String> {
+    object(parent.entry(key).or_insert(default), reference)
+}
+
+/// What a tag names: the one image, or an index of an image for each platform.
+pub struct Published {
+    pub media_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl Published {
+    /// The manifest of the one image, or the index of the several.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal's text when the index can't be written.
+    pub fn of(images: &[Image]) -> Result<Self, String> {
+        if let [image] = images {
+            return Ok(Self { media_type: MANIFEST_TYPE, bytes: image.manifest.clone() });
+        }
+        let manifests = images
+            .iter()
+            .map(|image| {
+                let mut entry = image.manifest_descriptor().to_json();
+                entry["platform"] = json!({"architecture": image.platform.architecture, "os": image.platform.os});
+
+                entry
+            })
+            .collect::<Vec<_>>();
+        let index = json!({"schemaVersion": 2, "mediaType": INDEX_TYPE, "manifests": manifests});
+
+        let bytes = serde_json::to_vec(&index).map_err(|error| format!("Failed to write the index: {error}"))?;
+
+        Ok(Self { media_type: INDEX_TYPE, bytes })
+    }
+
+    #[must_use]
+    pub fn descriptor(&self) -> Descriptor {
+        Descriptor::of(self.media_type, &self.bytes)
+    }
+}
+
+/// Writes the images as an OCI image layout in a tar at `destination`, each tag naming what `published` is, which Docker
+/// and Podman load. `layer_file` gives the file of a base layer by its descriptor.
+///
+/// # Errors
+///
+/// Returns the refusal's text when a file can't be written, or a base layer's file can't be given.
+pub fn write_archive(
+    destination: &Path,
+    images: &[Image],
+    layer: &Layer,
+    published: &Published,
+    repository: &str,
+    tags: &[String],
+    layer_file: &mut dyn FnMut(&Descriptor) -> Result<std::path::PathBuf, String>,
+) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to write {}: {error}", destination.display());
+    let mut tar = tar::Builder::new(File::create(destination).map_err(failed)?);
+    tar.mode(tar::HeaderMode::Deterministic);
+    let mut written = std::collections::HashSet::new();
+    let bytes = |tar: &mut tar::Builder<File>, name: &str, content: &[u8]| -> Result<(), String> {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(content.len() as u64);
+        header.set_mtime(0);
+        tar.append_data(&mut header, name, content).map_err(failed)
+    };
+    bytes(&mut tar, "oci-layout", br#"{"imageLayoutVersion":"1.0.0"}"#)?;
+    let top = published.descriptor();
+    let mut blobs = vec![(top.digest.clone(), published.bytes.clone())];
+    if images.len() > 1 {
+        for image in images {
+            blobs.push((image.manifest_descriptor().digest, image.manifest.clone()));
+        }
+    }
+    for image in images {
+        blobs.push((image.config_descriptor().digest, image.config.clone()));
+    }
+    for (digest, content) in blobs {
+        if written.insert(digest.clone()) {
+            bytes(&mut tar, &blob_path(&digest), &content)?;
+        }
+    }
+    let mut file = |tar: &mut tar::Builder<File>, digest: &str, path: &Path| -> Result<(), String> {
+        if written.insert(digest.to_owned()) {
+            let mut source = File::open(path).map_err(|error| format!("Failed to read {}: {error}", path.display()))?;
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(source.metadata().map_err(failed)?.len());
+            header.set_mtime(0);
+            tar.append_data(&mut header, blob_path(digest), &mut source).map_err(failed)?;
+        }
+
+        Ok(())
+    };
+    file(&mut tar, &layer.digest, layer.file.path())?;
+    for image in images {
+        for descriptor in &image.layers {
+            if descriptor.digest != layer.digest {
+                let path = layer_file(descriptor)?;
+                file(&mut tar, &descriptor.digest, &path)?;
+            }
+        }
+    }
+    let manifests = tags
+        .iter()
+        .map(|tag| {
+            let name = Reference::parse(&format!("{repository}:{tag}"))?.to_string();
+            let mut entry = top.to_json();
+            entry["annotations"] = json!({
+                "org.opencontainers.image.ref.name": format!("{repository}:{tag}"),
+                "io.containerd.image.name": name,
+            });
+
+            Ok(entry)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let index = json!({"schemaVersion": 2, "mediaType": INDEX_TYPE, "manifests": manifests});
+    let index = serde_json::to_vec(&index).map_err(|error| format!("Failed to write the index: {error}"))?;
+    bytes(&mut tar, "index.json", &index)?;
+    tar.finish().map_err(failed)
+}
+
+/// The path of the blob `digest` in an OCI image layout.
+#[must_use]
+pub fn blob_path(digest: &str) -> String {
+    format!("blobs/sha256/{}", digest.trim_start_matches("sha256:"))
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::io::Read;
 
@@ -200,6 +580,20 @@ mod tests {
     }
 
     #[test]
+    fn the_layer_holds_the_published_folder_as_its_compiled_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let published = tempfile::tempdir().unwrap();
+        project(directory.path());
+        std::fs::write(published.path().join("classes.php"), "<?php").unwrap();
+
+        let layer = build_layer(directory.path(), published.path(), 0).unwrap();
+
+        let names = entries(&layer).into_iter().map(|(name, _, _)| name).collect::<Vec<_>>();
+        assert!(names.contains(&"app/.sharp/classes.php".to_owned()));
+        assert!(!names.contains(&"app/.sharp/autoload.php".to_owned()));
+    }
+
+    #[test]
     fn two_builds_of_an_unchanged_project_give_one_digest() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
@@ -207,8 +601,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         project(second.path());
 
-        let a = build_layer(first.path(), 1000).unwrap();
-        let b = build_layer(second.path(), 1000).unwrap();
+        let a = build_layer(first.path(), &first.path().join(".sharp"), 1000).unwrap();
+        let b = build_layer(second.path(), &second.path().join(".sharp"), 1000).unwrap();
 
         assert_eq!(a.digest, b.digest);
         assert_eq!(a.diff_id, b.diff_id);
@@ -220,7 +614,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
 
-        let layer = build_layer(directory.path(), 0).unwrap();
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
         let names = entries(&layer).into_iter().map(|entry| entry.0).collect::<Vec<_>>();
 
         assert!(names.contains(&"app/public/build/app.js".to_owned()));
@@ -233,8 +627,101 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         project(directory.path());
 
-        for (name, user, time) in entries(&build_layer(directory.path(), 1000).unwrap()) {
+        for (name, user, time) in
+            entries(&build_layer(directory.path(), &directory.path().join(".sharp"), 1000).unwrap())
+        {
             assert_eq!((user, time), (1000, 0), "{name}");
         }
+    }
+
+    fn base() -> Base {
+        Base {
+            reference: Reference::parse("localhost:5000/x/base:1").unwrap(),
+            config: json!({
+                "architecture": "arm64",
+                "config": {"Env": ["PATH=/usr/bin", "A=1"], "Cmd": ["bash"], "Entrypoint": ["entry"]},
+                "rootfs": {"type": "layers", "diff_ids": ["sha256:aa"]},
+                "history": [{"created_by": "base"}],
+            }),
+            layers: vec![Descriptor { media_type: LAYER_TYPE.to_owned(), digest: "sha256:bb".to_owned(), size: 3 }],
+        }
+    }
+
+    fn run<'a>(env: &'a [(String, String)], command: &'a [String]) -> Run<'a> {
+        Run { user: 1000, env, labels: &[], ports: &[8080], command }
+    }
+
+    #[test]
+    fn an_image_is_the_base_with_the_app_on_it() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 1000).unwrap();
+        let env = [("A".to_owned(), "2".to_owned()), ("B".to_owned(), "3".to_owned())];
+        let command = ["sharp".to_owned(), "run".to_owned()];
+
+        let image =
+            Image::build(&base(), &Platform::parse("linux/arm64").unwrap(), &layer, &run(&env, &command)).unwrap();
+
+        let config: Value = serde_json::from_slice(&image.config).unwrap();
+        assert_eq!(config["config"]["Env"], json!(["PATH=/usr/bin", "A=2", "B=3"]));
+        assert_eq!(config["config"]["Cmd"], json!(["sharp", "run"]));
+        assert_eq!(config["config"]["User"], json!("1000"));
+        assert_eq!(config["config"]["WorkingDir"], json!("/app"));
+        assert_eq!(config["config"]["ExposedPorts"], json!({"8080/tcp": {}}));
+        assert!(config["config"].get("Entrypoint").is_none());
+        assert_eq!(config["rootfs"]["diff_ids"], json!(["sha256:aa", layer.diff_id]));
+        let manifest: Value = serde_json::from_slice(&image.manifest).unwrap();
+        assert_eq!(manifest["layers"][0]["digest"], json!("sha256:bb"));
+        assert_eq!(manifest["layers"][1]["digest"], json!(layer.digest));
+        assert_eq!(manifest["config"]["digest"], json!(image.config_descriptor().digest));
+    }
+
+    #[test]
+    fn two_images_of_an_unchanged_project_have_one_digest() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
+        let command = ["sharp".to_owned()];
+        let platform = Platform::parse("linux/amd64").unwrap();
+
+        let first = Image::build(&base(), &platform, &layer, &run(&[], &command)).unwrap();
+        let second = Image::build(&base(), &platform, &layer, &run(&[], &command)).unwrap();
+
+        assert_eq!(first.manifest_descriptor().digest, second.manifest_descriptor().digest);
+    }
+
+    #[test]
+    fn an_archive_is_an_image_layout_that_names_the_image_by_each_tag() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), 0).unwrap();
+        let mut bare = base();
+        bare.layers.clear();
+        let command = ["sharp".to_owned()];
+        let images =
+            [Image::build(&bare, &Platform::parse("linux/arm64").unwrap(), &layer, &run(&[], &command)).unwrap()];
+        let published = Published::of(&images).unwrap();
+        let archive = directory.path().join("shop.tar");
+        let tags = ["1.0.0".to_owned(), "latest".to_owned()];
+
+        write_archive(&archive, &images, &layer, &published, "shop", &tags, &mut |_| Err("no base layer".to_owned()))
+            .unwrap();
+
+        let mut tar = tar::Archive::new(File::open(&archive).unwrap());
+        let mut names = Vec::new();
+        let mut index = String::new();
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            names.push(entry.path().unwrap().to_string_lossy().into_owned());
+            if names.last().is_some_and(|name| name == "index.json") {
+                entry.read_to_string(&mut index).unwrap();
+            }
+        }
+        assert!(names.contains(&"oci-layout".to_owned()));
+        assert!(names.contains(&blob_path(&published.descriptor().digest)));
+        assert!(names.contains(&blob_path(&layer.digest)));
+        assert!(names.contains(&blob_path(&images[0].config_descriptor().digest)));
+        assert!(index.contains("\"shop:1.0.0\"") && index.contains("\"shop:latest\""));
+        assert!(index.contains("\"docker.io/library/shop:latest\""));
     }
 }
