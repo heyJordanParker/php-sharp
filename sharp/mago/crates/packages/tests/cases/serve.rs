@@ -51,9 +51,15 @@ pub fn serve_bytes(files: Vec<(String, u16, Vec<u8>)>) -> Served {
                 (status, body) = (304, Vec::new());
             }
             seen.lock().unwrap().push(request);
+            // A redirect's body is where it leads.
+            let location = if (300..400).contains(&status) && status != 304 {
+                format!("Location: {}\r\n", String::from_utf8(std::mem::take(&mut body)).unwrap())
+            } else {
+                String::new()
+            };
             write!(
                 stream,
-                "HTTP/1.1 {status} -\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\nContent-Length: {}\r\n\
+                "HTTP/1.1 {status} -\r\n{location}Last-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\nContent-Length: {}\r\n\
                  Connection: close\r\n\r\n",
                 body.len()
             )

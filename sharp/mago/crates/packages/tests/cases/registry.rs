@@ -1,4 +1,6 @@
+use mago_packages::login::Logins;
 use mago_packages::source::Registry;
+use mago_packages::source::SourceError;
 use mago_packages::version::Version;
 
 use super::serve::cache;
@@ -40,7 +42,7 @@ const PACKAGIST: &[(&str, u16, &str)] = &[
 #[test]
 fn a_registry_gives_every_release_of_a_package_with_what_it_needs_and_when_it_came() {
     let served = serve(files(PACKAGIST));
-    let registry = Registry::open(&served.url, cache("releases"), None).unwrap();
+    let registry = Registry::open(&served.url, cache("releases"), &Logins::none()).unwrap();
 
     let releases = registry.releases("acme/log", false).unwrap();
 
@@ -57,27 +59,21 @@ fn a_registry_gives_every_release_of_a_package_with_what_it_needs_and_when_it_ca
 #[test]
 fn a_package_the_registry_lacks_has_no_releases_and_a_refusal_is_an_error() {
     let served = serve(files(PACKAGIST));
-    let registry = Registry::open(&served.url, cache("lacks"), None).unwrap();
+    let registry = Registry::open(&served.url, cache("lacks"), &Logins::none()).unwrap();
 
     assert_eq!(registry.releases("acme/nothing", false).unwrap().len(), 0);
     assert_eq!(registry.releases("../packages", false).unwrap().len(), 0);
     let refused = registry.releases("acme/secret", false).unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        format!(
-            "{0}/p2/acme/secret.json refused the request: no login for it. Run `sharp auth login {0}`.",
-            served.url
-        )
-    );
+    assert!(matches!(refused, SourceError::Refused { logged_in: false, .. }), "{refused}");
 }
 
 #[test]
 fn a_file_that_did_not_change_is_read_from_the_cache() {
     let served = serve(files(PACKAGIST));
     let cache = cache("unchanged");
-    Registry::open(&served.url, cache.clone(), None).unwrap().releases("acme/log", false).unwrap();
+    Registry::open(&served.url, cache.clone(), &Logins::none()).unwrap().releases("acme/log", false).unwrap();
 
-    let again = Registry::open(&served.url, cache, None).unwrap().releases("acme/log", false).unwrap();
+    let again = Registry::open(&served.url, cache, &Logins::none()).unwrap().releases("acme/log", false).unwrap();
 
     assert_eq!(again.len(), 3);
     assert!(served.requests.lock().unwrap().last().unwrap().to_ascii_lowercase().contains("if-modified-since"));
@@ -86,7 +82,7 @@ fn a_file_that_did_not_change_is_read_from_the_cache() {
 #[test]
 fn a_registry_names_the_versions_each_vulnerability_affects() {
     let served = serve(files(PACKAGIST));
-    let registry = Registry::open(&served.url, cache("advisories"), None).unwrap();
+    let registry = Registry::open(&served.url, cache("advisories"), &Logins::none()).unwrap();
 
     let advisories = registry.advisories(&["acme/log"]).unwrap();
 
@@ -105,8 +101,15 @@ const PRIVATE: &[(&str, u16, &str)] = &[(
 #[test]
 fn a_private_registry_may_list_its_packages_in_one_file_and_gets_the_token() {
     let served = serve(files(PRIVATE));
-    let registry =
-        Registry::open(&format!("{}/repo/", served.url), cache("private"), Some("s3cret".to_owned())).unwrap();
+    let file = cache("private-login").join("auth.json");
+    let private = Logins::new(&[("SHARP_AUTH_FILE".into(), file.into_os_string())].into(), "acme/shop");
+    private
+        .save(
+            &mago_packages::login::host(&served.url).unwrap(),
+            &mago_packages::login::Login::Token("s3cret".to_owned()),
+        )
+        .unwrap();
+    let registry = Registry::open(&format!("{}/repo/", served.url), cache("private"), &private).unwrap();
 
     let releases = registry.releases("acme/billing", false).unwrap();
 

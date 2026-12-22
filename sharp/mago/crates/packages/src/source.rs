@@ -13,6 +13,10 @@ use chrono::Utc;
 use serde_json::Map;
 use serde_json::Value;
 use ureq::Agent;
+use ureq::config::RedirectAuthHeaders;
+
+use crate::login::Logins;
+use crate::login::host;
 
 use crate::version::Set;
 use crate::version::Version;
@@ -28,7 +32,9 @@ const LARGEST: u64 = 256 << 20;
 #[derive(Debug)]
 pub enum SourceError {
     /// The registry wants a login that was not sent, or does not accept the one that was.
-    Refused { url: String, registry: String },
+    Refused { host: String, project: String, logged_in: bool },
+    /// The file that holds the logins can't be read.
+    Login(String),
     /// The registry answered a status that is neither the file nor its absence.
     Status { url: String, status: u16 },
     /// No answer came.
@@ -44,9 +50,13 @@ pub enum SourceError {
 impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused { url, registry } => {
-                write!(f, "{url} refused the request: no login for it. Run `sharp auth login {registry}`.")
+            Self::Refused { host, project, logged_in: false } => {
+                write!(f, "{host} refused {project}: no login for it. Run: sharp auth login {host}")
             }
+            Self::Refused { host, project, logged_in: true } => {
+                write!(f, "{host} refused {project}: this login may not read it.")
+            }
+            Self::Login(message) => f.write_str(message),
             Self::Status { url, status } => write!(f, "{url} answered {status}."),
             Self::Unreachable { url, cause } => write!(f, "can't reach {url}: {cause}."),
             Self::Named { name, url, holds } => {
@@ -156,23 +166,23 @@ enum Index {
 pub struct Registry {
     url: String,
     cache: PathBuf,
-    token: Option<String>,
+    logins: Logins,
     agent: Agent,
     index: Index,
     advisories: Option<String>,
 }
 
 impl Registry {
-    /// Reads the `packages.json` of the registry at `url`, sending `token` with every request.
+    /// Reads the `packages.json` of the registry at `url`, sending each host the login `logins` holds for it.
     ///
     /// # Errors
     ///
     /// When the registry gives no `packages.json`.
-    pub fn open(url: &str, cache: PathBuf, token: Option<String>) -> Result<Self, SourceError> {
+    pub fn open(url: &str, cache: PathBuf, logins: &Logins) -> Result<Self, SourceError> {
         let url = url.trim_end_matches('/').to_owned();
-        let agent =
-            Agent::config_builder().max_idle_connections_per_host(10).http_status_as_error(false).build().into();
-        let mut registry = Self { url, cache, token, agent, index: Index::Files(String::new()), advisories: None };
+        let agent = agent();
+        let mut registry =
+            Self { url, cache, logins: logins.clone(), agent, index: Index::Files(String::new()), advisories: None };
 
         let root = format!("{}/packages.json", registry.url);
         let document = registry.json(&root)?.ok_or_else(|| SourceError::Status { url: root.clone(), status: 404 })?;
@@ -252,10 +262,11 @@ impl Registry {
         }
 
         let form: Vec<(&str, &str)> = names.iter().map(|name| ("packages[]", *name)).collect();
+        let login = self.logins.of(url).map_err(SourceError::Login)?;
         let answer = self.answer(url, || {
             let mut request = self.agent.post(url).header("User-Agent", "mago");
-            if let Some(token) = &self.token {
-                request = request.header("Authorization", format!("Bearer {token}"));
+            if let Some(login) = &login {
+                request = request.header("Authorization", login.header());
             }
 
             request.send_form(form.iter().copied())
@@ -308,10 +319,11 @@ impl Registry {
         let stamp = self.cache.join(format!("{}.modified", file_name(url)));
         let since = fs::read_to_string(&stamp).ok().filter(|_| file.exists());
 
+        let login = self.logins.of(url).map_err(SourceError::Login)?;
         let answer = self.answer(url, || {
             let mut request = self.agent.get(url).header("User-Agent", "mago");
-            if let Some(token) = &self.token {
-                request = request.header("Authorization", format!("Bearer {token}"));
+            if let Some(login) = &login {
+                request = request.header("Authorization", login.header());
             }
             if let Some(since) = &since {
                 request = request.header("If-Modified-Since", since.trim());
@@ -349,7 +361,7 @@ impl Registry {
     fn read(&self, url: &str, mut answer: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, SourceError> {
         let status = answer.status().as_u16();
         if matches!(status, 401 | 403) {
-            return Err(SourceError::Refused { url: url.to_owned(), registry: self.url.clone() });
+            return Err(refused(url, &self.logins)?);
         }
         if status != 200 {
             return Err(SourceError::Status { url: url.to_owned(), status });
@@ -381,29 +393,47 @@ fn parse(url: &str, body: &[u8]) -> Result<Value, SourceError> {
         .map_err(|error| SourceError::Malformed { url: url.to_owned(), cause: error.to_string() })
 }
 
-/// The bytes at `url`, an archive a registry's release names. `token` is that registry's login.
+/// The bytes at `url`, an archive a registry's release names.
 ///
 /// # Errors
 ///
 /// When the address can't be reached, or gives no file.
-pub fn download(url: &str, token: Option<&str>) -> Result<Vec<u8>, SourceError> {
+pub fn download(url: &str, logins: &Logins) -> Result<Vec<u8>, SourceError> {
     let unreachable = |cause: ureq::Error| SourceError::Unreachable { url: url.to_owned(), cause: cause.to_string() };
-    let agent: Agent = Agent::config_builder().http_status_as_error(false).build().into();
-    let mut request = agent.get(url).header("User-Agent", "mago");
-    if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+    let mut request = agent().get(url).header("User-Agent", "mago");
+    if let Some(login) = logins.of(url).map_err(SourceError::Login)? {
+        request = request.header("Authorization", login.header());
     }
     let mut answer = request.call().map_err(unreachable)?;
 
     let status = answer.status().as_u16();
     if matches!(status, 401 | 403) {
-        return Err(SourceError::Refused { url: url.to_owned(), registry: url.to_owned() });
+        return Err(refused(url, logins)?);
     }
     if status != 200 {
         return Err(SourceError::Status { url: url.to_owned(), status });
     }
 
     answer.body_mut().with_config().limit(LARGEST).read_to_vec().map_err(unreachable)
+}
+
+/// A client whose redirects carry a login to the same host alone.
+fn agent() -> Agent {
+    Agent::config_builder()
+        .max_idle_connections_per_host(10)
+        .http_status_as_error(false)
+        .redirect_auth_headers(RedirectAuthHeaders::SameHost)
+        .build()
+        .into()
+}
+
+/// What a 401 or 403 from `url` says.
+fn refused(url: &str, logins: &Logins) -> Result<SourceError, SourceError> {
+    Ok(SourceError::Refused {
+        host: host(url).unwrap_or_else(|| url.to_owned()),
+        project: logins.project().to_owned(),
+        logged_in: logins.of(url).map_err(SourceError::Login)?.is_some(),
+    })
 }
 
 /// The releases a package's file lists. A minified list writes, after the first release, only what each changes, and

@@ -213,7 +213,7 @@ impl Project<'_> {
                 // A git entry keeps its commit while its address is the same.
                 let locked = entry(&source.name).filter(|package| source.is_at(&package.url));
                 let address = locked.map_or(&source.address, |package| &package.url);
-                let added = store.add(&source.name, address, None)?;
+                let added = store.add(&source.name, address)?;
                 hashes.insert(source.name.clone(), added.h1);
 
                 held(&added.folder, &source.name, &added.url, added.named.as_deref())?
@@ -235,7 +235,7 @@ impl Project<'_> {
                             .filter(|package| package.url == url && package.version == chosen.release.written)
                         {
                             Some(package) => package.h1.clone(),
-                            None => store.add(&chosen.name, url, None)?.h1,
+                            None => store.add(&chosen.name, url)?.h1,
                         },
                     };
                     let pinned = self.request.requires.iter().find(|listed| listed.name == chosen.name);
@@ -260,7 +260,7 @@ impl Project<'_> {
                         Some(editable) => Ok((self.folder.join(&package.url), editable)),
                         // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
                         None if package.h1.is_empty() => Ok((self.folder.join(&package.url), false)),
-                        None => Ok((store.get(package, None)?, false)),
+                        None => Ok((store.get(package)?, false)),
                     }
                 })
                 .collect::<Result<Vec<_>, InstallError>>()
