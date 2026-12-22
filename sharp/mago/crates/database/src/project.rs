@@ -88,6 +88,265 @@ pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
     tasks(&table)
 }
 
+/// The tables of `sharp.toml` that list packages and say how they are picked.
+const PACKAGE_TABLES: [&str; 5] = ["dependencies", "feature", "constraints", "dependency-overrides", "advisories"];
+
+/// The keys of `[workspace]` that say where packages come from and which are picked.
+const PACKAGE_KEYS: [&str; 5] = ["channels", "channel-priority", "exclude-newer", "prerelease-mode", "solve-strategy"];
+
+/// A registry the project takes packages from, as `channels` writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    /// `packagist` or an address.
+    pub name: String,
+    /// The registry's own `exclude-newer`, where `Some(None)` is `false`.
+    pub exclude_newer: Option<Option<String>>,
+}
+
+/// Where one package of the project comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum From {
+    Channel {
+        range: String,
+        channel: Option<String>,
+    },
+    /// A `git+` address, with the branch, tag, rev and subdirectory asked for.
+    Git(String),
+    Folder {
+        path: String,
+        editable: bool,
+    },
+    Archive(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageDependency {
+    pub name: String,
+    /// The feature that lists it. `None` for `[dependencies]`.
+    pub feature: Option<String>,
+    pub from: From,
+}
+
+/// What `sharp.toml` says about packages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packages {
+    pub channels: Vec<Channel>,
+    pub channel_priority: Option<String>,
+    pub exclude_newer: Option<String>,
+    pub prerelease_mode: Option<String>,
+    pub solve_strategy: Option<String>,
+    pub dependencies: Vec<PackageDependency>,
+    pub constraints: Vec<(String, String)>,
+    pub overrides: Vec<(String, String)>,
+    pub ignored_advisories: Vec<String>,
+}
+
+/// The packages the `sharp.toml` in `directory` lists, or `None` when it says nothing about packages, and Composer's
+/// files do.
+///
+/// # Errors
+///
+/// As [`read_sharp_toml`], and when a table of packages holds what it doesn't take.
+pub fn read_packages(directory: &Path) -> Result<Option<Packages>, String> {
+    if read_sharp_toml(directory)?.is_none() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(directory.join(FILE)).map_err(|error| format!("Failed to read {FILE}: {error}"))?;
+
+    packages(&text)
+}
+
+/// The packages the `sharp.toml` whose text is `text` lists.
+///
+/// # Errors
+///
+/// As [`read_packages`].
+pub fn packages(text: &str) -> Result<Option<Packages>, String> {
+    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+    let empty = toml::Table::new();
+    let workspace = table.get("workspace").and_then(toml::Value::as_table).unwrap_or(&empty);
+    let said = PACKAGE_TABLES.iter().any(|name| table.contains_key(*name))
+        || PACKAGE_KEYS.iter().any(|key| workspace.contains_key(*key));
+    if !said {
+        return Ok(None);
+    }
+
+    let channels = match workspace.get("channels") {
+        None => vec![Channel { name: "packagist".to_owned(), exclude_newer: None }],
+        Some(toml::Value::Array(channels)) => channels.iter().map(channel).collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{FILE}'s [workspace] channels is a list of registries.")),
+    };
+
+    let mut dependencies = Vec::new();
+    listed(table.get("dependencies"), "[dependencies]", None, &mut dependencies)?;
+    for (feature, tables) in section(table.get("feature"), "[feature]")?.into_iter().flatten() {
+        let name = format!("[feature.{feature}]");
+        let tables = section(Some(tables), &name)?.unwrap_or(&empty);
+        if let Some(key) = tables.keys().find(|key| *key != "dependencies") {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies."));
+        }
+        let dependency_table = format!("[feature.{feature}.dependencies]");
+        listed(tables.get("dependencies"), &dependency_table, Some(feature), &mut dependencies)?;
+    }
+
+    let advisories = section(table.get("advisories"), "[advisories]")?.unwrap_or(&empty);
+    if let Some(key) = advisories.keys().find(|key| *key != "ignore") {
+        return Err(format!("{FILE}'s [advisories] has no key `{key}`. It takes: ignore."));
+    }
+    let ignored_advisories = match advisories.get("ignore") {
+        None => Vec::new(),
+        Some(ids) => ids
+            .as_array()
+            .and_then(|ids| ids.iter().map(|id| id.as_str().map(str::to_owned)).collect())
+            .ok_or_else(|| format!("{FILE}'s [advisories] ignore is a list of ids."))?,
+    };
+
+    Ok(Some(Packages {
+        channels,
+        channel_priority: one_of(workspace, "channel-priority", &["strict", "flexible", "disabled"])?,
+        exclude_newer: workspace_string(workspace, "exclude-newer")?,
+        prerelease_mode: one_of(
+            workspace,
+            "prerelease-mode",
+            &["disallow", "allow", "if-necessary", "explicit", "if-necessary-or-explicit"],
+        )?,
+        solve_strategy: one_of(workspace, "solve-strategy", &["highest", "lowest", "lowest-direct"])?,
+        dependencies,
+        constraints: ranges(table.get("constraints"), "[constraints]")?,
+        overrides: ranges(table.get("dependency-overrides"), "[dependency-overrides]")?,
+        ignored_advisories,
+    }))
+}
+
+fn section<'toml>(value: Option<&'toml toml::Value>, name: &str) -> Result<Option<&'toml toml::Table>, String> {
+    match value {
+        None => Ok(None),
+        Some(toml::Value::Table(table)) => Ok(Some(table)),
+        Some(_) => Err(format!("{FILE}'s {name} is a table.")),
+    }
+}
+
+/// The value of the `[workspace]` key `key`, one of `values`.
+fn one_of(workspace: &toml::Table, key: &str, values: &[&str]) -> Result<Option<String>, String> {
+    let value = workspace_string(workspace, key)?;
+    if value.as_deref().is_some_and(|value| !values.contains(&value)) {
+        return Err(format!("{FILE}'s [workspace] {key} is one of: {}.", values.join(", ")));
+    }
+
+    Ok(value)
+}
+
+fn channel(value: &toml::Value) -> Result<Channel, String> {
+    let refused =
+        || format!("{FILE}'s [workspace] channels takes \"packagist\", an address, or {{ channel, exclude-newer }}.");
+    match value {
+        toml::Value::String(name) => Ok(Channel { name: name.clone(), exclude_newer: None }),
+        toml::Value::Table(table) => {
+            let name = table.get("channel").and_then(toml::Value::as_str).ok_or_else(refused)?.to_owned();
+            if table.keys().any(|key| key != "channel" && key != "exclude-newer") {
+                return Err(refused());
+            }
+            let exclude_newer = match table.get("exclude-newer") {
+                None => None,
+                Some(toml::Value::Boolean(false)) => Some(None),
+                Some(toml::Value::String(text)) => Some(Some(text.clone())),
+                Some(_) => return Err(refused()),
+            };
+
+            Ok(Channel { name, exclude_newer })
+        }
+        _ => Err(refused()),
+    }
+}
+
+fn ranges(value: Option<&toml::Value>, name: &str) -> Result<Vec<(String, String)>, String> {
+    section(value, name)?
+        .into_iter()
+        .flatten()
+        .map(|(package, range)| {
+            let range = range.as_str().ok_or_else(|| format!("{FILE}'s {name} \"{package}\" is a version range."))?;
+
+            Ok((package.clone(), range.to_owned()))
+        })
+        .collect()
+}
+
+/// Adds the packages the table `value`, called `table`, lists.
+fn listed(
+    value: Option<&toml::Value>,
+    table: &str,
+    feature: Option<&str>,
+    dependencies: &mut Vec<PackageDependency>,
+) -> Result<(), String> {
+    for (name, entry) in section(value, table)?.into_iter().flatten() {
+        let from = from(name, entry)?;
+        dependencies.push(PackageDependency { name: name.clone(), feature: feature.map(str::to_owned), from });
+    }
+
+    Ok(())
+}
+
+/// Where the entry of the package `name` says it comes from.
+fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
+    if let toml::Value::String(range) = entry {
+        return Ok(From::Channel { range: range.clone(), channel: None });
+    }
+    let entry = entry.as_table().ok_or_else(|| format!("\"{name}\" is a version range or a table."))?;
+
+    let sources: Vec<&str> =
+        ["version", "git", "path", "url"].into_iter().filter(|key| entry.contains_key(*key)).collect();
+    let source = match sources.as_slice() {
+        [one] => *one,
+        [one, two, ..] => return Err(format!("\"{name}\" names both {one} and {two}. A package has one source.")),
+        [] => return Err(format!("\"{name}\" needs a version, git, path or url.")),
+    };
+    let takes: &[&str] = match source {
+        "git" => &["git", "branch", "tag", "rev", "subdirectory"],
+        "path" => &["path", "editable"],
+        "url" => &["url"],
+        _ => &["version", "channel"],
+    };
+    if let Some(key) = entry.keys().find(|key| !takes.contains(&key.as_str())) {
+        return Err(format!("\"{name}\" has no key `{key}` beside {source}. It takes: {}.", takes.join(", ")));
+    }
+    let text = |key: &str| match entry.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("\"{name}\"'s {key} is a string.")),
+    };
+    let named = text(source)?.unwrap_or_default();
+
+    Ok(match source {
+        "git" => {
+            let at: Vec<&str> = ["branch", "tag", "rev"].into_iter().filter(|key| entry.contains_key(*key)).collect();
+            if let [one, two, ..] = at.as_slice() {
+                return Err(format!("\"{name}\" names both {one} and {two}. A git package is at one."));
+            }
+            let mut query = Vec::new();
+            for key in ["branch", "tag", "rev", "subdirectory"] {
+                if let Some(value) = text(key)? {
+                    query.push(format!("{key}={value}"));
+                }
+            }
+            let query = if query.is_empty() { String::new() } else { format!("?{}", query.join("&")) };
+
+            From::Git(format!("git+{named}{query}"))
+        }
+        "path" => {
+            let editable = match entry.get("editable") {
+                None => false,
+                Some(toml::Value::Boolean(editable)) => *editable,
+                Some(_) => return Err(format!("\"{name}\"'s editable is true or false.")),
+            };
+
+            From::Folder { path: named, editable }
+        }
+        "url" => From::Archive(named),
+        _ => From::Channel { range: named, channel: text("channel")? },
+    })
+}
+
 /// The manifest of the project in `directory`, or `None` when it holds no `sharp.toml`.
 ///
 /// The manifest has the shape Composer's `composer.json` holds. The error is the refusal's text.
@@ -122,16 +381,20 @@ pub fn read_sharp_toml(directory: &Path) -> Result<Option<Value>, String> {
 pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
     for name in table.keys() {
-        if !TABLES.contains(&name.as_str()) {
-            return Err(format!("{FILE} has no `{name}`. It takes: {}.", TABLES.join(", ")));
+        if !TABLES.contains(&name.as_str()) && !PACKAGE_TABLES.contains(&name.as_str()) {
+            let takes = [&TABLES[..], &PACKAGE_TABLES[..]].concat().join(", ");
+
+            return Err(format!("{FILE} has no `{name}`. It takes: {takes}."));
         }
     }
     let Some(workspace) = table.get("workspace").and_then(toml::Value::as_table) else {
         return Err(format!("{FILE} needs a [workspace] table with `name` and `namespace`."));
     };
     for key in workspace.keys() {
-        if !WORKSPACE_KEYS.contains(&key.as_str()) {
-            return Err(format!("{FILE}'s [workspace] has no key `{key}`. It takes: {}.", WORKSPACE_KEYS.join(", ")));
+        if !WORKSPACE_KEYS.contains(&key.as_str()) && !PACKAGE_KEYS.contains(&key.as_str()) {
+            let takes = [&WORKSPACE_KEYS[..], &PACKAGE_KEYS[..]].concat().join(", ");
+
+            return Err(format!("{FILE}'s [workspace] has no key `{key}`. It takes: {takes}."));
         }
     }
     let name = workspace_string(workspace, "name")?
@@ -206,7 +469,11 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
         let Some(composer) = composer.as_object() else {
             return Err("composer.json is a JSON object.".to_owned());
         };
+        let lists = packages(text)?.is_some();
         for (key, value) in composer {
+            if lists && ["require", "require-dev"].contains(&key.as_str()) {
+                return Err("this project lists packages in both sharp.toml and composer.json. Keep one.".to_owned());
+            }
             if let Some(refusal) = composer_refusal(key) {
                 return Err(refusal);
             }
@@ -548,6 +815,59 @@ fn psr4(prefix: &str, folder: &str) -> Value {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    const WORKSPACE: &str = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme.Shop\"\n";
+
+    #[test]
+    fn each_line_of_the_package_tables_is_read() {
+        let text = format!(
+            "{WORKSPACE}channels = [\"packagist\", {{ channel = \"https://repo.acme.test\", exclude-newer = false }}]\n\
+             channel-priority = \"flexible\"\nexclude-newer = \"7d\"\nprerelease-mode = \"allow\"\n\
+             solve-strategy = \"lowest\"\n\
+             [dependencies]\n\"a/range\" = \"^1\"\n\
+             \"a/pinned\" = {{ version = \"^2\", channel = \"https://repo.acme.test\" }}\n\
+             \"a/git\" = {{ git = \"https://acme.test/g\", tag = \"v1\", subdirectory = \"php\" }}\n\
+             \"a/path\" = {{ path = \"../p\", editable = true }}\n\"a/url\" = {{ url = \"https://acme.test/a.zip\" }}\n\
+             [feature.test.dependencies]\n\"a/test\" = \"*\"\n[constraints]\n\"a/c\" = \">=1\"\n\
+             [dependency-overrides]\n\"a/o\" = \"3.0.2\"\n[advisories]\nignore = [\"CVE-1\"]\n"
+        );
+
+        manifest(&text, None).unwrap();
+        let read = packages(&text).unwrap().unwrap();
+
+        let of = |name: &str| read.dependencies.iter().find(|one| one.name == name).unwrap().clone();
+        assert_eq!(read.channels[0], Channel { name: "packagist".to_owned(), exclude_newer: None });
+        assert_eq!(read.channels[1].exclude_newer, Some(None));
+        assert_eq!(read.channel_priority.as_deref(), Some("flexible"));
+        assert_eq!(read.exclude_newer.as_deref(), Some("7d"));
+        assert_eq!(read.prerelease_mode.as_deref(), Some("allow"));
+        assert_eq!(read.solve_strategy.as_deref(), Some("lowest"));
+        assert_eq!(of("a/range").from, From::Channel { range: "^1".to_owned(), channel: None });
+        let pinned = From::Channel { range: "^2".to_owned(), channel: Some("https://repo.acme.test".to_owned()) };
+        assert_eq!(of("a/pinned").from, pinned);
+        assert_eq!(of("a/git").from, From::Git("git+https://acme.test/g?tag=v1&subdirectory=php".to_owned()));
+        assert_eq!(of("a/path").from, From::Folder { path: "../p".to_owned(), editable: true });
+        assert_eq!(of("a/url").from, From::Archive("https://acme.test/a.zip".to_owned()));
+        assert_eq!(of("a/test").feature.as_deref(), Some("test"));
+        assert_eq!(read.constraints, [("a/c".to_owned(), ">=1".to_owned())]);
+        assert_eq!(read.overrides, [("a/o".to_owned(), "3.0.2".to_owned())]);
+        assert_eq!(read.ignored_advisories, ["CVE-1"]);
+    }
+
+    #[test]
+    fn a_package_with_two_sources_or_listed_in_both_files_is_refused() {
+        let two = format!("{WORKSPACE}[dependencies]\n\"acme/fork\" = {{ git = \"g\", path = \"p\" }}\n");
+        assert_eq!(packages(&two).unwrap_err(), "\"acme/fork\" names both git and path. A package has one source.");
+
+        let listed = format!("{WORKSPACE}[dependencies]\n\"a/b\" = \"^1\"\n");
+        let composer = serde_json::json!({"require": {"c/d": "1"}});
+        assert_eq!(
+            manifest(&listed, Some(&composer)).unwrap_err(),
+            "this project lists packages in both sharp.toml and composer.json. Keep one."
+        );
+        manifest(WORKSPACE, Some(&composer)).unwrap();
+        assert_eq!(packages(WORKSPACE).unwrap(), None);
+    }
 
     #[test]
     fn a_workspace_namespace_is_the_psr_4_prefix_of_app() {
