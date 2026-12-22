@@ -4,4 +4,3 @@ version = "0.1.0"
 namespace = "App"
 
 [dependencies]
-"heyjordanparker/php-sharp-composer" = "{{version}}"

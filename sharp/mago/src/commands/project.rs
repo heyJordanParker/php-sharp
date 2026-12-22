@@ -147,7 +147,7 @@ fn is_package_name(name: &str) -> bool {
         })
 }
 
-/// Writes each of `files` under `root`, a text file with `{{name}}` and `{{version}}` filled in.
+/// Writes each of `files` under `root`, a text file with `{{name}}` filled in.
 fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::Result<()> {
     for (path, bytes) in files {
         let target = root.join(path);
@@ -155,9 +155,7 @@ fn write_project(files: &[(&str, &[u8])], root: &Path, name: &str) -> std::io::R
             std::fs::create_dir_all(folder)?;
         }
         match std::str::from_utf8(bytes) {
-            Ok(text) => {
-                std::fs::write(&target, text.replace("{{name}}", name).replace("{{version}}", crate::consts::VERSION))?
-            }
+            Ok(text) => std::fs::write(&target, text.replace("{{name}}", name))?,
             Err(_) => std::fs::write(&target, bytes)?,
         }
     }

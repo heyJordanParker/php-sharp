@@ -255,7 +255,7 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
     let sharp_toml = std::fs::read_to_string(shop.join("sharp.toml")).unwrap();
     assert!(sharp_toml.contains("name = \"app/shop\""), "{sharp_toml}");
     assert!(!sharp_toml.contains("{{"), "{sharp_toml}");
-    assert!(sharp_toml.contains("[dependencies]\n\"heyjordanparker/php-sharp-composer\" = "), "{sharp_toml}");
+    assert!(sharp_toml.ends_with("[dependencies]\n"), "{sharp_toml}");
 }
 
 /// `sharp init` moves a `composer.json` project to a `sharp.toml` once, and `composer.json` keeps what Composer installs.
