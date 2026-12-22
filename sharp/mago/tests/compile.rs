@@ -4893,6 +4893,42 @@ fn a_compile_overtaken_by_another_publish_starts_again_from_the_saved_sources() 
     );
 }
 
+/// A compile that waited for the write lock while another run published starts again once it holds the lock, before it
+/// analyzes, so it analyzes once, the saved sources. The test holds the lock as the other run.
+#[test]
+fn a_compile_that_waited_out_a_publish_analyzes_the_saved_sources_once() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let word = |word: &str| {
+        format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
+    };
+    write(root, "app/Word.sharp", &word("before-the-save"));
+    let held = mago_database::lock::exclusive(&root.join(".sharp/write.lock")).unwrap();
+
+    let output = std::thread::scope(|scope| {
+        let run = scope.spawn(|| process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap());
+        // A compile of a copy of the project, run meanwhile, takes longer than the walk of the project.
+        let copy = project(ORDER, MONEY);
+        compile_succeeds(copy.path());
+        write(root, "app/Word.sharp", &word("after-the-save"));
+        let objects = mago_objects::Objects::at(root.join(".sharp").join(sharp::OBJECTS));
+        let tree = objects.write_tree(&mago_objects::Tree::new()).unwrap();
+        std::fs::create_dir_all(root.join(".sharp/generations")).unwrap();
+        mago_objects::write_ref(&root.join(".sharp/generations/1"), tree).unwrap();
+        drop(held);
+        run.join().unwrap()
+    });
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let analyses = String::from_utf8_lossy(&output.stderr).matches("Phase analysis took").count();
+    assert_eq!(analyses, 1, "{}", printed(&output));
+    let bytes = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
+    assert!(
+        bytes.windows(14).any(|window| window == b"after-the-save"),
+        "the generation holds the source from before the save"
+    );
+}
+
 /// A compile's cleanup leaves a temporary file younger than an hour, which a build still running may rename, and
 /// deletes an older one, which a killed build left.
 #[test]
