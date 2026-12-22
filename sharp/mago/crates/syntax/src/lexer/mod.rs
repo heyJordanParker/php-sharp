@@ -158,7 +158,7 @@ impl<'input> Lexer<'input> {
     /// and its backtick strings are templates that interpolate only `${…}`. An editor may save it with a UTF-8 byte
     /// order mark, which is no code, so the lexer skips it.
     #[must_use]
-    pub(crate) fn sharp(mut input: Input<'input>, settings: LexerSettings) -> Lexer<'input> {
+    pub fn sharp(mut input: Input<'input>, settings: LexerSettings) -> Lexer<'input> {
         if input.is_at(b"\xEF\xBB\xBF", false) {
             input.skip(3);
         }
