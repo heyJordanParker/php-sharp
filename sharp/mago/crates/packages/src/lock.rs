@@ -44,7 +44,9 @@ pub struct Package {
     pub features: Vec<String>,
     /// Where its files are fetched from.
     pub url: String,
-    /// The hash of its files, `h1:` and the digest of every file's own.
+    /// The hash of its files, `h1:` and the digest of every file's own. Empty for a folder of this machine's, whose
+    /// files are read as they are.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub h1: String,
     /// The version a branch stands for.
     #[serde(default, skip_serializing_if = "Option::is_none")]

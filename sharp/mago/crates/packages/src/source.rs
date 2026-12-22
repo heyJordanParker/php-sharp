@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 
 use chrono::DateTime;
@@ -31,6 +32,8 @@ pub enum SourceError {
     Status { url: String, status: u16 },
     /// No answer came.
     Unreachable { url: String, cause: String },
+    /// The files of a git, folder or archive source hold no package.
+    Manifest { url: String, cause: String },
     /// The answer is not what a registry serves.
     Malformed { url: String, cause: String },
 }
@@ -43,6 +46,7 @@ impl fmt::Display for SourceError {
             }
             Self::Status { url, status } => write!(f, "{url} answered {status}."),
             Self::Unreachable { url, cause } => write!(f, "can't reach {url}: {cause}."),
+            Self::Manifest { url, cause } => write!(f, "{url}'s composer.json can't be read: {cause}."),
             Self::Malformed { url, cause } => write!(f, "{url} is not a package registry's file: {cause}."),
         }
     }
@@ -91,6 +95,26 @@ impl Release {
             .flatten()
             .filter_map(|(name, range)| Some((name.as_str(), range.as_str()?)))
     }
+}
+
+/// The one release the files of a git, folder or archive source hold.
+///
+/// It is read from their `composer.json`. `named` is the version a git branch or tag gives, which the file's own does
+/// not replace, and `url` is what `sharp.lock` keeps.
+///
+/// # Errors
+///
+/// When the folder has no `composer.json` that can be read, or its version is no version.
+pub fn held(folder: &Path, url: &str, named: Option<&str>) -> Result<Release, SourceError> {
+    let malformed = |cause: String| SourceError::Manifest { url: url.to_owned(), cause };
+    let text = fs::read(folder.join("composer.json")).map_err(|error| malformed(error.to_string()))?;
+    let mut fields: Map<String, Value> = serde_json::from_slice(&text).map_err(|error| malformed(error.to_string()))?;
+    let written = named.or_else(|| fields.get("version").and_then(Value::as_str)).unwrap_or("dev-main").to_owned();
+    fields.insert("version".to_owned(), Value::from(written.as_str()));
+    fields.remove("version_normalized");
+    fields.insert("dist".to_owned(), serde_json::json!({ "url": url }));
+
+    Release::new(fields).ok_or_else(|| malformed(format!("\"{written}\" is not a version")))
 }
 
 /// A known vulnerability, and the versions it affects.
