@@ -7,6 +7,8 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mago_hash::HashMap;
+use rayon::ThreadPool;
+use rayon::ThreadPoolBuilder;
 use rayon::prelude::*;
 
 use crate::install::InstallError;
@@ -15,6 +17,7 @@ use crate::lock::Lock;
 use crate::lock::Package;
 use crate::solve::Channel;
 use crate::solve::Chosen;
+use crate::solve::READS;
 use crate::solve::Request;
 use crate::solve::SolveError;
 use crate::solve::solve;
@@ -74,6 +77,7 @@ pub enum RestoreError {
     Lock(String),
     File { path: PathBuf, cause: io::Error },
     Solve(SolveError),
+    Threads(String),
     Install(InstallError),
 }
 
@@ -88,6 +92,7 @@ impl fmt::Display for RestoreError {
             Self::Lock(message) => f.write_str(message),
             Self::File { path, cause } => write!(f, "can't write {}: {cause}.", path.display()),
             Self::Solve(error) => error.fmt(f),
+            Self::Threads(cause) => write!(f, "sharp can't start its download threads: {cause}."),
             Self::Install(error) => error.fmt(f),
         }
     }
@@ -111,6 +116,11 @@ impl From<SourceError> for RestoreError {
     fn from(error: SourceError) -> Self {
         Self::Solve(SolveError::Source(error))
     }
+}
+
+/// The threads that fetch files, as many as the requests a registry takes at once.
+fn fetching() -> Result<ThreadPool, RestoreError> {
+    ThreadPoolBuilder::new().num_threads(READS).build().map_err(|error| RestoreError::Threads(error.to_string()))
 }
 
 /// One project being restored.
@@ -193,44 +203,47 @@ impl Project<'_> {
         }
 
         let chosen = solve(&request, channels)?;
-        let packages = chosen
-            .par_iter()
-            .map(|chosen: &Chosen| {
-                let url = chosen.release.url().unwrap_or_default();
-                let h1 = match hashes.get(&chosen.name) {
-                    Some(h1) => h1.clone(),
-                    // A folder's files are read as they are.
-                    None if self.sources.iter().any(|source| source.name == chosen.name) => String::new(),
-                    None => match entry(&chosen.name)
-                        .filter(|package| package.url == url && package.version == chosen.release.written)
-                    {
-                        Some(package) => package.h1.clone(),
-                        None => store.add(&chosen.name, url, None)?.h1,
-                    },
-                };
-                let pinned = self.request.requires.iter().find(|listed| listed.name == chosen.name);
+        let packages = fetching()?.install(|| {
+            chosen
+                .par_iter()
+                .map(|chosen: &Chosen| {
+                    let url = chosen.release.url().unwrap_or_default();
+                    let h1 = match hashes.get(&chosen.name) {
+                        Some(h1) => h1.clone(),
+                        // A folder's files are read as they are.
+                        None if self.sources.iter().any(|source| source.name == chosen.name) => String::new(),
+                        None => match entry(&chosen.name)
+                            .filter(|package| package.url == url && package.version == chosen.release.written)
+                        {
+                            Some(package) => package.h1.clone(),
+                            None => store.add(&chosen.name, url, None)?.h1,
+                        },
+                    };
+                    let pinned = self.request.requires.iter().find(|listed| listed.name == chosen.name);
 
-                Ok(Package::new(chosen, pinned.and_then(|listed| listed.channel.as_deref()), h1))
-            })
-            .collect::<Result<Vec<_>, InstallError>>()?;
+                    Ok(Package::new(chosen, pinned.and_then(|listed| listed.channel.as_deref()), h1))
+                })
+                .collect::<Result<Vec<_>, InstallError>>()
+        })?;
 
         Ok(Lock::new(packages))
     }
 
     fn install(&self, lock: &Lock, store: &Store) -> Result<(), RestoreError> {
-        let folders = lock
-            .packages
-            .par_iter()
-            .map(|package| {
-                let source = self.sources.iter().find(|source| source.name == package.name);
-                match source.and_then(|source| source.folder) {
-                    Some(editable) => Ok((self.folder.join(&package.url), editable)),
-                    // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
-                    None if package.h1.is_empty() => Ok((self.folder.join(&package.url), false)),
-                    None => Ok((store.get(package, None)?, false)),
-                }
-            })
-            .collect::<Result<Vec<_>, InstallError>>()?;
+        let folders = fetching()?.install(|| {
+            lock.packages
+                .par_iter()
+                .map(|package| {
+                    let source = self.sources.iter().find(|source| source.name == package.name);
+                    match source.and_then(|source| source.folder) {
+                        Some(editable) => Ok((self.folder.join(&package.url), editable)),
+                        // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
+                        None if package.h1.is_empty() => Ok((self.folder.join(&package.url), false)),
+                        None => Ok((store.get(package, None)?, false)),
+                    }
+                })
+                .collect::<Result<Vec<_>, InstallError>>()
+        })?;
         let fetched: Vec<Fetched<'_>> = lock
             .packages
             .iter()
