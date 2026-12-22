@@ -1869,6 +1869,118 @@ fn a_law_reads_a_constructor_s_when_as_the_precondition_of_its_value() {
     assert!(printed(&output).contains("error[law-unproven]: law apartByTwo is not proven\n"), "{}", printed(&output));
 }
 
+/// An interface in a file of its own, whose `pay` states what it takes, and the same interface stating nothing.
+const PAYMENT: &str =
+    "namespace App.Shop;\n\npublic interface Payment\n{\n    int pay(int cents) when cents >= 1;\n}\n";
+const ANY_PAYMENT: &str = "namespace App.Shop;\n\npublic interface Payment\n{\n    int pay(int cents);\n}\n";
+const REFUND: &str = "namespace App.Shop;\n\npublic interface Refund\n{\n    int pay(int cents) when cents == -1;\n}\n";
+const ANY_REFUND: &str = "namespace App.Shop;\n\npublic interface Refund\n{\n    int pay(int cents);\n}\n";
+
+/// A class of `header` whose `pay` gives back what it takes, after `thrown`, with the law `claim`.
+fn till(header: &str, thrown: &str, claim: &str) -> String {
+    format!(
+        "namespace App.Shop;\n\npublic final class Till : {header}\n{{\n    public Till(public int id {{ get; }}) {{ }}\n\n    public int pay(int cents)\n    {{\n        {thrown}\n        return cents;\n    }}\n\n    law checked(Till till, int sum) => {claim};\n}}\n"
+    )
+}
+
+/// Builds `Till` once under the interfaces `stating` a `when`, and once under `silent` ones with `thrown` written by
+/// hand, each with the claim `holds` and with the claim `breaks`, and asserts both ways prove the one and not the other.
+fn assert_reads_as_thrown(
+    header: &str,
+    stating: &[(&str, &str)],
+    silent: &[(&str, &str)],
+    thrown: &str,
+    claims: [&str; 2],
+) {
+    let mut files = Vec::new();
+    let mut tills = Vec::new();
+    for (way, interfaces, thrown) in [("Taken", stating, ""), ("Written", silent, thrown)] {
+        for (outcome, claim) in ["Holds", "Breaks"].into_iter().zip(claims) {
+            tills.push((format!("{way}{outcome}"), interfaces, till(header, thrown, claim)));
+        }
+    }
+    for (part, interfaces, till) in &tills {
+        let mut of_part = interfaces.to_vec();
+        of_part.push(("app/Shop/Till.sharp", till.as_str()));
+        files.extend(apart(part, &of_part));
+    }
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
+
+    let output = compile(root);
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert_eq!(text.matches("error[law-unproven]: law checked is not proven\n").count(), 2, "{text}");
+    for way in ["Taken", "Written"] {
+        assert_file_proven(root, &output, &format!("app/Shop/{way}Holds/Till.sharp"));
+        assert!(text.contains(&format!("app/Shop/{way}Breaks/Till.sharp")), "{text}");
+    }
+}
+
+/// Spec sections 7 and 28: a law reads the `when` a method takes from an interface in another file as the same `throw`
+/// written by hand.
+#[test]
+fn a_law_reads_the_when_a_method_takes_from_an_interface() {
+    assert_reads_as_thrown(
+        "Payment",
+        &[("app/Shop/Payment.sharp", PAYMENT)],
+        &[("app/Shop/Payment.sharp", ANY_PAYMENT)],
+        "if (!(cents >= 1)) {\n            throw new ArgumentException(\"cents\");\n        }",
+        ["till.pay(sum) >= 1", "till.pay(sum) >= 2"],
+    );
+}
+
+#[test]
+fn a_law_reads_the_whens_a_method_takes_from_two_parents_as_either_one() {
+    assert_reads_as_thrown(
+        "Payment, Refund",
+        &[("app/Shop/Payment.sharp", PAYMENT), ("app/Shop/Refund.sharp", REFUND)],
+        &[("app/Shop/Payment.sharp", ANY_PAYMENT), ("app/Shop/Refund.sharp", ANY_REFUND)],
+        "if (!(cents >= 1 || cents == -1)) {\n            throw new ArgumentException(\"cents\");\n        }",
+        ["till.pay(sum) >= 1 || till.pay(sum) == -1", "till.pay(sum) >= 1"],
+    );
+}
+
+#[test]
+fn a_law_reads_the_when_a_method_takes_from_a_class_above() {
+    let base = |condition: &str| {
+        format!(
+            "namespace App.Shop;\n\npublic class Base\n{{\n    public Base(public int least {{ get; }}) {{ }}\n\n    public virtual int pay(int cents){condition} => cents;\n}}\n"
+        )
+    };
+    let stating = base(" when cents >= this.least");
+    let silent = base("");
+    let header = "Base";
+    let till = |thrown: &str, claim: &str| {
+        format!(
+            "namespace App.Shop;\n\npublic final class Till : {header}\n{{\n    public Till(int least) : super(least) {{ }}\n\n    public override int pay(int cents)\n    {{\n        {thrown}\n        return cents;\n    }}\n\n    law checked(Till till, int sum) => {claim};\n}}\n"
+        )
+    };
+    let written = "if (!(cents >= this.least)) {\n            throw new ArgumentException(\"cents\");\n        }";
+    let claims = ["till.pay(sum) >= till.least", "till.pay(sum) > till.least"];
+    let tills = [
+        ("TakenHolds", &stating, till("", claims[0])),
+        ("TakenBreaks", &stating, till("", claims[1])),
+        ("WrittenHolds", &silent, till(written, claims[0])),
+        ("WrittenBreaks", &silent, till(written, claims[1])),
+    ];
+    let mut files = Vec::new();
+    for (part, base, till) in &tills {
+        files.extend(apart(part, &[("app/Shop/Base.sharp", base.as_str()), ("app/Shop/Till.sharp", till.as_str())]));
+    }
+    let directory = lawful_project(&borrowed(&files));
+    let root = directory.path();
+
+    let output = compile(root);
+
+    let text = printed(&output);
+    assert_eq!(text.matches("error[law-unproven]: law checked is not proven\n").count(), 2, "{text}");
+    for way in ["Taken", "Written"] {
+        assert_file_proven(root, &output, &format!("app/Shop/{way}Holds/Till.sharp"));
+    }
+}
+
 /// Spec section 19: `<` on two values of a class that declares no `<=>` runs the one the sealed interface it implements
 /// declares, as the checker chose it. A false order is not proven.
 #[test]

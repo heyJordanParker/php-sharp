@@ -1229,6 +1229,7 @@ impl Translator<'_, '_> {
                     if php_method_name(method) != b"__construct" && self.reach.reaches(full, method.name.value) =>
                 {
                     self.method(full, lean, short, method, None, None);
+                    self.taken(full, lean, short, method);
                     for interface in self.reach.law_interfaces(full) {
                         if self.reach.method(interface, method.name.value).is_some() {
                             self.method(full, lean, short, method, None, Some(interface));
@@ -1279,6 +1280,34 @@ impl Translator<'_, '_> {
                 _ => {}
             }
         }
+    }
+
+    /// The `when` of a method another can replace or implement, spec section 7, as `Class.«method$when»`: whether it
+    /// holds, which each method that takes it asks first, as [`Body::taken_when`] says.
+    fn taken(&mut self, full: Word, lean: &str, short: &str, method: &Method) {
+        let Some(condition) = method.condition else {
+            return;
+        };
+        let replaceable = self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface
+            || method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Abstract(_) | Modifier::Virtual(_)));
+        if !replaceable {
+            return;
+        }
+
+        let name = String::from_utf8_lossy(method.name.value);
+        let key = names::member(lean, format!("{name}$when").as_bytes());
+        let mut body = Body::new(self.checked, self.reach, full, format!("{short}.{name}"));
+        let mut parameters = Vec::new();
+        if !method.is_static() {
+            parameters.push(format!("(this : {})", body.class_type(method.name.span, full)));
+            self.translation.receivers.push((key.clone(), false));
+        }
+        body.takes(method.parameter_list.parameters.iter());
+        for parameter in &method.parameter_list.parameters {
+            parameters.push(binder(&mut body, parameter));
+        }
+        let translated = body.expression_body(condition.expression);
+        self.define(key, condition.expression.span(), &parameters, "Bool", translated, None);
     }
 
     /// The reader of `property` when each implementation gives its value, as an interface's, an abstract one and an
@@ -1359,8 +1388,13 @@ impl Translator<'_, '_> {
         if !matches!(method.body, MethodBody::Abstract(_)) {
             if method.condition.is_some() {
                 body.when(method.condition);
-            } else if !takes(self.codebase, full, word(method.name.value)).is_empty() {
-                body.unmodeled(method.name.span, format!("the method {place}"), issues::INHERITED_CONDITION);
+            } else {
+                body.taken_when(
+                    method.name.span,
+                    &takes(self.codebase, full, word(method.name.value)),
+                    method.is_static(),
+                    &method.parameter_list,
+                );
             }
         }
 

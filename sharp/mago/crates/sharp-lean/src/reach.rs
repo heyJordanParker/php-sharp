@@ -1,5 +1,6 @@
 //! Every declaration a law reaches, across files.
 
+use mago_codex::condition::takes;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -244,6 +245,14 @@ impl Reach {
                     pending.push((next.0, empty_word()));
                     pending.extend(field_equalities(codebase, next));
                     pending.extend(sharp_declaration(codebase, next));
+                    // A method runs the `when`s it takes, spec section 7, which the files that write them state.
+                    if let Some(metadata) = codebase.get_class_like(next.0) {
+                        pending.extend(
+                            takes(codebase, metadata.name, next.1)
+                                .into_iter()
+                                .map(|method| keyed(codebase, (method.get_class_name(), method.get_method_name()))),
+                        );
+                    }
                     // An inherited `==` runs the declaring class's body with the inheritor's own members, so it
                     // reaches each member of the declaring class that body uses as the inheritor's.
                     if let Some((_, declaring)) = inherited_equality(codebase, next) {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use mago_analyzer::smaller::Path;
 use mago_analyzer::smaller::Smaller;
 use mago_analyzer::smaller::Step;
+use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
@@ -47,6 +48,7 @@ use mago_syntax::cst::Conditional;
 use mago_syntax::cst::ConstantAccess;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
+use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::GenericHint;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::If;
@@ -427,6 +429,51 @@ impl<'body, 'program> Body<'body, 'program> {
         self.lines.push(format!("if (!{holds}) then"));
         self.lines.push("  throw Throwable.Thrown".to_owned());
         self.path = self.path.branch(condition.expression, true);
+    }
+
+    /// The `when`s a method takes from the methods it replaces or implements, spec section 7: the `throw` it runs as
+    /// first where none of them holds, asked one after the other, as the check at run time asks them. Each is the
+    /// `Class.«method$when»` of the file that writes it, which takes the arguments by place.
+    pub(super) fn taken_when(
+        &mut self,
+        span: Span,
+        taken: &[MethodIdentifier],
+        is_static: bool,
+        parameters: &FunctionLikeParameterList,
+    ) {
+        if taken.is_empty() {
+            return;
+        }
+
+        let mut depth = 0;
+        for method in taken {
+            let declaring = self.reached_name(method.get_class_name());
+            let Some(facts) = self.reach.method(declaring, method.get_method_name().as_bytes()) else {
+                let what =
+                    format!("the method {}.{}", names::short_name(declaring.as_bytes()), method.get_method_name());
+                self.unmodeled(span, what, issues::BODYLESS);
+                return;
+            };
+            let name = format!("{}$when", facts.name);
+            let key = names::member(&names::full_name(declaring.as_bytes()), name.as_bytes());
+            let mut parts = vec![key.clone()];
+            if !is_static {
+                // A class above holds its own value in the structure. An interface's value is coerced.
+                let mut above = self.reach.class(self.class).and_then(|reached| reached.parent);
+                while above.is_some_and(|parent| !self.reach.same_class(parent, declaring)) {
+                    above = above.and_then(|parent| self.reach.class(parent)).and_then(|reached| reached.parent);
+                }
+                let this = "this".to_owned();
+                parts.push(if above.is_some() { self.upcast(span, this, self.class, declaring) } else { this });
+            }
+            parts.extend(parameters.parameters.iter().map(|parameter| {
+                names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name))
+            }));
+            self.use_of(declaring, &key, format!("{}.{}", names::short_name(declaring.as_bytes()), facts.name), None);
+            self.lines.push(format!("{}if !(← {}) then", "  ".repeat(depth), parts.join(" ")));
+            depth += 1;
+        }
+        self.lines.push(format!("{}throw Throwable.Thrown", "  ".repeat(depth)));
     }
 
     /// `statements` in order. The statements after an `if` whose block returns run where its condition does not hold.

@@ -27,8 +27,6 @@ pub(crate) const TYPE_TEST: &str = "It reads types while the code runs.";
 pub(crate) const STATIC_PROPERTY: &str = "It is state outside the arguments.";
 pub(crate) const LAZY: &str = "A lazy sequence has no value to reason about.";
 pub(crate) const EXTERN: &str = "Its body is native code, which a law cannot read.";
-pub(crate) const INHERITED_CONDITION: &str =
-    "A law cannot read the `when` it takes from a method it replaces or implements.";
 pub(crate) const RESERVED_NAME: &str =
     "The checker gives every class a member of that name, so a law cannot reach a member that has it.";
 pub(crate) const PLAIN_PHP: &str =
