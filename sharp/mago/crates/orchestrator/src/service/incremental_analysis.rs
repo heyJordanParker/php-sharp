@@ -2423,47 +2423,6 @@ impl IncrementalAnalysisService {
         self.drop_stale_effects();
     }
 
-    /// Takes in that the compiled files of `classes`, each a lowercase class name, changed: starts again each extension
-    /// interpreter that loaded one or failed to, since PHP declares a class once, and gives up what the last analysis found
-    /// in each file whose extension callbacks read one, and in each file that declares one when the pass's reads read
-    /// one, so the next [`analyze_incremental()`](Self::analyze_incremental) given the returned files
-    /// analyzes them again. A callback reads every class its worker loaded before it ran.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the external analyzer failed to start.
-    pub fn reload_classes(&mut self, classes: &HashSet<Word>) -> Result<Vec<FileId>, OrchestratorError> {
-        if classes.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let names: Vec<&[u8]> = classes.iter().map(Word::as_bytes).collect();
-        self.plugin_registry
-            .reload_external_workers_holding(&names)
-            .map_err(mago_analyzer::error::AnalysisError::from)?;
-        let declaring: HashSet<FileId> = if self.class_logs.read_any(&self.pass_reads, classes) {
-            self.codebase
-                .class_likes
-                .values()
-                .filter(|class| classes.contains(&mago_word::ascii_lowercase_word(class.original_name.as_bytes())))
-                .map(|class| class.span.file_id)
-                .collect()
-        } else {
-            HashSet::default()
-        };
-
-        let logs = &self.class_logs;
-        Ok(self
-            .file_states
-            .iter_mut()
-            .filter(|(file_id, state)| declaring.contains(file_id) || logs.read_any(&state.reads.extension, classes))
-            .map(|(file_id, state)| {
-                state.content_hash = [0; 16];
-                *file_id
-            })
-            .collect())
-    }
-
     /// Gives each method of the populated `codebase` that takes its return from its body, unless a file of `skipped`
     /// declares it, the return it declares, which the analysis then replaces with what its body returns, as an
     /// analysis from scratch does: a file `scanned` gave it just now, and any other file's comes from its last scan.

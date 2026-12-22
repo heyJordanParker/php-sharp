@@ -34,25 +34,17 @@
 //! for debugging or testing purposes.
 
 use std::borrow::Cow;
-use std::hash::DefaultHasher;
-use std::hash::Hasher;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc;
-use std::time::Duration;
 use std::time::Instant;
 
 use clap::ColorChoice;
 use clap::Parser;
-use notify::EventKind;
-use notify::RecursiveMode;
 
 use mago_analyzer::code::IssueCode;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
-use mago_composer::autoload::MAPS;
-use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
 use mago_database::DatabaseReader;
@@ -62,9 +54,6 @@ use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
-use mago_database::watcher::DatabaseWatcher;
-use mago_database::watcher::WatchOptions;
-use mago_database::watcher::start_watcher;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_orchestrator::Orchestrator;
@@ -78,39 +67,23 @@ use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_sharp_lean::Lean;
 use mago_word::Word;
-use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
 use crate::commands::args::reporting::ReportingArgs;
-use crate::commands::compile::HostsChange;
-use crate::commands::compile::HostsCompile;
 use crate::commands::compile::Loaded;
-use crate::commands::compile::Recompiled;
 use crate::commands::compile::compile_for_hosts;
 use crate::commands::compile::compile_with_hosts;
 use crate::commands::compile::hosts_key;
 use crate::commands::compile::is_package_file;
-use crate::commands::compile::release_hosts_folders;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
 use crate::error::Error;
-use crate::extensions::host_code_folder;
-use crate::extensions::host_source_files;
-use crate::extensions::initialize_external_analyzer;
-use crate::extensions::is_code_file;
 use crate::extensions::start_external_analyzer;
-use crate::service::IssueProcessor;
 use crate::utils::create_orchestrator;
 use crate::utils::git;
-
-/// The outcome of a watch mode session.
-enum WatchOutcome {
-    /// A restart was requested due to a configuration, baseline, or dependency file change.
-    Restart(String),
-}
 
 /// Command for performing static type analysis on PHP code.
 ///
@@ -160,21 +133,6 @@ pub struct AnalyzeCommand {
     #[arg(long, default_value_t = false)]
     pub no_stubs: bool,
 
-    /// Enable watch mode for continuous analysis (experimental).
-    ///
-    /// When enabled, the analyzer watches the workspace for file changes and
-    /// automatically re-runs analysis whenever PHP files are modified,
-    /// created, or deleted. This provides instant feedback during development.
-    ///
-    /// The analyzer also watches the Composer files (`composer.json`,
-    /// `composer.lock`) for changes.
-    /// When any of these files change, the analyzer automatically restarts
-    /// with the updated configuration.
-    ///
-    /// Press Ctrl+C to stop watching.
-    #[arg(long, default_value_t = false)]
-    pub watch: bool,
-
     /// Keep the extension hosts' run in the `.sharp` folder, as `compile` does, which `build` sets.
     #[arg(skip)]
     pub keeps_hosts_run: bool,
@@ -183,7 +141,7 @@ pub struct AnalyzeCommand {
     ///
     /// Outputs a JSON array of all issue code strings that the analyzer
     /// can report. Useful for tooling integration and documentation.
-    #[arg(long, conflicts_with_all = ["path", "no_stubs", "watch", "reporting_target", "reporting_format"])]
+    #[arg(long, conflicts_with_all = ["path", "no_stubs", "reporting_target", "reporting_format"])]
     pub list_codes: bool,
 
     /// Only analyze files that are staged in git.
@@ -192,14 +150,14 @@ pub struct AnalyzeCommand {
     /// currently staged for commit and analyze only those files.
     ///
     /// Fails if not in a git repository.
-    #[arg(long, conflicts_with_all = ["path", "list_codes", "watch"])]
+    #[arg(long, conflicts_with_all = ["path", "list_codes"])]
     pub staged: bool,
 
     /// Read the file content from stdin and use the given path for baseline and reporting.
     ///
     /// Intended for editor integrations: pipe unsaved buffer content and pass the real file path
     /// so baseline entries and issue locations use the correct path.
-    #[arg(long, conflicts_with_all = ["list_codes", "watch", "staged"])]
+    #[arg(long, conflicts_with_all = ["list_codes", "staged"])]
     pub stdin_input: bool,
 
     /// Hidden flag to catch `--only` usage and show a helpful error.
@@ -267,11 +225,6 @@ impl AnalyzeCommand {
             println!("{}", serde_json::to_string_pretty(&codes)?);
 
             return Ok(ExitCode::SUCCESS.into());
-        }
-
-        // Check if watch mode is enabled early, since it needs a restart loop
-        if self.watch {
-            return self.run_watch_loop(configuration, color_choice).map(CommandOutcome::from);
         }
 
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
@@ -567,6 +520,12 @@ impl AnalyzeCommand {
         Ok(outcome)
     }
 
+    /// The function the server calls to decode the prelude's codebase for each analysis from scratch.
+    fn prelude(&self) -> fn() -> (CodebaseMetadata, SymbolReferences) {
+        if self.no_stubs { Default::default } else { decode_prelude }
+    }
+
+
     /// Decodes the prelude's stub files, which join the workspace database, or none with `--no-stubs`.
     ///
     /// The server decodes the prelude's codebase itself, through [`Self::prelude`].
@@ -575,159 +534,6 @@ impl AnalyzeCommand {
             Prelude::default().database
         } else {
             Prelude::decode_database(mago_prelude::ENCODED).expect("Failed to decode embedded prelude")
-        }
-    }
-
-    /// The function the server calls to decode the prelude's codebase for each analysis from scratch.
-    fn prelude(&self) -> fn() -> (CodebaseMetadata, SymbolReferences) {
-        if self.no_stubs { Default::default } else { decode_prelude }
-    }
-
-    /// Wraps watch mode in a restart loop.
-    ///
-    /// When configuration files, baseline files, or Composer files change,
-    /// the watch session restarts with the reloaded configuration, in a thread pool of its `threads` and `stack-size`.
-    /// The watcher of those files is live before each load of the configuration, so a change made after `mago` first
-    /// read it restarts the watch too.
-    fn run_watch_loop(&self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let (mut restart_watcher, mut configuration) = watch_and_reload(configuration)?;
-        loop {
-            let restart_reasons = &mut restart_watcher.reasons;
-            match session_thread_pool(&configuration)?
-                .install(|| self.run_watch_session(&configuration, color_choice, restart_reasons))?
-            {
-                WatchOutcome::Restart(reason) => {
-                    tracing::info!("Restarting analysis: {reason}");
-
-                    // The restart watcher stops here, once the next one is live.
-                    (restart_watcher, configuration) = watch_and_reload(configuration)?;
-                }
-            }
-        }
-    }
-
-    /// Runs one watch session under `configuration`, until a change to `restart_reasons`' files restarts it.
-    ///
-    /// `restart_reasons` is borrowed mutably, which lets the session move to the thread pool it runs in.
-    fn run_watch_session(
-        &self,
-        configuration: &Configuration,
-        color_choice: ColorChoice,
-        restart_reasons: &mut mpsc::Receiver<String>,
-    ) -> Result<WatchOutcome, Error> {
-        let mut orchestrator = create_orchestrator(configuration, color_choice, false, true);
-        analyze_the_whole_workspace_without_paths(&mut orchestrator);
-        let scope = if self.path.is_empty() {
-            None
-        } else {
-            Some(scope_to(&mut orchestrator, &configuration.source.workspace, &self.path)?)
-        };
-        orchestrator.autoload_vendor(&configuration.source.workspace)?;
-
-        // The watcher reports each change from here on before the hosts' compile or the analysis reads a file, so
-        // an edit made after a file is read reaches it, and one made before is in what was read.
-        tracing::info!("Starting watch mode. Press Ctrl+C to stop.");
-        let workspace = &configuration.source.workspace;
-        let mut watcher =
-            DatabaseWatcher::new(Database::new(orchestrator.database_configuration(workspace, true).into_static()));
-        watcher.watch(WatchOptions { poll_interval: Some(Duration::from_millis(500)), ..Default::default() })?;
-
-        let mut hosts = HostsCompile::new(configuration)?;
-        hosts.recompile(watcher.database(), &[])?;
-        if let Some(external_analyzer) = initialize_external_analyzer(
-            hosts.extension_hosts(),
-            configuration.php_version,
-            &[],
-            false,
-            &configuration.environment,
-        )
-        .map_err(|error| mago_orchestrator::OrchestratorError::General(error.to_string()))?
-        {
-            orchestrator.set_external_analyzer(external_analyzer);
-        }
-        let database = orchestrator.load_database(workspace, true, Some(self.prelude_database()), None)?.into_static();
-        *watcher.database_mut() = database;
-
-        self.run_watch_mode(orchestrator, configuration, color_choice, scope, watcher, hosts, restart_reasons)
-    }
-
-    /// Runs in watch mode, continuously monitoring for file changes and re-analyzing.
-    ///
-    /// `watcher` holds the files the watch watches and reports each change to them, `hosts` compiles each change for
-    /// the extension hosts, and `restart_receiver` reports each change to the configuration, baseline and Composer
-    /// files, for which it returns `WatchOutcome::Restart` so the caller can reload configuration and restart. Each
-    /// report renders from the server's database, which also holds each file the autoload maps served, as the one-shot
-    /// command's does.
-    #[allow(clippy::too_many_arguments)]
-    fn run_watch_mode(
-        &self,
-        orchestrator: Orchestrator<'_>,
-        configuration: &Configuration,
-        color_choice: ColorChoice,
-        scope: Option<WorkspaceMatcher>,
-        mut watcher: DatabaseWatcher<'static>,
-        mut hosts: HostsCompile,
-        restart_receiver: &mpsc::Receiver<String>,
-    ) -> Result<WatchOutcome, Error> {
-        let mut server = Server::new(watcher.database().clone(), self.prelude(), server_settings(&orchestrator));
-
-        tracing::info!("Watching {} for changes...", configuration.source.workspace.display());
-        tracing::info!("Running initial analysis...");
-
-        let mut issues = server.analyze()?.issues;
-        let lean = lean_of(configuration)?;
-        issues.extend(server.law_refusals(&lean, in_scope(scope.as_ref()))?);
-
-        let processor = self.reporting.get_processor(
-            color_choice,
-            configuration.editor_url.clone(),
-            Level::Error,
-            &configuration.source.workspace,
-        );
-
-        report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
-
-        tracing::info!("Initial analysis complete. Watching for changes...");
-
-        loop {
-            // Check for restart triggers (config, baseline, composer changes).
-            if let Ok(reason) = restart_receiver.try_recv() {
-                return Ok(WatchOutcome::Restart(reason));
-            }
-
-            // The hosts read nothing until the next analysis, so other runs may compile into their folder meanwhile.
-            release_hosts_folders();
-            let changed_file_ids = watcher.wait()?;
-            if changed_file_ids.is_empty() {
-                continue;
-            }
-
-            tracing::info!("Detected {} file change(s), re-analyzing...", changed_file_ids.len());
-
-            // A host's worker keeps each class it loaded, as PHP declares a class once, so the workers that loaded a
-            // class whose compiled file changed start again, and the files whose hooks read one are checked again. The
-            // classes a recompiled or deleted file declared in the last analysis count too: one it no longer declares
-            // changed.
-            let changed: Vec<Word> = match hosts.recompile(watcher.database(), &changed_file_ids)? {
-                HostsChange::Unchanged => Vec::new(),
-                HostsChange::Recompiled(Recompiled { files, classes }) => {
-                    let deleted =
-                        |file_id| changed_file_ids.contains(&file_id) && watcher.database().get_ref(&file_id).is_err();
-                    declared_classes(server.codebase(), |file_id| files.contains(&file_id) || deleted(file_id))
-                        .into_iter()
-                        .chain(classes)
-                        .collect()
-                }
-                HostsChange::Unknown => declared_classes(server.codebase(), |_| true),
-            };
-            *server.database_mut() = watcher.database().clone().into_static();
-            let read = server.reload_classes(changed)?;
-            let mut issues = server.analyze_incremental(&[changed_file_ids, read].concat())?.issues;
-            issues.extend(server.law_refusals(&lean, in_scope(scope.as_ref()))?);
-
-            report(&processor, &orchestrator, &mut server, issues, scope.as_ref());
-
-            tracing::info!("Analysis complete. Watching for changes...");
         }
     }
 }
@@ -747,43 +553,6 @@ fn lean_of(configuration: &Configuration) -> Result<Lean, Error> {
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.clone(), error))?;
 
     Ok(Lean::new(&root, configuration.threads, &configuration.environment))
-}
-
-fn declared_classes(codebase: &CodebaseMetadata, in_file: impl Fn(FileId) -> bool) -> Vec<Word> {
-    codebase
-        .class_likes
-        .values()
-        .filter(|class| in_file(class.span.file_id))
-        .map(|class| ascii_lowercase_word(class.original_name.as_bytes()))
-        .collect()
-}
-
-/// Reports one watch round's `issues` from `server`'s database. An issue that names a file the database lacks, as one
-/// deleted after the analysis read it, is left out, and the round that analyzes the file again reports it. A report that
-/// fails is logged, and the watch goes on to the next change.
-fn report(
-    processor: &IssueProcessor,
-    orchestrator: &Orchestrator<'_>,
-    server: &mut Server,
-    issues: IssueCollection,
-    scope: Option<&WorkspaceMatcher>,
-) {
-    let database = server.database();
-    let issues = match scope {
-        Some(scope) => fixes_only_in(scope, database, issues),
-        None => issues,
-    };
-    let issues: IssueCollection = issues
-        .into_iter()
-        .filter(|issue| {
-            issue.annotations.iter().all(|annotation| {
-                annotation.span.file_id.is_zero() || database.get_ref(&annotation.span.file_id).is_ok()
-            })
-        })
-        .collect();
-    if let Err(error) = processor.process_issues(orchestrator, server.database_mut(), issues) {
-        tracing::error!("Failed to report results: {error}");
-    }
 }
 
 /// Projects the orchestrator's resolved configuration down to what an analysis server needs.
@@ -1042,340 +811,4 @@ pub(crate) fn decode_prelude() -> (CodebaseMetadata, SymbolReferences) {
         Prelude::decode(mago_prelude::ENCODED).expect("Failed to decode embedded prelude");
 
     (metadata, symbol_references)
-}
-
-/// A watcher of the non-PHP files whose change restarts watch mode, and the reason it gives for each change.
-struct RestartWatcher {
-    /// Watches while it lives.
-    _watcher: Box<dyn notify::Watcher + Send>,
-    /// The [`restart_files`] it watches.
-    files: Vec<(PathBuf, &'static str)>,
-    /// A human-readable reason for each change to one of the files.
-    reasons: mpsc::Receiver<String>,
-}
-
-/// Starts the restart watcher of `configuration`'s files, then loads the configuration again under the same
-/// command-line flags and checks it as a fresh start does, so a change to one of the files that the load misses
-/// restarts the watch. A load or check that fails keeps `configuration`. While the loaded configuration names other
-/// files, it starts the watcher of those and loads again. Each watcher stops once the next is live.
-fn watch_and_reload(mut configuration: Configuration) -> Result<(RestartWatcher, Configuration), Error> {
-    let mut restart_watcher = setup_restart_watcher(&configuration)?;
-    loop {
-        let reloaded = match Configuration::load(configuration.cli_overrides.clone(), configuration.environment.clone())
-            .and_then(|reloaded| reloaded.check_versions().map(|()| reloaded))
-        {
-            Ok(reloaded) => reloaded,
-            Err(e) => {
-                tracing::error!("Failed to reload configuration: {e}");
-                tracing::info!("Continuing with previous configuration.");
-
-                return Ok((restart_watcher, configuration));
-            }
-        };
-        if restart_files(&reloaded) == restart_watcher.files {
-            return Ok((restart_watcher, reloaded));
-        }
-
-        restart_watcher = setup_restart_watcher(&reloaded)?;
-        configuration = reloaded;
-    }
-}
-
-/// Builds the thread pool a watch session runs its analysis in, from `configuration`'s `threads` and `stack-size`, as
-/// `mago` builds its global pool from the configuration it first loads.
-fn session_thread_pool(configuration: &Configuration) -> Result<rayon::ThreadPool, Error> {
-    Ok(rayon::ThreadPoolBuilder::new()
-        .num_threads(configuration.threads)
-        .stack_size(configuration.stack_size)
-        .build()?)
-}
-
-/// The non-PHP files whose change restarts watch mode, each with a label for the reason:
-/// - `sharp.toml`, `composer.json` and `composer.lock` (if present)
-/// - Composer's autoload maps in the vendor folder, which serve the analysis the folder's plain PHP files
-/// - The code of each extension host, which its workers load once
-fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> {
-    let workspace = configuration.source.workspace.as_path();
-    let mut watch_files: Vec<(PathBuf, &'static str)> = Vec::new();
-
-    watch_files.push((workspace.join(mago_database::project::FILE), "sharp.toml"));
-    watch_files.push((workspace.join("composer.json"), "composer.json"));
-    watch_files.push((workspace.join("composer.lock"), "composer.lock"));
-    let composer = vendor_folder(workspace).unwrap_or_else(|_| workspace.join("vendor")).join("composer");
-    watch_files.extend(MAPS.map(|map| (composer.join(map), "Composer's autoload map")));
-    for (name, host) in configuration.extension_hosts.iter().filter(|(_, host)| host.enabled) {
-        watch_files.extend(host_source_files(name, host).into_iter().map(|file| (file, "extension host's code")));
-    }
-
-    watch_files
-        .into_iter()
-        .map(|(path, label)| (if path.is_absolute() { path } else { workspace.join(path) }, label))
-        .collect()
-}
-
-/// Starts a watcher of `configuration`'s [`restart_files`], which gives a human-readable reason for each change made
-/// to one after it returns, as [`start_watcher`] says.
-fn setup_restart_watcher(configuration: &Configuration) -> Result<RestartWatcher, Error> {
-    let workspace = configuration.source.workspace.as_path();
-    let (tx, rx) = mpsc::channel();
-    let files = restart_files(configuration);
-    let folders: Vec<PathBuf> = configuration
-        .extension_hosts
-        .iter()
-        .filter(|(_, host)| host.enabled)
-        .filter_map(|(name, host)| host_code_folder(name, host))
-        .map(|folder| folder.canonicalize().unwrap_or(folder))
-        .collect();
-
-    let mut watched_dirs: Vec<(PathBuf, RecursiveMode)> = Vec::new();
-    for folder in folders.iter().filter(|folder| folder.is_dir()) {
-        watched_dirs.push((folder.clone(), RecursiveMode::Recursive));
-    }
-    for (path, label) in &files {
-        let watch_dir = path.parent().unwrap_or(workspace);
-        if watched_dirs.iter().any(|(watched, _)| watched == watch_dir) {
-            continue;
-        }
-        if watched_dirs
-            .iter()
-            .any(|(watched, mode)| *mode == RecursiveMode::Recursive && watch_dir.starts_with(watched))
-        {
-            continue;
-        }
-        if watch_dir.is_dir() {
-            watched_dirs.push((watch_dir.to_path_buf(), RecursiveMode::NonRecursive));
-            tracing::debug!("Watching {label}: {}", path.display());
-        } else {
-            tracing::warn!("Could not watch {label} at {}: the folder does not exist", watch_dir.display());
-        }
-    }
-
-    let loaded: Vec<(PathBuf, &'static str, Option<u64>)> =
-        files.iter().map(|(path, label)| (path.clone(), *label, contents_hash(path))).collect();
-    let watched_folders = folders.clone();
-    let watcher = start_watcher(
-        move |res: Result<notify::Event, notify::Error>| {
-            if let Ok(event) = res
-                && let Some(reason) =
-                    restart_reason(&event, &loaded).or_else(|| code_folder_reason(&event, &watched_folders))
-            {
-                let _ = tx.send(reason);
-            }
-        },
-        &watched_dirs,
-        Duration::from_millis(500),
-    )?;
-
-    Ok(RestartWatcher { _watcher: watcher, files, reasons: rx })
-}
-
-/// The hash of the contents of the file at `path`, or none when it can't be read, as when it doesn't exist.
-fn contents_hash(path: &Path) -> Option<u64> {
-    let contents = std::fs::read(path).ok()?;
-    let mut hasher = DefaultHasher::new();
-    hasher.write(&contents);
-
-    Some(hasher.finish())
-}
-
-/// The reason `event` gives to restart watch mode: a change to one of the restart `files`, each given with the hash of
-/// the contents the session loaded. An event that names a restart file, or events the operating system dropped, as a
-/// `chmod -R` or a branch switch floods it into, restart it only when a file's contents differ from those it loaded:
-/// FSEvents also reports a write made just before the watcher started, as a project's files written as `mago` starts.
-fn restart_reason(event: &notify::Event, files: &[(PathBuf, &'static str, Option<u64>)]) -> Option<String> {
-    let named = |file: &Path| {
-        event.paths.iter().any(|path| match (path.canonicalize(), file.canonicalize()) {
-            (Ok(path), Ok(file)) => path == file,
-            _ => path == file,
-        })
-    };
-    let reported: Vec<&(PathBuf, &'static str, Option<u64>)> = if event.need_rescan() {
-        files.iter().collect()
-    } else if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)) {
-        files.iter().filter(|(path, _, _)| named(path)).collect()
-    } else {
-        return None;
-    };
-
-    let changed = reported.iter().find(|(path, _, loaded)| contents_hash(path) != *loaded);
-    if changed.is_none() && !reported.is_empty() {
-        tracing::info!("Each restart file the watcher reported holds what this session loaded.");
-    }
-
-    changed.map(|(path, label, _)| format!("{label} changed ({})", path.display()))
-}
-
-/// The reason `event` gives to restart watch mode when it creates or deletes a PHP or PHP# file under one of the
-/// extension hosts' code `folders`, which no restart file names, since a host may load any file of its folder.
-fn code_folder_reason(event: &notify::Event, folders: &[PathBuf]) -> Option<String> {
-    if !matches!(
-        event.kind,
-        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
-    ) {
-        return None;
-    }
-
-    event
-        .paths
-        .iter()
-        .find(|path| is_code_file(path) && folders.iter().any(|folder| path.starts_with(folder)))
-        .map(|path| format!("extension host's code created or deleted ({})", path.display()))
-}
-
-#[cfg(test)]
-mod tests {
-    use mago_php_version::PHPVersion;
-
-    use super::*;
-    use crate::config::CliOverrides;
-    use crate::config::Environment;
-
-    /// The configuration of the project in `root`, whose `composer.json` holds `manifest`.
-    fn load_project(
-        root: &Path,
-        manifest: &str,
-        cli_overrides: CliOverrides,
-        environment: Environment,
-    ) -> Configuration {
-        std::fs::write(root.join("composer.json"), manifest).unwrap();
-        Configuration::load(
-            CliOverrides { workspace: Some(root.to_path_buf()), no_version_check: true, ..cli_overrides },
-            environment,
-        )
-        .unwrap()
-    }
-
-    /// A change to `composer.json` made before its restart watcher is live, as one saved while `sharp` starts, is in
-    /// the configuration `watch_and_reload` returns, and the watcher it returns watches `composer.json`.
-    #[test]
-    fn a_composer_json_change_made_before_the_restart_watcher_is_live_is_loaded_and_watched() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("composer.json");
-        let configuration =
-            load_project(&root, r#"{"require": {"php": "^8.4"}}"#, CliOverrides::default(), Environment::new());
-        std::fs::write(&file, r#"{"require": {"php": "^8.3"}}"#).unwrap();
-
-        let (restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(configuration.php_version.to_string(), "8.3.0");
-        assert!(restart_watcher.files.contains(&(file, "composer.json")), "{:?}", restart_watcher.files);
-    }
-
-    /// An environment whose cache folder is under `directory`, where a project with an extension host has mago write
-    /// the SDK its analysis reads.
-    fn cache_environment(directory: &tempfile::TempDir) -> Environment {
-        Environment::from([(
-            std::ffi::OsString::from("XDG_CACHE_HOME"),
-            directory.path().join("cache").into_os_string(),
-        )])
-    }
-
-    /// `--no-extensions` keeps the extension hosts off when watch mode loads the configuration again.
-    #[test]
-    fn a_reload_keeps_the_extension_hosts_off_under_no_extensions() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let manifest = r#"{"extra": {"sharp": {"extension-hosts": {"logger": {"file": "host.php"}}}}}"#;
-        assert!(
-            load_project(&root, manifest, CliOverrides::default(), cache_environment(&directory))
-                .extension_hosts
-                .contains_key("logger")
-        );
-        let configuration = load_project(
-            &root,
-            manifest,
-            CliOverrides { no_extensions: true, ..Default::default() },
-            cache_environment(&directory),
-        );
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert!(configuration.extension_hosts.is_empty(), "{:?}", configuration.extension_hosts.keys());
-    }
-
-    /// A rescan, as a `chmod -R` or a branch switch floods the watcher into, restarts the watch only when a restart
-    /// file's contents differ from those the session loaded, whether it names no folder, as inotify's does, or the
-    /// folder that holds the file, as FSEvents' does. An edit to a restart file restarts it with the file's label.
-    #[test]
-    fn a_rescan_restarts_the_watch_only_when_a_restart_file_changed() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("composer.json");
-        std::fs::write(&file, r#"{"require": {"php": "^8.4"}}"#).unwrap();
-        let files = [(file.clone(), "composer.json", contents_hash(&file))];
-        let rescan = || notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
-
-        assert_eq!(restart_reason(&rescan(), &files), None);
-        assert_eq!(restart_reason(&rescan().add_path(root.clone()), &files), None);
-
-        std::fs::write(&file, r#"{"require": {"php": "^8.5"}}"#).unwrap();
-        let changed = Some(format!("composer.json changed ({})", file.display()));
-        assert_eq!(restart_reason(&rescan(), &files), changed);
-        assert_eq!(restart_reason(&rescan().add_path(root.clone()), &files), changed);
-        let edit = notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(file.clone());
-        assert_eq!(restart_reason(&edit, &files), changed);
-    }
-
-    /// FSEvents reports a write made just before the watcher started, as a project's files written as `mago` starts,
-    /// once the watcher is live. Such an event names a restart file that holds what the session loaded, which restarts
-    /// nothing, so the session keeps the hosts it started.
-    #[test]
-    fn an_event_that_names_an_unchanged_restart_file_restarts_nothing() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("composer.json");
-        std::fs::write(&file, "{}\n").unwrap();
-        let files = [(file.clone(), "composer.json", contents_hash(&file))];
-
-        let created = notify::Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(file.clone());
-        assert_eq!(restart_reason(&created, &files), None);
-
-        std::fs::write(&file, "{\"require\": {}}\n").unwrap();
-        assert_eq!(restart_reason(&created, &files), Some(format!("composer.json changed ({})", file.display())));
-    }
-
-    /// A reload reads the PHP version the edited `composer.json` gives, as a fresh start does, while a
-    /// `--php-version` passed on the command line still wins over it.
-    #[test]
-    fn a_reload_reads_the_edited_php_version_and_keeps_a_command_line_php_version() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let file = root.join("composer.json");
-
-        let configuration =
-            load_project(&root, r#"{"require": {"php": "^8.3"}}"#, CliOverrides::default(), Environment::new());
-        std::fs::write(&file, r#"{"require": {"php": "^8.5"}}"#).unwrap();
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(configuration.php_version, PHPVersion::PHP85);
-
-        let configuration = load_project(
-            &root,
-            r#"{"require": {"php": "^8.5"}}"#,
-            CliOverrides { php_version: Some(PHPVersion::PHP83), ..Default::default() },
-            Environment::new(),
-        );
-        std::fs::write(&file, r#"{"require": {"php": "^8.4"}}"#).unwrap();
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(configuration.php_version, PHPVersion::PHP83);
-    }
-
-    /// A reload to a PHP version a fresh start refuses keeps the previous configuration.
-    #[test]
-    fn a_reload_to_an_unsupported_php_version_keeps_the_previous_configuration() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-
-        let configuration =
-            load_project(&root, r#"{"require": {"php": "^8.3"}}"#, CliOverrides::default(), Environment::new());
-        std::fs::write(root.join("composer.json"), r#"{"require": {"php": "^7.4"}}"#).unwrap();
-
-        let (_restart_watcher, configuration) = watch_and_reload(configuration).unwrap();
-
-        assert_eq!(configuration.php_version, PHPVersion::PHP83);
-    }
 }

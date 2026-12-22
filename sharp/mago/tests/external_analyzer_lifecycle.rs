@@ -31,7 +31,6 @@ use mago_php_version::PHPVersion;
 use mago_reporting::IssueCollection;
 use mago_syntax::settings::ParserSettings;
 use mago_text_edit::Safety;
-use mago_word::word;
 use serde::Deserialize;
 
 use crate::common;
@@ -549,76 +548,8 @@ final class SpinningFile implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('acme/spinning', 'Spinning', '1.0.0', analyzerPlugins: [new SpinningFile()])))->run();
 "#;
 
-/// An extension host whose plugin `routes` has an after-file hook that looks up the class the file is named after, as
-/// `App\Route` for `src/Route.php`, which no file declares, so its worker logs the class as one it was asked for.
-const HOST_LOOKING_UP_A_CLASS: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Sharp\Analysis\Analyzer\AfterFileAnalysisContext;
-use Sharp\Analysis\Analyzer\AfterFileAnalysisHook;
-use Sharp\Analysis\Analyzer\Plugin;
-use Sharp\Analysis\Analyzer\PluginDefinition;
-use Sharp\Analysis\Analyzer\PluginRegistry;
-use Sharp\Analysis\Extension;
-use Sharp\Analysis\Worker;
-
-final class LooksUpARoute implements Plugin, AfterFileAnalysisHook
-{
-    public PluginDefinition $definition { get
-    {
-        return new PluginDefinition('routes', 'Routes', 'Looks up the route class.');
-    } }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerAfterFileAnalysisHook($this);
-    }
-
-    public array $requirements { get
-    {
-        return [];
-    } }
-
-    public function afterFileAnalysis(AfterFileAnalysisContext $context): void
-    {
-        class_exists('App\\' . basename($context->analysis->file, '.php'));
-    }
-}
-
 (new Worker(new Extension('acme/routes', 'Routes', '1.0.0', analyzerPlugins: [new LooksUpARoute()])))->run();
 "#;
-
-/// An extension host whose before-analysis hook looks up the class `Route`, which every file's analysis then reads.
-const HOST_LOOKING_UP_A_CLASS_BEFORE_ANALYSIS: &str = r#"<?php
-
-declare(strict_types=1);
-
-use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
-use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
-use Sharp\Analysis\Analyzer\Plugin;
-use Sharp\Analysis\Analyzer\PluginDefinition;
-use Sharp\Analysis\Analyzer\PluginRegistry;
-use Sharp\Analysis\Extension;
-use Sharp\Analysis\Worker;
-
-final class LooksUpTheRouteFirst implements Plugin, BeforeAnalysisHook
-{
-    public PluginDefinition $definition { get
-    {
-        return new PluginDefinition('routes', 'Routes', 'Looks up the route class before the analysis.');
-    } }
-
-    public function register(PluginRegistry $registry): void
-    {
-        $registry->registerBeforeAnalysisHook($this);
-    }
-
-    public function beforeAnalysis(BeforeAnalysisContext $context): void
-    {
-        class_exists('Route');
-    }
-}
 
 (new Worker(new Extension('acme/routes', 'Routes', '1.0.0', analyzerPlugins: [new LooksUpTheRouteFirst()])))->run();
 "#;
@@ -771,74 +702,6 @@ fn an_after_file_hook_that_computes_forever_fails_at_its_deadline_of_cpu_time() 
         error.to_string(),
         "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` made no progress for 500 ms of CPU time in the hooks of src/Route.php, in the hook `SpinningFile`"
     );
-}
-
-/// A file whose hook looked up a class is analyzed again once the class changes, and the worker that looked it up
-/// starts again, so the hook meets the class as it is now. The analysis keeps the worker's class log across analyses:
-/// a later analysis adds the classes the worker went on to load after the ones it had. So a class no hook looked up
-/// leaves every file as it was, and a file reads every class its worker loaded before its hook ran.
-#[test]
-fn a_file_whose_hook_looked_up_a_class_is_analyzed_again_when_the_class_changes() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
-    let registry = deadline_registry(HOST_LOOKING_UP_A_CLASS, temporary.path(), UNREACHED_BACKSTOP);
-    let mut database = deadline_database();
-    let mut service = IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        Settings::new(PHPVersion::PHP85),
-        ParserSettings::default(),
-        Arc::new(registry),
-    );
-    service.analyze().expect("the analysis should succeed");
-
-    let order = database.add(File::new(
-        Cow::Borrowed(b"src/Order.php"),
-        FileType::Host,
-        None,
-        Cow::Borrowed(b"<?php\n\nfinal class Order {}\n"),
-    ));
-    service.update_database(database.read_only());
-    service.analyze_incremental(Some(&[order])).expect("the analysis of the new file should succeed");
-
-    let other = service.reload_classes(&[word(b"app\\other")].into_iter().collect()).expect("no worker loaded it");
-    let ordered = service.reload_classes(&[word(b"app\\order")].into_iter().collect()).expect("the worker reloads");
-    let route = service.reload_classes(&[word(b"app\\route")].into_iter().collect()).expect("no worker holds it now");
-
-    assert_eq!(other, Vec::new());
-    assert_eq!(ordered, vec![order], "only the hook that looked it up read the later class");
-    let route: HashSet<FileId> = route.into_iter().collect();
-    assert_eq!(
-        route,
-        [order, FileId::new(b"src/Route.php")].into_iter().collect::<HashSet<_>>(),
-        "the later hook read the earlier class"
-    );
-}
-
-/// A class a before-analysis hook looked up, which every file reads, is analyzed again in the file that declares it,
-/// and the worker that looked it up starts again.
-#[test]
-fn a_class_a_before_analysis_hook_looked_up_rechecks_the_file_that_declares_it() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
-    common::require_php_sdk(repository);
-
-    let temporary = tempfile::tempdir().expect("temporary host directory should be created");
-    let registry = deadline_registry(HOST_LOOKING_UP_A_CLASS_BEFORE_ANALYSIS, temporary.path(), UNREACHED_BACKSTOP);
-    let database = deadline_database();
-    let mut service = IncrementalAnalysisService::new(
-        database.read_only(),
-        Default::default,
-        Settings::new(PHPVersion::PHP85),
-        ParserSettings::default(),
-        Arc::new(registry),
-    );
-    service.analyze().expect("the analysis should succeed");
-
-    let route = service.reload_classes(&[word(b"route")].into_iter().collect()).expect("the worker reloads");
-
-    assert_eq!(route, vec![FileId::new(b"src/Route.php")]);
 }
 
 /// A hook parses a text no file holds, and parses each analyzed file's own text, a PHP file's under a `.php` name and

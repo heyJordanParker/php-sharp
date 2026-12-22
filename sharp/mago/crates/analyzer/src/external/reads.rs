@@ -283,14 +283,6 @@ impl ClassLogs {
         }
     }
 
-    /// Whether `reads` read one of `classes`, each a lowercase class name: an entry of a worker's log before the end
-    /// `reads` gives that worker.
-    #[must_use]
-    pub fn read_any(&self, reads: &ExtensionReads, classes: &HashSet<Word>) -> bool {
-        reads.classes.iter().any(|(worker, end)| {
-            self.0.get(worker).is_some_and(|log| log.iter().take(*end as usize).any(|class| classes.contains(class)))
-        })
-    }
 }
 
 /// What one file's extension hooks and providers read from the codebase, whose sets encode in the order of their items.
