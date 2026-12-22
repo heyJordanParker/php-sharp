@@ -225,10 +225,17 @@ pub fn why_installed(workspace: &Path, name: &str) -> Result<(), String> {
 ///
 /// With what `sharp` prints when the project has no lock or a registry can't be read.
 pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), String> {
+    const NONE: &str = "sharp.toml has no packages.";
+    if read_packages(workspace)?.is_some_and(|listed| listed.dependencies.is_empty()) {
+        println!("{NONE}");
+
+        return Ok(());
+    }
+
     let lock = lock(workspace)?;
     if !outdated && !vulnerable {
         let rows = lock.packages.iter().map(|package| vec![package.name.clone(), package.version.clone()]);
-        print_table(&["Package", "Locked"], rows.collect(), "sharp.toml has no packages.");
+        print_table(&["Package", "Locked"], rows.collect(), NONE);
 
         return Ok(());
     }
