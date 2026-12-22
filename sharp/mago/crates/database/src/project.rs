@@ -19,10 +19,14 @@ use serde_json::Value;
 pub const FILE: &str = "sharp.toml";
 
 /// The tables `sharp.toml` takes.
-const TABLES: [&str; 4] = ["workspace", "server", "extension-hosts", "tasks"];
+const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
 
 const TASK_KEYS: [&str; 9] =
     ["args", "clean-env", "cmd", "cwd", "depends-on", "description", "env", "inputs", "outputs"];
+
+/// The keys of `sharp.toml`'s `[container]` table.
+const CONTAINER_KEYS: [&str; 9] =
+    ["base-image", "env", "labels", "platforms", "ports", "registry", "repository", "tags", "user"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
 const WORKSPACE_KEYS: [&str; 4] = ["name", "version", "namespace", "exclude"];
@@ -166,8 +170,22 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     autoload_dev.insert("psr-4".to_owned(), psr4("Tests\\", "tests/"));
     manifest.insert("autoload-dev".to_owned(), Value::Object(autoload_dev));
 
+    if let Some(container) = table.get("container") {
+        let Some(container) = container.as_table() else {
+            return Err(format!("{FILE}'s [container] is a table."));
+        };
+        for key in container.keys() {
+            if !CONTAINER_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "{FILE}'s [container] has no key `{key}`. It takes: {}.",
+                    CONTAINER_KEYS.join(", ")
+                ));
+            }
+        }
+    }
+
     let mut sharp = Map::new();
-    for name in ["server", "extension-hosts"] {
+    for name in ["server", "extension-hosts", "container"] {
         if let Some(value) = table.get(name) {
             if !value.is_table() {
                 return Err(format!("{FILE}'s [{name}] is a table."));
@@ -537,6 +555,21 @@ mod tests {
 
         assert_eq!(manifest.pointer("/autoload/psr-4/Acme\\Shop\\").and_then(Value::as_str), Some("app/"));
         assert_eq!(manifest.pointer("/autoload-dev/psr-4/Tests\\").and_then(Value::as_str), Some("tests/"));
+    }
+
+    #[test]
+    fn a_container_table_reaches_the_manifest_and_an_unknown_key_is_refused() {
+        let head = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme.Shop\"\n";
+
+        let manifest = manifest(&format!("{head}[container]\nports = [8080]\n"), None).unwrap();
+        let refusal = super::manifest(&format!("{head}[container]\nport = 8080\n"), None).unwrap_err();
+
+        assert_eq!(manifest.pointer("/extra/sharp/container/ports/0").and_then(Value::as_i64), Some(8080));
+        assert_eq!(
+            refusal,
+            "sharp.toml's [container] has no key `port`. It takes: base-image, env, labels, platforms, ports, registry, \
+             repository, tags, user."
+        );
     }
 
     #[test]

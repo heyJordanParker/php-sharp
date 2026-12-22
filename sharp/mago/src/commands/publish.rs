@@ -11,6 +11,8 @@
 //! of that build loads it from there, as `sharp.library_code` says.
 
 use std::path::Path;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
@@ -29,7 +31,9 @@ use crate::commands::compile::CompileCommand;
 use crate::commands::compile::EXPORTS;
 use crate::commands::compile::compile_code;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::restore::RestoreCommand;
 use crate::config::Configuration;
+use crate::container;
 use crate::error::Error;
 
 /// The folder of the `.sharp` folder that holds the code of each compiled file, under a folder named by the engine's
@@ -46,11 +50,33 @@ const BUILD_HASH_LENGTH: usize = 16;
 /// Command that compiles the project and keeps only what the runtime reads of the `.sharp` folder.
 #[derive(Parser, Debug, Default)]
 #[command(name = "publish")]
-pub struct PublishCommand {}
+pub struct PublishCommand {
+    /// Builds a container image of the project, with no Dockerfile and no Docker, and loads it into Docker or Podman.
+    #[arg(long)]
+    pub container: bool,
+
+    /// Pushes the image to this registry, as `ghcr.io/acme`, in place of loading it.
+    #[arg(long, requires = "container")]
+    pub registry: Option<String>,
+
+    /// Tags the image, as `1.4.0`. Repeat it for several tags.
+    #[arg(long = "tag", requires = "container")]
+    pub tags: Vec<String>,
+
+    /// Builds the image for these platforms, as `linux/amd64,linux/arm64`.
+    #[arg(long = "platform", requires = "container")]
+    pub platforms: Vec<String>,
+
+    /// Writes the image to this file as an OCI archive.
+    #[arg(long, requires = "container")]
+    pub archive: Option<PathBuf>,
+}
 
 impl PublishCommand {
     /// Compiles as [`CompileCommand::execute`] does, with the same output. When a file is refused, it deletes nothing
-    /// and returns the compile's outcome. Otherwise it deletes every file of the `.sharp` folder the runtime never
+    /// and returns the compile's outcome. With `--container` it leaves the `.sharp` folder as the compile wrote it, so
+    /// a second publish of an unchanged project compiles nothing, and publishes a copy of it into the image. Otherwise
+    /// it deletes every file of the `.sharp` folder the runtime never
     /// reads, every generation but the newest, and every object of the folder's store that generation doesn't reach,
     /// then writes the code of each compiled file of the newest generation under [`LIBRARY_CODE`].
     ///
@@ -60,18 +86,83 @@ impl PublishCommand {
     /// code, or of writing a file.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let workspace = configuration.source.workspace.clone();
+        if self.container && RestoreCommand.execute(&workspace) != ExitCode::SUCCESS {
+            return Ok(CommandOutcome {
+                exit_code: ExitCode::FAILURE,
+                changed_files: std::collections::BTreeMap::new(),
+                summary: None,
+                carries: Default::default(),
+            });
+        }
         let outcome = CompileCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
             return Ok(outcome);
         }
         let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace, error))?;
         let compiled_folder = root.join(unit::COMPILED_FOLDER);
-        let tree = keep_what_the_runtime_reads(&compiled_folder)?;
-        let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
-        write_code(&objects, tree, Path::new(""), &compiled_folder)?;
+        if !self.container {
+            publish_folder(&compiled_folder)?;
+
+            return Ok(outcome);
+        }
+        let staging = tempfile::tempdir().map_err(|error| DatabaseError::io(IOAction::WriteFile, &root, error))?;
+        let published = staging.path().join(unit::COMPILED_FOLDER);
+        for name in [AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS] {
+            copy(&compiled_folder.join(name), &published.join(name))?;
+        }
+        publish_folder(&published)?;
+        let options = container::Options {
+            registry: self.registry,
+            tags: self.tags,
+            platforms: self.platforms,
+            archive: self.archive,
+        };
+        match container::publish(&root, &published, &options) {
+            Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
+            Err(message) => {
+                eprintln!("error: {message}");
+
+                return Ok(CommandOutcome { exit_code: ExitCode::FAILURE, ..outcome });
+            }
+        }
 
         Ok(outcome)
     }
+}
+
+/// Keeps in the `.sharp` folder `compiled_folder` only what the runtime reads, and writes the code of its compiled files.
+///
+/// # Errors
+///
+/// Returns the error of reading or deleting a file of the folder, of compiling a tree to code, or of writing a file.
+fn publish_folder(compiled_folder: &Path) -> Result<(), Error> {
+    let tree = keep_what_the_runtime_reads(compiled_folder)?;
+    let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
+    write_code(&objects, tree, Path::new(""), compiled_folder)?;
+
+    Ok(())
+}
+
+/// Copies the file or folder `source` to `destination`.
+///
+/// # Errors
+///
+/// Returns the error of reading `source` or of writing `destination`.
+fn copy(source: &Path, destination: &Path) -> Result<(), DatabaseError> {
+    let copied = |error| DatabaseError::io(IOAction::WriteFile, destination, error);
+    if !source.is_dir() {
+        let parent = destination.parent().unwrap_or(destination);
+        std::fs::create_dir_all(parent).map_err(copied)?;
+
+        return std::fs::copy(source, destination).map(|_| ()).map_err(copied);
+    }
+    std::fs::create_dir_all(destination).map_err(copied)?;
+    for entry in std::fs::read_dir(source).map_err(|error| DatabaseError::io(IOAction::OpenFolder, source, error))? {
+        let name = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, source, error))?.file_name();
+        copy(&source.join(&name), &destination.join(&name))?;
+    }
+
+    Ok(())
 }
 
 /// Deletes from the `.sharp` folder `compiled_folder` everything but [`AUTOLOAD`], [`CLASSES`], [`EXPORTS`], the newest
