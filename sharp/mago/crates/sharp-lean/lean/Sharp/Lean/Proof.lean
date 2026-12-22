@@ -1,11 +1,22 @@
-import Sharp.Lean.Law
-import Lean.Elab.Tactic.BuiltinTactic
-import Lean.Elab.Tactic.Simp
-import Lean.Elab.Tactic.Omega
-import Lean.Elab.Tactic.Grind
-import Lean.Elab.Tactic.Decide
-import Lean.Elab.Tactic.Split
-import Lean.Elab.Tactic.Unfold
+module
+
+public import Sharp.Lean.Law
+public import Lean.Elab.Tactic.BuiltinTactic
+meta import Lean.Elab.Tactic.BuiltinTactic
+public import Lean.Elab.Tactic.Simp
+meta import Lean.Elab.Tactic.Simp
+public import Lean.Elab.Tactic.Omega
+meta import Lean.Elab.Tactic.Omega
+public import Lean.Elab.Tactic.Grind
+meta import Lean.Elab.Tactic.Grind
+public import Lean.Elab.Tactic.Decide
+meta import Lean.Elab.Tactic.Decide
+public import Lean.Elab.Tactic.Split
+meta import Lean.Elab.Tactic.Split
+public import Lean.Elab.Tactic.Unfold
+meta import Lean.Elab.Tactic.Unfold
+
+public meta section
 
 /-!
 The steps of the proof Mago writes for a PHP# law, from its body or, for a law without one, from its claim alone.
