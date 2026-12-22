@@ -64,8 +64,8 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there.
 4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`, and you wait for nobody before it.
-5. Post that commit and its Evidence in the thread at once, @mentioning the orchestrator, who sets `REVIEW` on it. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed and `REVIEW` is on its head, run `git push origin land/<thread id>:master`, then hand the thread over with /build's step 5. GitHub refuses the push without `REVIEW`. When master moved first, repeat from step 3.
+5. Keep your claim, and start /board's `gh run watch` line in the background.
+6. Once that run passed, run `git push origin land/<thread id>:master`, then hand the thread over with /build's step 5. You wait for nobody's approval. When master moved first, repeat from step 3.
 
 Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
 

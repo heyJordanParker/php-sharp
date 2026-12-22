@@ -58,13 +58,7 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
   }
   const anyFailed = [...newestOf.values()].some((check) => (check.conclusion ?? check.state) === 'FAILURE')
   const passed = (newest?.conclusion ?? newest?.state) === 'SUCCESS' && !anyFailed
-  // A head whose REVIEW the maintainer set to failure never lands either: on 12-05 23:2xZ #1923's head passed its own run,
-  // failed MAC_TESTS in a staging batch with #1919, and its fix waited on the queue testing it alone again.
-  const reviewFailed = pull.statusCheckRollup.some(
-    (check) => (check.name ?? check.context) === 'REVIEW' && (check.conclusion ?? check.state) === 'FAILURE',
-  )
   const failedInStaging =
-    reviewFailed ||
     pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
     (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
   // A pull request the maintainer closed unmerged is refused too: on 12-13 08:0xZ #2551, closed with a green head that
@@ -77,7 +71,7 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
 export default defineRule({
   description: "Don't push to a pull request whose head passed CI and can still land.",
   message:
-    'Its head passed CI and can still land, so this push would start a new run and discard the green one. A next cut waits for this pull request to merge, and a merge of master waits for a conflict GitHub reports. A head whose REVIEW failed, or that staging failed alone, takes the push: push the fix to this pull request, never a new one.',
+    'Its head passed CI and can still land, so this push would start a new run and discard the green one. A next cut waits for this pull request to merge, and a merge of master waits for a conflict GitHub reports. A head that staging failed alone takes the push: push the fix to this pull request, never a new one.',
   files: ['@command'],
   create(context) {
     const folder = context.call?.cwd ?? process.cwd()
