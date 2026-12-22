@@ -330,7 +330,7 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
 /// Whether `class` is a library's to `module`, which binds it, so the class has no folder in the project: the class is
 /// the standard library's, or `module` is the project's own and the class isn't. A package's `composer.json` says
 /// `"type": "library"`, so a project of that type keeps each of its own classes in its folder.
-fn is_a_librarys_class(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, module: &ModuleMetadata) -> bool {
+fn is_library_class(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, module: &ModuleMetadata) -> bool {
     codebase.is_standard_library_file(class.span.file_id)
         || (!codebase.is_project_file(class.span.file_id)
             && codebase.is_project_file(FileId::new(module.file.as_bytes())))
@@ -353,7 +353,7 @@ fn check_class_services(
         return;
     };
 
-    let listed = binder.filter(|module| is_a_librarys_class(context.codebase, class, module));
+    let listed = binder.filter(|module| is_library_class(context.codebase, class, module));
     let namespace = services.start(class, listed);
     // The help names the listing module's file, unless it is the standard library's, which the project can't edit.
     let listed = listed.filter(|module| module.namespace.as_bytes() != STANDARD_LIBRARY_NAMESPACE.as_bytes());
@@ -563,7 +563,7 @@ impl<'ctx> Services<'ctx> {
             let class = codebase.get_class_like(class)?;
             let constructor = codebase.get_declaring_method(class.name, word("__construct"));
             let served = constructor.map_or_else(Vec::new, |constructor| {
-                let listed = is_a_librarys_class(codebase, class, module).then_some(module);
+                let listed = is_library_class(codebase, class, module).then_some(module);
 
                 serve(&self.start(class, listed), Some(class.original_name), &constructor.parameters)
             });
