@@ -53,8 +53,20 @@ Sees: `sharp run Hello.sharp` prints the build's INFO lines, then the program's 
 Goes to: the program, until it ends.
 
 ## Watch a project
-Sees: `sharp watch` prints the build's INFO lines, then the program's output.
+Sees: `sharp watch` prints the build's INFO lines, then the program's output. A save prints "app/Till.sharp changed.", the build's lines, and the program starts again. A failed save prints the errors, then "error: the build failed. The app keeps running until the next save.".
 Goes to: stays, until the developer stops it.
+
+## Build on each save
+Sees: `sharp build --watch` prints the build's lines, then "Watching for changes. Press Ctrl+C to stop.". A save prints "app/Till.sharp changed.", then what `sharp build` prints, errors included, then the watching line again.
+Goes to: stays, with each save compiled into .sharp/, until the developer stops it.
+
+## Run a task
+Sees: `sharp task seed` prints "migrate: sharp database update", that command's output, then "seed: …" and its output, and exits with the last command's code. A task with nothing to do prints "assets: up to date". A name sharp.toml doesn't have prints an error listing the ones it has, and exits 1.
+Goes to: the shell.
+
+## List the tasks
+Sees: `sharp task` prints each task with its arguments and description, without those whose name starts with an underscore, and exits 0.
+Goes to: the shell.
 
 ## Run the tests
 Sees: `sharp test` prints the build's INFO lines and "Test run with 1 test passed after 0.041 seconds.", and exits 0. A failed test prints its file, line and both values, and exits 1.

@@ -20,6 +20,7 @@
 - A PHP# developer can check a project.
 - A PHP# developer can have a project's laws proven.
 - A PHP# developer can compile a project.
+- A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.
 - A PHP# developer can apply a project's fixes.
 - A PHP# developer can publish a project with only what the runtime reads.
