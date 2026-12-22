@@ -387,7 +387,7 @@ static bool sharp_pool_copy_object(sharp_pool_copier *copier, zval *to, zval *fr
 
 		return true;
 	}
-	if (!table && (sharp_pool_keeps_state(ce) || object_init_ex(to, ce) != SUCCESS)) {
+	if (!table && (sharp_pool_keeps_state(ce) || object_init_to_build(to, ce) != SUCCESS)) {
 		return false;
 	}
 	if (table) {
