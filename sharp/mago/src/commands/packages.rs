@@ -10,7 +10,7 @@ use chrono::DateTime;
 use chrono::NaiveDate;
 use chrono::TimeDelta;
 use chrono::Utc;
-use mago_database::project::Dependency;
+use mago_database::project::PackageDependency;
 use mago_database::project::FILE;
 use mago_database::project::From as Origin;
 use mago_database::project::Packages;
@@ -127,7 +127,7 @@ fn install_locked(workspace: &Path, production: bool) -> Result<(), String> {
 pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
     let mut listed = listed(workspace)?;
     listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
-    listed.dependencies.push(Dependency {
+    listed.dependencies.push(PackageDependency {
         name: name.to_owned(),
         feature: feature.map(str::to_owned),
         from: Origin::Channel { range: range.unwrap_or("*").to_owned(), channel: None },

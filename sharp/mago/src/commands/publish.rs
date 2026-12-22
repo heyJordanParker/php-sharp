@@ -87,7 +87,7 @@ impl PublishCommand {
     /// code, or of writing a file.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let workspace = configuration.source.workspace.clone();
-        if self.container && RestoreCommand { locked: false, frozen: false }.execute(&workspace) != ExitCode::SUCCESS {
+        if self.container && (RestoreCommand { locked: false, frozen: false }).execute(&workspace) != ExitCode::SUCCESS {
             return Ok(CommandOutcome {
                 exit_code: ExitCode::FAILURE,
                 changed_files: std::collections::BTreeMap::new(),
