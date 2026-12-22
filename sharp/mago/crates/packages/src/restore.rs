@@ -143,6 +143,8 @@ pub struct Project<'project> {
     pub request: Request,
     pub sources: Vec<Source>,
     pub update: Update,
+    /// Whether to leave out the packages only a feature lists, as `sharp publish` does.
+    pub production: bool,
 }
 
 impl Project<'_> {
@@ -178,9 +180,9 @@ impl Project<'_> {
                 (lock, Some(count))
             }
         };
-        self.install(&lock, store)?;
+        let installed = self.install(&lock, store)?;
 
-        Ok(Restored { locked, installed: lock.packages.len() })
+        Ok(Restored { locked, installed })
     }
 
     /// Whether the lock still answers the project.
@@ -246,9 +248,11 @@ impl Project<'_> {
         Ok(Lock::new(packages))
     }
 
-    fn install(&self, lock: &Lock, store: &Store) -> Result<(), RestoreError> {
+    fn install(&self, lock: &Lock, store: &Store) -> Result<usize, RestoreError> {
+        let packages: Vec<&Package> =
+            lock.packages.iter().filter(|package| !self.production || package.features.is_empty()).collect();
         let folders = fetching()?.install(|| {
-            lock.packages
+            packages
                 .par_iter()
                 .map(|package| {
                     let source = self.sources.iter().find(|source| source.name == package.name);
@@ -261,13 +265,15 @@ impl Project<'_> {
                 })
                 .collect::<Result<Vec<_>, InstallError>>()
         })?;
-        let fetched: Vec<Fetched<'_>> = lock
-            .packages
+        let fetched: Vec<Fetched<'_>> = packages
             .iter()
+            .copied()
             .zip(&folders)
             .map(|(package, (files, editable))| Fetched { package, files, editable: *editable })
             .collect();
 
-        Ok(write(self.folder, &self.root, &fetched)?)
+        write(self.folder, &self.root, &fetched)?;
+
+        Ok(fetched.len())
     }
 }
