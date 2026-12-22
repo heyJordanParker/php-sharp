@@ -41,8 +41,8 @@ jobs:
   # jobs at once, across all its repositories, and a job past them waits.
   #
   # Every run builds and tests everything from source, with no cache and no result of an earlier run, so its length is
-  # what building and testing PHP# costs (#721). No run of this workflow publishes a release: release.yml's run packages and
-  # publishes master's tip, once a builder landed it, with the sharp and php-http its land run built. A red land run leaves
+  # what building and testing PHP# costs (#721). No run of this workflow publishes a release: release.yml's run, when one is
+  # started, packages and publishes a land run's commit, with the sharp and php-http that run built. A red land run leaves
   # master where it was, and its builder fixes the branch and lands it again.
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
