@@ -56,7 +56,8 @@ Build, test and measure on the test host, and on CI while it refuses ssh, as [te
 Commit each thread's work the moment its acceptance criteria pass, and land it.
 1. In your worktree, on the thread's branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits.
-3. Run `sharp/bin/land <thread id> <title>`, which rebases the branch on `origin/master`, adds the release commit and pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, push it with `git push origin land/<thread id>:master`. When master moved first, run `sharp/bin/land` again. A fix is a new commit, landed again, never a force-push. Start your next thread while CI runs: a failed job's fix goes first.
+3. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there: its pass is a note on the commit.
+4. In your worktree, run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground, under a minute. It pushes `land/<thread id>`. When that run passes and its head holds `REVIEW`, run `git push origin land/<thread id>:master`. When master moved first, repeat from step 3. A fix is a new commit, checked and landed, never a force-push. Start your next thread while CI runs: a failed job's fix goes first.
 
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.
 
