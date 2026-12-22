@@ -215,6 +215,7 @@ pub fn scan_method<'arena>(
         visibility: context.member_visibility(method.modifiers, class_like_metadata),
         where_constraints: WordMap::default(),
         assigned_properties: WordSet::default(),
+        has_body: !matches!(method.body, MethodBody::Abstract(_)),
     };
     if context.program.dialect.is_sharp() && method_metadata.is_constructor {
         method_metadata.assigned_properties = definitely_assigned_properties(method.body, context);

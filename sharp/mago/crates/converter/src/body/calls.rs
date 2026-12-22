@@ -380,7 +380,9 @@ impl<'input> Converter<'input, '_> {
     fn declared_effect(&self, callee: &FunctionLikeMetadata, class: Option<Word>) -> Option<String> {
         let codebase = self.input.codebase;
         let class = class.and_then(|class| codebase.get_class_like(class));
-        if let Some(class) = class {
+        if let Some(class) = class
+            && !callee.is_static_with_sharp_body()
+        {
             let parents = class.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent));
             if let Some(effect) = std::iter::once(class).chain(parents).find(|class| class.flags.is_effect_class()) {
                 return Some(format!("has the effect `{}`", effect.original_name));

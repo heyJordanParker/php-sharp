@@ -9237,6 +9237,8 @@ public class FileFormatter : Formatter
 - **The real implementation is an `effect class` that extends it.** Its methods call plain PHP, like any other code, and only a module binding creates it (section 32). An `effect class` that isn't abstract extends an `effect abstract` class, so every effect has a boundary a test can fake.
 - **A fake is a class that extends it without `effect`.** It is ordinary code that any code creates with `new`, as a unit test does to run the real class that holds the effect without reaching outside the program.
 
+A static method of an effect class holds no object of it, so it has the effects of its body, as any static method has. A static `extern` method has no PHP# body, so it has the class's effect.
+
 `effect` is a modifier only among a class's modifiers, so a parameter, a local or a property may be named `effect`.
 
 <!-- example effect-class -->

@@ -127,9 +127,16 @@ pub(crate) fn record<'ast, 'arena>(
     // Code that reaches an object of an abstract effect class, the real one or a fake, has that effect, whatever its
     // members do (spec section 29), so each member has it too, except a constructor or a `parse`, which builds the
     // object and has no effect. A pure declaration then refuses such an implementation, and a call through an
-    // interface or a base class has the effect of the override it reaches.
+    // interface or a base class has the effect of the override it reaches. A static method with a PHP# body holds no
+    // object, so neither it nor a default of its parameters has the class's effect.
     let constructs = matches!(body, Body::Method(class, method) if builds(context.codebase, class, method));
+    let holds_no_object = matches!(
+        body,
+        Body::Method(class, method) | Body::Default(class, method, _)
+            if context.codebase.get_method(class, method).is_some_and(FunctionLikeMetadata::is_static_with_sharp_body)
+    );
     if !constructs
+        && !holds_no_object
         && !matches!(body, Body::Condition(..))
         && let Some(effect) = effect_class(context.codebase, class)
     {
@@ -412,7 +419,7 @@ fn method_value_runs(codebase: &CodebaseMetadata, class: Word, method: Word) -> 
     let class_name = codebase.get_class_like(class).map_or(class, |metadata| metadata.original_name);
     let callee = (class_name, metadata.original_name);
 
-    Some(if let Some(effect) = effect_class(codebase, class) {
+    Some(if let Some(effect) = effect_class(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
         Runs::Declared { callee, effects: vec![Effect::Class(effect)] }
     } else if declaring.flags.is_sharp() && metadata.method_metadata.as_ref().is_some_and(|m| m.is_abstract) {
         Runs::Declared { callee, effects: metadata.uses.iter().map(|effect| Effect::Class(*effect)).collect() }
@@ -1474,7 +1481,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         } else {
             (receiver_roots, roots)
         };
-        if let Some(effect) = effect_class(codebase, class) {
+        if let Some(effect) = effect_class(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
             self.summary.effects.push((Effect::Class(effect), span, cause));
 
             return;

@@ -24130,6 +24130,97 @@ fn an_effect_class_s_members_have_its_effect_behind_an_interface_or_a_base_class
     );
 }
 
+/// Spec section 29: a static method of an effect class holds no object of it, so it has the effects of its body, and a
+/// static `extern` method, which has no PHP# body, has the class's effect.
+const LOCKS: (&str, &str) =
+    ("app/Shop/Locks.sharp", "namespace App.Shop;\n\npublic effect abstract class Locks\n{\n}\n");
+
+const TICKS: (&str, &str) = (
+    "app/Shop/Ticks.sharp",
+    "namespace App.Shop;\n\npublic effect abstract class Ticks\n{\n    public abstract int now();\n}\n",
+);
+
+const SYSTEM_LOCKS: (&str, &str) = (
+    "app/Shop/SystemLocks.sharp",
+    "namespace App.Shop;\n\npublic effect class SystemLocks : Locks\n{\n    public static void install()\n    {\n    }\n\n    public static int stamp(Ticks ticks) => ticks.now();\n}\n",
+);
+
+const INSTALLER: (&str, &str) = (
+    "app/Shop/Installer.sharp",
+    "namespace App.Shop;\n\npublic interface Installer\n{\n    void up(Ticks ticks);\n}\n",
+);
+
+#[test]
+fn a_static_method_of_an_effect_class_has_the_effects_of_its_body() {
+    let installs = (
+        "app/Shop/Installs.sharp",
+        "namespace App.Shop;\n\npublic class Installs : Installer\n{\n    public void up(Ticks ticks) { SystemLocks.install(); }\n}\n",
+    );
+    let stamps = (
+        "app/Shop/Stamps.sharp",
+        "namespace App.Shop;\n\npublic class Stamps : Installer\n{\n    public void up(Ticks ticks) { SystemLocks.stamp(ticks); }\n}\n",
+    );
+    let values = (
+        "app/Shop/Values.sharp",
+        "namespace App.Shop;\n\npublic class Values\n{\n    public static void run(Function<void()> step) => step();\n\n    public static int read(Function<int(Ticks)> step, Ticks ticks) => step(ticks);\n\n    public static void both(Ticks ticks)\n    {\n        Values.run(SystemLocks.install);\n        Values.read(SystemLocks.stamp, ticks);\n    }\n}\n",
+    );
+
+    assert_eq!(effect_issues(&[LOCKS, TICKS, SYSTEM_LOCKS, INSTALLER, installs]), Vec::<String>::new());
+    assert_eq!(
+        effect_issues(&[LOCKS, TICKS, SYSTEM_LOCKS, INSTALLER, stamps]),
+        [
+            "app/Shop/Stamps.sharp:5:35 incompatible-effects: `Stamps.up` reaches `App.Shop.SystemLocks.stamp`, which calls `Ticks.now` with the effect `Ticks`, so the pure `Installer.up` cannot accept it."
+        ]
+    );
+    assert_eq!(effect_issues(&[LOCKS, TICKS, SYSTEM_LOCKS, values]), Vec::<String>::new());
+}
+
+#[test]
+fn a_static_extern_method_of_an_effect_class_has_the_class_s_effect() {
+    let native = (
+        "src/Sharp/Mine/Native.sharp",
+        "namespace Sharp.Mine;\n\nimport App.Shop.Locks;\n\npublic effect class Native : Locks\n{\n    public static extern void reset();\n}\n",
+    );
+    let resets = (
+        "app/Shop/Resets.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Mine.Native;\n\npublic class Resets : Installer\n{\n    public void up(Ticks ticks) { Native.reset(); }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[LOCKS, TICKS, INSTALLER, native, resets]),
+        [
+            "app/Shop/Resets.sharp:7:35 incompatible-effects: `Resets.up` calls `Native.reset`, which has the effect `App.Shop.Locks`, so the pure `Installer.up` cannot accept it."
+        ]
+    );
+}
+
+/// A caller limited to one effect is refused when a static method of that effect's class calls plain PHP with another.
+#[test]
+fn a_caller_limited_to_the_class_s_effect_is_refused_the_other_effect_of_a_static_method_s_body() {
+    let time = ("app/Shop/Time.sharp", "namespace App.Shop;\n\npublic effect abstract class Time\n{\n}\n");
+    let lib = ("src/Lib/functions.php", "<?php\n\nnamespace Lib;\n\nfunction now(): int\n{\n    return 1;\n}\n");
+    let stubs = ("app/Stubs/Lib.sharp", "namespace App.Stubs;\n\nimport Lib;\n\nextern Lib.now uses Time;\n");
+    let purging = (
+        "app/Shop/PurgingLocks.sharp",
+        "namespace App.Shop;\n\nimport Lib;\n\npublic effect class PurgingLocks : Locks\n{\n    public static void purge() { Lib.now(); }\n}\n",
+    );
+    let locked = (
+        "app/Shop/Purger.sharp",
+        "namespace App.Shop;\n\npublic interface Purger\n{\n    void purge() uses Locks;\n}\n",
+    );
+    let purges = (
+        "app/Shop/Purges.sharp",
+        "namespace App.Shop;\n\npublic class Purges : Purger\n{\n    public void purge() { PurgingLocks.purge(); }\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[LOCKS, time, lib, stubs, purging, locked, purges]),
+        [
+            "app/Shop/Purges.sharp:5:27 incompatible-effects: `Purges.purge` reaches `PurgingLocks.purge`, which calls `Lib.now` with the effect `Time`, so `uses Locks` on `Purger.purge` cannot accept it."
+        ]
+    );
+}
+
 /// Spec section 29: an effect object is created in a module binding and nowhere else, so a `.sharp` file's `new` of an
 /// effect class, or of a class that extends one, is refused outside a binding's expression. Plain PHP creates one
 /// freely.
