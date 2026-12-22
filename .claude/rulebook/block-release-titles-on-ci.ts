@@ -7,7 +7,7 @@ const titled = /(?:^|\s)--title[= ]\s*["']?(feat|fix|perf)\((ci|test|tests|docs|
 
 export default defineRule({
   description: "Don't title a change no user runs `feat`, `fix` or `perf`.",
-  message: 'Title it `ci:`, `test:`, `docs:` or `build:`: a `feat`, `fix` or `perf` title is a change users run (/implement section 5).',
+  message: 'Title it `ci:`, `test:`, `docs:` or `build:`: a `feat`, `fix` or `perf` title is a change users run (/implement, "Commit and push").',
   files: ['@command'],
   create(context) {
     return {
