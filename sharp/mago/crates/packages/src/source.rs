@@ -139,6 +139,8 @@ pub fn held(folder: &Path, name: &str, url: &str, named: Option<&str>) -> Result
 pub struct Advisory {
     pub id: String,
     pub cve: Option<String>,
+    pub link: Option<String>,
+    pub severity: Option<String>,
     pub affected: Set,
 }
 
@@ -272,6 +274,8 @@ impl Registry {
                 Some(Advisory {
                     id: entry.get("advisoryId")?.as_str()?.to_owned(),
                     cve: entry.get("cve").and_then(Value::as_str).map(str::to_owned),
+                    link: entry.get("link").and_then(Value::as_str).map(str::to_owned),
+                    severity: entry.get("severity").and_then(Value::as_str).map(str::to_owned),
                     affected: constraint(entry.get("affectedVersions")?.as_str()?)?,
                 })
             });

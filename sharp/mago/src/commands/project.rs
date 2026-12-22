@@ -32,7 +32,6 @@ pub const WEB: &[(&str, &[u8])] = &[
     ("app/Home/HomeRoutes.sharp", include_bytes!("../../templates/web/app/Home/HomeRoutes.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/web/app/Module.sharp")),
     ("app/Web.sharp", include_bytes!("../../templates/web/app/Web.sharp")),
-    ("composer.json", include_bytes!("../../templates/web/composer.json")),
     ("public/favicon.ico", include_bytes!("../../templates/web/public/favicon.ico")),
     ("sharp.toml", include_bytes!("../../templates/web/sharp.toml")),
     ("tests/Home/HomeTests.sharp", include_bytes!("../../templates/web/tests/Home/HomeTests.sharp")),
@@ -44,7 +43,6 @@ pub const CONSOLE: &[(&str, &[u8])] = &[
     (".gitignore", include_bytes!("../../templates/console/.gitignore")),
     ("app/Commands.sharp", include_bytes!("../../templates/console/app/Commands.sharp")),
     ("app/Module.sharp", include_bytes!("../../templates/console/app/Module.sharp")),
-    ("composer.json", include_bytes!("../../templates/console/composer.json")),
     ("sharp.toml", include_bytes!("../../templates/console/sharp.toml")),
     ("tests/CommandsTests.sharp", include_bytes!("../../templates/console/tests/CommandsTests.sharp")),
 ];
