@@ -320,7 +320,7 @@ fn first_scans(arena: &LocalArena, parsed: &[(&File, &Program<'_>)], version: PH
 fn fixture_file(name: &'static str, code: &'static str) -> File {
     let mut file = File::ephemeral(Cow::Borrowed(name.as_bytes()), Cow::Borrowed(code.as_bytes()));
     file.is_standard_library = name.starts_with(STANDARD_LIBRARY);
-    file.is_project = !file.is_standard_library && !name.starts_with("vendor/") && !name.starts_with("library/");
+    file.is_project = name.starts_with("app/");
     if name.starts_with("tests/") {
         file.folder_namespace = Some(FolderNamespace::Test);
     }
@@ -27499,9 +27499,9 @@ fn a_program_s_constructor_needs_a_binding_for_each_service_it_takes() {
 /// and one library class bound in two folders gets each folder's. A project's class starts at its own folder.
 #[test]
 fn a_library_class_takes_the_services_of_the_module_that_binds_it() {
-    let backend = ("library/Kit/Backend.sharp", "namespace Kit;\n\npublic abstract class Backend\n{\n}\n");
+    let backend = ("vendor/kit/Backend.sharp", "namespace Kit;\n\npublic abstract class Backend\n{\n}\n");
     let store = (
-        "library/Kit/Store.sharp",
+        "vendor/kit/Store.sharp",
         "namespace Kit;\n\npublic class Store\n{\n    public Store(private Backend backend) { }\n}\n",
     );
     let disk = (
