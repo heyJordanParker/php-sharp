@@ -4,3 +4,4 @@
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
 - Laws: Dafny. The verifier runs inside the compiler on every build.
 - What each word is: the semantic token types of the Language Server Protocol.
+- Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
