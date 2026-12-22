@@ -267,9 +267,10 @@ fn make_hosts_folder(folder: &Path, root: &Path) {
     if let Some(hosts) = folder.parent() {
         delete_stores_of_gone_projects(hosts);
     }
-    if let Err(error) = std::fs::create_dir_all(folder)
-        .and_then(|()| root.to_str().map_or(Ok(()), |root| std::fs::write(folder.join(ROOT), root)))
-    {
+    if let Err(error) = std::fs::create_dir_all(folder).and_then(|()| {
+        root.to_str()
+            .map_or(Ok(()), |root| write_by_rename(&folder.join(ROOT), root.as_bytes()).map_err(std::io::Error::other))
+    }) {
         tracing::debug!("The hosts' folder {} names no project: {error}.", folder.display());
     }
 }
@@ -5396,6 +5397,35 @@ mod tests {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn make_hosts_folder_keeps_the_folder_of_each_project_built_at_once() {
+        let cache = tempfile::tempdir().unwrap();
+        let roots = tempfile::tempdir().unwrap();
+        let hosts = cache.path().join("hosts");
+        let projects = |thread: u32| (0..100).map(move |project| format!("{thread}-{project}"));
+
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (hosts, roots) = (&hosts, roots.path());
+                scope.spawn(move || {
+                    for name in projects(thread) {
+                        let root = roots.join(&name);
+                        std::fs::create_dir(&root).unwrap();
+                        make_hosts_folder(&hosts.join(&name), &root);
+                    }
+                });
+            }
+        });
+
+        let lost: Vec<String> = (0..8)
+            .flat_map(projects)
+            .filter(|name| {
+                std::fs::read_to_string(hosts.join(name).join(ROOT)).ok().as_deref() != roots.path().join(name).to_str()
+            })
+            .collect();
+        assert_eq!(lost, Vec::<String>::new());
     }
 
     /// `Acme\Rate` in `vendor/`, whose `percent()` returns `returned`.
