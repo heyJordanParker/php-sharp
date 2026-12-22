@@ -46,7 +46,7 @@ fn repository(test: &str, inside: &str) -> std::path::PathBuf {
 
 /// The locked entry of the one package a project takes from a source.
 fn locked(folder: &Path, url: &str, h1: &str, named: Option<&str>) -> Package {
-    let release = held(folder, url, named).unwrap();
+    let release = held(folder, "acme/fork", url, named).unwrap();
     let request = Request {
         project: "acme/shop".to_owned(),
         requires: vec![Listed { name: "acme/fork".to_owned(), range: "*".to_owned(), channel: None, feature: None }],
@@ -138,4 +138,38 @@ fn installed_versions_gives_a_git_packages_commit() {
     let installed = fs::read_to_string(project.join("vendor/composer/installed.php")).unwrap();
     assert!(installed.contains(&format!("'reference' => '{commit}'")), "{installed}");
     assert_eq!(package.version, "dev-trunk");
+}
+
+#[test]
+fn a_source_that_holds_another_package_stops_and_names_it() {
+    let folder = cache("source-named");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("composer.json"), r#"{"name": "other/pkg"}"#).unwrap();
+
+    let refused = held(&folder, "acme/fork", "git+https://acme.test/fork?branch=main#0123", None).unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "sharp.toml names \"acme/fork\", and https://acme.test/fork holds \"other/pkg\". Write \"other/pkg\" in sharp.toml."
+    );
+}
+
+#[test]
+fn a_source_that_names_no_package_takes_its_key() {
+    for (test, manifest) in [("source-no-manifest", None), ("source-no-name", Some("{}"))] {
+        let folder = cache(test);
+        fs::create_dir_all(&folder).unwrap();
+        if let Some(manifest) = manifest {
+            fs::write(folder.join("composer.json"), manifest).unwrap();
+        }
+        let package = locked(&folder, "../shared", "", None);
+        let project = cache(&format!("{test}-project"));
+
+        let fetched = [Fetched { package: &package, files: &folder, editable: false }];
+        write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched).unwrap();
+
+        assert_eq!(package.name, "acme/fork");
+        let installed = fs::read_to_string(project.join("vendor/composer/installed.php")).unwrap();
+        assert!(installed.contains("'acme/fork' => array("), "{installed}");
+    }
 }
