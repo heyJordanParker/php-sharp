@@ -219,10 +219,6 @@ impl ExtensionHost for Corrupted {
         (self.corruption)(response, handler)
     }
 
-    fn reload_holding(&self, classes: &[&[u8]]) {
-        self.host.reload_holding(classes);
-    }
-
     fn enable_worker_reduction(&self) {
         self.host.enable_worker_reduction();
     }

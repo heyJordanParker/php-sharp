@@ -30,7 +30,6 @@ Global flags must come before `analyze`. See the [CLI overview](/fundamentals/co
 | `--staged` | Analyze only files staged in git. Fails outside a git repository. |
 | `--stdin-input` | Read file content from stdin and use the single path argument for baseline lookup and reporting. Intended for editor integrations. |
 | `--substitute <ORIG=TEMP>` | Replace one host file with another for this invocation. Intended for mutation testing. Repeatable. |
-| `--watch` | Run continuously, re-analysing on file changes. See [watch mode](#watch-mode). |
 | `--list-codes` | List every analyzer issue code as JSON. |
 | `--scan-only` | Build the codebase and run the extensions' before-analysis hooks, then analyze no file. Reports only the issues those hooks raise and each file's parse errors, without the baseline. |
 | `-h`, `--help` | Print help and exit. |
@@ -45,7 +44,7 @@ For editor and IDE integrations that pipe unsaved buffer content:
 cat src/Example.php | mago analyze --stdin-input src/Example.php
 ```
 
-Exactly one path argument is required. It is used as the logical (workspace-relative) file name for baseline matching and diagnostics. The path is normalised, so `./src/Example.php` is treated the same as `src/Example.php`. Conflicts with `--staged` and `--watch`.
+Exactly one path argument is required. It is used as the logical (workspace-relative) file name for baseline matching and diagnostics. The path is normalised, so `./src/Example.php` is treated the same as `src/Example.php`. Conflicts with `--staged`.
 
 ## Substituting files
 
@@ -63,25 +62,3 @@ Rules:
 - Conflicts with `--stdin-input` and `--staged`.
 
 `TEMP` is checked exactly as `ORIG` would be at `ORIG`'s path, so cross-file type inference sees the mutation in its place. It takes `ORIG`'s package, folder namespace and exclusions, wherever `TEMP` itself lies, and keeps its own extension, so `Foo.php=Foo.sharp` checks PHP#. Reported issues and baseline entries reference `ORIG`'s path with `TEMP`'s extension.
-
-## Watch mode
-
-`--watch` keeps the analyzer running and re-runs whenever a PHP file in the workspace is created, modified, or deleted.
-
-```sh
-mago analyze --watch
-```
-
-### Automatic restart
-
-The analyzer also watches the files that change its own configuration:
-
-- The loaded `mago.toml` (or whichever config Mago picked up).
-- The baseline file referenced from `[analyzer].baseline`.
-- `composer.json` and `composer.lock`.
-
-When any of those change, the analyzer restarts with the reloaded configuration. So you can edit `mago.toml`, save, and the next analysis pass uses the new settings without a manual restart.
-
-If no configuration file exists when watch mode starts, the analyzer watches for the creation of any supported config file (`mago.toml`, `mago.yaml`, `mago.json`, …) and restarts when one appears.
-
-Press **Ctrl+C** to stop watching.

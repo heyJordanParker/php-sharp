@@ -2736,19 +2736,28 @@ fn a_watch_builds_a_new_file_of_a_folder_sharp_toml_no_longer_excludes() {
 fn a_watch_builds_a_save_while_the_project_writes_a_log_without_pause() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
+    let logs: Vec<PathBuf> = (0..4).map(|writer| root.join(format!("app-{writer}.log"))).collect();
+    for log in &logs {
+        std::fs::write(log, "").unwrap();
+    }
     let reports = tempfile::NamedTempFile::new().unwrap();
     let watch = build_watch(root, &reports);
     assert!(finished(&watch, 1), "{}", watch.log());
     let built = std::sync::atomic::AtomicBool::new(false);
 
     let built_while_logging = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut log = std::fs::File::create(root.join("app.log")).unwrap();
-            while !built.load(std::sync::atomic::Ordering::SeqCst) {
-                std::io::Write::write_all(&mut log, b"a request\n").unwrap();
-                log.set_len(0).unwrap();
-            }
-        });
+        for path in &logs {
+            let built = &built;
+            scope.spawn(move || {
+                let mut log = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                while !built.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::io::Write::write_all(&mut log, b"a request\n").unwrap();
+                    if log.metadata().unwrap().len() > 1 << 20 {
+                        log.set_len(0).unwrap();
+                    }
+                }
+            });
+        }
         write(root, "app/Added.sharp", "namespace App;\n\npublic class Added {}\n");
         let finished = finished(&watch, 2);
         built.store(true, std::sync::atomic::Ordering::SeqCst);
