@@ -97,19 +97,13 @@ partial def complete (modules all : Array Name) (whole compiled : NameSet) : IO 
     if compiled.contains module.toName then throw error
     complete modules all whole (compiled.insert module.toName)
 
-def sorted (names : Array Name) : Array String :=
-  (names.map (·.toString)).qsort (· < ·)
-
 /-- The text of `name` inside a string literal. -/
 def escaped (name : String) : String := (name.replace "\\" "\\\\").replace "\"" "\\\""
 
-/-- One list as a `def` of the module written, each name on its own line. The runner reads a module's name back from
-its text and compares any other name by its text, so a module name that reads back as another fails the run. -/
-def list (about name : String) (names : Array Name) (modules : Bool := true) : IO String := do
-  if modules then
-    for entry in names do
-      unless entry.toString.toName == entry do throw <| IO.userError s!"{entry} does not read back from its text"
-  return s!"\n/-- {about} -/\ndef {name} : String := \"\n{"\n".intercalate ((sorted names).toList.map escaped)}\n\"\n"
+/-- One list as a `def` of the module written, each line on its own. The runner compares a name by its text. -/
+def list (about name : String) (lines : Array String) : String :=
+  let lines := (lines.qsort (· < ·)).toList.map escaped
+  s!"\n/-- {about} -/\ndef {name} : String := \"\n{"\n".intercalate lines}\n\"\n"
 
 public def main (args : List String) : IO Unit := do
   let [source, output] := args | throw <| IO.userError "usage: generate-imports.lean <translator source> <file>"
@@ -181,11 +175,23 @@ public def main (args : List String) : IO Unit := do
           unless rests.contains c do stack := stack.push (c, false)
   let refused := rests.toList.toArray.filterMap fun (name, gap) => if gap then some name else none
 
+  -- Each module's line: its name, then each of its files the import reads, which the runner and Mago's read ahead
+  -- follow.
+  let mut files : Array String := #[]
+  for module in everything.toList do
+    unless module.toString.toName == module do throw <| IO.userError s!"{module} does not read back from its text"
+    let olean ← findOLean module
+    let own := module.getRoot == `Sharp
+    let mut read := #[("olean", olean)]
+    if own || whole.contains module then
+      read := read ++ #[("server", olean.addExtension "server"), ("private", olean.addExtension "private")]
+    if own || irAlone.contains module then
+      read := read ++ #[("ir.sig", olean.withExtension "ir.sig"), ("ir", olean.withExtension "ir")]
+    let held ← read.filterM (·.2.pathExists)
+    files := files.push s!"{module} {" ".intercalate (held.toList.map (·.1))}"
   let text := "/- Written by `generate-imports.lean`. Do not edit: run it again. -/\n\nnamespace Sharp.Runner.Imports\n"
-    ++ (← list "Every module of the runtime library." "library" everything.toList.toArray)
-    ++ (← list "The modules read with their proofs." "whole" whole.toList.toArray)
-    ++ (← list "The modules that hold compiled code alone." "irAlone" irAlone.toList.toArray)
-    ++ (← list "The names that are an axiom outside the standard set, or rest on one." "refused" refused (modules := false))
+    ++ list "Each module of the runtime library, with the files the import reads of it." "library" files
+    ++ list "The names that are an axiom outside the standard set, or rest on one." "refused" (refused.map (·.toString))
     ++ "\nend Sharp.Runner.Imports\n"
   IO.FS.writeFile output text
   IO.println s!"library {everything.size}, whole {whole.size}, IR alone {irAlone.size}, refused {refused.size}"

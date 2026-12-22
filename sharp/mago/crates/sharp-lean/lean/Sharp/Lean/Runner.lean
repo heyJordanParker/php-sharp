@@ -158,10 +158,6 @@ def hasGap (axioms : Array Name) : Bool := axioms.any (!standardAxioms.contains 
 #guard hasGap #[``sorryAx]
 #guard hasGap #[`Sharp.unproven]
 
-/-- The names one list of `Sharp/Lean/Imports.lean` holds, one on each line. -/
-def listed (text : String) : NameSet :=
-  (text.splitOn "\n").foldl (init := {}) fun names line => if line.isEmpty then names else names.insert line.toName
-
 /-- The library names that are an axiom outside the standard set, or rest on one. -/
 def refused : Std.HashSet String := Std.HashSet.ofList (Imports.refused.splitOn "\n")
 
@@ -616,18 +612,24 @@ def found (module : Name) : IO Bool := do
 def specializationCache : String :=
   "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
 
-/-- The files the import reads of each library module: its statements, with its proofs when `whole` holds it or it is
-PHP#'s own, and its compiled code when it is PHP#'s own or holds nothing else. -/
-def artifacts (whole : NameSet) : IO (NameMap ImportArtifacts) := do
-  let irAlone := listed Imports.irAlone
+/-- Each module of the runtime library with the files the import reads of it, as the lines of
+`Sharp/Lean/Imports.lean` list them. -/
+def libraryFiles : List (Name × List String) :=
+  (Imports.library.splitOn "\n").filterMap fun line => match line.splitOn " " with
+    | module :: files@(_ :: _) => some (module.toName, files)
+    | _ => none
+
+/-- The files the import reads of each library module. -/
+def artifacts : IO (NameMap ImportArtifacts) := do
   let mut arts : NameMap ImportArtifacts := {}
-  for module in listed Imports.library do
+  for (module, files) in libraryFiles do
     let olean ← findOLean module
-    let own := module.getRoot == `Sharp
-    let parts := if own || whole.contains module then
-        #[olean, olean.addExtension "server", olean.addExtension "private"] else #[olean]
-    let ir := if own || irAlone.contains module then #[olean.withExtension "ir.sig", olean.withExtension "ir"] else #[]
-    arts := arts.insert module (.ofArrays #[← parts.filterM (·.pathExists), ← ir.filterM (·.pathExists)])
+    let path (file : String) : System.FilePath := match file with
+      | "olean" => olean
+      | "server" | "private" => olean.addExtension file
+      | _ => olean.withExtension file
+    let (code, data) := files.partition (·.startsWith "ir")
+    arts := arts.insert module (.ofArrays #[(data.map path).toArray, (code.map path).toArray])
   return arts
 
 /-- The environment of the runtime library `library`, with the state of every persistent extension built from its
@@ -638,13 +640,14 @@ that a miss asks for in the module it compiles. Lean's own import builds all of 
 
 The import reads each module's statements and leaves its proofs on disk, as Lean's module system does for a module that
 imports it. It reads whole each module whose bodies a law's proof unfolds, and a module's compiled code only when the
-module holds nothing else. `Sharp/Lean/Imports.lean` lists both. -/
+module holds nothing else. `Sharp/Lean/Imports.lean` lists each module's files. -/
 def importLibrary (library : Array Name) : IO Environment := do
-  let whole := listed Imports.whole
+  let whole : NameSet := libraryFiles.foldl (init := {}) fun whole (module, files) =>
+    if files.contains "private" then whole.insert module else whole
   -- The library comes first, as in the import that made the lists: what Lean holds of a module, and the order its
   -- instances and simp lemmas register in, both follow the order of the imports.
   let imports : Array Import := (library ++ whole.toList.toArray).map ({ module := ·, importAll := true })
-  let arts ← artifacts whole
+  let arts ← artifacts
   let mut env ← withImporting do
     let (_, state) ← importModulesCore (globalLevel := .exported) imports arts |>.run
     finalizeImport state imports {} (leakEnv := true) (loadExts := false) (level := .exported) (isModule := false)
