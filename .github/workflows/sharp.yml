@@ -340,7 +340,7 @@ jobs:
           build="sharp/build/linux-$(uname -m)/mago"
           jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable | ltrimstr("/src/")' \
             "$build/build.json" | sort -u > "$RUNNER_TEMP/test-binaries"
-          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" "$build/debug/sharp" "$build/debug/library-code" "$build/debug/analysis-code" "$build/debug/library" \
+          tar -I 'zstd -3 --long=30 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" "$build/build.json" -T <(sed "s#^#$build/debug/#" "$build/debug/layout") \
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
@@ -637,26 +637,44 @@ jobs:
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/linux-${{ matrix.architecture }}-engine/install
         run: sharp/bin/check build-release
+      # The release sharp's layout file and each path it lists, one per line, for upload-artifact, which would upload
+      # the others with a listed path missing.
+      - name: List the release sharp's files
+        if: matrix.architecture == 'x86_64'
+        id: layout
+        run: |
+          release=sharp/build/linux-x86_64/mago/release
+          while read -r name; do
+            test -e "$release/$name"
+          done < "$release/layout"
+          {
+            echo 'paths<<END'
+            sed "s#^#$release/#" "$release/layout"
+            echo "$release/layout"
+            echo END
+          } >> "$GITHUB_OUTPUT"
       # The release sharp, for PLAIN_PHP and SPEED, which run on x86_64 alone.
       - name: Upload the release sharp for PLAIN_PHP and SPEED
         if: matrix.architecture == 'x86_64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sharp-${{ runner.os }}
-          path: |
-            sharp/build/linux-x86_64/mago/release/sharp
-            sharp/build/linux-x86_64/mago/release/library-code
-            sharp/build/linux-x86_64/mago/release/library
+          path: ${{ steps.layout.outputs.paths }}
           if-no-files-found: error
           # The library's compiled files and codex are in its .sharp folder, which upload-artifact leaves out unless asked.
           include-hidden-files: true
       - name: Pack the standard library's code and sharp
         run: |
-          install -m 755 sharp/build/linux-${{ matrix.architecture }}/mago/release/sharp sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
-          strip --strip-all sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/sharp
-          rm -rf sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
-          cp -R sharp/build/linux-${{ matrix.architecture }}/mago/release/library sharp/build/linux-${{ matrix.architecture }}-engine/install/bin/library
-          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C sharp/build/linux-${{ matrix.architecture }}-engine/install bin/library-code bin/library bin/sharp
+          release=sharp/build/linux-${{ matrix.architecture }}/mago/release
+          install=sharp/build/linux-${{ matrix.architecture }}-engine/install
+          while read -r name; do
+            rm -rf "${install:?}/bin/$name"
+            cp -R "$release/$name" "$install/bin/$name"
+          done < "$release/layout"
+          strip --strip-all "$install/bin/sharp"
+          cp "$release/layout" "$install/bin/layout"
+          tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C "$install" \
+            bin/layout -T <(sed 's#^#bin/#' "$release/layout")
       - name: Upload the standard library's code and sharp
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1851,9 +1869,9 @@ jobs:
       - name: Run mago from Composer on plain PHP
         run: |
           mkdir -p "$RUNNER_TEMP/target/release"
-          cp sharp/build/darwin-arm64/mago/debug/sharp "$RUNNER_TEMP/target/release/sharp"
-          cp -R sharp/build/darwin-arm64/mago/debug/library-code "$RUNNER_TEMP/target/release/library-code"
-          cp -R sharp/build/darwin-arm64/mago/debug/library "$RUNNER_TEMP/target/release/library"
+          while read -r name; do
+            cp -R "sharp/build/darwin-arm64/mago/debug/$name" "$RUNNER_TEMP/target/release/$name"
+          done < sharp/build/darwin-arm64/mago/debug/layout
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" sharp/bin/check plain-php
       # The install an archive unpacks, from this job's debug build, started with a PATH that holds no Homebrew PHP or
       # Composer, as ARCHIVE starts it on a clean Debian.

@@ -321,6 +321,14 @@ jobs:
             echo "::error::The image's PATH printed '$printed', not '$expected'."
             exit 1
           fi
+      # The project ARCHIVE builds with the archive's install, whose extension host runs on what the image holds beside
+      # sharp.
+      - name: The image's sharp builds a project with an extension host
+        env:
+          IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}
+        run: |
+          docker run --rm --volume "$PWD/.github/actions/archive:/archive:ro" "$IMAGE" sh -c \
+            'cp -R /archive/project /tmp/project && cd /tmp/project && echo "{\"type\": \"library\"}" > composer.json && /archive/host sharp'
       # php-http can't start its engine without a compiled project, so these two steps read what the dynamic loader
       # resolves: each symbol a shared extension needs from the engine that the image's php defines, php-http defines too (#2120).
       - name: Check that php-http defines each engine symbol the image's shared extensions need
