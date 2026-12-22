@@ -320,6 +320,7 @@ fn first_scans(arena: &LocalArena, parsed: &[(&File, &Program<'_>)], version: PH
 fn fixture_file(name: &'static str, code: &'static str) -> File {
     let mut file = File::ephemeral(Cow::Borrowed(name.as_bytes()), Cow::Borrowed(code.as_bytes()));
     file.is_standard_library = name.starts_with(STANDARD_LIBRARY);
+    file.is_project = !file.is_standard_library && !name.starts_with("vendor/") && !name.starts_with("library/");
     if name.starts_with("tests/") {
         file.folder_namespace = Some(FolderNamespace::Test);
     }
@@ -27491,6 +27492,67 @@ fn a_program_s_constructor_needs_a_binding_for_each_service_it_takes() {
         let refused: Vec<String> =
             refusals(program, &others).into_iter().filter(|refusal| refusal.contains(" missing-service ")).collect();
         assert_eq!(refused, expected, "{}", program.0);
+    }
+}
+
+/// Spec section 32: a library's class has no folder in the project, so its services start at the module that binds it,
+/// and one library class bound in two folders gets each folder's. A project's class starts at its own folder.
+#[test]
+fn a_library_class_takes_the_services_of_the_module_that_binds_it() {
+    let backend = ("library/Kit/Backend.sharp", "namespace Kit;\n\npublic abstract class Backend\n{\n}\n");
+    let store = (
+        "library/Kit/Store.sharp",
+        "namespace Kit;\n\npublic class Store\n{\n    public Store(private Backend backend) { }\n}\n",
+    );
+    let disk = (
+        "app/Data/DiskBackend.sharp",
+        "namespace App.Data;\n\nimport Kit.Backend;\n\npublic class DiskBackend : Backend\n{\n}\n",
+    );
+    let till = (
+        "app/Till.sharp",
+        "namespace App;\n\nimport Kit.Backend;\n\npublic class Till\n{\n    public Till(private Backend backend) { }\n}\n",
+    );
+    let module = |path: &'static str, namespace: &str, bindings: &str| {
+        (
+            path,
+            leak(format!(
+                "namespace {namespace};\n\nimport App.Data.DiskBackend;\nimport App.Till;\nimport Kit.Backend;\nimport Kit.Store;\n\nmodule\n{{\n{bindings}}}\n"
+            )),
+        )
+    };
+    let root = module("app/Module.sharp", "App", "    singleton Backend = DiskBackend;\n");
+    let bare = module("app/Module.sharp", "App", "");
+    let listed = "    transient Store = Store;\n";
+    let both = "    singleton Backend = DiskBackend;\n    transient Store = Store;\n";
+    let missing = |class: &str, place: &str| {
+        vec![format!(
+            "10:23 missing-service `{class}` needs a `Backend`, and no module binds one: the container can't build `{class}`. | Bind `Backend` in {place}, as in `singleton Backend = …;`."
+        )]
+    };
+
+    for (written, others, expected) in [
+        (module("app/Data/Module.sharp", "App.Data", both), vec![bare], vec![]),
+        (module("app/Data/Module.sharp", "App.Data", listed), vec![root], vec![]),
+        (
+            module("app/Other/Module.sharp", "App.Other", listed),
+            vec![bare, module("app/Data/Module.sharp", "App.Data", both)],
+            missing("Store", "app/Other/Module.sharp"),
+        ),
+        (
+            module(
+                "app/Data/Module.sharp",
+                "App.Data",
+                "    singleton Backend = DiskBackend;\n    transient Till = Till;\n",
+            ),
+            vec![bare],
+            missing("Till", "a module of `Till`'s namespace or one above it"),
+        ),
+    ] {
+        let mut files = vec![backend, store, disk, till];
+        files.extend(others);
+        let refused: Vec<String> =
+            refusals(written, &files).into_iter().filter(|refusal| refusal.contains(" missing-service ")).collect();
+        assert_eq!(refused, expected, "{}", written.1);
     }
 }
 
