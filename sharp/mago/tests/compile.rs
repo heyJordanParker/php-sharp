@@ -6180,6 +6180,50 @@ fn production_code_that_extends_a_class_of_a_dev_only_package_is_refused_with_wh
     );
 }
 
+/// A `sharp.toml` project has one vendor/, and `sharp publish` leaves out each package `sharp.lock` marks with features
+/// alone, so production code that uses one is refused with the table that lists it.
+#[test]
+fn production_code_that_uses_a_package_only_a_feature_lists_is_refused_with_its_table() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n");
+    write(
+        root,
+        "sharp.lock",
+        "version: 1\npackages:\n- composer: acme/fixtures\n  features: [test]\n- composer: acme/report\n",
+    );
+    for (name, class) in [
+        ("fixtures", "Acme\\Fixtures;\n\nabstract class Fixture"),
+        ("report", "Acme\\Report;\n\nabstract class Report"),
+    ] {
+        let file = format!("vendor/acme/{name}/src/{}.php", class.rsplit(' ').next().unwrap());
+        write(root, &file, &format!("<?php\n\nnamespace {class}\n{{\n}}\n"));
+    }
+    write(
+        root,
+        "app/OptInTest.sharp",
+        "namespace App;\n\nimport Acme.Fixtures.Fixture;\n\ninternal class OptInTest : Fixture\n{\n}\n",
+    );
+    write(
+        root,
+        "app/Monthly.sharp",
+        "namespace App;\n\nimport Acme.Report.Report;\n\ninternal class Monthly : Report\n{\n}\n",
+    );
+
+    let output = compile_lines(root);
+
+    let refused: Vec<String> =
+        issue_lines(&output).into_iter().filter(|line| line.contains("production-uses-dev-package")).collect();
+    assert_eq!(
+        refused,
+        [
+            "app/OptInTest.sharp:5:28:error - production-uses-dev-package: `OptInTest` extends `Fixture`, from acme/fixtures, a package only [feature.test.dependencies] lists, which sharp publish leaves out. Tests go in tests/."
+        ],
+        "{}",
+        printed(&output)
+    );
+}
+
 /// The same class in `tests/`, a folder `composer.json` lists under `autoload-dev`, compiles, and so does
 /// production code that extends a class of a package `composer.lock` lists under `packages`.
 #[test]

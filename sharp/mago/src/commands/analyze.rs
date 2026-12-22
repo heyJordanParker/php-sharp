@@ -1096,11 +1096,14 @@ fn session_thread_pool(configuration: &Configuration) -> Result<rayon::ThreadPoo
 /// - The code of each extension host, which its workers load once
 fn restart_files(configuration: &Configuration) -> Vec<(PathBuf, &'static str)> {
     let workspace = configuration.source.workspace.as_path();
-    let mut watch_files: Vec<(PathBuf, &'static str)> = Vec::new();
-
-    watch_files.push((workspace.join(mago_database::project::FILE), "sharp.toml"));
-    watch_files.push((workspace.join("composer.json"), "composer.json"));
-    watch_files.push((workspace.join("composer.lock"), "composer.lock"));
+    let mut watch_files: Vec<(PathBuf, &'static str)> = [
+        (mago_database::project::FILE, "sharp.toml"),
+        (mago_database::project::LOCK, "sharp.lock"),
+        ("composer.json", "composer.json"),
+        ("composer.lock", "composer.lock"),
+    ]
+    .map(|(file, kind)| (workspace.join(file), kind))
+    .into();
     let composer = vendor_folder(workspace).unwrap_or_else(|_| workspace.join("vendor")).join("composer");
     watch_files.extend(MAPS.map(|map| (composer.join(map), "Composer's autoload map")));
     for (name, host) in configuration.extension_hosts.iter().filter(|(_, host)| host.enabled) {

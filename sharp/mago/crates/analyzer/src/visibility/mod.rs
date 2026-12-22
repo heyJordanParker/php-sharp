@@ -1,3 +1,4 @@
+use mago_database::file::DevPackage;
 use mago_word::Word;
 use mago_word::word;
 
@@ -291,13 +292,31 @@ pub(crate) fn check_test_file_classes(context: &mut Context<'_, '_>) {
     }
 }
 
+/// Why production code can't use `package`, and where the code that does goes.
+fn left_out(package: &DevPackage) -> String {
+    let name = &package.name;
+    if package.features.is_empty() {
+        return format!(
+            "{name}, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/."
+        );
+    }
+    let tables: Vec<String> =
+        package.features.iter().map(|feature| format!("[feature.{feature}.dependencies]")).collect();
+    let lists = if tables.len() == 1 { "lists" } else { "list" };
+
+    format!(
+        "{name}, a package only {} {lists}, which sharp publish leaves out. Tests go in tests/.",
+        tables.join(" and ")
+    )
+}
+
 /// Refuses, at the name, each name of the analyzed PHP# file that names a class-like of a dev-only package, when the
 /// file is production code, spec section 5: a production install leaves the package out, so the class-like is missing
 /// where the code runs. A name of a class-like's `:` header says which class-like extends or implements it, and the
 /// name of an import line is left to the names that use it.
 pub(crate) fn check_dev_package_classes(context: &mut Context<'_, '_>, program: &Program<'_>) {
     let file = context.source_file.id;
-    let mut names: Vec<(u32, u32, &str, &ClassLikeMetadata)> = context
+    let mut names: Vec<(u32, u32, &DevPackage, &ClassLikeMetadata)> = context
         .resolved_names
         .iter()
         .filter_map(|(start, end, name, _)| {
@@ -329,11 +348,9 @@ pub(crate) fn check_dev_package_classes(context: &mut Context<'_, '_>, program: 
         };
         context.collector.report_with_code(
             IssueCode::ProductionUsesDevPackage,
-            Issue::error(format!(
-                "{use_of}, from {package}, a dev-only package that a production install leaves out. Tests go in a folder composer.json lists under autoload-dev, such as tests/."
-            ))
-            .with_annotation(
-                Annotation::primary(Span::new(file, Position::new(start), Position::new(end))).with_message("Used here."),
+            Issue::error(format!("{use_of}, from {}", left_out(package))).with_annotation(
+                Annotation::primary(Span::new(file, Position::new(start), Position::new(end)))
+                    .with_message("Used here."),
             ),
         );
     }
