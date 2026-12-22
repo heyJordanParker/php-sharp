@@ -15,6 +15,18 @@
 - A PHP# developer can run Composer plugins and scripts.
 - A PHP# developer can set which package versions are stable enough.
 - A PHP# developer can declare which packages a project conflicts with, replaces or provides.
+- A PHP# developer can list a project's packages in sharp.toml, and the packages of one feature alone.
+- A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
+- A PHP# developer can choose the registries and their order, and pin a package to one of them.
+- A PHP# developer can limit the version of a package the project doesn't list.
+- A PHP# developer can force the version of a package, whatever another package asks for.
+- A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
+- A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
+- A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
+- A PHP# developer can remove and update a package.
+- A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
+- A PHP# developer can see why a package is installed.
+- A PHP# developer can keep a registry's login outside the project.
 
 ## Build
 - A PHP# developer can check a project.
