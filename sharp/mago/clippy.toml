@@ -1,4 +1,5 @@
 disallowed-methods = [
+    { path = "notify::recommended_watcher", reason = "watch through mago_database::watcher::start_watcher" },
     { path = "std::process::Command::spawn", reason = "start processes through mago_database::process, which holds SPAWNING" },
     { path = "std::process::Command::output", reason = "start processes through mago_database::process, which holds SPAWNING" },
     { path = "std::process::Command::status", reason = "start processes through mago_database::process, which holds SPAWNING" },
