@@ -17,14 +17,15 @@ It was to wait for the native build. The engine lane's prototype (#th_fgeahro6fe
 | Linux, 8 CPUs | 2.27 s, 791 MB | 0.83 s, 819 MB |
 | macOS, 20 cores | 3.75 s, 811 MB | 0.80 s, 839 MB |
 
-The resize is PHP# code over a list of pixels. The released engine has neither `gd` nor `Imagick`, so a PHP# program has no image library to call today.
+That resize is PHP# code over a list of pixels. The same prototype on work a library does:
 
-The same prototype on work a library does, reading one element from each of 1,000 HTML pages with `Dom.HTMLDocument`:
-
-| 1,000 pages, median | `map` | Threads, one item at a time |
+| Median | `map` | Threads, one item at a time |
 | --- | --- | --- |
-| Linux, 8 CPUs, of 5 | 2.56 s | 0.61 s |
-| macOS, 20 cores, of 3 | 1.89 s | 0.44 s |
+| 200 thumbnails of a 1200x800 JPEG with `Imagick`, Linux, 8 CPUs | 4.7 s | 1.5 s |
+| One element from each of 1,000 HTML pages with `Dom.HTMLDocument`, Linux, 8 CPUs | 2.56 s | 0.61 s |
+| The same pages, macOS, 20 cores | 1.89 s | 0.44 s |
+
+The Linux images ship `Imagick` and `gd`. The macOS release has neither. Each lambda takes an item's bytes, creates the `Imagick` or the document itself, and returns a string.
 
 ## sharp
 
@@ -206,9 +207,11 @@ On the published release, in a new console project, median of 5:
 4. `images.parallel().map(image => image)` gives the same objects under `===`, and `filter` too.
 5. A lambda that writes to an item, one that reads a file, one that calls a plain PHP method on an item and one that returns a `Dom.HTMLDocument` each stop `sharp build` with the error above.
 6. Reading one element from each of 1,000 HTML pages with `Dom.HTMLDocument` takes at most 0.75 s on Linux with 8 CPUs and 0.55 s on macOS with 20 cores, where `map` takes 2.56 s and 1.89 s.
-7. The 1,000 resizes finish under a memory limit 5% above `map`'s own peak.
+7. 200 thumbnails of a 1200x800 JPEG, with an `Imagick` created in the lambda, take at most 1.8 s on Linux with 8 CPUs, where `map` takes 4.7 s.
+8. The 1,000 resizes finish under a memory limit 5% above `map`'s own peak.
 
 ## Revisions
 
 1. First version.
 2. After Jarvis's review: a type that can't be copied and a call the check can't see into each get an error. A value found at run time not to copy stops the threads. A static is made on the caller while the thread waits. The threads and the caller share one memory count. The bars gain work done by a library.
+3. `Imagick` is in the Linux images, which revision 2 denied. It is measured, and has a bar.
