@@ -1840,6 +1840,7 @@ name = "mago"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "clap",
  "clap_complete",
  "colored 3.1.1",
@@ -1872,6 +1873,7 @@ dependencies = [
  "mago-names",
  "mago-objects",
  "mago-orchestrator",
+ "mago-packages",
  "mago-php-version",
  "mago-prelude",
  "mago-reporting",
