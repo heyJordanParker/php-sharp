@@ -40,6 +40,7 @@ fn request(requires: &[(&str, &str, Option<&str>)]) -> Request {
             name: name.to_owned(),
             range: range.to_owned(),
             channel: channel.map(str::to_owned),
+            feature: None,
         })
         .collect();
 
@@ -62,7 +63,7 @@ fn a_lock_reads_back_what_it_writes() {
 fn a_lock_of_another_form_is_refused() {
     let error = Lock::parse(&LOCK.replace("version: 1\n", "version: 2\n")).unwrap_err();
 
-    assert_eq!(error, "sharp.lock is version 2, and this sharp reads version 1.");
+    assert_eq!(error, "sharp.lock is version 2, and this sharp reads version 1. Update sharp.");
 }
 
 #[test]
@@ -93,4 +94,15 @@ fn the_hash_of_a_package_names_its_files_and_nothing_else() {
 
     std::fs::write(folder.join("src/b.php"), "<?php \n").unwrap();
     assert_ne!(hash(&folder).unwrap(), "h1:XMl/hrTxYfINmnkXZcdMSHTCzDboqpjCzvcXJd++HiQ=");
+}
+
+#[test]
+fn a_lock_names_the_feature_and_is_old_when_a_package_moves_between_the_tables() {
+    let lock = Lock::parse(&LOCK.replace("  version: 3.0.2\n", "  version: 3.0.2\n  features: [test]\n")).unwrap();
+    let mut project = request(&[("psr/log", "^3.0", None)]);
+    assert!(!lock.satisfies(&project), "the package moved to [dependencies]");
+
+    project.requires[0].feature = Some("test".to_owned());
+    assert!(lock.satisfies(&project));
+    assert_eq!(Lock::parse(&lock.text().unwrap()).unwrap().packages[0].features, ["test"]);
 }

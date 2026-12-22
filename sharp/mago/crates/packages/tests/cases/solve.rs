@@ -42,7 +42,7 @@ fn channel(test: &str, packages: Value) -> Channel {
 fn request(requires: &[(&str, &str)]) -> Request {
     let requires = requires
         .iter()
-        .map(|&(name, range)| Listed { name: name.to_owned(), range: range.to_owned(), channel: None })
+        .map(|&(name, range)| Listed { name: name.to_owned(), range: range.to_owned(), channel: None, feature: None })
         .collect();
 
     Request { project: "acme/shop".to_owned(), requires, ..Request::default() }
@@ -192,6 +192,10 @@ fn a_replaced_package_is_never_installed_beside_its_replacement() {
     let chosen = answer(&request(&[("acme/framework", "^2.0"), ("acme/tool", "^1.0")]), &channels);
 
     assert_eq!(chosen, ["acme/framework 2.0.0", "acme/tool 1.0.0"]);
+
+    // The replacement stands for 2.0.0 alone, and 2.1.0 is the package itself, which may not sit beside it.
+    let beside = solve(&request(&[("acme/framework", "^2.0"), ("acme/support", "^2.1")]), &channels);
+    assert!(matches!(beside, Err(SolveError::NoFit { .. })), "{beside:?}");
 }
 
 #[test]
@@ -293,4 +297,31 @@ fn a_range_the_project_writes_wrongly_is_refused() {
     let error = solve(&request(&[("psr/log", "latest")]), &[]).unwrap_err();
 
     assert!(matches!(error, SolveError::Range { .. }));
+}
+
+#[test]
+fn a_package_only_a_feature_asks_for_names_the_feature() {
+    let channels = [channel(
+        "feature",
+        json!({
+            "acme/app": { "1.0.0": { "require": { "acme/shared": "*" } } },
+            "acme/shared": { "1.0.0": {} },
+            "acme/testing": { "1.0.0": { "require": { "acme/shared": "*", "acme/double-implementation": "*" } } },
+            "acme/mock": { "1.0.0": { "provide": { "acme/double-implementation": "1.0" } } },
+        }),
+    )];
+    let mut request = request(&[("acme/app", "*"), ("acme/testing", "*"), ("acme/mock", "*")]);
+    request.requires[1].feature = Some("test".to_owned());
+    request.requires[2].feature = Some("test".to_owned());
+
+    let chosen = solve(&request, &channels).unwrap();
+
+    let features: Vec<(&str, Vec<&str>)> = chosen
+        .iter()
+        .map(|chosen| (chosen.name.as_str(), chosen.features.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(
+        features,
+        [("acme/app", vec![]), ("acme/mock", vec!["test"]), ("acme/shared", vec![]), ("acme/testing", vec!["test"]),]
+    );
 }
