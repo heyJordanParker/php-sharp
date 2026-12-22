@@ -79,6 +79,9 @@ pub(crate) enum Changed {
     Parameter(u32),
     /// State every body reaches, such as a static property.
     Shared,
+    /// What a lambda holds that was declared outside it, at the offset of its declaration. It stays one through the
+    /// lambdas around it, and ends at the method that declares it.
+    Captured(u32),
 }
 
 impl Changed {
@@ -400,6 +403,29 @@ pub struct AfterRoutesCall {
     pub(crate) callees: Vec<Body>,
 }
 
+/// A call a body can't see into: the root of the object it is given, the call, its callee and the place written.
+pub(crate) type OpaqueCall = (Option<Changed>, Span, (Word, Word), Word);
+
+/// A call of a method without a body: a root of what it is given, the call, its callee and the method called.
+pub(crate) type AbstractCall = (Option<Changed>, Span, (Word, Word), Body);
+
+/// A call of `parallel().map` or `parallel().filter`, spec section 12: the function they run on other threads shares
+/// nothing it changes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Parallel {
+    /// `map` or `filter`.
+    pub(crate) method: Word,
+    pub(crate) span: Span,
+    /// The function as the source writes it.
+    pub(crate) written: Word,
+    /// What the function runs, `None` for a function value PHP# can't see into.
+    pub(crate) runs: Option<Runs>,
+    pub(crate) asynchronous: bool,
+    /// The list's items or the function's result, when its type can't be copied: what the message says the function
+    /// does, `takes` or `returns`, and the class.
+    pub(crate) uncopied: Option<(Word, Word)>,
+}
+
 /// What one PHP# body does by itself: the effects of the plain PHP it calls, the PHP# bodies it calls, and the state
 /// it changes. A lambda is part of the body that calls it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -422,6 +448,16 @@ pub struct EffectSummary {
     /// Each change, with the write and the place written as the source writes it.
     pub(crate) changes: Vec<(Changed, Span, Word)>,
     pub(crate) function_values: Vec<FunctionValue>,
+    /// Each call the body can't see into: of a function value, with no root and no callee, or of plain PHP on or with
+    /// an object, with the object's root. Each comes with the callee and the place written.
+    pub(crate) opaque_calls: Vec<OpaqueCall>,
+    /// Each call of a method without a body, with a root of what it is given, `None` when it is given nothing the body
+    /// shares. What an implementation changes is known only from its own body.
+    pub(crate) abstract_calls: Vec<AbstractCall>,
+    /// Each read of a value that can't be copied to another thread, a field of `this` or a variable a lambda captures,
+    /// with its root, `This` or `Captured`, the place written and the class of the value.
+    pub(crate) uncopied_reads: Vec<(Changed, Span, Word, Word)>,
+    pub(crate) parallel: Vec<Parallel>,
     pub(crate) readonly_calls: Vec<ReadonlyCall>,
     pub(crate) fixed_calls: Vec<FixedCall>,
     /// Each call, `new` or property read of plain PHP that no `extern` line declares, spec section 29, with the line
@@ -578,6 +614,12 @@ enum Item {
     /// A `parse` or `createInstance`, the member, of a class whose construction has an effect, which the build is
     /// refused for where the class is known: the class value names it, or a call gives it as the type argument.
     Unbuildable(Word, Word),
+    /// A call the body can't see into, on the object of a root when it has one, with the place written.
+    Opaque(Option<Changed>, Word),
+    /// A call of a method without a body, on a root of what it is given when it has one.
+    Abstract(Option<Changed>, Body),
+    /// A read of a value of the class, at the place written, that can't be copied to another thread.
+    Uncopied(Changed, Word, Word),
 }
 
 impl Item {
@@ -587,7 +629,12 @@ impl Item {
         match self {
             Item::Effect(effect) => Some(effect),
             Item::AttributesOf(_) => Some(Effect::Any),
-            Item::Changed(_) | Item::Builds(..) | Item::Unbuildable(..) => None,
+            Item::Changed(_)
+            | Item::Builds(..)
+            | Item::Unbuildable(..)
+            | Item::Opaque(..)
+            | Item::Abstract(..)
+            | Item::Uncopied(..) => None,
         }
     }
 }
@@ -626,6 +673,8 @@ pub struct Effects {
     /// Each `none` a method with a body writes after `uses`, with the position of the body.
     uses_none: Vec<(Span, usize)>,
     after_routes: Vec<AfterRoutes>,
+    /// Each call of `parallel().map` or `parallel().filter`, with the position of the body that makes it.
+    parallel: Vec<(Parallel, usize)>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
 }
@@ -648,6 +697,7 @@ struct StoredEffects<'effects> {
     undeclared: Cow<'effects, [Undeclared]>,
     uses_none: Cow<'effects, [(Span, usize)]>,
     after_routes: Cow<'effects, [AfterRoutes]>,
+    parallel: Cow<'effects, [(Parallel, usize)]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
 }
 
@@ -692,6 +742,7 @@ impl serde::Serialize for Effects {
             undeclared: Cow::Borrowed(&self.undeclared),
             uses_none: Cow::Borrowed(&self.uses_none),
             after_routes: Cow::Borrowed(&self.after_routes),
+            parallel: Cow::Borrowed(&self.parallel),
             calls: Cow::Borrowed(&self.calls),
         };
 
@@ -733,6 +784,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             undeclared: stored.undeclared.into_owned(),
             uses_none: stored.uses_none.into_owned(),
             after_routes: stored.after_routes.into_owned(),
+            parallel: stored.parallel.into_owned(),
             calls: stored.calls.into_owned(),
         })
     }
@@ -990,6 +1042,11 @@ impl Effects {
                 .filter_map(|(position, summary)| Some((summary.uses_none?, position)))
                 .collect(),
             after_routes: summaries.iter().filter_map(|summary| summary.after_routes.clone()).collect(),
+            parallel: summaries
+                .iter()
+                .enumerate()
+                .flat_map(|(position, summary)| summary.parallel.iter().map(move |site| (site.clone(), position)))
+                .collect(),
             calls: summaries
                 .iter()
                 .zip(targets)
@@ -1147,6 +1204,7 @@ impl Effects {
         issues.extend(check::fixed_calls_have_no_effects(self, codebase));
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
+        issues.extend(check::parallel_functions_share_nothing(self, codebase));
 
         issues
     }
@@ -1190,8 +1248,10 @@ impl Effects {
     fn body_impurity(&self, body: Body) -> Option<Impurity> {
         let constructor = matches!(body, Body::Method(_, method) if method.as_bytes() == b"__construct");
 
-        self.first_item(body, |item| {
-            !(constructor && matches!(item, Item::Changed(root) if root.is_reached_from_this()))
+        self.first_item(body, |item| match item {
+            Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) | Item::Changed(Changed::Captured(_)) => false,
+            Item::Changed(root) => !(constructor && root.is_reached_from_this()),
+            _ => true,
         })
     }
 
@@ -1200,14 +1260,43 @@ impl Effects {
         self.first_item(body, |item| item.effect().is_some_and(|effect| is_outside(codebase, effect, allowed)))
     }
 
+    /// Every item `body` has.
+    fn items(&self, body: Body) -> impl Iterator<Item = Item> + '_ {
+        self.index.get(&body).into_iter().flat_map(|position| self.solved[*position].iter().map(|(item, _)| *item))
+    }
+
+    /// The implementations of the method without a body `called`.
+    fn implementations<'effects>(
+        &'effects self,
+        codebase: &'effects CodebaseMetadata,
+        called: Body,
+    ) -> impl Iterator<Item = Body> + 'effects {
+        let mut found: Vec<Body> =
+            self.index.keys().copied().filter(|body| overridden_bodies(codebase, *body).contains(&called)).collect();
+        found.sort_by_key(|body| self.index[body]);
+
+        found.into_iter()
+    }
+
+    /// Each call of `parallel().map` or `parallel().filter`, with the imports of its file.
+    pub(crate) fn parallel_sites(&self) -> impl Iterator<Item = (&Parallel, &WordMap<Word>)> + '_ {
+        self.parallel.iter().map(|(site, position)| (site, &*self.imports[*position]))
+    }
+
     /// The first item of `body` that `keep` keeps, as the call or write in `body` that leads to it.
     fn first_item(&self, body: Body, keep: impl Fn(Item) -> bool) -> Option<Impurity> {
+        self.first_items(body, keep).map(|(_, _, impurity)| impurity)
+    }
+
+    /// [`Self::first_item`], with the item `body` has and the item of the body where the chain of calls ends.
+    fn first_items(&self, body: Body, keep: impl Fn(Item) -> bool) -> Option<(Item, Item, Impurity)> {
         let position = *self.index.get(&body)?;
         let &(mut item, mut origin) = self.solved[position]
             .iter()
             .filter(|(item, _)| keep(*item))
             .min_by_key(|(_, origin)| origin.span.start.offset)?;
 
+        let own = item;
         let span = origin.span;
         let mut path = Vec::new();
         let mut every_effect = false;
@@ -1236,7 +1325,7 @@ impl Effects {
             every_effect = true;
         }
 
-        Some(Impurity { span, path, cause: origin.cause, effect: item.effect(), every_effect })
+        Some((own, item, Impurity { span, path, cause: origin.cause, effect: item.effect(), every_effect }))
     }
 
     /// The first function value given each place that has an effect its place's function type does not list, with
@@ -1501,7 +1590,19 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
     });
     let changes =
         summary.changes.iter().map(|(changed, span, place)| (Item::Changed(*changed), *span, (empty_word(), *place)));
-    for (item, span, cause) in effects.chain(attribute_reads).chain(builds).chain(changes) {
+    let opaque =
+        summary.opaque_calls.iter().map(|(root, span, callee, place)| (Item::Opaque(*root, *place), *span, *callee));
+    let uncopied = summary
+        .uncopied_reads
+        .iter()
+        .map(|(root, span, place, class)| (Item::Uncopied(*root, *place, *class), *span, (empty_word(), *place)));
+    let abstracts = summary
+        .abstract_calls
+        .iter()
+        .map(|(root, span, callee, called)| (Item::Abstract(*root, *called), *span, *callee));
+    for (item, span, cause) in
+        effects.chain(attribute_reads).chain(builds).chain(changes).chain(opaque).chain(abstracts).chain(uncopied)
+    {
         if !items.iter().any(|(known, _)| *known == item) {
             items.push((item, Origin { span, cause, via: None }));
         }
@@ -1515,7 +1616,7 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
 /// of attributes through a type parameter maps through the type argument the call gives it: none for a class
 /// [`built_by_sharp`], spec sections 1 and 29, as `codebase` holds its descendants now, the caller's own type parameter
 /// for one it passes on, and every effect for any other type.
-fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) -> impl Iterator<Item = Item> + 'call {
+fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::IntoIter<Item> {
     let roots: Vec<Changed> = match item {
         Item::Effect(_) | Item::AttributesOf(_) | Item::Builds(..) | Item::Unbuildable(..) => Vec::new(),
         Item::Changed(Changed::This) => call.receiver.iter().copied().collect(),
@@ -1524,6 +1625,39 @@ fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) ->
             call.arguments.get(index as usize).map(|roots| roots.iter().copied().collect()).unwrap_or_default()
         }
         Item::Changed(Changed::Shared) => vec![Changed::Shared],
+        Item::Changed(Changed::Captured(declaration)) if matches!(call.callee, Body::Lambda(_)) => {
+            vec![Changed::Captured(declaration)]
+        }
+        Item::Changed(Changed::Captured(_)) => Vec::new(),
+        Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => Vec::new(),
+    };
+
+    // A call the caller can't see into stays one, on the roots the caller passes its object from.
+    let opaque: Vec<Item> = match item {
+        Item::Opaque(None, _) => vec![item],
+        Item::Opaque(Some(root), place) => through(codebase, Item::Changed(root), call)
+            .filter_map(|mapped| match mapped {
+                Item::Changed(root) => Some(Item::Opaque(Some(root), place)),
+                _ => None,
+            })
+            .collect(),
+        // A call given nothing shared may still change a static.
+        Item::Abstract(root, called) => {
+            let mapped: Vec<Item> = root
+                .into_iter()
+                .flat_map(|root| through(codebase, Item::Changed(root), call))
+                .filter_map(|mapped| match mapped {
+                    Item::Changed(root) => Some(Item::Abstract(Some(root), called)),
+                    _ => None,
+                })
+                .collect();
+
+            if mapped.is_empty() { vec![Item::Abstract(None, called)] } else { mapped }
+        }
+        // A thread copies an item whole, so only a read of the caller's own `this` is one of a field left uncopied.
+        Item::Uncopied(Changed::This, ..) if call.receiver.contains(&Changed::This) => vec![item],
+        Item::Uncopied(Changed::Captured(_), ..) if matches!(call.callee, Body::Lambda(_)) => vec![item],
+        _ => Vec::new(),
     };
 
     let effect = match item {
@@ -1544,8 +1678,8 @@ fn through<'call>(codebase: &CodebaseMetadata, item: Item, call: &'call Call) ->
             Some(TypeArgument::Type { unbuildable: None, .. }) | None => None,
         },
         // A refused build is the body's that names the class, and no caller's.
-        Item::Changed(_) | Item::Unbuildable(..) => None,
+        Item::Changed(_) | Item::Unbuildable(..) | Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => None,
     };
 
-    effect.into_iter().chain(roots.into_iter().map(Item::Changed))
+    effect.into_iter().chain(roots.into_iter().map(Item::Changed)).chain(opaque).collect::<Vec<_>>().into_iter()
 }

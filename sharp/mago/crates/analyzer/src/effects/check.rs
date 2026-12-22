@@ -70,18 +70,23 @@ use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::effects::Body;
+use crate::effects::Changed;
 use crate::effects::Effect;
 use crate::effects::Effects;
 use crate::effects::Impurity;
+use crate::effects::Item;
+use crate::effects::Parallel;
 use crate::effects::Runs;
 use crate::effects::events;
 use crate::effects::holding_declaration;
 use crate::effects::is_effect;
 use crate::effects::summary::parameter_index;
+use crate::effects::written;
 use crate::expression::array::check_sharp_literal_kind;
 use crate::resolver::extension::collection_member_kind;
 use crate::statement::class_like::r#struct::data_enum;
 use crate::statement::function_like::FunctionLikeBody;
+use crate::utils::names::article;
 use crate::utils::names::display_class_like_name;
 use crate::utils::names::display_function_like_identifier;
 use crate::utils::names::display_member;
@@ -96,6 +101,203 @@ use crate::utils::names::sharp_effect_name;
 use crate::utils::names::sharp_missing_imports;
 use crate::utils::quoted_source;
 use crate::visibility::namespace_of;
+
+/// Spec section 12: the function `parallel().map` and `parallel().filter` run on other threads has no effect, changes
+/// nothing that existed before it ran, and reads nothing a thread can't copy. Then the order of the items can't matter,
+/// and running an item twice gives the same result. A site gets one error, the first of these it breaks.
+pub(crate) fn parallel_functions_share_nothing(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
+    effects.parallel_sites().filter_map(|(site, imports)| parallel_issue(effects, codebase, site, imports)).collect()
+}
+
+fn parallel_issue(
+    effects: &Effects,
+    codebase: &CodebaseMetadata,
+    site: &Parallel,
+    imports: &mago_word::WordMap<Word>,
+) -> Option<Issue> {
+    let class_name = |class| sharp_class_like_name(codebase, imports, class);
+    let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
+    let call = format!("parallel().{}", site.method);
+    let function = format!("the lambda {call} runs");
+    let issue = |code: IssueCode, message: String, help: String| {
+        Issue::error(message).with_code(code.as_str()).with_annotation(Annotation::primary(site.span)).with_help(help)
+    };
+    let effect = |does: String| {
+        issue(IssueCode::ParallelEffect, format!("{function} {does}."), "Run I/O with Async.parallel.".to_string())
+    };
+    let unseen = || {
+        issue(
+            IssueCode::ParallelUnknownCall,
+            format!("{call} runs {}, a function value PHP# can't see into.", site.written),
+            format!("Write the lambda in the call to {call}."),
+        )
+    };
+
+    if site.asynchronous {
+        return Some(effect("is async".to_string()));
+    }
+
+    let body = match &site.runs {
+        Some(Runs::Body(body)) => Some(*body),
+        Some(Runs::Declared { effects: declared, .. }) => match declared.first() {
+            Some(Effect::Class(used)) => return Some(effect(format!("uses {}, an effect", effect_name(*used)))),
+            Some(Effect::Any) => return Some(effect("may have any effect".to_string())),
+            Some(Effect::Emit) => return Some(effect(format!("uses {}, an effect", effect_name(events())))),
+            None => return Some(unseen()),
+        },
+        Some(Runs::Undeclared { .. }) | None => return Some(unseen()),
+    };
+
+    if let Some(body) = body {
+        // What a lambda or a method nested in the function declares is its own.
+        let outside = |declaration: u32| declaration < site.span.start.offset || declaration > site.span.end.offset;
+        let through = |impurity: &Impurity| match impurity.path.last() {
+            Some(reached) => format!("reaches {}, which ", written(*reached, &class_name)),
+            None => String::new(),
+        };
+
+        if let Some((_, _, impurity)) = effects.first_items(body, |item| matches!(item, Item::Effect(_))) {
+            let used = match impurity.effect {
+                Some(Effect::Class(used)) => format!("uses {}, an effect", effect_name(used)),
+                Some(Effect::Emit) => format!("uses {}, an effect", effect_name(events())),
+                Some(Effect::Any) | None => "may have any effect".to_string(),
+            };
+
+            return Some(effect(format!("{}{used}", through(&impurity))));
+        }
+
+        let change = effects.first_items(body, |item| match item {
+            Item::Changed(Changed::Captured(declaration)) => outside(declaration),
+            Item::Changed(_) => true,
+            _ => false,
+        });
+        if let Some((own, _, impurity)) = change {
+            let place = written(impurity.cause, &class_name);
+            let from_list = match own {
+                Item::Changed(Changed::Parameter(_)) if impurity.path.is_empty() => {
+                    let value = place.split(['.', '[']).next().unwrap_or(&place);
+
+                    format!(", and {value} comes from the list")
+                }
+                _ => String::new(),
+            };
+
+            return Some(issue(
+                IssueCode::ParallelSharedWrite,
+                format!("{function} {}writes {place}{from_list}, which every core shares.", through(&impurity)),
+                "Return a new value instead.".to_string(),
+            ));
+        }
+
+        if let Some((implementation, impurity)) = implementation_change(effects, codebase, body, &mut Vec::new()) {
+            let place = written(impurity.cause, &class_name);
+            let reached = impurity.path.last().copied().unwrap_or(match implementation {
+                Body::Method(class, method) => (class, method),
+                _ => impurity.cause,
+            });
+
+            return Some(issue(
+                IssueCode::ParallelSharedWrite,
+                format!(
+                    "{function} reaches {}, which writes {place}, which every core shares.",
+                    written(reached, &class_name)
+                ),
+                "Return a new value instead.".to_string(),
+            ));
+        }
+
+        let read = effects.first_items(body, |item| match item {
+            Item::Uncopied(Changed::Captured(declaration), ..) => outside(declaration),
+            Item::Uncopied(..) => true,
+            _ => false,
+        });
+        if let Some((_, Item::Uncopied(_, place, class), impurity)) = read {
+            return Some(not_copied(
+                site,
+                format!("{function} {}reads {place}, {}", through(&impurity), one_of(&class_name(class))),
+                "Read it into a variable of another type before the call.",
+            ));
+        }
+
+        if let Some((own, origin, impurity)) = effects.first_items(body, |item| matches!(item, Item::Opaque(..))) {
+            let Item::Opaque(root, place) = origin else {
+                return None;
+            };
+            let callee = written(impurity.cause, &class_name);
+            if matches!(own, Item::Opaque(None, _)) || root.is_none() {
+                return Some(issue(
+                    IssueCode::ParallelUnknownCall,
+                    format!("{function} {}calls {callee}, a function value PHP# can't see into.", through(&impurity)),
+                    format!("Write the lambda in the call to {call}."),
+                ));
+            }
+            let class = callee.rsplit_once('.').map_or(callee.as_str(), |(class, _)| class);
+
+            return Some(issue(
+                IssueCode::ParallelUnknownCall,
+                format!(
+                    "{function} {}calls {callee}, which is plain PHP, on {place}, which every core shares. PHP# can't \
+                     see whether the call changes it.",
+                    through(&impurity)
+                ),
+                format!("Create the {class} inside the lambda."),
+            ));
+        }
+    }
+
+    let (does, class) = site.uncopied?;
+    let help = if does.as_bytes() == b"returns" {
+        "Read what you need from it inside the lambda, and return that."
+    } else {
+        "Read what you need from it before the call, and pass that."
+    };
+
+    Some(not_copied(site, format!("{function} {does} {}", one_of(&class_name(class))), help))
+}
+
+/// The first change an implementation makes that `body` reaches through a method without a body: any change of what
+/// the call is given, and a write of a static. `seen` holds the implementations already read.
+fn implementation_change(
+    effects: &Effects,
+    codebase: &CodebaseMetadata,
+    body: Body,
+    seen: &mut Vec<Body>,
+) -> Option<(Body, Impurity)> {
+    let calls = effects.items(body).filter_map(|item| match item {
+        Item::Abstract(root, called) => Some((root, called)),
+        _ => None,
+    });
+
+    calls.collect::<Vec<_>>().into_iter().find_map(|(root, called)| {
+        effects.implementations(codebase, called).find_map(|implementation| {
+            if seen.contains(&implementation) {
+                return None;
+            }
+            seen.push(implementation);
+            let change = effects.first_items(implementation, |item| {
+                matches!(item, Item::Changed(changed) if root.is_some() && !matches!(changed, Changed::Captured(_))
+                    || changed == Changed::Shared)
+            });
+
+            change
+                .map(|(.., impurity)| (implementation, impurity))
+                .or_else(|| implementation_change(effects, codebase, implementation, seen))
+        })
+    })
+}
+
+/// `class` after its article, as "a DateTimeImmutable".
+fn one_of(class: &str) -> String {
+    format!("{} {class}", article(class))
+}
+
+/// The one place that decides what a value a thread can't copy is: an error.
+fn not_copied(site: &Parallel, does: String, help: &str) -> Issue {
+    Issue::error(format!("{does}, which can't move from one core to another."))
+        .with_code(IssueCode::ParallelNotCopied.as_str())
+        .with_annotation(Annotation::primary(site.span))
+        .with_help(help)
+}
 
 /// Spec section 6.1: a `get` body may have any effect, and a read carries it, but it never writes `this`: neither a
 /// write of a field of `this` nor a call of a method that writes one. Unlike a method marked `readonly` (section 13),
@@ -328,6 +530,8 @@ pub(crate) fn conditions_must_be_pure(effects: &Effects, codebase: &CodebaseMeta
 pub(crate) fn function_values_must_fit_their_types(effects: &Effects, codebase: &CodebaseMetadata) -> IssueCollection {
     effects
         .unfit_function_values(codebase)
+        // `parallel().map` refuses its function's effects itself, with what to write instead.
+        .filter(|(value, ..)| !effects.parallel.iter().any(|(site, _)| site.span == value.span))
         .map(|(value, name, imports, scope, impurity)| {
             let class_name = |class| sharp_class_like_name(codebase, imports, class);
             let effect_name = |effect| sharp_effect_name(codebase, imports, effect);
