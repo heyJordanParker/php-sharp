@@ -26,6 +26,11 @@ name = "ours"
 path = "benches/ours.rs"
 harness = false
 
+[[bench]]
+name = "theirs"
+path = "benches/theirs.rs"
+harness = false
+
 [dependencies]
 crc32fast = "1.5"
 libc = { workspace = true }
@@ -33,6 +38,18 @@ memchr = { workspace = true }
 sha2 = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
+
+# The Rust twin benches/theirs.rs times beside each of PHP's functions.
+[dev-dependencies]
+base64 = { workspace = true }
+email_address = "0.2"
+getrandom = "0.4"
+hex = "0.4"
+pcre2 = "0.2"
+percent-encoding = "2.3"
+regex = { workspace = true }
+subtle = "2.6"
+url = "2.5"
 
 [build-dependencies]
 cc = { workspace = true }
