@@ -50,13 +50,6 @@ if [[ $mode == engine && ${1:-} == --debug ]]; then
   debug=true
   shift
 fi
-# The features the caller adds to its build, whose third-party crates its package holds too: a clean copy that installs a
-# package without them compiles them, so no run could publish it.
-features=''
-for ((n = 1; n < $#; n++)); do
-  next=$((n + 1))
-  [[ ${!n} != --features ]] || features+=" --features ${!next}"
-done
 cargo="$(cd "$root/ext/sharp" && rustup which cargo)"
 # cargo finds a subcommand such as clippy through rustup's proxy, which takes the toolchain of the folder it runs in,
 # so every cargo run names the pinned toolchain.
@@ -1444,9 +1437,9 @@ crates_commands() {
   case $1 in
     tests | bin)
       profile=debug
-      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --test suite$features")
+      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build" "build --workspace --test suite")
       ;;
-    release) profile=release commands=("build --profile release --bin sharp$features") ;;
+    release) profile=release commands=("build --profile release --bin sharp") ;;
   esac
 }
 third_party_crates() {
