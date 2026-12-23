@@ -6,6 +6,15 @@ PHP# is a language that runs on PHP's engine and calls plain PHP freely. This fi
 
 **The correct architecture is the only way to write a PHP# program.** Agents write most code, and they repeat whatever the language allows. So PHP# leaves no shortcut to a worse codebase, such as a service locator, a dependency cycle or a check the compiler can't see. A feature exists only where PHP# has no correct way to do the job already. Plain PHP libraries and frameworks stay usable through one correct way at their boundary.
 
+**PHP# has no nuance.** A program can do a thing or it can't. Agents judge badly, so no rule
+leaves a choice to them.
+
+**PHP# makes programs shorter.** A feature removes boilerplate and lowers the amount of code
+a program needs.
+
+**Explicit over implicit.** A program states what it uses and does. Where a declaration is
+missing, the compile error names what to write.
+
 [decisions/](decisions/) records why each rule was chosen.
 
 - Every rule here traces to the Architect's ruling or to mainstream precedent.
