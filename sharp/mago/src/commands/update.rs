@@ -15,8 +15,6 @@ pub struct UpdateCommand {
 
 impl UpdateCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
-        let arguments: Vec<&str> = std::iter::once("update").chain(self.name.as_deref()).collect();
-
-        packages::run(workspace, &arguments, || packages::update(workspace, self.name.as_deref()))
+        packages::run(workspace, || packages::update(workspace, self.name.as_deref()))
     }
 }

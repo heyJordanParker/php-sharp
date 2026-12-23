@@ -37,8 +37,6 @@ impl RemoveCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
         let RemoveSubcommand::Package(package) = &self.command;
 
-        packages::run(workspace, &["remove", &package.name], || {
-            packages::remove(workspace, &package.name, package.feature.as_deref())
-        })
+        packages::run(workspace, || packages::remove(workspace, &package.name, package.feature.as_deref()))
     }
 }
