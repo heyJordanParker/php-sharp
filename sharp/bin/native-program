@@ -140,7 +140,21 @@ public class Commands
             }
         }
         this.console.writeLine(`caught ${caught}, rethrown ${this.guarded()}`);
+        this.console.writeLine(`declined ${this.charge(7)}`);
         this.console.writeLine(`${this.divide(1, 0)}`);
+    }
+
+    private int charge(int amount)
+    {
+        try {
+            throw new Declined(amount);
+        } catch (InvalidOperationException failure) {
+            try {
+                throw failure;
+            } catch (Declined declined) {
+                return declined.doubled();
+            }
+        }
     }
 
     private int risky(int i)
@@ -184,6 +198,16 @@ public class Commands
     {
         return a / b;
     }
+}
+SHARP
+cat > app/Declined.sharp <<'SHARP'
+namespace App;
+
+internal class Declined : InvalidOperationException
+{
+    internal Declined(private int amount) : super("declined") {}
+
+    internal int doubled() => this.amount * 2;
 }
 SHARP
 cat > app/Divisor.sharp <<'SHARP'
@@ -333,6 +357,7 @@ point 1 3 2, same 1, differs 1
 suit 4, spades 1, not hearts 1
 box 42, even 1, 1
 caught 24, rethrown 15
+declined 14
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
