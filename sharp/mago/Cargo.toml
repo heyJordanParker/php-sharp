@@ -21,7 +21,7 @@ package.version = "0.0.0"
 package.homepage = "https://github.com/heyJordanParker/php-sharp"
 package.repository = "https://github.com/heyJordanParker/php-sharp"
 package.rust-version = "1.97.0"
-members = ["crates/*", "docs"]
+members = ["crates/*", "docs", "../runtime"]
 exclude = ["crates/syntax/fuzz"]
 
 [workspace.lints.rust]
