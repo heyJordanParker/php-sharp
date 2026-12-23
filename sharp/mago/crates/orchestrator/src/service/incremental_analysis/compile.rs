@@ -1007,14 +1007,14 @@ pub struct McpServer {
     pub file_id: FileId,
     /// The fully qualified name of the class.
     pub class: Word,
-    /// Each tool, in the order the class declares its method.
+    /// Each tool, the inherited ones first, then in the order their class declares their methods.
     pub tools: Vec<McpToolRow>,
 }
 
 /// One MCP tool of an [`McpServer`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct McpToolRow {
-    /// The tool's name, as its method is written.
+    /// The tool's name: what its `[McpTool]` names it, and else its method's.
     pub name: Word,
     pub method: Word,
     /// What its `[McpTool]` says it does.
@@ -1273,8 +1273,8 @@ impl IncrementalAnalysisService {
         families
     }
 
-    /// Every PHP# class with a method marked `[McpTool]`, spec section 29, by its full name. A tool is named as its
-    /// method is written.
+    /// Every PHP# class with a method marked `[McpTool]`, its own or one it inherits, spec section 29, by its full
+    /// name.
     #[must_use]
     pub fn mcp_servers(&self) -> Vec<McpServer> {
         let mut servers: Vec<McpServer> = self
@@ -1284,14 +1284,16 @@ impl IncrementalAnalysisService {
             .filter(|class| class.flags.is_sharp())
             .filter_map(|class| {
                 let metadata = self.codebase.get_class_like(class.name)?;
-                let mut tools: Vec<(u32, McpToolRow)> = metadata
+                let mut tools: Vec<((usize, u32), McpToolRow)> = metadata
                     .declaring_method_ids
                     .values()
-                    .filter(|id| id.get_class_name() == class.name)
                     .filter_map(|id| {
                         let method = self.codebase.get_method(id.get_class_name(), id.get_method_name())?;
+                        let name = self.codebase.mcp_tool_name(method)?;
                         let attribute =
                             method.attributes.iter().find(|found| found.name.as_bytes() == b"Sharp\\Net\\McpTool")?;
+                        // A base class's tools come before those of the class that extends it.
+                        let depth = self.codebase.get_class_like(id.get_class_name())?.all_parent_classes.len();
                         let description =
                             self.codebase.attribute_text(attribute, 0, b"description").unwrap_or_default();
                         let argument = method
@@ -1306,9 +1308,9 @@ impl IncrementalAnalysisService {
                             self.codebase.get_class_like(argument).map_or(argument, |argument| argument.original_name);
 
                         Some((
-                            method.span.start.offset,
+                            (depth, method.span.start.offset),
                             McpToolRow {
-                                name: method.original_name,
+                                name: word(name),
                                 method: method.original_name,
                                 description: description.to_vec(),
                                 argument,
@@ -1319,7 +1321,7 @@ impl IncrementalAnalysisService {
                 if tools.is_empty() {
                     return None;
                 }
-                tools.sort_by_key(|(offset, _)| *offset);
+                tools.sort_by_key(|(place, _)| *place);
 
                 Some(McpServer {
                     file_id: class.file_id,
