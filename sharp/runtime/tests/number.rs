@@ -1,5 +1,6 @@
 use sharp_runtime::Scalar;
 use sharp_runtime::number::intval;
+use sharp_runtime::number::is_numeric;
 use sharp_runtime::number::strval;
 
 #[test]
@@ -82,4 +83,14 @@ fn strval_warns_about_nan() {
 
     assert_eq!(written, b"NAN");
     assert_eq!(warnings, ["unexpected NAN value was coerced to string"]);
+}
+
+#[test]
+fn is_numeric_takes_a_decimal_number_with_whitespace_around_it() {
+    for text in ["1", " +1.5e3 ", ".5", "5.", "\n-0\t"] {
+        assert!(is_numeric(text.as_bytes()), "{text}");
+    }
+    for text in ["", " ", ".", "0x1A", "1a", "1e", "INF", "1 1"] {
+        assert!(!is_numeric(text.as_bytes()), "{text}");
+    }
 }

@@ -4,13 +4,23 @@
 //! A PHP string is bytes, so text goes in and out as `&[u8]`. A function PHP would warn from takes `warn`, which gets
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
+pub mod base64;
+pub mod bcmath;
+pub mod clock;
 pub mod console;
+mod ctype;
+pub mod file;
 pub mod filter;
 pub mod format;
+pub mod hash;
+pub mod math;
+pub mod network;
 pub mod number;
 pub mod pack;
 pub mod pcre;
+pub mod random;
 pub mod string;
+pub mod url;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]

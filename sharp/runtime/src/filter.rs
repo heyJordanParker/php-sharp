@@ -1,6 +1,8 @@
 //! ext/filter/logical_filters.c: what `filter_var` answers for each filter the standard library passes it.
 
+use crate::ctype::is_alnum;
 use crate::pcre::preg_match;
+use crate::url::parse_url;
 
 /// `filter_var` with `FILTER_VALIDATE_BOOLEAN` and `FILTER_NULL_ON_FAILURE`.
 #[must_use]
@@ -93,19 +95,19 @@ pub fn hostname(name: &[u8]) -> bool {
     let byte = |at: usize| name.get(at).copied().unwrap_or(0);
     // A trailing dot is not read.
     let end = if name.ends_with(b".") { name.len() - 1 } else { name.len() };
-    if end > 253 || !byte(0).is_ascii_alphanumeric() {
+    if end > 253 || !is_alnum(byte(0)) {
         return false;
     }
     let mut label = 1u8;
     for at in 0..end {
         if byte(at) == b'.' {
             // A label starts and ends with a letter or a digit.
-            if byte(at + 1) == b'.' || !byte(at - 1).is_ascii_alphanumeric() || !byte(at + 1).is_ascii_alphanumeric() {
+            if byte(at + 1) == b'.' || !is_alnum(byte(at - 1)) || !is_alnum(byte(at + 1)) {
                 return false;
             }
             label = 1;
         } else {
-            if label > 63 || ((byte(at) != b'-' || byte(at + 1) == 0) && !byte(at).is_ascii_alphanumeric()) {
+            if label > 63 || ((byte(at) != b'-' || byte(at + 1) == 0) && !is_alnum(byte(at))) {
                 return false;
             }
             label += 1;
@@ -135,11 +137,11 @@ pub fn url(url: &[u8]) -> bool {
     let Some(parts) = parse_url(url) else {
         return false;
     };
-    let Some(scheme) = parts.scheme else {
+    let Some(scheme) = parts.scheme.as_deref() else {
         return false;
     };
     if scheme.eq_ignore_ascii_case(b"http") || scheme.eq_ignore_ascii_case(b"https") {
-        let Some(host) = parts.host else {
+        let Some(host) = parts.host.as_deref() else {
             return false;
         };
         let bracketed = host.len() >= 2 && host.starts_with(b"[") && host.ends_with(b"]");
@@ -151,7 +153,7 @@ pub fn url(url: &[u8]) -> bool {
         return false;
     }
 
-    parts.user.is_none_or(userinfo) && parts.password.is_none_or(userinfo)
+    parts.user.as_deref().is_none_or(userinfo) && parts.pass.as_deref().is_none_or(userinfo)
 }
 
 fn userinfo(text: &[u8]) -> bool {
@@ -170,137 +172,4 @@ fn userinfo(text: &[u8]) -> bool {
     }
 
     true
-}
-
-/// The parts of a URL the filter reads.
-#[derive(Default)]
-struct Url<'url> {
-    scheme: Option<&'url [u8]>,
-    user: Option<&'url [u8]>,
-    password: Option<&'url [u8]>,
-    host: Option<&'url [u8]>,
-}
-
-/// Where ext/standard/url.c's parser goes on after the scheme.
-enum Next {
-    /// A `:` that may start a port, at this place.
-    Port(usize),
-    Host(usize),
-    Path,
-}
-
-/// ext/standard/url.c's php_url_parse_ex2, or `None` for a URL it can't read.
-fn parse_url(url: &[u8]) -> Option<Url<'_>> {
-    let mut parts = Url::default();
-    let slashes = |at: usize| url[at..].starts_with(b"//");
-    let relative = |at: usize| if slashes(at) { Next::Host(at + 2) } else { Next::Path };
-    let next = match url.iter().position(|&byte| byte == b':') {
-        Some(colon) if colon > 0 => {
-            let name = &url[..colon];
-            if name.iter().all(|&byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte)) {
-                if colon + 1 == url.len() {
-                    parts.scheme = Some(name);
-                    return Some(parts);
-                }
-                if url[colon + 1] != b'/' {
-                    // `a.com:80` holds a port, and `mailto:` and `zlib:` a path.
-                    let digits = url[colon + 1..].iter().take_while(|byte| byte.is_ascii_digit()).count();
-                    let after = url.get(colon + 1 + digits);
-                    if matches!(after, None | Some(b'/')) && digits + 1 < 7 {
-                        Next::Port(colon)
-                    } else {
-                        parts.scheme = Some(name);
-                        Next::Path
-                    }
-                } else {
-                    parts.scheme = Some(name);
-                    if url.get(colon + 2) == Some(&b'/') {
-                        let path = name.eq_ignore_ascii_case(b"file") && url.get(colon + 3) == Some(&b'/');
-                        if path { Next::Path } else { Next::Host(colon + 3) }
-                    } else {
-                        Next::Path
-                    }
-                }
-            } else {
-                let delimiter = url.iter().position(|&byte| matches!(byte, b'?' | b'#')).unwrap_or(url.len());
-                if colon + 1 < url.len() && colon < delimiter { Next::Port(colon) } else { relative(0) }
-            }
-        }
-        Some(colon) => Next::Port(colon),
-        None => relative(0),
-    };
-    let mut port = 0;
-    let start = match next {
-        Next::Port(colon) => {
-            let from = colon + 1;
-            let digits = url[from..].iter().take(6).take_while(|byte| byte.is_ascii_digit()).count();
-            let after = url.get(from + digits);
-            if (1..6).contains(&digits) && matches!(after, None | Some(b'/')) {
-                port = read_port(&url[from..from + digits])?;
-                Some(if slashes(0) { 2 } else { 0 })
-            } else if digits == 0 && from == url.len() {
-                return None;
-            } else if slashes(0) {
-                Some(2)
-            } else {
-                None
-            }
-        }
-        Next::Host(start) => Some(start),
-        Next::Path => None,
-    };
-    let Some(mut start) = start else {
-        return Some(parts);
-    };
-
-    let end =
-        url[start..].iter().position(|&byte| matches!(byte, b'/' | b'?' | b'#')).map_or(url.len(), |at| start + at);
-    if let Some(at) = url[start..end].iter().rposition(|&byte| byte == b'@') {
-        let login = &url[start..start + at];
-        match login.iter().position(|&byte| byte == b':') {
-            Some(colon) => {
-                parts.user = Some(&login[..colon]);
-                parts.password = Some(&login[colon + 1..]);
-            }
-            None => parts.user = Some(login),
-        }
-        start += at + 1;
-    }
-    let bracketed = url.get(start) == Some(&b'[') && url[end - 1] == b']';
-    let colon =
-        if bracketed { None } else { url[start..end].iter().rposition(|&byte| byte == b':').map(|at| start + at) };
-    if let Some(colon) = colon
-        && port == 0
-    {
-        let digits = &url[colon + 1..end];
-        if digits.len() > 5 {
-            return None;
-        }
-        if !digits.is_empty() {
-            read_port(digits)?;
-        }
-    }
-    let host = &url[start..colon.unwrap_or(end)];
-    if host.is_empty() {
-        return None;
-    }
-    parts.host = Some(host);
-
-    Some(parts)
-}
-
-/// The port `strtol` reads at the start of `text`, when it reads one.
-fn read_port(text: &[u8]) -> Option<u16> {
-    let (negative, digits) = match text {
-        [b'-', rest @ ..] => (true, rest),
-        [b'+', rest @ ..] => (false, rest),
-        rest => (false, rest),
-    };
-    let count = digits.iter().take_while(|byte| byte.is_ascii_digit()).count();
-    if count == 0 {
-        return None;
-    }
-    let value = digits[..count].iter().fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0'));
-
-    if negative && value != 0 { None } else { u16::try_from(value).ok() }
 }
