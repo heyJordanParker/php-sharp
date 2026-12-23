@@ -16,7 +16,11 @@ A PHP# developer writes a class whose method takes a type that doesn't parse yet
 
 A type created after the first build gives the same counts for a parameter and a property. A type named only inside a method's body clears.
 
-**Root cause:** the compiler keys a type that no file declares by its lowercase name, `app\userid`, because a plain PHP class is found in any case. It keys a declared PHP# type by its exact name, `App\UserId`. When the type is declared, the build looks for what names it under the exact key alone, and `Row` is recorded under the lowercase one.
+**A class that extends or implements the late type gets worse errors.** `Order : Item` is correct, and is told "Class `Order` cannot implement non-interface type `Item`". `Order : Priced` without the method `price` is told "Nothing uses `Priced`", and nothing about `price`.
+
+**A plain PHP class of the same name keeps the wrong errors too.** When a PHP# type is written beside it, only a build with no `.sharp` reports the plain class as `duplicate-definition`.
+
+**Root cause:** the compiler keys a type that no file declares by its lowercase name, `app\userid`, because a plain PHP class is found in any case. It keys a declared PHP# type by its exact name, `App\UserId`. When the type is declared, the build looks for what names it under the exact key alone, and `Row` is recorded under the lowercase one. A second step loses the lowercase key even when it gets it: `get_invalid_symbols`, which finds the children of a changed parent, first drops every name that no class holds.
 
 I checked that cause with a control. The same three programs with every name in lowercase, `app.userid`, have one key for both states, and each clears on the build that mends the type.
 
@@ -53,42 +57,62 @@ none.
 1. **One Precedent?** Yes. No part is added.
 2. **Does it still hold?** Yes.
 3. **From first principles:** one set says what an edit changed, and every later step works from it. A type that appears or disappears changes two keys: its own, and the one its name had while no file declared it.
-4. **Does today's Architecture support that?** Yes. `recheck` in `crates/orchestrator/src/service/incremental_analysis.rs` builds that set once, as `diff`, and three steps read it: which signatures are read again, which answers changed, and which files are analyzed again. Today only the last one adds the second key, on its own.
+4. **Does today's Architecture support that?** Yes. `recheck` in `crates/orchestrator/src/service/incremental_analysis.rs` builds that set once, as `diff`, and every later step reads it: which children a changed parent has, which signatures are read again, which answers changed, and which files are analyzed again. Today only the last one adds the second key, on its own.
 
 ### The set of changes holds both keys
 
-`recheck` will add the lowercase key of each type the edit declared or removed to `diff`, where the set is built. The three steps then agree, and the lowercase lookup in the last step, `readers_of_changed`, is deleted.
+`recheck` will add the lowercase key of each type the edit declared or removed to `diff`, where the set is built. No case is left out: when a plain PHP class holds that key, the class changes too, because its name now has two declarations or one again.
 
-The key is left out when a plain PHP class holds it. That class is another declaration, which the edit did not touch.
+Two exceptions go, so that every step works from the same set:
+
+- `get_invalid_symbols` in `crates/codex/src/reference.rs` will no longer drop a changed name that no class holds.
+- The lowercase lookup in `readers_of_changed` is deleted. A changed class is itself read again there, which is how the plain class gets its `duplicate-definition`.
 
 A type that was declared before and after the edit adds nothing, so a save inside a type costs what it costs today.
 
 **Rejected:**
 
 - **Add the lowercase key to the signature step as well.** The next step that reads the set would miss it again, as this one did.
+- **Leave the lowercase key out while a plain PHP class holds it,** as revision 1 did. `Row` is recorded under that key, so it would keep the errors of the plain class.
 - **Key a missing type by its exact name.** A plain PHP class named in another case would then never reach what names it.
 - **Analyze every file again when a type is declared.** A new file on a large project would cost a whole build.
+
+**Tried before this revision.** I built the change on master's 0.24.140 in a throwaway copy, with a test that compares each rebuild with a full analysis of the same files. It covers every mix of these:
+
+- `Row` uses the type as a parameter, a return type, a `List<UserId>`, a property, inside a body, as its parent, and as its parent's parent.
+- The type is an open class, an abstract class or an interface.
+- It starts with a parse error, missing, as a plain PHP class of the same name, or as one whose name differs in case.
+- It is then declared, another file is edited, and the declaration is undone.
+
+| | Rebuilds that differ from a full analysis |
+| --- | --- |
+| Today | 120 of 252 |
+| With the change | 0 of 252 |
+
+The other 272 tests of the orchestrator and all 1494 of the codex pass with it.
 
 ## Verification
 
 In `crates/orchestrator/tests/incremental_analysis.rs`, each compared with a full analysis of the same files:
 
-- Fails today: a type with a parse error is mended, and a method's parameter, a method's return type, a property and an imported type that name it report nothing.
-- Fails today: the same, with the type's file created after the first analysis.
-- Passes today, and must stay: a type is removed, and each file that names it reports it missing.
+- Fails today: the mix above, every case of it.
+- Fails today: a parameter whose type is imported from another namespace, mended and created late.
 - Passes today, and must stay: `test_watch_a_removed_class_analyzes_again_only_the_files_that_name_it`, which holds the exact files analyzed again.
-- A plain PHP class and a PHP# type whose names differ only in case: declaring the PHP# type leaves the plain class's own references in place.
+- A save inside a type that was declared before and after analyzes again the same files as today.
 
 ## Done when
 
-Each line passes before the push to master, on the `sharp` its CI run built, in a new console project.
+Each line passes before the push to master, on the `sharp` its CI run built, in a new console project, with `.sharp` kept.
 
-1. A method's parameter names a struct with a parse error, and `sharp build` reports it missing. The struct is mended, and `sharp build` no longer prints "Cannot find type", with `.sharp` kept.
+1. A method's parameter names a struct with a parse error, and `sharp build` reports it missing. The struct is mended, and `sharp build` no longer prints "Cannot find type".
 2. The same with the struct in another namespace, named through `import`.
 3. The same with a property of that type.
 4. The same with the struct's file created after the first build.
-5. `benchmark/speed.php` counts no more instructions for a build after an edit than the commit before the fix.
+5. `Order : Item` is built, then `Item` is created as an abstract class, and `sharp build` exits 0. `Order : Priced` without `price` is built, then the interface `Priced` is created, and `sharp build` says `Order` does not implement `price`.
+6. `Row` uses a plain PHP class `UserId`, then a PHP# `UserId` is created beside it, and `sharp build` prints what a build with no `.sharp` prints.
+7. `benchmark/speed.php` counts no more instructions for a build after an edit than the commit before the fix.
 
 ## Revisions
 
 1. First version.
+2. No exception to the set of changes, so a child class and a plain PHP class of the same name are covered. Tried in code first.
