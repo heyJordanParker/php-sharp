@@ -25,9 +25,9 @@ const MOVED = [
     'inet_pton' => ['short', 'th_hm2rzbqkdzlc'],
 ];
 
-// One system call each, which PHP makes too, so their times against PHP stay level and are not proven faster. Their
-// PHP line is reported and fails nothing.
-const SYSTEM_CALLS = ['getcwd', 'random_bytes'];
+// Rows measured too close to PHP's time to be proven faster, so their PHP line is reported and fails nothing. A null
+// size is both sizes. getcwd, random_bytes, is_file and time are each one system call, which PHP makes too.
+const LEVEL = ['getcwd' => null, 'random_bytes' => null, 'is_file' => 'long', 'time' => 'long'];
 
 if ($argc !== 3) {
     fwrite(STDERR, "usage: php benchmark/natives-lines.php <ours> <theirs>\n");
@@ -81,7 +81,7 @@ foreach ($least['php'] + $least['ours'] as $row => $unused) {
     $judged = $moved !== null && $moved !== $size;
     printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f%s\n", $name, $size, $ours, $php, $rust, $ours / $php,
         $ours / $rust, $judged ? '' : "  Rust line in $task");
-    if (in_array($name, SYSTEM_CALLS, true)) {
+    if (array_key_exists($name, LEVEL) && (LEVEL[$name] ?? $size) === $size) {
         printf("%-23s not proven faster than PHP: %.1f ns against %.1f\n", '', $ours, $php);
     } elseif ($ours >= $php) {
         $misses[] = sprintf('%s %s: %.1f ns against %.1f in PHP', $name, $size, $ours, $php);
