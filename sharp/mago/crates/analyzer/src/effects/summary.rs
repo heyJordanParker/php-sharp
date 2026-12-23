@@ -187,6 +187,7 @@ pub(crate) fn record_behaviors(
                 receiver: Roots::from([Changed::This]),
                 held: Roots::new(),
                 arguments: vec![Roots::from([value])],
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             })
             .collect();
@@ -262,6 +263,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
                 receiver: Roots::new(),
                 held: Roots::new(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -884,7 +886,23 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             }
             self.store(local.declaration, assignment.rhs);
         } else {
+            if let Some(local) = self.written_into(assignment.lhs) {
+                let mut held = self.stored_roots(assignment.rhs);
+                held.extend(self.contents(assignment.rhs));
+                self.hold(local.declaration, held);
+            }
             self.write(assignment.lhs, assignment.span(), Some(assignment.rhs));
+        }
+    }
+
+    /// The local whose object a write of `place` stores into, at any depth.
+    fn written_into(&self, place: &Expression<'arena>) -> Option<Local> {
+        match place.unparenthesized() {
+            Expression::Access(Access::Property(access)) => {
+                self.local(access.object).or_else(|| self.written_into(access.object))
+            }
+            Expression::ArrayAccess(access) => self.local(access.array).or_else(|| self.written_into(access.array)),
+            _ => None,
         }
     }
 
@@ -912,6 +930,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     self.use_statics_at(name.value, access.span());
                 }
                 let arguments = vec![value.map(|value| self.roots(value)).unwrap_or_default()];
+                let arguments_held = vec![value.map(|value| self.contents(value)).unwrap_or_default()];
+                let held = self.contents(access.object);
                 // A write of `this` while a constructor builds it runs no observer, spec section 6.2.
                 let builds_this = self.builds_this
                     && matches!(access.object.unparenthesized(), Expression::ConstantAccess(name)
@@ -931,8 +951,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                             callee,
                             span,
                             receiver: receiver.clone(),
-                            held: Roots::new(),
+                            held: held.clone(),
                             arguments: arguments.clone(),
+                            arguments_held: arguments_held.clone(),
                             type_arguments: Vec::new(),
                         });
                     }
@@ -1030,13 +1051,15 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
 
         let receiver = self.roots(object);
+        let held = self.contents(object);
         for callee in self.accessors(object, property, span, b"get") {
             self.summary.calls.push(Call {
                 callee,
                 span,
                 receiver: receiver.clone(),
-                held: Roots::new(),
+                held: held.clone(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -1076,6 +1099,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     receiver: Roots::new(),
                     held: Roots::new(),
                     arguments: Vec::new(),
+                    arguments_held: Vec::new(),
                     type_arguments: Vec::new(),
                 });
             }
@@ -1101,6 +1125,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: Roots::from([Changed::This]),
                 held: Roots::new(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -1117,6 +1142,22 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         for (position, argument) in arguments.arguments.iter().enumerate() {
             if let Some(parameter_roots) = roots.get_mut(parameter_index(argument, position, parameters)) {
                 parameter_roots.extend(self.roots(argument.value()));
+            }
+        }
+
+        roots
+    }
+
+    /// The roots of what each argument holds that are not its own, by the index of the parameter it binds.
+    fn argument_contents(
+        &self,
+        arguments: &ArgumentList<'arena>,
+        parameters: &[FunctionLikeParameterMetadata],
+    ) -> Vec<Roots> {
+        let mut roots = vec![Roots::new(); parameters.len()];
+        for (position, argument) in arguments.arguments.iter().enumerate() {
+            if let Some(parameter_roots) = roots.get_mut(parameter_index(argument, position, parameters)) {
+                parameter_roots.extend(self.contents(argument.value()));
             }
         }
 
@@ -1152,7 +1193,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     }
 
     /// Walks a lambda's body as part of the call that runs it, with its parameters given `parameter_roots`.
-    fn inline(&mut self, lambda: &'ast Expression<'arena>, parameter_roots: impl Fn(usize) -> Roots) {
+    fn inline(&mut self, lambda: &'ast Expression<'arena>, parameter_roots: impl Fn(usize) -> (Roots, Roots)) {
         let span = lambda.span();
         if self.inlining.contains(&span) {
             return;
@@ -1164,7 +1205,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             _ => return,
         };
         for (index, parameter) in parameters.parameters.iter().enumerate() {
-            self.bind(parameter.variable.span, parameter_roots(index));
+            let (roots, held) = parameter_roots(index);
+            self.bind(parameter.variable.span, roots);
+            self.hold(parameter.variable.span, held);
         }
 
         self.inlining.push(span);
@@ -1229,7 +1272,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         // with no effects, is refused where the analysis reads it, spec section 21.
         if let Some(lambda) = function.and_then(|function| self.lambda(function)) {
             let roots: Vec<Roots> = arguments.arguments.iter().map(|argument| self.roots(argument.value())).collect();
-            self.inline(lambda, |index| roots.get(index).cloned().unwrap_or_default());
+            let held: Vec<Roots> = arguments.arguments.iter().map(|argument| self.contents(argument.value())).collect();
+            self.inline(lambda, |index| {
+                (roots.get(index).cloned().unwrap_or_default(), held.get(index).cloned().unwrap_or_default())
+            });
 
             return;
         }
@@ -1369,6 +1415,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: Roots::new(),
                 held: Roots::new(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -1455,6 +1502,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: Roots::new(),
                 held: Roots::new(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -1569,6 +1617,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: Roots::new(),
                 held: Roots::new(),
                 arguments,
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -1621,6 +1670,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     receiver: roots.get(1).cloned().unwrap_or_default(),
                     held: Roots::new(),
                     arguments: vec![Roots::new()],
+                    arguments_held: Vec::new(),
                     type_arguments: Vec::new(),
                 });
             }
@@ -1657,6 +1707,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             _ => (metadata.parameters.as_slice(), false),
         };
         let roots = self.argument_roots(arguments, parameters);
+        let arguments_held = self.argument_contents(arguments, parameters);
         self.passed_functions(arguments, parameters, &receiver_roots, &roots);
         // A member that takes its receiver by `ref`, as `seen.add(x)`, changes what holds the receiver.
         if extension
@@ -1665,10 +1716,11 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         {
             self.change(receiver_roots.clone(), span, receiver);
         }
-        let (receiver_roots, roots) = if extension {
-            (Roots::new(), std::iter::once(receiver_roots).chain(roots).collect())
+        let (receiver_roots, held, roots, arguments_held) = if extension {
+            let roots = std::iter::once(receiver_roots).chain(roots).collect();
+            (Roots::new(), Roots::new(), roots, std::iter::once(held).chain(arguments_held).collect())
         } else {
-            (receiver_roots, roots)
+            (receiver_roots, held, roots, arguments_held)
         };
         if let Some(effect) = effect_class(codebase, class).filter(|_| !metadata.is_static_with_sharp_body()) {
             self.summary.effects.push((Effect::Class(effect), span, cause));
@@ -1685,8 +1737,13 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
                 let declaring_class = codebase.class_key(declaring_class);
                 let called = Body::Method(declaring_class, codebase.method_key(declaring_class, method_name));
-                let mut given: Vec<Option<Changed>> =
-                    receiver_roots.iter().chain(roots.iter().flatten()).copied().map(Some).collect();
+                let mut given: Vec<Option<Changed>> = receiver_roots
+                    .iter()
+                    .chain(&held)
+                    .chain(roots.iter().chain(&arguments_held).flatten())
+                    .copied()
+                    .map(Some)
+                    .collect();
                 if given.is_empty() {
                     given.push(None);
                 }
@@ -1705,6 +1762,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: receiver_roots,
                 held,
                 arguments: roots,
+                arguments_held,
                 type_arguments: self.type_arguments(span),
             });
 
@@ -1779,6 +1837,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     receiver: Roots::new(),
                     held: Roots::new(),
                     arguments: Vec::new(),
+                    arguments_held: Vec::new(),
                     type_arguments: Vec::new(),
                 });
             }
@@ -1908,7 +1967,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
     /// here, a method value calls its method, and any other function value has the effects its function type lists.
     fn passed_function(&mut self, value: &'ast Expression<'arena>, reached: &Roots) {
         if let Some(lambda) = self.lambda(value) {
-            self.inline(lambda, |_| reached.clone());
+            self.inline(lambda, |_| (reached.clone(), Roots::new()));
 
             return;
         }
@@ -2013,8 +2072,10 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             };
 
             let mut roots = Vec::new();
+            let mut arguments_held = Vec::new();
             if let Some(arguments) = &instantiation.argument_list {
                 roots = self.argument_roots(arguments, &metadata.parameters);
+                arguments_held = self.argument_contents(arguments, &metadata.parameters);
                 self.passed_functions(arguments, &metadata.parameters, &Roots::new(), &roots);
             }
             let arguments = instantiation.argument_list.as_ref();
@@ -2026,6 +2087,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: Roots::new(),
                 held: Roots::new(),
                 arguments: roots,
+                arguments_held,
                 type_arguments: Vec::new(),
             });
         } else if !is_prelude_stub(class.name) {
@@ -2180,6 +2242,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 receiver: receiver.clone(),
                 held: Roots::new(),
                 arguments: Vec::new(),
+                arguments_held: Vec::new(),
                 type_arguments: Vec::new(),
             });
         }
@@ -2270,6 +2333,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         receiver: Roots::new(),
                         held: Roots::new(),
                         arguments,
+                        arguments_held: Vec::new(),
                         type_arguments: Vec::new(),
                     });
                 }
@@ -2281,6 +2345,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         receiver: receiver.clone(),
                         held: Roots::new(),
                         arguments,
+                        arguments_held: Vec::new(),
                         type_arguments: Vec::new(),
                     });
                 }
@@ -2327,7 +2392,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
         let arguments = arguments.into_iter().flat_map(|list| list.arguments.iter().map(Argument::value));
         for value in receiver.into_iter().chain(arguments) {
-            let held = self.stored_roots(value);
+            let mut held = self.stored_roots(value);
+            held.extend(self.contents(value));
             let place = self.text(value.span());
             for root in held {
                 self.summary.opaque_calls.push((Some(root), span, callee, place));

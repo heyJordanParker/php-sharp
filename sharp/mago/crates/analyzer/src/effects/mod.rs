@@ -77,6 +77,9 @@ pub(crate) enum Changed {
     HeldByThis,
     /// What the caller passed as the parameter at this index.
     Parameter(u32),
+    /// An object the parameter at this index holds in a field, or one such an object holds. A new object passed as the
+    /// parameter is new, and what it was given is not.
+    HeldByParameter(u32),
     /// State every body reaches, such as a static property.
     Shared,
     /// What a lambda holds that was declared outside it, at the offset of its declaration. It stays one through the
@@ -95,6 +98,7 @@ impl Changed {
     pub(crate) fn held(self) -> Self {
         match self {
             Changed::This => Changed::HeldByThis,
+            Changed::Parameter(index) => Changed::HeldByParameter(index),
             root => root,
         }
     }
@@ -244,6 +248,8 @@ pub(crate) struct Call {
     pub(crate) held: Roots,
     /// The roots of each argument, by the callee's parameter index.
     pub(crate) arguments: Vec<Roots>,
+    /// The roots of what each argument holds that are not its own, by the same index, as [`Self::held`] has them.
+    pub(crate) arguments_held: Vec<Roots>,
     /// The call's type arguments, by the callee's own type parameter index, as a read of attributes or a parse through
     /// one takes them, which [`through`] and [`Effects::solve`] substitute.
     pub(crate) type_arguments: Vec<TypeArgument>,
@@ -973,6 +979,7 @@ impl Effects {
                         receiver: resolve(&call.receiver),
                         held: resolve(&call.held),
                         arguments: call.arguments.iter().map(resolve).collect(),
+                        arguments_held: call.arguments_held.iter().map(resolve).collect(),
                         type_arguments: call.type_arguments.clone(),
                         ..*call
                     })
@@ -1705,6 +1712,12 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
         }
         Item::Changed(Changed::Parameter(index)) => {
             call.arguments.get(index as usize).map(|roots| roots.iter().copied().collect()).unwrap_or_default()
+        }
+        Item::Changed(Changed::HeldByParameter(index)) => {
+            let index = index as usize;
+            let given = call.arguments.get(index).into_iter().flatten().map(|root| root.held());
+
+            given.chain(call.arguments_held.get(index).into_iter().flatten().copied()).collect()
         }
         Item::Changed(Changed::Shared) => vec![Changed::Shared],
         Item::Changed(Changed::Captured(declaration)) if matches!(call.callee, Body::Lambda(_)) => {

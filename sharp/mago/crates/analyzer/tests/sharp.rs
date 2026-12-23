@@ -29861,10 +29861,14 @@ fn parallel_allows_parsing_a_page_inside_the_lambda() {
     );
 }
 
-const SHARED_SIZES: [(&str, &str); 2] = [
+const SHARED_SIZES: [(&str, &str); 3] = [
     (
         "src/App/Holder.sharp",
-        "namespace App;\n\npublic class Holder\n{\n    public Holder(Size size)\n    {\n        this.size = size;\n    }\n\n    public Size size { get; set; }\n}\n",
+        "namespace App;\n\npublic class Holder\n{\n    public Holder(Size size)\n    {\n        this.size = size;\n    }\n\n    public Size size { get; set; }\n\n    public void grow()\n    {\n        this.size.width = 2;\n    }\n}\n",
+    ),
+    (
+        "src/App/Painter.sharp",
+        "namespace App;\n\npublic class Painter\n{\n    public static void paint(Holder holder)\n    {\n        holder.size.width = 2;\n    }\n\n    public static void forward(Holder holder)\n    {\n        Painter.paint(holder);\n    }\n\n    public static void swap(Holder holder)\n    {\n        holder.size = new Size();\n    }\n}\n",
     ),
     (
         "src/App/Sizes.sharp",
@@ -29912,6 +29916,26 @@ fn parallel_refuses_a_write_to_a_shared_object_through_a_new_one_that_holds_it()
         shared_size_codes("let holder = new Holder(image.size); holder.size.width = 2;"),
         ["parallel-shared-write"]
     );
+}
+
+#[test]
+fn parallel_refuses_a_method_that_writes_through_a_new_object_to_a_shared_one() {
+    for body in [
+        "Painter.paint(new Holder(Sizes.current()));",
+        "Painter.paint(new Holder(image.size));",
+        "Painter.forward(new Holder(Sizes.current()));",
+        "new Holder(Sizes.current()).grow();",
+        "let holder = new Holder(new Size()); holder.size = Sizes.current(); Painter.paint(holder);",
+    ] {
+        assert_eq!(shared_size_codes(body), ["parallel-shared-write"], "{body}");
+    }
+}
+
+#[test]
+fn parallel_allows_a_method_that_writes_only_what_is_new() {
+    for body in ["Painter.paint(new Holder(new Size()));", "Painter.swap(new Holder(Sizes.current()));"] {
+        assert_eq!(shared_size_codes(body), Vec::<String>::new(), "{body}");
+    }
 }
 
 #[test]
