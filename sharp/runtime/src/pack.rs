@@ -8,28 +8,20 @@ use crate::Scalar;
 use crate::ValueError;
 use crate::Warn;
 
-/// The entries of a format: a code, and its count, `None` for `*`.
-fn entries(mut format: &[u8]) -> impl Iterator<Item = (u8, Option<usize>)> + '_ {
-    std::iter::from_fn(move || {
-        let (&code, mut rest) = format.split_first()?;
-        let mut count = Some(1);
-        if let Some(after) = rest.strip_prefix(b"*") {
-            count = None;
-            rest = after;
-        } else {
-            let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-            if digits > 0 {
-                let value = rest[..digits]
-                    .iter()
-                    .fold(0usize, |value, digit| value.saturating_mul(10).saturating_add(usize::from(digit - b'0')));
-                count = Some(value);
-                rest = &rest[digits..];
-            }
-        }
-        format = rest;
+/// The first entry of a format and what follows it: a code, and its count, `None` for `*`.
+#[inline]
+fn entry(format: &[u8]) -> Option<(u8, Option<usize>, &[u8])> {
+    let (&code, mut rest) = format.split_first()?;
+    if let Some(after) = rest.strip_prefix(b"*") {
+        return Some((code, None, after));
+    }
+    let mut count = None;
+    while let Some((&digit @ b'0'..=b'9', after)) = rest.split_first() {
+        count = Some(count.unwrap_or(0usize).saturating_mul(10).saturating_add(usize::from(digit - b'0')));
+        rest = after;
+    }
 
-        Some((code, count))
-    })
+    Some((code, count.or(Some(1)), rest))
 }
 
 /// PHP's `pack` of `values` as `format` writes them.
@@ -37,10 +29,11 @@ fn entries(mut format: &[u8]) -> impl Iterator<Item = (u8, Option<usize>)> + '_ 
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for too few values, and one of its own for a code that isn't built.
-pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn pack(mut format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
     let mut out = Vec::new();
     let mut values = values.iter();
-    for (code, count) in entries(format) {
+    while let Some((code, count, rest)) = entry(format) {
+        format = rest;
         let few = ValueError(match code {
             b'C' => "Type C: too few arguments",
             b'N' => "Type N: too few arguments",
@@ -54,16 +47,11 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
             return Err(few);
         };
         values = after.iter();
-        // Most values are ints already, which the loop reads with no call.
-        let mut int = |value: Scalar<'_>| match value {
-            Scalar::Int(value) => value,
-            other => other.to_int(warn),
-        };
         match code {
-            b'C' => out.extend(taken.iter().map(|&value| int(value) as u8)),
-            b'N' => append(&mut out, taken, |value| (int(value) as u32).to_be_bytes()),
-            b'J' => append(&mut out, taken, |value| int(value).to_be_bytes()),
-            b'P' => append(&mut out, taken, |value| int(value).to_le_bytes()),
+            b'C' => out.extend(taken.iter().map(|&value| int(value, warn) as u8)),
+            b'N' => append(&mut out, taken, |value| (int(value, warn) as u32).to_be_bytes()),
+            b'J' => append(&mut out, taken, |value| int(value, warn).to_be_bytes()),
+            b'P' => append(&mut out, taken, |value| int(value, warn).to_le_bytes()),
             _ => append(&mut out, taken, |value| value.to_float().to_le_bytes()),
         }
     }
@@ -72,6 +60,21 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
     }
 
     Ok(out)
+}
+
+/// The value as an int, which most are already.
+#[inline]
+fn int(value: Scalar<'_>, warn: &mut Warn<'_>) -> i64 {
+    match value {
+        Scalar::Int(value) => value,
+        other => converted(other, warn),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn converted(value: Scalar<'_>, warn: &mut Warn<'_>) -> i64 {
+    value.to_int(warn)
 }
 
 fn append<const SIZE: usize>(
@@ -96,8 +99,7 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
     let Some(mut rest) = usize::try_from(offset).ok().and_then(|offset| data.get(offset..)) else {
         return Err(ValueError("unpack(): Argument #3 ($offset) must be contained in argument #2 ($data)"));
     };
-    let mut entries = entries(format);
-    let Some((code, count)) = entries.next() else {
+    let Some((code, count, after)) = entry(format) else {
         return Ok(Some(Vec::new()));
     };
     let size = match code {
@@ -106,18 +108,13 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
         b'J' | b'P' => 8,
         _ => return Err(ValueError("unpack(): only the C, N, J and P codes are built")),
     };
-    if entries.next().is_some() {
+    if !after.is_empty() {
         return Err(ValueError("unpack(): only a format of one code is built"));
     }
     let held = rest.len() / size;
     let count = count.unwrap_or(held);
     if count > held {
-        let left = rest.len() % size;
-        let were = if left == 1 { "was" } else { "were" };
-        warn(&format!(
-            "unpack(): Type {}: not enough input values, need {size} values but only {left} {were} provided",
-            char::from(code),
-        ));
+        short_of(code, size, rest.len() % size, warn);
         return Ok(None);
     }
     rest = &rest[..count * size];
@@ -130,7 +127,18 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
     }))
 }
 
+#[cold]
+#[inline(never)]
+fn short_of(code: u8, size: usize, left: usize, warn: &mut Warn<'_>) {
+    let were = if left == 1 { "was" } else { "were" };
+    warn(&format!(
+        "unpack(): Type {}: not enough input values, need {size} values but only {left} {were} provided",
+        char::from(code),
+    ));
+}
+
 /// Each value `data` holds.
+#[inline]
 fn each<const SIZE: usize>(data: &[u8], value: impl Fn([u8; SIZE]) -> i64) -> Vec<i64> {
     data.as_chunks::<SIZE>().0.iter().map(|&bytes| value(bytes)).collect()
 }
