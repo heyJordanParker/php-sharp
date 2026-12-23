@@ -21,6 +21,8 @@ pub struct Class {
     pub fields: Vec<Type>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
+    /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
+    pub cases: Vec<Vec<i64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +98,8 @@ pub enum Expression {
     Unary(Unary, Box<Expression>),
     /// A new object of the class, which its constructor, the function, takes as its first argument.
     New(ClassId, FunctionId, Vec<Expression>),
+    /// The one object of an enum's case, by its index.
+    Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.
     Copy(ClassId, Box<Expression>),
     /// The object, once the values are written to its fields, in order.

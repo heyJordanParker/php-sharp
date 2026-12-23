@@ -19,6 +19,9 @@ use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
+use mago_syntax::cst::EnumCase;
+use mago_syntax::cst::EnumCaseBody;
+use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Hint;
@@ -77,13 +80,24 @@ enum Written {
     Class(Vec<u8>),
 }
 
-/// A class or a struct, which both compile to counted objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Class,
+    /// A struct's `==` compares its fields.
+    Struct,
+    /// An enum's cases are one object each, so its `==` compares the objects.
+    Enum,
+}
+
+/// A class, a struct or an enum, which all compile to counted objects.
 #[derive(Clone, Copy)]
 struct Item<'program> {
     name: &'program LocalIdentifier<'program>,
     members: &'program Sequence<'program, ClassLikeMember<'program>>,
     inheritance: Option<&'program Inheritance<'program>>,
-    is_struct: bool,
+    kind: Kind,
+    /// The type an enum's header gives its cases' values.
+    backing: Option<&'program Hint<'program>>,
 }
 
 /// A class of the program, as one file declares it and every file reaches it.
@@ -96,8 +110,9 @@ pub struct Declared {
     methods: Vec<DeclaredMethod>,
     implements: Vec<Vec<u8>>,
     is_interface: bool,
-    /// A struct's `==` compares its fields.
-    is_struct: bool,
+    kind: Kind,
+    /// An enum's cases, each with the value of a backed one.
+    cases: Vec<(Vec<u8>, Option<i64>)>,
 }
 
 #[derive(Debug)]
@@ -128,6 +143,8 @@ pub struct Tables {
 #[derive(Debug)]
 struct ClassInfo {
     id: mir::ClassId,
+    kind: Kind,
+    cases: HashMap<Vec<u8>, usize>,
     fields: HashMap<Vec<u8>, (usize, Type)>,
 }
 
@@ -164,9 +181,11 @@ impl Tables {
         let mut start = None;
         let mut next = 0;
         let mut structs = Vec::new();
+        let enums: HashSet<Vec<u8>> =
+            declared.iter().filter(|class| class.kind == Kind::Enum).map(|class| class.key.clone()).collect();
         for (index, mut class) in declared.into_iter().enumerate() {
             let id = mir::ClassId(index);
-            if class.is_struct {
+            if class.kind == Kind::Struct {
                 structs.push((class.key.clone(), id, class.name.clone(), class.fields.clone()));
             }
             let mut named = HashMap::default();
@@ -176,7 +195,8 @@ impl Tables {
                 named.insert(name.clone(), (slot, kind));
                 fields.push(kind);
             }
-            let mut layout = mir::Class { name: class.name.clone(), fields, methods: vec![None; slots.len()] };
+            let cases = class.cases.iter().map(|(_, value)| value.iter().copied().collect()).collect();
+            let mut layout = mir::Class { name: class.name.clone(), fields, methods: vec![None; slots.len()], cases };
             if let Some(base) = class.implements.iter().find(|base| !interfaces.contains(*base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
@@ -230,7 +250,8 @@ impl Tables {
                 layout.methods[slot.index] = Some(method.id);
             }
             layouts.push(layout);
-            classes.insert(class.key, ClassInfo { id, fields: named });
+            let cases = class.cases.into_iter().enumerate().map(|(index, (name, _))| (name, index)).collect();
+            classes.insert(class.key, ClassInfo { id, kind: class.kind, cases, fields: named });
         }
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Vec<u8>, mir::FunctionId> = HashMap::default();
@@ -246,6 +267,7 @@ impl Tables {
                     .iter()
                     .map(|(_, written)| match written {
                         Written::Value(kind) => Some((*kind, None)),
+                        Written::Class(held) if enums.contains(held) => Some((Type::Object, None)),
                         Written::Class(held) => equalities.get(held).map(|function| (Type::Object, Some(*function))),
                     })
                     .collect::<Option<Vec<_>>>();
@@ -434,8 +456,20 @@ impl<'program> Front<'program, '_> {
                     name: &class.name,
                     members: &class.members,
                     inheritance: class.inheritance.as_ref(),
-                    is_struct: false,
+                    kind: Kind::Class,
+                    backing: None,
                 }),
+                Statement::Enum(r#enum)
+                    if r#enum.type_parameters.is_none() && r#enum.r#enum.value.eq_ignore_ascii_case(b"enum") =>
+                {
+                    classes.push(Item {
+                        name: &r#enum.name,
+                        members: &r#enum.members,
+                        inheritance: r#enum.inheritance.as_ref(),
+                        kind: Kind::Enum,
+                        backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
+                    });
+                }
                 Statement::Struct(r#struct)
                     if r#struct.type_parameters.is_none() && r#struct.backing_type_hint.is_none() =>
                 {
@@ -443,7 +477,8 @@ impl<'program> Front<'program, '_> {
                         name: &r#struct.name,
                         members: &r#struct.members,
                         inheritance: r#struct.inheritance.as_ref(),
-                        is_struct: true,
+                        kind: Kind::Struct,
+                        backing: None,
                     });
                 }
                 Statement::Interface(interface) if interface.extends.is_none() && interface.inheritance.is_none() => {}
@@ -475,7 +510,8 @@ impl<'program> Front<'program, '_> {
             methods,
             implements: Vec::new(),
             is_interface: true,
-            is_struct: false,
+            kind: Kind::Class,
+            cases: Vec::new(),
         })
     }
 
@@ -505,16 +541,43 @@ impl<'program> Front<'program, '_> {
         self.checked.names().get(class.name).to_ascii_lowercase()
     }
 
-    /// The key of the class the checker found `expression` to be an object of.
+    /// The key of the class the checker found `expression` to be an object of, or of the enum it found it a case of.
     fn class_of(&self, expression: &Expression<'_>) -> Option<Vec<u8>> {
-        let found = self.checked.types().expression_type(expression).get_single_named_object();
+        let found = self.checked.types().expression_type(expression);
+        if let Some(object) = found.get_single_named_object() {
+            return Some(object.name.as_bytes().to_ascii_lowercase());
+        }
+        let cases = found.get_enum_cases();
+        let (name, _) = *cases.first()?;
 
-        found.map(|object| object.name.as_bytes().to_ascii_lowercase())
+        (cases.len() == found.types.len() && cases.iter().all(|(other, _)| *other == name))
+            .then(|| name.as_bytes().to_ascii_lowercase())
+    }
+
+    /// The case `access` names, when it names one.
+    fn case(&self, body: &Body<'_>, access: &PropertyAccess<'_>) -> Option<mir::Expression> {
+        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
+            (access.object, &access.property)
+        else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = body.tables.classes.get(&self.checked.names().get(&name.name).to_ascii_lowercase())?;
+
+        class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
     }
 
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
+        let mut cases = Vec::new();
+        match class.backing {
+            Some(Hint::Integer(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Int))),
+            Some(hint) => return self.refuse(hint, "An enum backed by other than `int`"),
+            None => {}
+        }
         let mut constructor = DeclaredMethod {
             name: CONSTRUCTOR.to_vec(),
             parameters: Vec::new(),
@@ -542,7 +605,8 @@ impl<'program> Front<'program, '_> {
                     }
                 }
                 ClassLikeMember::Method(method) => methods.push(self.declared_method(method)?),
-                _ => return self.refuse(member, "A member that is not a field or a method"),
+                ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
+                _ => return self.refuse(member, "A member that is not a field, a case or a method"),
             }
         }
         methods.push(constructor);
@@ -561,8 +625,37 @@ impl<'program> Front<'program, '_> {
                 .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
                 .collect(),
             is_interface: false,
-            is_struct: class.is_struct,
+            kind: class.kind,
+            cases,
         })
+    }
+
+    fn case_declared(&self, case: &EnumCase<'_>) -> Result<(Vec<u8>, Option<i64>), Unsupported> {
+        if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
+            return self.refuse(case, "A case of a machine");
+        }
+        match &case.item {
+            EnumCaseItem::Unit(item) => Ok((item.name.value.to_vec(), None)),
+            EnumCaseItem::Backed(item) => {
+                let (negated, value) = match item.value {
+                    Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) => {
+                        (true, unary.operand)
+                    }
+                    value => (false, value),
+                };
+                let value = match value {
+                    Expression::Literal(Literal::Integer(integer)) => {
+                        integer.value.and_then(|value| i64::try_from(value).ok())
+                    }
+                    _ => None,
+                };
+                match value {
+                    Some(value) => Ok((item.name.value.to_vec(), Some(if negated { -value } else { value }))),
+                    None => self.refuse(case, "A case whose value is no `int` literal"),
+                }
+            }
+            EnumCaseItem::Data(_) => self.refuse(case, "A case that carries data"),
+        }
     }
 
     /// The name, type and first value of a property that is one slot of its object: a field, or an auto-property.
@@ -802,6 +895,12 @@ impl<'program> Front<'program, '_> {
         Ok((object, class.id, index, kind))
     }
 
+    fn is_enum(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        let class = self.class_of(expression).and_then(|key| body.tables.classes.get(&key));
+
+        class.is_some_and(|class| class.kind == Kind::Enum)
+    }
+
     /// The type the checker found `expression` to have.
     fn type_of(&self, expression: &Expression<'_>) -> Result<Type, Unsupported> {
         let found = self.checked.types().expression_type(expression);
@@ -811,7 +910,7 @@ impl<'program> Front<'program, '_> {
             Ok(Type::Float)
         } else if found.is_bool() {
             Ok(Type::Bool)
-        } else if found.get_single_named_object().is_some() {
+        } else if self.class_of(expression).is_some() {
             Ok(Type::Object)
         } else {
             self.refuse(expression, "A value that is no `int`, `float`, `bool` or object")
@@ -1056,10 +1155,13 @@ impl<'program> Front<'program, '_> {
                 },
                 _ => return self.refuse(expression, "A name that is no local"),
             },
-            Expression::Access(Access::Property(access)) => {
-                let (object, class, index, _) = self.field(body, access)?;
-                mir::Expression::Field(Box::new(object), class, index)
-            }
+            Expression::Access(Access::Property(access)) => match self.case(body, access) {
+                Some(case) => case,
+                None => {
+                    let (object, class, index, _) = self.field(body, access)?;
+                    mir::Expression::Field(Box::new(object), class, index)
+                }
+            },
             Expression::Instantiation(instantiation) => {
                 if instantiation.type_arguments.is_some() || instantiation.constructor.is_some() {
                     return self.refuse(expression, "A `new` with type arguments or a name");
@@ -1104,7 +1206,7 @@ impl<'program> Front<'program, '_> {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
-                        if self.type_of(binary.lhs)? == Type::Object =>
+                        if self.type_of(binary.lhs)? == Type::Object && !self.is_enum(body, binary.lhs) =>
                     {
                         let key = self.class_of(binary.lhs);
                         let function = key
@@ -1298,7 +1400,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::Object => false,
+            Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
         };
         if !compiled {
             return self.refuse(expression, "This operator on these values");
