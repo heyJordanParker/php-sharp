@@ -74,6 +74,7 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('rawurldecode', $size, 'rawurldecode($raw)', $given, $same);
     run('preg_split', $size, "preg_split('/,\\s*/', \$data)", $given, $joined);
     run('preg_replace', $size, "preg_replace('/o/', '0', \$data)", $given, $same);
+    run('preg_test', $size, "preg_match('/(w\\w+)!/', \$data)", $given, $flag);
     run('preg_match', $size, "preg_match('/(w\\w+)!/', \$data, \$matches)", $given, $flag);
 }
 

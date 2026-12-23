@@ -9,6 +9,7 @@ pub mod bcmath;
 pub mod clock;
 pub mod console;
 mod ctype;
+mod email;
 pub mod file;
 pub mod filter;
 pub mod format;

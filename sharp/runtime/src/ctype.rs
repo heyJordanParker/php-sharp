@@ -51,6 +51,13 @@ pub(crate) fn is_cntrl(byte: u8) -> bool {
     is(byte, CNTRL)
 }
 
+/// The test [`is_alnum`] runs, for a loop that reads the table once.
+pub(crate) fn alnum() -> impl Fn(u8) -> bool + Copy {
+    let classes: &[u8; 256] = &CLASSES;
+
+    move |byte| classes[usize::from(byte)] & ALNUM != 0
+}
+
 pub(crate) fn is_space(byte: u8) -> bool {
     is(byte, SPACE)
 }

@@ -222,6 +222,13 @@ fn main() {
             |v| flag(v.is_some()).to_vec(),
             word.captures(black_box(data)).expect("the pattern matches without an error")
         );
+        answered!(
+            "preg_test",
+            size,
+            |v| flag(v).to_vec(),
+            word.is_match(black_box(data)).expect("the pattern matches without an error")
+        );
+        answered!("preg_test~regex", size, |v| flag(v).to_vec(), word_regex.is_match(black_box(data)));
         answered!("preg_match~regex", size, |v| flag(v.is_some()).to_vec(), word_regex.captures(black_box(data)));
     }
 

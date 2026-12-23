@@ -96,6 +96,12 @@ fn main() {
             |v| v.unwrap().0,
             pcre::preg_replace(b"/o/", b"0", black_box(data), -1, &mut |_| {})
         );
+        answered!(
+            "preg_test",
+            size,
+            |v| flag(v.unwrap()).to_vec(),
+            pcre::preg_test(br"/(w\w+)!/", black_box(data), &mut |_| {})
+        );
         let matched = pcre::preg_match(br"/(w\w+)!/", data, &mut warn).is_ok_and(|found| found.is_some());
         case("preg_match", size, Some(flag(matched)), || {
             pcre::preg_match(br"/(w\w+)!/", black_box(data), &mut |_| {}).is_ok_and(|found| found.is_some())

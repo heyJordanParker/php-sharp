@@ -118,8 +118,20 @@ pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn
 }
 
 /// What `trim` takes away when it is given no characters.
+const SPACES: [bool; 256] = {
+    let mut spaces = [false; 256];
+    spaces[b' ' as usize] = true;
+    spaces[b'\n' as usize] = true;
+    spaces[b'\r' as usize] = true;
+    spaces[b'\t' as usize] = true;
+    spaces[0x0B] = true;
+    spaces[0] = true;
+
+    spaces
+};
+
 fn is_space(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0)
+    SPACES[usize::from(byte)]
 }
 
 fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {

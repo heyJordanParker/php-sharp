@@ -61,13 +61,23 @@ pub fn preg_match<'subject>(
     MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
 }
 
-/// Whether `pattern`, which compiles without a warning, matches `subject`, with no list of what it matched.
-pub(crate) fn preg_test(pattern: &[u8], subject: &[u8]) -> bool {
-    let Ok(regex) = cached("preg_match", pattern, &mut |_| {}) else {
-        return false;
-    };
+/// PHP's `preg_match` with no `$matches`: whether `pattern` matches `subject`, with no list of what it matched.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<bool, PregError> {
+    let regex = cached("preg_match", pattern, warn)?;
 
-    MATCHER.with(|matcher| regex.search(matcher, subject).find(0, regex.options()).is_ok_and(|found| found.is_some()))
+    MATCHER.with(|matcher| {
+        let search = regex.search(matcher, subject);
+        // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
+        match unsafe { search.run(0, regex.options()) } {
+            ffi::ERROR_NOMATCH => Ok(false),
+            count if count < 0 => Err(match_error(count)),
+            _ => Ok(true),
+        }
+    })
 }
 
 /// PHP's `preg_split` of `subject` at each match of `pattern`, with no limit and no flags.

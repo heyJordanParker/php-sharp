@@ -161,12 +161,7 @@ fn rest(mut text: &[u8], parts: &mut Url) {
 }
 
 fn part(text: &[u8]) -> Option<Vec<u8>> {
-    let mut part = text.to_vec();
-    for byte in &mut part {
-        *byte = if is_cntrl(*byte) { b'_' } else { *byte };
-    }
-
-    Some(part)
+    Some(text.iter().map(|&byte| if is_cntrl(byte) { b'_' } else { byte }).collect())
 }
 
 /// The port C's `strtol` reads at the start of `text`, when it reads one.

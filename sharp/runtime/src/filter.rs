@@ -1,6 +1,10 @@
 //! ext/filter/logical_filters.c: what `filter_var` answers for each filter the standard library passes it.
 
-use crate::ctype::is_alnum;
+use std::net::Ipv4Addr;
+use std::str::FromStr;
+
+use crate::ctype::alnum;
+use crate::email::is_email;
 use crate::pcre::preg_test;
 use crate::url::parse_url;
 
@@ -29,10 +33,12 @@ pub fn boolean(text: &[u8]) -> Option<bool> {
 /// Whether `filter_var` with `FILTER_VALIDATE_IP` answers `text`.
 #[must_use]
 pub fn ip(text: &[u8]) -> bool {
-    if text.contains(&b':') { ipv6(text) } else { ipv4(text) }
+    let canonical = std::str::from_utf8(text).is_ok_and(|text| Ipv4Addr::from_str(text).is_ok());
+
+    canonical || ipv6(text)
 }
 
-fn ipv4(text: &[u8]) -> bool {
+pub(crate) fn ipv4(text: &[u8]) -> bool {
     let (mut dots, mut digits, mut value) = (0, 0, 0u32);
     for &byte in text {
         match byte {
@@ -117,6 +123,7 @@ pub fn hostname(name: &[u8]) -> bool {
     if end > 253 {
         return false;
     }
+    let is_alnum = alnum();
     // A label starts and ends with a letter or a digit, but for a `-` before the trailing dot.
     let mut labels = name[..end].split(|&byte| byte == b'.').peekable();
     while let Some(label) = labels.next() {
@@ -143,7 +150,11 @@ const EMAIL: &[u8] = br"/^(?!(?:(?:\x22?\x5C[\x00-\x7E]\x22?)|(?:\x22?[^\x5C\x22
 /// Whether `filter_var` with `FILTER_VALIDATE_EMAIL` answers `address`.
 #[must_use]
 pub fn email(address: &[u8]) -> bool {
-    address.len() <= 320 && preg_test(EMAIL, address)
+    if address.contains(&b'"') {
+        return address.len() <= 320 && preg_test(EMAIL, address, &mut |_| {}) == Ok(true);
+    }
+
+    is_email(address)
 }
 
 /// Whether `filter_var` with `FILTER_VALIDATE_URL` answers `url`.

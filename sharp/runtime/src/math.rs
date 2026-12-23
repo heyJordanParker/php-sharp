@@ -8,6 +8,7 @@ use crate::ValueError;
 /// # Errors
 ///
 /// Returns a `ValueError` for a value that is neither.
+#[inline]
 pub fn abs(value: Scalar<'_>) -> Result<Scalar<'static>, ValueError> {
     match value {
         Scalar::Int(value) => {

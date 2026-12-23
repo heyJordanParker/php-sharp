@@ -2,6 +2,7 @@ use sharp_runtime::pcre::PregError;
 use sharp_runtime::pcre::preg_match;
 use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
+use sharp_runtime::pcre::preg_test;
 
 /// What PHP's `preg_match` and `$matches` hold, as `name=value` and `value` entries, and each warning.
 fn run(pattern: &[u8], subject: &[u8]) -> (Result<Option<Vec<String>>, PregError>, Vec<String>) {
@@ -71,6 +72,29 @@ fn preg_match_warns_about_a_pattern_it_cannot_read() {
     for (pattern, warning) in cases {
         let expected = (Err(PregError::Internal), vec![format!("preg_match(): {warning}")]);
         assert_eq!(run(pattern.as_bytes(), b"abc"), expected, "{pattern}");
+    }
+}
+
+/// A pattern, a subject, and the answer and first warning they give.
+type Case<'case> = (&'case str, &'case [u8], Result<bool, PregError>, Option<&'case str>);
+
+#[test]
+fn preg_test_answers_whether_a_pattern_matches_with_its_warning_and_its_error() {
+    let cases: [Case<'_>; 4] = [
+        ("/b+/", b"abc", Ok(true), None),
+        ("/z/", b"abc", Ok(false), None),
+        ("/a/u", b"\xFF", Err(PregError::BadUtf8), None),
+        (
+            "abc",
+            b"abc",
+            Err(PregError::Internal),
+            Some("preg_match(): Delimiter must not be alphanumeric, backslash, or NUL byte"),
+        ),
+    ];
+    for (pattern, subject, answer, expected) in cases {
+        let mut warnings = Vec::new();
+        let found = preg_test(pattern.as_bytes(), subject, &mut |warning| warnings.push(warning.to_owned()));
+        assert_eq!((found, warnings.first().map(String::as_str)), (answer, expected), "{pattern}");
     }
 }
 

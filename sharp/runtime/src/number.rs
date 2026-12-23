@@ -1,5 +1,9 @@
 //! ext/standard/type.c's `intval`, on a string, `is_numeric` and `strval`, with the casts of zend_operators.c they run.
 
+use std::io::Write;
+
+use memchr::memchr;
+
 use crate::Scalar;
 use crate::Warn;
 
@@ -20,7 +24,7 @@ impl Scalar<'_> {
                 if value.is_nan() {
                     warn("unexpected NAN value was coerced to string");
                 }
-                float_text(value, Some(14)).into_bytes()
+                float_text(value, Some(14))
             }
             Scalar::String(text) => text.to_vec(),
         }
@@ -57,7 +61,9 @@ fn float_to_int(value: f64, warn: &mut Warn<'_>) -> i64 {
     if exponent < 1086 || value == i64::MIN as f64 {
         return value as i64;
     }
-    warn(&format!("The float {} is not representable as an int, cast occurred", float_text(value, None)));
+    let text = float_text(value, None);
+    let text = String::from_utf8_lossy(&text);
+    warn(&format!("The float {text} is not representable as an int, cast occurred"));
     if exponent == 0x7FF {
         return 0;
     }
@@ -68,44 +74,72 @@ fn float_to_int(value: f64, warn: &mut Warn<'_>) -> i64 {
 }
 
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
-fn float_text(value: f64, precision: Option<usize>) -> String {
+fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_nan() {
-        return "NAN".to_owned();
+        return b"NAN".to_vec();
     }
     if value.is_infinite() {
-        return if value < 0.0 { "-INF" } else { "INF" }.to_owned();
+        return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
     }
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let written = match precision {
-        Some(precision) => format!("{:.*e}", precision - 1, value.abs()),
-        None => format!("{:e}", value.abs()),
+    // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
+    let mut written = [0; 32];
+    let mut rest = &mut written[..];
+    let fits = match precision {
+        Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
+        None => write!(rest, "{:e}", value.abs()),
     };
-    let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
-    let digits = mantissa.replace('.', "");
-    let digits = match digits.trim_end_matches('0') {
-        "" => "0",
-        kept => kept,
-    };
-    // Where the decimal point is, counted from the first digit.
-    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
-    if !(-3..=precision.map_or(17, |precision| precision as i32)).contains(&point) {
-        let (first, rest) = digits.split_at(1);
-        let rest = if rest.is_empty() { "0" } else { rest };
-        let exponent = point - 1;
-        let direction = if exponent < 0 { '-' } else { '+' };
-        format!("{sign}{first}.{rest}E{direction}{}", exponent.unsigned_abs())
-    } else if point < 0 {
-        format!("{sign}0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
-    } else {
-        let point = point as usize;
-        if digits.len() <= point {
-            format!("{sign}{digits}{}", "0".repeat(point - digits.len()))
-        } else {
-            let (whole, fraction) = digits.split_at(point);
-            let whole = if whole.is_empty() { "0" } else { whole };
-            format!("{sign}{whole}.{fraction}")
+    debug_assert!(fits.is_ok(), "a float takes 24 bytes at most");
+    let length = 32 - rest.len();
+    let written = &written[..length];
+    let e = memchr(b'e', written).unwrap_or(length);
+    let mut digits = [0; 32];
+    let mut count = 0;
+    for &byte in &written[..e] {
+        if byte != b'.' {
+            digits[count] = byte;
+            count += 1;
         }
     }
+    while count > 1 && digits[count - 1] == b'0' {
+        count -= 1;
+    }
+    let digits = &digits[..count];
+    let exponent = written[e..].iter().skip(1).filter(|byte| byte.is_ascii_digit());
+    let exponent = exponent.fold(0, |exponent, digit| exponent * 10 + i32::from(digit - b'0'));
+    let exponent = if written.get(e + 1) == Some(&b'-') { -exponent } else { exponent };
+    // Where the decimal point is, counted from the first digit.
+    let point = exponent + 1;
+    let mut text = Vec::with_capacity(32);
+    if value.is_sign_negative() {
+        text.push(b'-');
+    }
+    if !(-3..=precision.map_or(17, |precision| precision as i32)).contains(&point) {
+        text.push(digits[0]);
+        text.push(b'.');
+        text.extend_from_slice(if count == 1 { b"0" } else { &digits[1..] });
+        text.push(b'E');
+        text.push(if exponent < 0 { b'-' } else { b'+' });
+        text.extend_from_slice(itoa::Buffer::new().format(exponent.unsigned_abs()).as_bytes());
+    } else if point < 0 {
+        text.extend_from_slice(b"0.");
+        text.resize(text.len() + point.unsigned_abs() as usize, b'0');
+        text.extend_from_slice(digits);
+    } else {
+        let point = point as usize;
+        if count <= point {
+            text.extend_from_slice(digits);
+            text.resize(text.len() + point - count, b'0');
+        } else {
+            if point == 0 {
+                text.push(b'0');
+            }
+            text.extend_from_slice(&digits[..point]);
+            text.push(b'.');
+            text.extend_from_slice(&digits[point..]);
+        }
+    }
+
+    text
 }
 
 /// PHP's `is_numeric` of a string: a decimal number, with whitespace before or after it.
