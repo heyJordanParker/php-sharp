@@ -207,7 +207,7 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>], producti
     save(&composer.join("installed.json"), &installed_json(&sorted, production))?;
     // Laravel writes these from the packages installed, and its script for Composer's `post-autoload-dump` deletes them.
     if sorted.iter().any(|one| one.package.name == "laravel/framework") {
-        for cache in ["packages.php", "services.php"] {
+        for cache in ["config.php", "packages.php", "services.php"] {
             remove(&project.join("bootstrap/cache").join(cache))?;
         }
     }
