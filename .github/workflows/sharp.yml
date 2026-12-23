@@ -1468,6 +1468,7 @@ jobs:
       - name: Compile a program with the native compiler
         env:
           GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: >-
           sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
           sharp/bin/native-program
@@ -2017,6 +2018,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: sharp/bin/native-program
       - name: Write the job's CPU-seconds and peak memory
         if: always()
