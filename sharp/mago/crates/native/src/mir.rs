@@ -23,6 +23,8 @@ pub struct Class {
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
     pub cases: Vec<Vec<i64>>,
+    /// The exception type of `Sharp` the class extends, when its objects are thrown.
+    pub exception: Option<Exception>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub enum Statement {
     Throw(Expression),
     /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
     /// statement is left.
+    /// Gives the exception, an object of a class that extends one, its message.
+    Message(Expression, Vec<u8>),
     Try {
         body: Vec<Statement>,
         catches: Vec<Catch>,
@@ -90,8 +94,8 @@ pub enum Statement {
 /// One `catch` of a `try`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Catch {
-    /// The types it takes, subtypes written out. None of them takes every exception, as `Throwable` does.
-    pub types: Vec<Exception>,
+    /// The tags of the types it takes, subtypes written out. None of them takes every exception, as `Throwable` does.
+    pub types: Vec<u64>,
     /// The local that holds the exception, when the `catch` names one.
     pub local: Option<Local>,
     pub body: Vec<Statement>,
@@ -110,6 +114,18 @@ pub enum Exception {
 }
 
 impl Exception {
+    /// The tag an exception object of the type holds. A program's own exception classes take the tags after these.
+    #[must_use]
+    pub const fn tag(self) -> u64 {
+        self as u64
+    }
+
+    /// The tag of the program's exception class.
+    #[must_use]
+    pub const fn tag_of(class: ClassId) -> u64 {
+        Self::ALL.len() as u64 + class.0 as u64
+    }
+
     pub const ALL: [Exception; 7] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
