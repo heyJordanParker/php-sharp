@@ -90,6 +90,11 @@ pub struct SharpFormatCommand {
     #[arg(value_name = "PATH", conflicts_with_all = ["stdin_input_path", "staged"])]
     pub path: Vec<PathBuf>,
 
+    /// Only move the PHP# files of a project `sharp init` is moving into its shape, whatever release it pins, since
+    /// `init` replaces the pin.
+    #[arg(long, hide = true)]
+    pub for_init: bool,
+
     /// Fail when a source file is not formatted, printing `error: <file> would change: run sharp format.` for each.
     #[arg(long, conflicts_with_all = ["stdin_input_path", "staged"])]
     pub verify_no_changes: bool,

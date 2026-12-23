@@ -208,10 +208,12 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             return Ok(ExitCode::FAILURE);
         }
     };
+    // `sharp init` formats a project to move it, and replaces its pin with the release that runs.
+    let moving = matches!(&command, SharpCommand::Format(command) if command.for_init);
     let locked = std::fs::read_to_string(workspace.join("composer.lock"))
         .ok()
         .and_then(|lock| version_check::composer_lock_pin(&lock));
-    for pinned in required.iter().chain(&locked) {
+    for pinned in required.iter().chain(locked.iter().filter(|_| !moving)) {
         match version_check::pin_refusal(pinned, consts::VERSION) {
             Ok(None) => {}
             Ok(Some(refusal)) => {
@@ -256,6 +258,11 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             }
             configuration = Configuration::load(overrides.clone(), process_environment())?;
         }
+    }
+
+    // `sharp init` asks only for the moves into the shape, and formats no file.
+    if matches!(&command, SharpCommand::Format(command) if command.for_init) {
+        return Ok(ExitCode::SUCCESS);
     }
 
     if trace_enabled {
