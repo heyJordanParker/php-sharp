@@ -92,8 +92,12 @@ impl PublishCommand {
         }
         let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace, error))?;
         let compiled_folder = root.join(unit::COMPILED_FOLDER);
+        // A project with no PHP# file compiles nothing, so the compile writes no `.sharp` folder.
+        let compiled = compiled_folder.join(AUTOLOAD).is_file();
         if !self.container {
-            publish_folder(&compiled_folder)?;
+            if compiled {
+                publish_folder(&compiled_folder)?;
+            }
             // After the compile, which reads the test files and what they use.
             if let Err(message) = packages::leave_out_features(&root) {
                 eprintln!("error: {message}");
@@ -104,10 +108,14 @@ impl PublishCommand {
         }
         let staging = tempfile::tempdir().map_err(|error| DatabaseError::io(IOAction::WriteFile, &root, error))?;
         let published = staging.path().join(unit::COMPILED_FOLDER);
-        for name in [AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS] {
-            copy(&compiled_folder.join(name), &published.join(name))?;
+        std::fs::create_dir_all(&published)
+            .map_err(|error| DatabaseError::io(IOAction::WriteFile, &published, error))?;
+        if compiled {
+            for name in [AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS] {
+                copy(&compiled_folder.join(name), &published.join(name))?;
+            }
+            publish_folder(&published)?;
         }
-        publish_folder(&published)?;
         let options = container::Options {
             registry: self.registry,
             tags: self.tags,
