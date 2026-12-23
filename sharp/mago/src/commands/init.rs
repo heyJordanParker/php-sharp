@@ -65,8 +65,9 @@ fn moved(workspace: &Path) -> Result<Moved, String> {
     json(&workspace.join("composer.json"))?.ok_or_else(|| "composer.json could not be read.".to_owned())?;
     if holds_php_sharp_outside(workspace) {
         let sharp = std::env::current_exe().map_err(|error| format!("sharp can't find its own path: {error}"))?;
-        let formatted = mago_database::process::status(Command::new(sharp).arg("format").current_dir(workspace))
-            .map_err(|error| format!("sharp format could not run: {error}"))?;
+        let formatted =
+            mago_database::process::status(Command::new(sharp).args(["format", "--for-init"]).current_dir(workspace))
+                .map_err(|error| format!("sharp format could not run: {error}"))?;
         if !formatted.success() {
             return Err("sharp format could not move the PHP# files into app/.".to_owned());
         }
