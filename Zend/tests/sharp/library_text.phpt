@@ -5,18 +5,18 @@ A PHP# class calls every member of string in Sharp.Text and a List<int>'s toByte
 // The members of string in Sharp.Text, the List's members they call, the Result and ParseError parseCsv gives, Bytes
 // and the Hex encoding a List<int>'s toBytes is read through, and the PHP# class that calls them, which
 // library_text.phpt requires and library_text_preload.phpt preloads.
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentOutOfRangeException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/InvalidOperationException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/FormatException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Bytes.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Hex.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/ArgumentException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/ArgumentOutOfRangeException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/InvalidOperationException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/FormatException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Error.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/ParseError.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Result.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/ListMembers.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Int.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Bytes.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Encoding/Hex.sharp';
 require __DIR__ . '/Demo/TextCalls.sharp';
 
 var_dump(Demo\TextCalls::slug('Hello, World'));

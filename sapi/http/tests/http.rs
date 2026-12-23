@@ -329,7 +329,7 @@ impl Project {
         project.write(
             "vendor/composer/autoload_psr4.php",
             "<?php\n\nreturn [\n    'App\\\\' => [dirname(__DIR__, 2) . '/app'],\n    \
-             'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],\n];\n",
+             'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/app'],\n];\n",
         );
         // Composer's loader as the PHP# package's autoload.php reads it, and the version Composer reports the package at.
         project.write("vendor/composer/autoload_real.php", COMPOSER_LOADER);

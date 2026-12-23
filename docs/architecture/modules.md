@@ -128,7 +128,7 @@ final class ContainerError extends \Error { }                  // a failure of t
 ```
 
 ```csharp
-// sharp/composer/library/Sharp/Scope.sharp: runs body in a new scope, and takes on body's effects
+// sharp/composer/app/Scope.sharp: runs body in a new scope, and takes on body's effects
 public static T run<T>(Function<T()> body) => Internal.runScoped(body);
 ```
 
@@ -164,8 +164,8 @@ sharp/composer/
 ├── composer.json                       requires psr/container, and psr/event-dispatcher for slices/15-events.md;
 │                                       maps Sharp\Psr\ to src/Psr/
 ├── autoload.php                        names the library's module, which the container reads at its first lookup
-├── library/Sharp/Module.sharp          new: binds the effect classes and Dispatcher for every namespace
-├── library/Sharp/Scope.sharp           Scope.run, which a long-running host calls for each unit of work
+├── app/Module.sharp          new: binds the effect classes and Dispatcher for every namespace
+├── app/Scope.sharp           Scope.run, which a long-running host calls for each unit of work
 ├── src/Psr/Container.php               new: Sharp\Psr\Container, PSR-11 over Sharp\Container
 ├── src/Psr/ContainerException.php      new: PSR-11's error for a service the container can't build
 └── src/Psr/NotFoundException.php       new: PSR-11's not-found error

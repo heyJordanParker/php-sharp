@@ -12,11 +12,11 @@ if (SHARP_LIBRARY !== realpath($library)) {
     exit(1);
 }
 
-$root = SHARP_LIBRARY . '/library/';
+$root = SHARP_LIBRARY . '/app/';
 $loaded = 0;
 $failed = [];
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . 'Sharp', FilesystemIterator::SKIP_DOTS)) as $file) {
-    $class = strtr(substr($file->getPathname(), strlen($root), -strlen('.sharp')), '/', '\\');
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+    $class = 'Sharp\\' . strtr(substr($file->getPathname(), strlen($root), -strlen('.sharp')), '/', '\\');
     if ($file->getExtension() !== 'sharp' || $file->getBasename('.sharp') === 'Module'
         || str_starts_with($class, 'Sharp\\Analysis\\') || str_starts_with($class, 'Sharp\\Internal\\')) {
         continue;

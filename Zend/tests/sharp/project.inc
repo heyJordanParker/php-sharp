@@ -13,10 +13,10 @@ function package_files(string $library, string $folder): array
     return $files;
 }
 
-// The standard library's sources, every .sharp file of sharp/composer/library, by path under the package folder $library.
+// The standard library's sources, every .sharp file of sharp/composer/app, by path under the package folder $library.
 function library_sources(string $library): array
 {
-    return package_files($library, 'library');
+    return package_files($library, 'app');
 }
 
 // The standard library as a release installs it in the package folder $library, by path: its sources, and the codex,

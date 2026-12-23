@@ -7,7 +7,7 @@ require __DIR__ . '/project.inc';
 $library = 'libs/heyjordanparker/php-sharp-composer';
 $files = [
     // The project installs its packages in libs/, as its config.vendor-dir says.
-    'composer.json' => '{"type": "library", "require": {"acme/libs": "*", "heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "libs/heyjordanparker/php-sharp-composer/library/"]}, "config": {"vendor-dir": "libs"}}',
+    'composer.json' => '{"type": "library", "require": {"acme/libs": "*", "heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "libs/heyjordanparker/php-sharp-composer/app/"]}, "config": {"vendor-dir": "libs"}}',
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     'libs/acme/libs/src/Validator.php' => <<<'PHP'
         <?php
@@ -80,7 +80,7 @@ $files = [
         });
         require __DIR__ . '/libs/acme/libs/src/Validator.php';
         require __DIR__ . '/libs/acme/libs/src/Formatter.php';
-        require __DIR__ . '/libs/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp';
+        require __DIR__ . '/libs/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp';
         require __DIR__ . '/app/Demo/Caller.sharp';
 
         (new Acme\Libs\Validator())->check(new PDO('sqlite::memory:'));
@@ -92,7 +92,7 @@ $files = [
 $files += library_sources($library);
 // The run loads the library's StringMembers from the library beside sharp, as a project's autoloader does.
 $files['run.php'] = str_replace(
-    "__DIR__ . '/libs/heyjordanparker/php-sharp-composer/library/",
+    "__DIR__ . '/libs/heyjordanparker/php-sharp-composer/app/",
     var_export(library_folder() . '/library/', true) . ' . \'',
     $files['run.php'],
 );

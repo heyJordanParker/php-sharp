@@ -19,7 +19,7 @@ require TESTS . '/vendor/autoload.php';
 // Subscriber and Withholder extend Eloquent's Model, which the autoloader loads, and, as the preload mago compile
 // writes does, the script loads the trait of the anonymous classes Composer's up-front files declare.
 trait_exists(Illuminate\Support\Traits\ReflectsClosures::class);
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/ListMembers.sharp';
 require TESTS . '/Crossings/Level.sharp';
 require TESTS . '/Crossings/Weather.sharp';
 require TESTS . '/Crossings/Crossings.sharp';

@@ -40,9 +40,12 @@ use crate::error::Error;
 /// build, then a file named by the compiled file's key.
 pub const LIBRARY_CODE: &str = "library-code";
 
-/// The folder of the `.sharp` folder that holds the code of the analysis SDK, `Sharp/Analysis`, laid out as
+/// The folder of the `.sharp` folder that holds the code of the analysis SDK, `Sharp.Analysis`, laid out as
 /// [`LIBRARY_CODE`] is, since only extension hosts load it.
 pub const ANALYSIS_CODE: &str = "analysis-code";
+
+/// The folder of the standard library's project that holds the analysis SDK.
+const ANALYSIS_SOURCES: &str = "app/Analysis";
 
 /// The number of bytes at the start of a file's code that name the build of the engine that compiled it.
 const BUILD_HASH_LENGTH: usize = 16;
@@ -86,6 +89,7 @@ impl PublishCommand {
     /// code, or of writing a file.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let workspace = configuration.source.workspace.clone();
+        let is_standard_library = configuration.is_standard_library;
         let mut outcome = CompileCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
             return Ok(outcome);
@@ -96,7 +100,7 @@ impl PublishCommand {
         let compiled = compiled_folder.join(AUTOLOAD).is_file();
         if !self.container {
             if compiled {
-                publish_folder(&compiled_folder)?;
+                publish_folder(&compiled_folder, is_standard_library)?;
             }
             // After the compile, which reads the test files and what they use.
             if let Err(message) = packages::leave_out_features(&root) {
@@ -114,7 +118,7 @@ impl PublishCommand {
             for name in [AUTOLOAD, CLASSES, EXPORTS, unit::GENERATIONS, sharp::OBJECTS] {
                 copy(&compiled_folder.join(name), &published.join(name))?;
             }
-            publish_folder(&published)?;
+            publish_folder(&published, is_standard_library)?;
         }
         let options = container::Options {
             registry: self.registry,
@@ -147,10 +151,10 @@ impl PublishCommand {
 /// # Errors
 ///
 /// Returns the error of reading or deleting a file of the folder, of compiling a tree to code, or of writing a file.
-fn publish_folder(compiled_folder: &Path) -> Result<(), Error> {
+fn publish_folder(compiled_folder: &Path, is_standard_library: bool) -> Result<(), Error> {
     let tree = keep_what_the_runtime_reads(compiled_folder)?;
     let objects = Objects::at(compiled_folder.join(sharp::OBJECTS));
-    write_code(&objects, tree, Path::new(""), compiled_folder)?;
+    write_code(&objects, tree, Path::new(""), compiled_folder, is_standard_library)?;
 
     Ok(())
 }
@@ -206,13 +210,19 @@ fn keep_what_the_runtime_reads(compiled_folder: &Path) -> Result<ObjectId, Datab
 /// # Errors
 ///
 /// Returns the error of reading an object, of compiling a tree to code, or of writing a file.
-fn write_code(objects: &Objects, tree: ObjectId, path: &Path, compiled_folder: &Path) -> Result<(), DatabaseError> {
+fn write_code(
+    objects: &Objects,
+    tree: ObjectId,
+    path: &Path,
+    compiled_folder: &Path,
+    is_standard_library: bool,
+) -> Result<(), DatabaseError> {
     let entries =
         objects.read_tree(tree).map_err(|error| DatabaseError::io(IOAction::ReadFile, objects.folder(), error))?;
     for (name, kind, id) in entries.iter() {
         let path = path.join(String::from_utf8_lossy(name).as_ref());
         match kind {
-            Kind::Tree => write_code(objects, id, &path, compiled_folder)?,
+            Kind::Tree => write_code(objects, id, &path, compiled_folder, is_standard_library)?,
             Kind::Blob => {
                 let bytes =
                     objects.read_blob(id).map_err(|error| DatabaseError::io(IOAction::ReadFile, &path, error))?;
@@ -224,7 +234,11 @@ fn write_code(objects: &Objects, tree: ObjectId, path: &Path, compiled_folder: &
                 };
                 let placeholder = path.to_string_lossy().trim_end_matches('c').to_owned();
                 let code = compile_code(&path, source, placeholder.as_bytes())?;
-                let folder = compiled_folder.join(if is_analysis(&path) { ANALYSIS_CODE } else { LIBRARY_CODE });
+                let folder = compiled_folder.join(if is_standard_library && path.starts_with(ANALYSIS_SOURCES) {
+                    ANALYSIS_CODE
+                } else {
+                    LIBRARY_CODE
+                });
                 let destination = folder.join(hex(&code[..BUILD_HASH_LENGTH.min(code.len())]));
                 std::fs::create_dir_all(&destination)
                     .map_err(|error| DatabaseError::io(IOAction::WriteFile, &destination, error))?;
@@ -235,14 +249,6 @@ fn write_code(objects: &Objects, tree: ObjectId, path: &Path, compiled_folder: &
     }
 
     Ok(())
-}
-
-/// Whether the compiled file at `path` is part of the analysis SDK.
-fn is_analysis(path: &Path) -> bool {
-    path.components()
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|pair| pair[0].as_os_str() == "Sharp" && pair[1].as_os_str() == "Analysis")
 }
 
 /// The lowercase hexadecimal digits of `bytes`.

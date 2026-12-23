@@ -4,7 +4,7 @@ Dated design record of this slice. `docs/spec.md` holds the current rules.
 
 Spec section 10, with the parts of the sections it leans on: section 16 (object initializers and `with`), section 6.1 (`init` and `required`), section 9 and 9.1 (main and named constructors), section 12 (`Map` keys), section 19 (`==`, `===` and `Set`), section 21 (a struct in a `match`), section 23 (the standard `Key` attribute) and section 24 (`Int.parse`, `Any` and `Object`). v1 plan Slice 6, "Structs, `with`, `init`, `required`, object initializers". team-lead approved it at `fdda638880` with the rulings below.
 
-**Superseded in part by the standard library's collection members:** the engine has no `Sharp\Collection` and no PHP# method-call opcode. Every `List`, `Map`, `Set` and `Iterable` method is a member of the `ListMembers`, `MapMembers`, `SetMembers` or `IterableMembers` extension block in `sharp/composer/library/Sharp`, which calls a `Sharp\Internal` engine function or the engine's `Sharp\Internal\Sequence`, and a member that changes the collection takes it by `ref`. `map[key] = value` runs the `Map`'s `set`, as `list[i] = v` runs the `List`'s. A `Map`'s `filter` runs as `Sharp\Internal\filterEntries`, and `filterValues` and `delete` exist nowhere. Every `Sharp\Collection` method, `IterableMethods` class, `Sharp\Sequence` name, `sharp_collection_*` function, `ZEND_METHOD_CALL_SHARP` mark and `zend_compile_sharp_receiver` arm below describes the engine before that change.
+**Superseded in part by the standard library's collection members:** the engine has no `Sharp\Collection` and no PHP# method-call opcode. Every `List`, `Map`, `Set` and `Iterable` method is a member of the `ListMembers`, `MapMembers`, `SetMembers` or `IterableMembers` extension block in `sharp/composer/app`, which calls a `Sharp\Internal` engine function or the engine's `Sharp\Internal\Sequence`, and a member that changes the collection takes it by `ref`. `map[key] = value` runs the `Map`'s `set`, as `list[i] = v` runs the `List`'s. A `Map`'s `filter` runs as `Sharp\Internal\filterEntries`, and `filterValues` and `delete` exist nowhere. Every `Sharp\Collection` method, `IterableMethods` class, `Sharp\Sequence` name, `sharp_collection_*` function, `ZEND_METHOD_CALL_SHARP` mark and `zend_compile_sharp_receiver` arm below describes the engine before that change.
 
 ## The answer first
 
@@ -586,7 +586,7 @@ mago-sharp
                                              and stored_key and key_read_back deleted (ruling 22)
 
 php-sharp
-├── sharp/composer/library/Sharp/
+├── sharp/composer/app/
 │   ├── Key.sharp                         <- new: the attribute, `[Key("plan_code")]`
 │   └── InvalidFields.sharp               <- new: InvalidFields : ValueError, with its fields
 ├── ext/sharp/sharp.c                     <- interface Sharp\Struct; final classes Sharp\Map and Sharp\Set, each
@@ -652,7 +652,7 @@ The names, each with the slate it was picked from:
    - Its tests stub `Sharp\Key` and `Sharp\InvalidFields` as fixtures, so the PR needs nothing from php-sharp.
    - It needs #166 merged, for a struct key in `has`, `keys()` and `remove`. The branch merges `origin/master` once #166 lands, then the PR opens with `ci-passed` green. One fresh reviewer follows.
    - Run: `compile` compiles `struct-changes`, `struct-parse` and `import-rename`, refuses `Size.sharp` with "Every struct is already read-only: write `struct`.", refuses `p.x = 5` naming `moved`, refuses `new Label { }` with "`new Label` must set `text`.", refuses `Map<Order, int>` for an `Order` holding a `Plan`, and refuses `Order.parse` on a struct holding a not-backed enum.
-2. **php-sharp: the engine runs structs**, on `feat/slice-structs` in slot 8. It follows the collection Slice's engine PR, which brings `sharp_collection_key_slot`'s backed enum arm, and is built while the mago-sharp PR is reviewed. It holds `sharp/composer/library/Sharp/Key.sharp` and `InvalidFields.sharp`, `Sharp\Struct` and `Sharp\Map` with the struct arms of `sharp_collection_key_slot` and `Sharp\Set::from`, the harness's `Username` and `OrderRow`, `struct_keys.phpt`, `struct_marker.phpt`, `structs.phpt` and `struct_parse.phpt` with their fixtures in all four opcache modes, and the pin past both the mago-sharp PR's merge and R3c's php-sharp merge. It removes every Guard 1 entry it fixes, through the `cp` command a run prints.
+2. **php-sharp: the engine runs structs**, on `feat/slice-structs` in slot 8. It follows the collection Slice's engine PR, which brings `sharp_collection_key_slot`'s backed enum arm, and is built while the mago-sharp PR is reviewed. It holds `sharp/composer/app/Key.sharp` and `InvalidFields.sharp`, `Sharp\Struct` and `Sharp\Map` with the struct arms of `sharp_collection_key_slot` and `Sharp\Set::from`, the harness's `Username` and `OrderRow`, `struct_keys.phpt`, `struct_marker.phpt`, `structs.phpt` and `struct_parse.phpt` with their fixtures in all four opcache modes, and the pin past both the mago-sharp PR's merge and R3c's php-sharp merge. It removes every Guard 1 entry it fixes, through the `cp` command a run prints.
    - Run: `sharp/bin/test --opcache --passes` passes, and `sharp/bin/test --spec` passes with the shorter list.
 
 The work in flight:

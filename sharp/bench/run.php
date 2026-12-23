@@ -1,7 +1,7 @@
 <?php
 
 // Runs one row of sharp/bin/bench: `php sharp/bench/run.php <row> <n>`.
-require __DIR__ . '/../composer/library/Sharp/ListMembers.sharp';
+require __DIR__ . '/../composer/app/ListMembers.sharp';
 require __DIR__ . '/Base.php';
 require __DIR__ . '/Loops.sharp';
 

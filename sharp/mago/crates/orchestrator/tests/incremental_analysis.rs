@@ -2012,52 +2012,46 @@ fn test_watch_signature_edit_keeps_the_effects_of_the_files_other_methods() {
 /// and its `Json`, whose `parse<T>()` takes a type argument, reads no attributes and gives a `Result`.
 const LIBRARY: [(&str, &str); 12] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-        include_str!("../../../../composer/library/Sharp/ClassMembers.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ClassMembers.sharp",
+        include_str!("../../../../composer/app/ClassMembers.sharp"),
+    ),
+    ("vendor/heyjordanparker/php-sharp-composer/app/Field.sharp", include_str!("../../../../composer/app/Field.sharp")),
+    (
+        "vendor/heyjordanparker/php-sharp-composer/app/Method.sharp",
+        include_str!("../../../../composer/app/Method.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Field.sharp",
-        include_str!("../../../../composer/library/Sharp/Field.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Parameter.sharp",
+        include_str!("../../../../composer/app/Parameter.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Method.sharp",
-        include_str!("../../../../composer/library/Sharp/Method.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Property.sharp",
+        include_str!("../../../../composer/app/Property.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Parameter.sharp",
-        include_str!("../../../../composer/library/Sharp/Parameter.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Visibility.sharp",
+        include_str!("../../../../composer/app/Visibility.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Property.sharp",
-        include_str!("../../../../composer/library/Sharp/Property.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Internal/Builtins.sharp",
+        include_str!("../../../../composer/app/Internal/Builtins.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Visibility.sharp",
-        include_str!("../../../../composer/library/Sharp/Visibility.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Json.sharp",
+        include_str!("../../../../composer/app/Encoding/Json.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Internal/Builtins.sharp",
-        include_str!("../../../../composer/library/Sharp/Internal/Builtins.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/JsonValue.sharp",
+        include_str!("../../../../composer/app/Encoding/JsonValue.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Result.sharp",
+        include_str!("../../../../composer/app/Result.sharp"),
     ),
+    ("vendor/heyjordanparker/php-sharp-composer/app/Error.sharp", include_str!("../../../../composer/app/Error.sharp")),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/JsonValue.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
-    ),
-    (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        include_str!("../../../../composer/library/Sharp/Result.sharp"),
-    ),
-    (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
-        include_str!("../../../../composer/library/Sharp/Error.sharp"),
-    ),
-    (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp",
-        include_str!("../../../../composer/library/Sharp/ParseError.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ParseError.sharp",
+        include_str!("../../../../composer/app/ParseError.sharp"),
     ),
 ];
 
@@ -2223,12 +2217,8 @@ fn test_watch_library_member_change_reaches_a_project_caller() {
         "<?php\n\nfunction date(string $format, ?int $timestamp = null): string\n{\n    return $format;\n}\n";
 
     let mut db = make_database(vec![("src/Clock.sharp", clock), ("src/date.php", php_date)]);
-    let mut file = File::new(
-        Cow::Borrowed(&b"library/Sharp/Time/Date.sharp"[..]),
-        FileType::Host,
-        None,
-        Cow::Owned(date("").into_bytes()),
-    );
+    let mut file =
+        File::new(Cow::Borrowed(&b"app/Time/Date.sharp"[..]), FileType::Host, None, Cow::Owned(date("").into_bytes()));
     file.is_standard_library = true;
     db.add(file);
     let missing = |service: &IncrementalAnalysisService| {
@@ -2243,13 +2233,13 @@ fn test_watch_library_member_change_reaches_a_project_caller() {
     service.analyze().expect("Initial analysis failed.");
     assert_eq!(missing(&service), 1);
 
-    db.update(FileId::new(b"library/Sharp/Time/Date.sharp"), Cow::Owned(date(format).into_bytes()));
+    db.update(FileId::new(b"app/Time/Date.sharp"), Cow::Owned(date(format).into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
     assert_eq!(missing(&service), 0);
     assert_matches_full(&service, &db, "added member");
 
-    db.update(FileId::new(b"library/Sharp/Time/Date.sharp"), Cow::Owned(date("").into_bytes()));
+    db.update(FileId::new(b"app/Time/Date.sharp"), Cow::Owned(date("").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(None).expect("Incremental failed.");
     assert_eq!(missing(&service), 1);

@@ -4872,7 +4872,7 @@ fn a_computed_parameter_is_one_error_and_the_class_parses_on() {
 fn static_starts_a_static_class_and_extern_a_method_without_a_body() {
     const CODE: &str = "public static class Text\n{\n    public static extern string slug(string title);\n\n    extern string plain(string title);\n\n    public static string trim(string text)\n    {\n        return extern(text);\n    }\n}\n";
     let arena = LocalArena::new();
-    let program = parse(&arena, "library/Sharp/Text/Text.sharp", CODE);
+    let program = parse(&arena, "app/Text/Text.sharp", CODE);
 
     assert!(program.errors.is_empty(), "{:#?}", program.errors);
     let Some(Statement::Class(class)) = program.statements.first() else {

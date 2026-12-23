@@ -1696,7 +1696,7 @@ lay_out_standard_library() {
   rm -rf "$library.$$"
   temporaries+=("$library.$$")
   mkdir -p "$library.$$"
-  (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php library .sharp) \
+  (cd "$root/sharp/composer" && tar -cf - composer.json autoload.php native.php require-engine.php app .sharp) \
     | tar -C "$library.$$" -xf -
   rm -rf "$library"
   mv "$library.$$" "$library"

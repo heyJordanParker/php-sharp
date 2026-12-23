@@ -89,7 +89,7 @@ mod should_replace_metadata_tests {
     /// A declaration of the standard library keeps its name over a project's, whichever is merged first.
     #[test]
     fn the_standard_library_keeps_its_name_over_a_project_file() {
-        let (library_codebase, library) = declare_cart("library/Sharp/Cart.php", true);
+        let (library_codebase, library) = declare_cart("app/Cart.php", true);
         let (project_codebase, _) = declare_cart("src/App/Cart.php", false);
         let key = ascii_lowercase_word(b"Cart");
 
