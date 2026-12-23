@@ -33,7 +33,7 @@ harness = false
 
 [dependencies]
 base64-simd = "0.8"
-crc32fast = "1.5"
+crc-fast = "1"
 foldhash = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
@@ -46,6 +46,7 @@ workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 # The Rust twin benches/theirs.rs times beside each of PHP's functions.
 [dev-dependencies]
 base64 = { workspace = true }
+crc32fast = "1.5"
 email_address = "0.2"
 getrandom = "0.4"
 hex = "0.4"

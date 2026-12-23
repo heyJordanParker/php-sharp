@@ -29,6 +29,21 @@ enum Next {
 /// PHP's `parse_url`, or `None` for a URL it can't read.
 #[must_use]
 pub fn parse_url(url: &[u8]) -> Option<Url> {
+    let mut parts = split(url)?;
+    // Printable ASCII is no control byte, and a URL is almost all of it, which this reads many bytes at a time.
+    if url.iter().fold(false, |other, &byte| other | !matches!(byte, b' '..=b'~')) {
+        let Url { scheme, host, port: _, user, pass, path, query, fragment } = &mut parts;
+        for part in [scheme, host, user, pass, path, query, fragment].into_iter().flatten() {
+            for byte in part {
+                *byte = if is_cntrl(*byte) { b'_' } else { *byte };
+            }
+        }
+    }
+
+    Some(parts)
+}
+
+fn split(url: &[u8]) -> Option<Url> {
     let mut parts = Url::default();
     let slashes = |at: usize| url[at..].starts_with(b"//");
     let relative = |at: usize| if slashes(at) { Next::Host(at + 2) } else { Next::Path(at) };
@@ -161,7 +176,7 @@ fn rest(mut text: &[u8], parts: &mut Url) {
 }
 
 fn part(text: &[u8]) -> Option<Vec<u8>> {
-    Some(text.iter().map(|&byte| if is_cntrl(byte) { b'_' } else { byte }).collect())
+    Some(text.to_vec())
 }
 
 /// The port C's `strtol` reads at the start of `text`, when it reads one.
@@ -219,19 +234,29 @@ pub fn rawurlencode(text: &[u8]) -> Vec<u8> {
 #[must_use]
 pub fn rawurldecode(text: &[u8]) -> Vec<u8> {
     let digit = |byte: u8| char::from(byte).to_digit(16);
-    let mut decoded = Vec::with_capacity(text.len());
+    let mut decoded: Vec<u8> = Vec::with_capacity(text.len());
+    let start = decoded.as_mut_ptr();
+    let mut end = start;
     let mut at = 0;
     while at < text.len() {
-        if let [b'%', high, low, ..] = text[at..]
+        let byte = if let [b'%', high, low, ..] = text[at..]
             && let (Some(high), Some(low)) = (digit(high), digit(low))
         {
-            decoded.push((high * 16 + low) as u8);
             at += 3;
+            (high * 16 + low) as u8
         } else {
-            decoded.push(text[at]);
             at += 1;
-        }
+            text[at - 1]
+        };
+        // SAFETY: each byte written takes one of `text` or more, so `end` stays inside the capacity.
+        unsafe { end.write(byte) };
+        // SAFETY: as above.
+        end = unsafe { end.add(1) };
     }
+    // SAFETY: the loop wrote every byte up to `end`.
+    let length = unsafe { end.offset_from_unsigned(start) };
+    // SAFETY: as above.
+    unsafe { decoded.set_len(length) };
 
     decoded
 }
