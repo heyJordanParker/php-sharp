@@ -105,7 +105,13 @@ public class Commands
             tally.add(new Pair(i, 2));
         }
         this.console.writeLine(`tally ${tally.result()}`);
+        this.console.writeLine(`area ${this.area(new Square(3)) + this.area(new Rectangle(4, 5))}`);
         this.console.writeLine(`${this.divide(1, 0)}`);
+    }
+
+    private int area(Shape shape)
+    {
+        return shape.area();
     }
 
     private int divide(int a, int b)
@@ -161,6 +167,52 @@ internal class Tally
     }
 }
 SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal interface Shape
+{
+    int area();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square : Shape
+{
+    private int side;
+
+    internal Square(int side)
+    {
+        this.side = side;
+    }
+
+    public int area()
+    {
+        return this.side * this.side;
+    }
+}
+SHARP
+cat > app/Rectangle.sharp <<'SHARP'
+namespace App;
+
+internal class Rectangle : Shape
+{
+    private int width;
+    private int height;
+
+    internal Rectangle(int width, int height)
+    {
+        this.width = width;
+        this.height = height;
+    }
+
+    public int area()
+    {
+        return this.width * this.height;
+    }
+}
+SHARP
 "$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 status=0
 "$project/numbers" > numbers.out 2> numbers.err || status=$?
@@ -171,6 +223,7 @@ whole 14, quotient -3, remainder -1
 bits 23, shifted -4, past 0
 larger 120, held 3, turns 4, gcd 12
 tally 999999999999
+area 29
 OUTPUT
 diff - numbers.err <<'ERROR'
 Uncaught DivisionByZeroError: division by zero
