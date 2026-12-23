@@ -168,6 +168,16 @@ public class Commands
 
     private void spell()
     {
+        try {
+            throw new InvalidOperationException(`no order ${4}`);
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            throw new Declined(3);
+        } catch (Declined declined) {
+            this.console.writeLine(`${declined.getMessage()} ${declined.doubled()}`);
+        }
         Label label = new Label("Order");
         for (int i = 1; i <= 3; i += 1) {
             label.add(i);
@@ -220,7 +230,7 @@ namespace App;
 
 internal class Declined : InvalidOperationException
 {
-    internal Declined(private int amount) : super("declined") {}
+    internal Declined(private int amount) : super(`declined ${amount}`) {}
 
     internal int doubled() => this.amount * 2;
 }
@@ -386,6 +396,8 @@ suit 4, spades 1, not hearts 1
 box 42, even 1, 1
 caught 24, rethrown 15
 declined 14
+no order 4
+declined 3 6
 Order123!
 Order123 true true
 éOrder123.
