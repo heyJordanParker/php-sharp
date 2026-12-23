@@ -3025,6 +3025,7 @@ impl IncrementalAnalysisService {
 
         let parser_settings = self.parser_settings;
         let php_version = self.settings.version;
+        let plain_uses = self.settings.plain_uses;
         let codebase_scan_plan = self.codebase_scan_plan.clone();
         let autoloader = self.autoloader.clone();
         let compiling_bar =
@@ -3072,6 +3073,7 @@ impl IncrementalAnalysisService {
                                     &NamespaceClasses::default(),
                                     &ExternNamespaces::default(),
                                     reach,
+                                    plain_uses,
                                 )?;
                                 arena.reset();
 
@@ -3320,6 +3322,7 @@ impl IncrementalAnalysisService {
                     namespace_classes,
                     extern_namespaces,
                     false,
+                    self.settings.plain_uses,
                 )?;
                 arena.reset();
 
@@ -3349,6 +3352,7 @@ impl IncrementalAnalysisService {
                     &NamespaceClasses::default(),
                     &ExternNamespaces::default(),
                     reach,
+                    self.settings.plain_uses,
                 )?;
                 arena.reset();
                 let content_hash = file.source_hash();
@@ -3537,6 +3541,7 @@ impl IncrementalAnalysisService {
 
         let parser_settings = self.parser_settings;
         let php_version = self.settings.version;
+        let plain_uses = self.settings.plain_uses;
         let codebase_scan_plan = self.codebase_scan_plan.clone();
         let reach = self.autoloader.is_some();
         let scan =
@@ -3553,6 +3558,7 @@ impl IncrementalAnalysisService {
                             namespace_classes,
                             extern_namespaces,
                             reach,
+                            plain_uses,
                         )?;
 
                         arena.reset();
@@ -5640,6 +5646,7 @@ fn scan_file(
     namespace_classes: &NamespaceClasses,
     extern_namespaces: &ExternNamespaces,
     reach: bool,
+    plain_uses: bool,
 ) -> Result<(CodebaseMetadata, Option<CodebaseScanFile>, Vec<Word>, WordSet), ExternalAnalyzerError> {
     let program = parse_file_with_settings(arena, file, parser_settings);
     if program.has_errors() {
@@ -5657,6 +5664,9 @@ fn scan_file(
     metadata.set_file_signature(file.id, signature_builder::build_file_signature(program, &resolved_names));
     if file.file_type.is_patch() {
         metadata.convert_partial_to_patch();
+    }
+    if plain_uses && is_plain_caller(file) {
+        metadata.read_for_uses(file.id);
     }
     let codebase_scan = plan.map(|plan| plan.capture(file, &metadata)).transpose()?.flatten();
     let mut reached = WordSet::default();
