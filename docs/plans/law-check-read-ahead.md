@@ -80,7 +80,7 @@ Rejected:
 
 ## Done when
 
-On the published release, 8-law project, median of 5 in turn with the release before, memory cleared before each first build:
+Before the push to `master`, on the `sharp` its CI run built, 8-law project, median of 5 in turn with the release before, memory cleared before each first build:
 
 1. The law checker's first run takes at most 0.2 s more than its next one, on macOS and on Linux.
 2. The next build takes no longer than before, within the spread of the runs.

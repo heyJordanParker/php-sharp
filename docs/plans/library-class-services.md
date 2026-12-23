@@ -135,7 +135,7 @@ Rejected:
 
 ## Done when
 
-On the published release:
+Before the push to `master`, on the `sharp` its CI run built:
 
 1. In a new console project, `sharp migrations add AddUsers`, step 2's file, then `sharp database update` prints `Applied`, and exits 0.
 2. `singleton Locks = SystemLocks;` beside a `Database` builds, in app/Module.sharp and in app/Data/Module.sharp.

@@ -94,7 +94,7 @@ The standard library builds with no new error.
 
 ## Done when
 
-On the published release, in a new web project whose module binds a database:
+Before the push to `master`, on the `sharp` its CI run built, in a new web project whose module binds a database:
 
 1. A migration that calls `SystemLocks.install(schema)` builds: `sharp build` exits 0.
 2. `sharp database update` exits 0, and the database holds the table `sharp_locks`.

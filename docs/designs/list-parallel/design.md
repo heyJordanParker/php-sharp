@@ -206,7 +206,7 @@ The check and the engine are pushed first. `parallel()` joins the library in the
 
 ## Done when
 
-On the published release, in a new console project, median of 5:
+On its CI build, before `master`, in a new project, median of 5:
 
 1. 1,000 image resizes with `parallel().map` take at most 0.9 s on Linux with 8 CPUs and on macOS with 20 cores, where `map` takes 2.27 s and 3.75 s.
 2. Their peak memory is at most 10% above `map`'s.
