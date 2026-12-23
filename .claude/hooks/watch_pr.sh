@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # A builder's Monitor of its own pull request (/implement, "Commit and push"): one line per failed job of the pull
 # request's head, checked every 3 minutes, as the maintainer's monitor.sh is, until the pull request merges or closes.
-# It reads GitHub's REST API: on 12-09 builders' watches of `gh pr view` in a loop with no pause spent the account's
-# GraphQL limit by 14:19Z, and every gh call of the loop that reads GraphQL failed until it reset.
+# It reads GitHub's REST API, because `gh pr view` in a loop spends the account's GraphQL limit, which every session shares.
 pr=${1:?usage: watch_pr.sh <pull request number>}
 repo=heyJordanParker/php-sharp
 seen=$(mktemp)
