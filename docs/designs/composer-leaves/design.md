@@ -72,14 +72,14 @@ requires-sharp = "0.24.130"
 | `require`, `require-dev`, `ext-*` | `[dependencies]`, `[feature.test.dependencies]`, locked at `composer.lock`'s versions |
 | `repositories` | `channels`, or the entry's `git`, `path` or `url` |
 | PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with their namespace and the host's `file`, as `sharp format` does today |
-| `autoload` entries inside `app/` or `tests/` | nothing: the build finds a PHP# class by its declared name, whatever its folder's letter case |
+| `autoload` entries inside `app/` or `tests/` | nothing: the build maps each class there, PHP# or plain PHP, by its declared name, whatever its folder's letter case |
 | `autoload` and `classmap` entries whose folder is gone or holds no class | nothing, and it names them |
 | any other top folder's `autoload`, `classmap`, `files` and excludes | one package: a `composer.json` in that folder with those entries, and a `path` entry |
 | the pin in `composer.lock` | `requires-sharp`, at the release that runs `init` |
-| `exclude-from-classmap` inside `app/` or `tests/` | `exclude` |
+| `exclude-from-classmap` | `exclude`, at the path its folder moved to |
 | `php`, `config`, the plugin | nothing |
 
-**It names every other key it leaves out,** as `scripts`, and what to write instead. A plain PHP class inside `app/` or `tests/` whose folder doesn't spell its namespace stops it before it changes anything, since PHP loads it by its path. The error lists each folder with its `git mv`.
+**It names every other key it leaves out,** as `scripts`, and what to write instead.
 
 **It then deletes** `composer.json`, `composer.lock` and `vendor/`. With `laravel/framework`, `composer.json` stays with `app/`'s `autoload` entry and `extra`, which only Laravel reads.
 
@@ -124,7 +124,7 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 
 **The work is two tasks:**
 
-1. **Everything can move, and nothing is removed.** `sharp init`, `ext-`, `requires-sharp`, and both kinds of `path` folder. A `composer.json` beside `sharp.toml` may hold `autoload` and `extra`. One that lists packages works as today. `sharp format` moves `mago.toml`'s settings to `sharp.toml`.
+1. **Everything can move, and nothing is removed.** `sharp init`, `ext-`, `requires-sharp`, both kinds of `path` folder, and plain PHP in the class map. A `composer.json` beside `sharp.toml` may hold `autoload` and `extra`. One that lists packages works as today. `sharp format` moves `mago.toml`'s settings to `sharp.toml`.
 2. **Composer goes,** in one release:
    - every reader in #th_mxoecvugml7a-3k93pj, except `sharp init` and the check behind the error above
    - every carrier in #th_mxoecvugml7a-3k99pj: `composer.phar`, the plugin, and its release job
@@ -139,32 +139,32 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 - A `sharp.toml` key for each source folder, which brings back many layouts.
 - Moving `database/`'s classes into `app/`. Laravel looks for factories in `Database\Factories`.
 - Copying a project's folder into `vendor/`, where an edited seeder runs old code until a build.
-- Converting `scripts`, `conflict`, `replace` and `provide`.
 
 ## Verification
 
 | System | Check | Expected |
 | --- | --- | --- |
 | Laravel | `init`, `restore`, `build` on a new Laravel 13 app | no edit by hand, and it builds |
-| Its commands | `php artisan` runs an added command that makes a `User` factory | it prints `Database\Factories\UserFactory` |
+| Its commands | `php artisan` runs an added command that makes a `User` factory | it prints the factory's class |
 | An edit | change a factory, then `php artisan`, with no build | the new code runs |
 | A new class | `php artisan make:seeder`, then `db:seed --class` with it | it runs, with no build |
-| The production shape | the three commands on a test project with a host in `tools/`, a gone `database/factories`, a `bootstrap/` classmap with no class, and `Tests\Lib` in `tests/lib` | it builds, its tests and host's rule run, and one `composer.json` is left |
-| The frozen project | the three commands, on one release before and after the move | `init` finishes, or its error lists each `git mv` and it finishes after them. Each build error that differs is explained, none a missing class |
+| The production shape | the three commands on a test project with a host in `tools/`, its samples in an excluded `fixtures/`, a gone `database/factories`, a `bootstrap/` classmap with no class, and PHP#, plain PHP and TypeScript in `tests/lib` for `Tests\Lib`, on Linux too | it builds, its tests and host's rule run, no sample is compiled, `tests/lib` stays, and one `composer.json` is left |
+| The frozen project | the three commands, on one release before and after the move | `init` finishes. Each build error that differs is explained, none a missing class |
 | Versions | each package before and after | the same |
 | Packages in `composer.json`, after task 1 | `restore` beside a `sharp.toml` | installs as today |
 | Extensions | a package that asks for `ext-redis` | the build lists `redis` |
 | `requires-sharp` | another release | the refusal of today |
-| `mago.toml` | `sharp format` beside a `sharp.toml` | no `composer.json` appears |
+| `mago.toml` | `sharp format` | no `composer.json` appears |
 | A project not moved, after task 2 | `restore` and `build` | the error above |
 | Our CI, after task 2 | a full run | green, with no `composer` command |
 
 **What I ran on 0.24.125, by hand:**
 
 - A new Laravel app with `database/` copied builds, except for one wrong password error, #th_67bggubtxeu5.
-- With `database/` used where it is, PHP finds an edited factory and a new seeder with no build. The build doesn't read it yet.
+- With `database/` used where it is, PHP finds an edited factory and a new seeder with no build.
 - `sharp format` moves a host from `tools/mago` to `app/Mago`, with its namespace and `file`.
-- The build maps `Tests.Lib.Money` to `tests/lib/Money.sharp`, and its test passes.
+- The build maps `Tests.Lib.Money` to `tests/lib/Money.sharp`. A plain PHP class beside it loads once the map names it.
+- `exclude` keeps a broken sample in `app/Mago/fixtures` out of the build.
 
 ## Done when
 
@@ -177,3 +177,4 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 - 1: the first.
 - 2: one package for `database/`, a smaller `init`, and a new Laravel app as the main check.
 - 3: a folder of the project is used where it is, and the production project's shape moves.
+- 4: excludes follow a moved folder, and the class map holds plain PHP.
