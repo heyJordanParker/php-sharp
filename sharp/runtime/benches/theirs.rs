@@ -24,6 +24,8 @@ use percent_encoding::percent_decode;
 use percent_encoding::percent_encode;
 use sha2::Digest;
 use sha2::Sha256;
+// Linking sharp-runtime gives the twins its allocator, so they allocate as fast as ours.
+use sharp_runtime::Scalar;
 use subtle::ConstantTimeEq;
 use url::Url;
 
@@ -160,10 +162,6 @@ fn pcre2_replace(regex: &pcre2::bytes::Regex, replacement: &[u8], subject: &[u8]
 fn jit(pattern: &str) -> pcre2::bytes::Regex {
     pcre2::bytes::RegexBuilder::new().jit(true).build(pattern).expect("the pattern compiles")
 }
-
-/// The allocator sharp-runtime sets, so a twin allocates as fast as ours.
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let long = measure::long();
@@ -337,20 +335,28 @@ fn main() {
     }
     for (size, list) in [("short", &values[1..2]), ("long", values.as_slice())] {
         let packed: Vec<u8> = list.iter().flat_map(|value| value.to_be_bytes()).collect();
+        // The twin takes PHP values too, and answers PHP's ints, so it does the work pack and unpack do.
+        let held: Vec<Scalar> = list.iter().map(|&value| Scalar::Int(value.into())).collect();
         answered!(
             "pack",
             size,
             |v| v,
-            black_box(list).iter().flat_map(|value| value.to_be_bytes()).collect::<Vec<u8>>()
+            black_box(held.as_slice())
+                .iter()
+                .flat_map(|value| match *value {
+                    Scalar::Int(value) => (value as u32).to_be_bytes(),
+                    _ => [0; 4],
+                })
+                .collect::<Vec<u8>>()
         );
         answered!(
             "unpack",
             size,
-            |v| joined(&v.iter().map(u32::to_string).collect::<Vec<_>>()),
+            |v| joined(&v.iter().map(i64::to_string).collect::<Vec<_>>()),
             black_box(packed.as_slice())
                 .chunks_exact(4)
-                .map(|bytes| u32::from_be_bytes(bytes.try_into().expect("a chunk holds four bytes")))
-                .collect::<Vec<u32>>()
+                .map(|bytes| i64::from(u32::from_be_bytes(bytes.try_into().expect("a chunk holds four bytes"))))
+                .collect::<Vec<i64>>()
         );
     }
     for (size, length) in [("short", 16), ("long", 4096)] {
