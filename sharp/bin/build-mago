@@ -1328,6 +1328,16 @@ export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/incl
 # a stub, so --locked resolves without the network. Update it in sapi/http with:
 #   cargo vendor-filterer --platform aarch64-apple-darwin --platform x86_64-unknown-linux-gnu \
 #     --platform aarch64-unknown-linux-gnu --versioned-dirs vendor
+# Puts the file $1 at $2 as a new file, and only when its bytes changed: macOS kills a program whose file was
+# overwritten in place after it ran, and checks each new file it starts.
+replace() {
+  if cmp -s "$1" "$2"; then
+    return
+  fi
+  temporaries+=("$2.part.$$")
+  cp "$1" "$2.part.$$"
+  mv "$2.part.$$" "$2"
+}
 build_php_http() {
   local http_cargo built tests units
   local -a cargo_env cargo_options
@@ -1350,9 +1360,9 @@ build_php_http() {
     echo "cargo built no test binary of sapi/http's tests/http.rs or of its src/main.rs" >&2
     exit 1
   fi
-  cp "$engine/sapi/http/target/debug/php-http" "$install/bin/php-http"
-  cp "$tests" "$engine/sapi/http/php-http-tests"
-  cp "$units" "$engine/sapi/http/php-http-unit-tests"
+  replace "$engine/sapi/http/target/debug/php-http" "$install/bin/php-http"
+  replace "$tests" "$engine/sapi/http/php-http-tests"
+  replace "$units" "$engine/sapi/http/php-http-unit-tests"
 }
 if [[ $mode == engine ]] && $debug; then
   build_php_http
@@ -1606,6 +1616,15 @@ third_party_crates() {
 }
 # Every git a test starts reads no system or global git config, as sharp/bin/test runs the tests (#1067).
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+# macOS checks each new file it starts, which cost 4.7 s of the first start of sharp, and cargo copies the sharp it
+# built over its last one on every run, changed or not. A second name keeps the last file, which goes back when the new
+# one holds the same bytes.
+for built in "$target"/{debug,release,profiling}/sharp; do
+  if [[ -f $built ]]; then
+    ln -f "$built" "$built.kept"
+  fi
+done
+
 case $mode in
   tests)
     # The build of the tests lints the workspace as it compiles, so CI compiles it once for both (#1758): clippy-driver
@@ -1664,6 +1683,17 @@ case $mode in
     ;;
 esac
 mv "$messages.part.$$" "$messages"
+
+for built in "$target"/{debug,release,profiling}/sharp; do
+  if [[ ! -f $built.kept ]]; then
+    continue
+  fi
+  if cmp -s "$built.kept" "$built"; then
+    mv -f "$built.kept" "$built"
+  else
+    rm -f "$built.kept"
+  fi
+done
 
 # PHP# compiles the standard library once, as a release does: the sharp this run built compiles sharp/composer, the
 # library's own package, into sharp/composer/.sharp, with the library's codex, which every project's compile reads in
