@@ -12,3 +12,4 @@ mod pcre;
 mod string;
 mod system;
 mod url;
+mod value;
