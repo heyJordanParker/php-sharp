@@ -230,7 +230,6 @@ jobs:
             /sharp/docker/closure.lean
             /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/docker/runtime/configure-options
-            /sharp/llvm/
             /sharp/engine-deps/curl-8.11.1.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
@@ -423,70 +422,6 @@ jobs:
         run: sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-aarch64/install sharp/bin/build-mago --crates --timings
       - *write-usage
 
-  # LLVM and lld's static libraries, which the native build links, spec thread's task 1. sharp/llvm/build installs each
-  # version's package, and builds it from LLVM's source only when no release holds it, which took about 30 minutes on 6
-  # cores, so one land run builds it once for each version of the recipe, and publishes it.
-  NATIVE_LLVM:
-    name: NATIVE_LLVM (${{ matrix.architecture }})
-    needs: PACKAGES
-    if: *land
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, architecture: x86_64 }
-          - { runner: ubuntu-24.04-arm, architecture: aarch64 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    permissions:
-      contents: write
-      packages: read
-    env:
-      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-    steps:
-      - *linux-checkout
-      - *linux-checkout-again
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      - *log-in-to-ghcr
-      - name: Install LLVM, or build it and publish its package
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: '1'
-        run: sharp/docker/run sharp/llvm/build
-      - *write-usage
-
-  NATIVE_LLVM_MAC:
-    needs: CHANGES
-    if: *land
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
-    timeout-minutes: 120
-    permissions:
-      contents: write
-    steps:
-      - name: checkout source code
-        id: checkout
-        timeout-minutes: 2 # its longest: 28 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: checkout source code, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Measure the job's CPU-seconds and peak memory
-        uses: ./.github/actions/usage
-      - name: Install LLVM, or build it and publish its package
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MAGO_DEPS_PUBLISH: '1'
-        run: |
-          brew list --versions cmake
-          sharp/llvm/build
-      - name: Write the job's CPU-seconds and peak memory
-        if: always()
-        uses: ./.github/actions/usage
-        with:
-          end: true
-
   # The image of the .deb files .github/actions/engine-packages installs, made on each runner the engine builds on:
   # BUILD_MAGO_ENGINE's and release.yml's x86_64 ubuntu-24.04, and release.yml's ubuntu-24.04-arm. BUILD_MAGO_ENGINE
   # needs it, so the run's engine build installs the image its tree names, and
@@ -572,7 +507,6 @@ jobs:
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/runtime/configure-options
-            /sharp/llvm/
             /sharp/engine-deps/curl-8.11.1.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
@@ -2099,8 +2033,6 @@ jobs:
       - PHP_HTTP
       - ARCHIVE
       - MAC_TESTS
-      - NATIVE_LLVM
-      - NATIVE_LLVM_MAC
       - IMAGE
       - FAIL_FAST
     runs-on: ubuntu-24.04
@@ -2200,7 +2132,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LLVM, NATIVE_LLVM_MAC, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
