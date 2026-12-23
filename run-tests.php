@@ -184,6 +184,10 @@ function main(): void
 
     check_proc_open_function_exists();
 
+    // What the caller's shell held, secrets included, which a failed test's shell script leaves out.
+    global $inherited_environment;
+    $inherited_environment = getenv();
+
     // If timezone is not set, use UTC.
     if (ini_get('date.timezone') == '') {
         date_default_timezone_set('UTC');
@@ -1806,7 +1810,7 @@ function run_test(string $php, $file, array $env): string
 {
     global $log_format, $ini_overwrites, $PHP_FAILED_TESTS;
     global $pass_options, $DETAILED, $IN_REDIRECT, $test_cnt, $test_idx;
-    global $valgrind, $temp_source, $temp_target, $cfg, $environment;
+    global $valgrind, $temp_source, $temp_target, $cfg, $environment, $inherited_environment;
     global $no_clean;
     global $SHOW_ONLY_GROUPS;
     global $no_file_cache;
@@ -2011,13 +2015,14 @@ TEST $file
     $env['CONTENT_LENGTH'] = '';
     $env['TZ'] = '';
 
+    $test_environment = [];
     if ($test->sectionNotEmpty('ENV')) {
         $env_str = str_replace('{PWD}', dirname($file), $test->getSection('ENV'));
         foreach (explode("\n", $env_str) as $e) {
             $e = explode('=', trim($e), 2);
 
             if (!empty($e[0]) && isset($e[1])) {
-                $env[$e[0]] = $e[1];
+                $env[$e[0]] = $test_environment[$e[0]] = $e[1];
             }
         }
     }
@@ -2753,12 +2758,17 @@ $output
     if (!$passed || $leaked) {
         // write .sh
         if (strpos($log_format, 'S') !== false) {
-            // Unset all environment variables so that we don't inherit extra
-            // ones from the parent process.
-            $env_lines = ['unset $(env | cut -d= -f1)'];
+            // Only the variables the test and the runner set, and the runner's own TEST_ variables: a variable
+            // the caller's shell held can be a secret, and the script stays on disk.
+            $env_lines = [];
             foreach ($env as $env_var => $env_val) {
                 if (strval($env_val) === '') {
                     // proc_open does not pass empty env vars
+                    continue;
+                }
+                if (($inherited_environment[$env_var] ?? null) === $env_val
+                    && !isset($test_environment[$env_var])
+                    && !str_starts_with($env_var, 'TEST_')) {
                     continue;
                 }
                 $env_lines[] = "export $env_var=" . escapeshellarg($env_val ?? "");
