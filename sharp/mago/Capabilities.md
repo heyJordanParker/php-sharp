@@ -37,6 +37,7 @@
 
 ## Build
 - A PHP# developer can check a project.
+- A PHP# developer can see the line of code each error is about.
 - A PHP# developer can state what a method or a constructor takes.
 - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
 - A PHP# developer can have a project's laws proven.

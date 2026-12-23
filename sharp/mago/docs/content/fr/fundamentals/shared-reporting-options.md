@@ -65,10 +65,9 @@ Si `--reporting-format` n'est pas défini, Mago en choisit un selon l'environnem
 | :--- | :--- | :--- |
 | GitHub Actions | `GITHUB_ACTIONS` | `github` |
 | GitLab CI | `GITLAB_CI` | `gitlab` |
-| Agents IA de coding | `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`, `OPENCODE_CLIENT` | `medium` |
 | Tout le reste | (aucun) | `rich` |
 
-Les pipelines CI obtiennent donc des annotations natives et les agents IA un format économe en jetons sans configuration. Passez `--reporting-format` explicitement pour surcharger.
+Les pipelines CI obtiennent donc des annotations natives sans configuration, et tous les autres, les agents IA compris, voient la ligne de code de chaque problème. Passez `--reporting-format` explicitement pour surcharger.
 
 ## Baseline
 

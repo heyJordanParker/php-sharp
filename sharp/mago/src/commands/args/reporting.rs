@@ -248,8 +248,6 @@ pub(crate) fn default_reporting_format() -> ReportingFormat {
         ReportingFormat::Github
     } else if is_gitlab_ci() {
         ReportingFormat::Gitlab
-    } else if is_slop_environment() {
-        ReportingFormat::Medium
     } else {
         ReportingFormat::default()
     }
@@ -263,12 +261,4 @@ fn is_github_actions() -> bool {
 /// Detects whether Mago is running inside GitLab CI.
 fn is_gitlab_ci() -> bool {
     std::env::var_os("GITLAB_CI").is_some()
-}
-
-/// Detects whether Mago is contributing to slop.
-fn is_slop_environment() -> bool {
-    std::env::var_os("CLAUDECODE").is_some()
-        || std::env::var_os("GEMINI_CLI").is_some()
-        || std::env::var_os("CODEX_SANDBOX").is_some()
-        || std::env::var_os("OPENCODE_CLIENT").is_some()
 }
