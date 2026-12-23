@@ -236,32 +236,47 @@ fn required_extensions(manifest: &serde_json::Value, into: &mut BTreeSet<&'stati
     let Some(requires) = manifest.get("require").and_then(serde_json::Value::as_object) else {
         return;
     };
-    for name in requires.keys() {
-        if let Some(extension) =
-            name.strip_prefix("ext-").and_then(|extension| OPTIONAL.iter().find(|optional| **optional == extension))
-        {
-            into.insert(*extension);
-        }
-    }
+    into.extend(requires.keys().filter_map(|name| optional(name)));
 }
 
-fn required_by_composer(root: &Path) -> BTreeSet<&'static str> {
+/// The extensions the project's `sharp.toml` or `composer.json`, or a package a production install holds, asks for. A
+/// file no one can read asks for none, since the build that reads it for its sources refuses it.
+fn required(root: &Path) -> BTreeSet<&'static str> {
     let mut required = BTreeSet::new();
-    if let Ok(bytes) = std::fs::read(root.join("composer.json"))
-        && let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes)
-    {
+    let json = |path: &Path| serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).ok()?).ok();
+    if let Some(manifest) = json(&root.join("composer.json")) {
         required_extensions(&manifest, &mut required);
     }
-    if let Ok(bytes) = std::fs::read(root.join("composer.lock"))
-        && let Ok(lock) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    if let Ok(Some(packages)) = mago_database::project::read_packages(root) {
+        required.extend(packages.dependencies.iter().filter_map(|dependency| optional(&dependency.name)));
+    }
+    if let Some(lock) = json(&root.join("composer.lock"))
         && let Some(packages) = lock.get("packages").and_then(serde_json::Value::as_array)
     {
         for package in packages {
             required_extensions(package, &mut required);
         }
     }
+    if let Some(installed) = json(&root.join(PACKAGES).join("composer/installed.json"))
+        && let Some(packages) = installed.get("packages").and_then(serde_json::Value::as_array)
+    {
+        let development = installed.get("dev-package-names").and_then(serde_json::Value::as_array);
+        let is_development = |package: &serde_json::Value| {
+            package.get("name").is_some_and(|name| development.is_some_and(|names| names.contains(name)))
+        };
+        for package in packages.iter().filter(|package| !is_development(package)) {
+            required_extensions(package, &mut required);
+        }
+    }
 
     required
+}
+
+/// The optional extension the requirement `name`, as `ext-redis`, asks for.
+fn optional(name: &str) -> Option<&'static str> {
+    let extension = name.strip_prefix("ext-")?;
+
+    OPTIONAL.iter().find(|optional| **optional == extension).copied()
 }
 
 /// The [`EXTENSIONS`] file of a project and the scan that gives the next build its folders' uses.
@@ -472,7 +487,7 @@ pub(crate) fn extensions_json(
 
         (hash, uses)
     });
-    let mut load = required_by_composer(root);
+    let mut load = required(root);
     load.extend(packages.iter().flat_map(|(_, uses)| uses_of(*uses)));
     load.extend(scanned.iter().flat_map(|folder| uses_of(folder.uses)));
     let mut json = serde_json::to_vec_pretty(&serde_json::json!({"managed": OPTIONAL, "load": load}))?;
@@ -556,6 +571,22 @@ mod tests {
         write(root, "app/b.phtml", "<?php\necho 3;\n\n");
         let fourth = extensions_json(root, &folders, Some(&third.scan), CHECKER).unwrap();
         assert!(loaded(&fourth).is_empty());
+    }
+
+    #[test]
+    fn an_extension_sharp_toml_or_an_installed_package_asks_for_is_loaded() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let toml = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme\"\n\
+                    [dependencies]\n\"ext-redis\" = \"*\"\n[feature.test.dependencies]\n\"ext-pgsql\" = \"*\"\n";
+        write(root, "sharp.toml", toml);
+        let installed = r#"{"packages":[{"name":"acme/kv","require":{"ext-gd":"*","ext-mbstring":"*"}},
+            {"name":"acme/dev","require":{"ext-imagick":"*"}}],"dev-package-names":["acme/dev"]}"#;
+        write(root, "vendor/composer/installed.json", installed);
+
+        let list = extensions_json(root, &ListedFolders::default(), None, CHECKER).unwrap();
+
+        assert_eq!(loaded(&list), ["gd", "pgsql", "redis"]);
     }
 
     #[test]
