@@ -4332,6 +4332,38 @@ fn a_generation_lists_each_input_a_standard_library_file_names() {
     assert_eq!(stamped.len(), named.len());
 }
 
+/// A `sharp.toml` project lists no autoload folder, so the class map holds each plain PHP class of `app/` and `tests/`
+/// under the name it declares, whatever its folder is named, and follows a file added after a build.
+#[test]
+fn a_sharp_toml_project_maps_its_plain_php_classes_by_their_declared_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n");
+    write(root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
+    write(root, "tests/lib/Fake.php", "<?php\nnamespace Tests\\Lib;\nfinal class Fake {}\n");
+    write(root, "app/legacy/helpers.php", "<?php\ninterface Priced {}\n$anonymous = new class {};\n");
+    let build = || {
+        let run = process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--no-extensions", "--colors", "never", "test", "--no-run"])
+                .current_dir(root),
+        )
+        .unwrap();
+        assert_eq!(run.status.code(), Some(0), "{}", printed(&run));
+
+        std::fs::read_to_string(root.join(".sharp/classes.php")).unwrap()
+    };
+
+    let first = build();
+    assert!(first.contains(r"'Tests\\Lib\\Fake' => __DIR__ . '/../tests/lib/Fake.php'"), "{first}");
+    assert!(first.contains("'Priced' => __DIR__ . '/../app/legacy/helpers.php'"), "{first}");
+    assert!(!first.contains("anonymous"), "{first}");
+
+    write(root, "app/legacy/Later.php", "<?php\nclass Later {}\n");
+    let second = build();
+    assert!(second.contains("'Later' => __DIR__ . '/../app/legacy/Later.php'"), "{second}");
+}
+
 /// A project built by a `sharp` whose library is linked from `bin/library`, as a release's archive lays it out, names
 /// the library only through the engine that runs it, so the app runs wherever that install is.
 #[test]

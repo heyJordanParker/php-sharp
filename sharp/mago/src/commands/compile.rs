@@ -47,6 +47,7 @@ use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::scanner::scan_program;
@@ -3427,6 +3428,9 @@ fn compiled_unless_overtaken(
     };
     let write_phase = Phase::start("write");
     let database = server.database();
+    // A sharp.toml project lists no autoload folders, so its class map holds its plain PHP classes too.
+    let plain_classes =
+        if configuration.is_sharp_toml_project { plain_classes(database, server.codebase()) } else { Vec::new() };
     let mut stamped = in_path_order(stamped);
     let hosts_stamped = hosts.as_ref().map(|_| stamped.clone());
     stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
@@ -3576,7 +3580,7 @@ fn compiled_unless_overtaken(
         // The last compile's record holds each of these files' hash, which the write compares in place of their bytes.
         for (name, bytes) in codex_bytes.map(|bytes| (LIBRARY_CODEX, bytes)).into_iter().chain([
             (AUTOLOAD, autoload_script(&root)?),
-            (CLASSES, class_map(&compiled_files, &library_classes)),
+            (CLASSES, class_map(&compiled_files, &library_classes, &plain_classes)),
             (EXPORTS, exports_script(&compiled_files)),
         ]) {
             let path = compiled_folder.join(name);
@@ -5193,16 +5197,37 @@ fn autoload_script(root: &Path) -> Result<Vec<u8>, Error> {
     Ok(script)
 }
 
+/// Each class-like a plain PHP file of `app/` or `tests/` declares, by its name as declared, with the name the project
+/// gives its file, so the autoloader finds it whatever its folder is named. The files are in reverse order, so of two
+/// that declare one name, the map keeps the first.
+fn plain_classes(database: &impl DatabaseReader, codebase: &CodebaseMetadata) -> Vec<(Word, Vec<u8>)> {
+    let mut classes: Vec<(Vec<u8>, Word)> = codebase
+        .class_likes
+        .values()
+        .filter(|class| !class.original_name.as_bytes().starts_with(b"{"))
+        .filter_map(|class| {
+            let file = database.get_ref(&class.span.file_id).ok()?;
+            let in_shape = file.name.starts_with(b"app/") || file.name.starts_with(b"tests/");
+            let plain = file.file_type == FileType::Host && !file.is_standard_library && !Dialect::of(file).is_sharp();
+
+            (plain && in_shape).then(|| (file.name.to_vec(), class.original_name))
+        })
+        .collect();
+    classes.sort_unstable_by(|(left, _), (right, _)| right.cmp(left));
+
+    classes.into_iter().map(|(file, class)| (class, file)).collect()
+}
+
 /// The PHP source of `classes.php`, in class name order: each class a file of `compiled` runs as, each class-like a
-/// file it refused declares, so loading one gives the file's refusal, and each class of `library`, the standard
+/// file it refused declares, so loading one gives the file's refusal, each class of `plain`, and each class of `library`, the standard
 /// library's, mapped to its `.sharp` source, named from the `.sharp` folder as `autoload_script` names the vendor folder,
 /// or, in the standard library beside sharp, from the library of the engine that runs it, `Sharp\Internal\libraryFolder()`.
-fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)]) -> Vec<u8> {
+fn class_map(compiled: &CompiledFiles, library: &[(Word, Vec<u8>)], plain: &[(Word, Vec<u8>)]) -> Vec<u8> {
     let shipped = crate::config::standard_library_folder();
     let shipped = shipped.as_deref().map(|folder| folder.as_os_str().as_encoded_bytes());
-    let library = library.iter().map(|(class, file)| (*class, file.as_slice()));
+    let held = plain.iter().chain(library).map(|(class, file)| (*class, file.as_slice()));
     let classes: BTreeMap<Vec<u8>, &[u8]> =
-        library.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
+        held.chain(compiled.classes()).map(|(class, file)| (class.as_bytes().to_vec(), file)).collect();
     let mut script =
         b"<?php\n\n// mago compile writes this file, the project's class map. It rewrites it on every compile.\n\nreturn [\n"
             .to_vec();
