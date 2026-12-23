@@ -6,6 +6,7 @@
 // Its inputs are literal arithmetic.
 #![allow(clippy::big_endian_bytes, clippy::float_arithmetic, clippy::modulo_arithmetic, clippy::trivial_regex)]
 
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::hint::black_box;
 use std::net::IpAddr;
@@ -163,6 +164,14 @@ fn jit(pattern: &str) -> pcre2::bytes::Regex {
     pcre2::bytes::RegexBuilder::new().jit(true).build(pattern).expect("the pattern compiles")
 }
 
+/// The code of a format and its count, which the `pack` and `unpack` twins read as ours do.
+fn entry(format: &str) -> (u8, usize) {
+    let (code, count) = format.split_at(1);
+    let count = if count.is_empty() { 1 } else { count.parse().expect("the count is a number") };
+
+    (code.as_bytes()[0], count)
+}
+
 fn main() {
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
@@ -183,6 +192,9 @@ fn main() {
     let commas_regex = regex::bytes::Regex::new(r",\s*").expect("the pattern compiles");
     let o_regex = regex::bytes::Regex::new("o").expect("the pattern compiles");
     let word_regex = regex::bytes::Regex::new(r"(?-u)(w\w+)!").expect("the pattern compiles");
+    // `preg_split` and `preg_test` look their pattern up by its text on each call, so their twins do too.
+    let compiled = HashMap::from([(r"/,\s*/", &commas_at), (r"/(w\w+)!/", &word)]);
+    let compiled_regex = HashMap::from([(r"/,\s*/", &commas_regex), (r"/(w\w+)!/", &word_regex)]);
 
     for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
@@ -214,8 +226,13 @@ fn main() {
         answered!("crc32", size, |v| text(v), crc32fast::hash(black_box(data)));
         answered!("rawurlencode", size, |v| v.into_bytes(), percent_encode(black_box(data), RAW).to_string());
         answered!("rawurldecode", size, |v| v, percent_decode(black_box(raw.as_bytes())).collect::<Vec<u8>>());
-        answered!("preg_split", size, |v| joined(&v), pcre2_split(&commas_at, black_box(data)));
-        answered!("preg_split~regex", size, |v| joined(&v), commas_regex.split(black_box(data)).collect::<Vec<_>>());
+        answered!("preg_split", size, |v| joined(&v), pcre2_split(compiled[black_box(r"/,\s*/")], black_box(data)));
+        answered!(
+            "preg_split~regex",
+            size,
+            |v| joined(&v),
+            compiled_regex[black_box(r"/,\s*/")].split(black_box(data)).collect::<Vec<_>>()
+        );
         answered!("preg_replace", size, |v| v, pcre2_replace(&o, b"0", black_box(data)));
         answered!("preg_replace~regex", size, |v| v.into_owned(), o_regex.replace_all(black_box(data), &b"0"[..]));
         answered!(
@@ -228,9 +245,14 @@ fn main() {
             "preg_test",
             size,
             |v| flag(v).to_vec(),
-            word.is_match(black_box(data)).expect("the pattern matches without an error")
+            compiled[black_box(r"/(w\w+)!/")].is_match(black_box(data)).expect("the pattern matches without an error")
         );
-        answered!("preg_test~regex", size, |v| flag(v).to_vec(), word_regex.is_match(black_box(data)));
+        answered!(
+            "preg_test~regex",
+            size,
+            |v| flag(v).to_vec(),
+            compiled_regex[black_box(r"/(w\w+)!/")].is_match(black_box(data))
+        );
         answered!("preg_match~regex", size, |v| flag(v.is_some()).to_vec(), word_regex.captures(black_box(data)));
     }
 
@@ -335,29 +357,28 @@ fn main() {
     }
     for (size, list) in [("short", &values[1..2]), ("long", values.as_slice())] {
         let packed: Vec<u8> = list.iter().flat_map(|value| value.to_be_bytes()).collect();
-        // The twin takes PHP values too, and answers PHP's ints, so it does the work pack and unpack do.
+        // The twin takes PHP values too, reads its format and answers PHP's ints, so it does the work pack and unpack do.
+        let format = if list.len() == 1 { "N" } else { "N100" };
         let held: Vec<Scalar> = list.iter().map(|&value| Scalar::Int(value.into())).collect();
-        answered!(
-            "pack",
-            size,
-            |v| v,
-            black_box(held.as_slice())
+        answered!("pack", size, |v| v, {
+            let (code, count) = entry(black_box(format));
+            assert!(code == b'N');
+            black_box(held.as_slice())[..count]
                 .iter()
                 .flat_map(|value| match *value {
                     Scalar::Int(value) => (value as u32).to_be_bytes(),
                     _ => [0; 4],
                 })
                 .collect::<Vec<u8>>()
-        );
-        answered!(
-            "unpack",
-            size,
-            |v| joined(&v.iter().map(i64::to_string).collect::<Vec<_>>()),
-            black_box(packed.as_slice())
+        });
+        answered!("unpack", size, |v| joined(&v.iter().map(i64::to_string).collect::<Vec<_>>()), {
+            let (code, count) = entry(black_box(format));
+            assert!(code == b'N');
+            black_box(packed.as_slice())[..4 * count]
                 .chunks_exact(4)
                 .map(|bytes| i64::from(u32::from_be_bytes(bytes.try_into().expect("a chunk holds four bytes"))))
                 .collect::<Vec<i64>>()
-        );
+        });
     }
     for (size, length) in [("short", 16), ("long", 4096)] {
         case("random_bytes", size, None, || {
