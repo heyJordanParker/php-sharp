@@ -1064,6 +1064,12 @@ fn extern_key((class, member): (Word, Word)) -> Word {
 }
 
 impl IncrementalAnalysisService {
+    /// Returns `true` for a file whose edit can make a `.sharpc` file stale.
+    fn is_source(&self, file: &File) -> bool {
+        is_project_source(file)
+            && !(self.package_sources_only && Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute())
+    }
+
     /// The law reach of the analysis the service holds, whose declarations are named `declarations`, as
     /// [`IncrementalAnalysisService::answered`] gives it: a walk of [`Reach::new`] reads the declarations and the
     /// native references alone.
@@ -1682,7 +1688,7 @@ impl IncrementalAnalysisService {
         let mut every_file_paths: Vec<InputPath> = read_by_every_file
             .iter()
             .filter_map(|file_id| self.database.get_ref(file_id).ok())
-            .filter(|file| is_source(file))
+            .filter(|file| self.is_source(file))
             .map(|file| {
                 let id = names.id(Cow::Borrowed(file.name.as_ref()));
                 stamped_first.insert(id, file.name.as_ref());
@@ -2216,7 +2222,7 @@ impl IncrementalAnalysisService {
             // Spec section 27 puts a class-like of the file's namespace in the file's folder, under its own name, so the
             // files that would declare one are inputs, stamped absent while the namespace lacks it.
             let folder = folder_of(&file.name);
-            let namespace_class_files = namespace_classes.iter().filter(|_| is_source(file)).flat_map(|class| {
+            let namespace_class_files = namespace_classes.iter().filter(|_| self.is_source(file)).flat_map(|class| {
                 let class = short_name(class);
 
                 let extensions: &[&str] =
@@ -2230,7 +2236,7 @@ impl IncrementalAnalysisService {
             // an extension compiles to other code when a file of its folder gains, changes or loses one. Its inputs are
             // the folder's listing and each `.sharp` file in it. A call no extension reaches can't change this way: a
             // member the type declares wins, and a call with no member is a compile error.
-            let namespace_files: Vec<Cow<'names, [u8]>> = if reaches_extension && is_source(file) {
+            let namespace_files: Vec<Cow<'names, [u8]>> = if reaches_extension && self.is_source(file) {
                 folder_files
                     .get(folder)
                     .into_iter()
@@ -2244,7 +2250,7 @@ impl IncrementalAnalysisService {
             let mut paths: Vec<InputPath> = sources
                 .into_iter()
                 .filter_map(|source| self.database.get_ref(&source).ok())
-                .filter(|source| source.id == file.id || is_source(source))
+                .filter(|source| source.id == file.id || self.is_source(source))
                 .map(|source| Cow::Borrowed(source.name.as_ref()))
                 .chain(namespace_class_files)
                 .chain(namespace_files)
@@ -2889,7 +2895,7 @@ impl IncrementalAnalysisService {
     /// the compiled file stale, and so does an edit that changes its `imports` line or a binding: the compiled file
     /// names the hash of each one's declarations, so an edit that leaves them as they were leaves it current.
     fn module_inputs(&self, file: &File, dependencies: &Dependencies<'_>, modules: &ModuleFiles) -> Vec<Vec<u8>> {
-        if !is_source(file) {
+        if !self.is_source(file) {
             return Vec::new();
         }
 
@@ -2938,7 +2944,7 @@ impl IncrementalAnalysisService {
 
         let mut folders: HashMap<Vec<u8>, BTreeSet<Vec<u8>>> = HashMap::default();
         namespaces.retain(|file_id, namespace| {
-            let Some(file) = self.database.get(file_id).ok().filter(|file| is_source(file)) else {
+            let Some(file) = self.database.get(file_id).ok().filter(|file| self.is_source(file)) else {
                 return false;
             };
             if namespace.is_empty() {
@@ -3514,9 +3520,8 @@ fn listing_name(listing: &Listing) -> Vec<u8> {
     }
 }
 
-/// Returns `true` for a file whose edit can make a `.sharpc` file stale: every loaded file outside `vendor/`, which
-/// `composer.lock` stands for, other than the prelude's.
-fn is_source(file: &File) -> bool {
+/// Returns `true` for a loaded file outside `vendor/`, which `composer.lock` stands for, other than the prelude's.
+fn is_project_source(file: &File) -> bool {
     file.file_type != FileType::Builtin && !file.name.starts_with(VENDOR)
 }
 
@@ -3529,7 +3534,7 @@ fn is_source(file: &File) -> bool {
 /// of an event or a struct: no signature holds an `extern` line, an event or a struct.
 fn declarations_hash(codebase: &CodebaseMetadata, file: &File, stating_extern: &HashSet<FileId>) -> [u8; 16] {
     if !Dialect::of(file).is_sharp()
-        || !is_source(file)
+        || !is_project_source(file)
         || Path::new(String::from_utf8_lossy(&file.name).as_ref()).is_absolute()
         || stating_extern.contains(&file.id)
     {
@@ -3680,7 +3685,7 @@ impl<'service> CascadeWalk<'service> {
         // A library's polyfill of a name the engine builds in never declares it, since the built-in keeps the name, so
         // its file is no input of the code that reads the name.
         for (file_id, signature) in &service.codebase.file_signatures {
-            if !service.database.get(file_id).is_ok_and(|file| is_source(&file)) {
+            if !service.database.get(file_id).is_ok_and(|file| service.is_source(&file)) {
                 continue;
             }
 
@@ -3704,7 +3709,7 @@ impl<'service> CascadeWalk<'service> {
             let alias = (alias, empty_word());
             let target = service.codebase.class_key(target);
             walk.signature.entry(alias).or_default().push((target, empty_word()));
-            if service.database.get(&span.file_id).is_ok_and(|file| is_source(&file)) {
+            if service.database.get(&span.file_id).is_ok_and(|file| service.is_source(&file)) {
                 walk.declared_in.entry(alias).or_default().push(span.file_id);
             }
         }

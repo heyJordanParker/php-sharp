@@ -1186,6 +1186,9 @@ pub struct IncrementalAnalysisService {
     /// The `.sharp` files under `includes` a compile checks as files of the project, which no extension host analyzes or
     /// reports on, as none does on a `.php` include.
     included_files: HashSet<FileId>,
+    /// Whether a compile names no file outside the project's folder as an input, as [`Self::with_package_sources_only`]
+    /// says.
+    package_sources_only: bool,
     /// Composer's autoload maps, which serve each analysis from scratch the plain PHP vendor files its files reach.
     autoloader: Option<Arc<Autoloader>>,
     /// The files the autoloader served the last analysis from scratch, which every later database of the service holds.
@@ -1274,6 +1277,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("lowering_files", &self.lowering_files.as_ref().map(HashSet::len))
             .field("lowered_ahead", &self.lowered_ahead.is_some())
             .field("included_files", &self.included_files.len())
+            .field("package_sources_only", &self.package_sources_only)
             .field("autoloader", &self.autoloader.is_some())
             .field("autoloaded", &self.autoloaded.len())
             .field("declared_returns", &self.declared_returns.len())
@@ -1420,6 +1424,7 @@ impl IncrementalAnalysisService {
             lowering_files: None,
             lowered_ahead: None,
             included_files: HashSet::default(),
+            package_sources_only: false,
             autoloader: None,
             autoloaded: Vec::new(),
             declared_returns: StableMap::default(),
@@ -1489,6 +1494,14 @@ impl IncrementalAnalysisService {
     #[must_use]
     pub fn with_included_files(mut self, included_files: impl IntoIterator<Item = FileId>) -> Self {
         self.included_files = included_files.into_iter().collect();
+        self
+    }
+
+    /// Names no file outside the project's folder as an input of a compiled file, as the compile of a package that is
+    /// loaded on another machine does: that machine holds the package alone, and `composer.lock` stands for the rest.
+    #[must_use]
+    pub fn with_package_sources_only(mut self) -> Self {
+        self.package_sources_only = true;
         self
     }
 

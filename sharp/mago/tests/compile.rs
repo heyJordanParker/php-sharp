@@ -5762,6 +5762,46 @@ fn compile_records_each_module_under_the_namespace_it_serves() {
     );
 }
 
+/// The standard library is compiled on one machine and loaded on others, so neither a compiled file of its package nor
+/// the generation's list names a file outside the package, though its compile reads the PSR interfaces in a folder
+/// beside it. An edit of an interface there still compiles the library again.
+#[test]
+fn the_library_s_package_names_no_file_outside_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let package = directory.path().join("composer");
+    let interface = |methods: &str| {
+        format!("<?php\n\nnamespace Psr\\Container;\n\ninterface ContainerInterface\n{{\n{methods}}}\n")
+    };
+    let asked = "    public function has(string $id): bool;\n";
+    write(
+        &package,
+        "composer.json",
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"classmap": ["library/"]}, "config": {"vendor-dir": "vendor"}}"#,
+    );
+    write(&package, "mago.toml", "[source]\npaths = [\"library\"]\nincludes = [\"../psr\"]\n");
+    write(
+        &package,
+        "library/Sharp/Psr/Adapter.sharp",
+        "namespace Sharp.Psr;\n\nimport Psr.Container.ContainerInterface;\n\npublic class Adapter : ContainerInterface\n{\n    public bool has(string id) => false;\n}\n",
+    );
+    let psr = directory.path().join("psr");
+    write(&psr, "ContainerInterface.php", &interface(asked));
+    compile_succeeds(&package);
+
+    let listed = generation_file(&newest_generation(&package).join(GENERATION_INPUTS)).unwrap();
+    let (_, rows) = generation_header(&listed).unwrap();
+    let outside: Vec<String> = rows
+        .iter()
+        .map(|row| String::from_utf8_lossy(&row.path).into_owned())
+        .filter(|path| Path::new(path).is_absolute())
+        .collect();
+    assert_eq!(outside, Vec::<String>::new());
+
+    write(&psr, "ContainerInterface.php", &interface(&format!("{asked}    public function call(): void;\n")));
+    let edited = compile(&package);
+    assert_eq!(edited.status.code(), Some(1), "{}", printed(&edited));
+}
+
 /// Spec section 32: in a project that is the standard library's own package, as on a fresh clone of it, only the
 /// library's `Sharp` module serves the root namespace, which the library's autoloader reads itself. Each other module
 /// serves its own namespace, as in any project, so the listener table records it.

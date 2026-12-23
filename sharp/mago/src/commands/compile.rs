@@ -3277,6 +3277,8 @@ fn compiled_unless_overtaken(
     // The analysis after this one, which reads the files this compile loaded or rechecks over this one, takes this
     // analysis's scan of each when it analyzes from scratch.
     let server = if loaded_files.is_some() || hosts_key.is_some() { server.keeping_scans() } else { server };
+    // The library is compiled on one machine and loaded on others, which hold its package and nothing beside it.
+    let server = if releases_library { server.with_package_sources_only() } else { server };
     // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
     // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
     let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();

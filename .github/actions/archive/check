@@ -5,9 +5,11 @@ set -euo pipefail
 # unpacks, with nothing but that install on the machine. <install> is the folder the archive action laid out,
 # <repository> a checkout holding sharp/composer, sharp/harness and sharp/bin/package-library, <library> a folder holding
 # sharp/composer as git archive writes it, and <project> a folder holding the project's composer.json and its
-# app/Web.sharp. It builds the standard library with the install's sharp and packages it as a release does, restores
-# the project's packages with the install's bundled Composer, builds the project with its extension host, as
-# .github/actions/archive/host checks, starts the install's php-http on it and requests / with the install's php, which
+# app/Web.sharp. It builds the standard library with the install's sharp and packages it as a release does, in a folder
+# it then deletes, since a release's users have no folder their library was built in, restores the project's packages
+# with the install's bundled Composer, builds the project with its extension host, as .github/actions/archive/host
+# checks, loads every class of the library with the project's load.php, from the package and from the copy beside sharp,
+# starts the install's php-http on it and requests / with the install's php, which
 # must answer 200 and the text app/Web.sharp writes.
 if (($# != 4)); then
   echo "usage: .github/actions/archive/check <install> <repository> <library> <project>" >&2
@@ -15,8 +17,14 @@ if (($# != 4)); then
 fi
 install=$1 repository=$2 library=$3 project=$4
 
-(cd "$repository/sharp/composer" && "$install/bin/sharp" --no-version-check build)
-"$repository/sharp/bin/package-library" "$library"
+build="$(mktemp -d)"
+mkdir -p "$build/sharp/bin"
+cp -R "$repository/sharp/composer" "$repository/sharp/harness" "$build/sharp/"
+rm -rf "$build/sharp/composer/.sharp"
+cp "$repository/sharp/bin/package-library" "$build/sharp/bin/"
+(cd "$build/sharp/composer" && "$install/bin/sharp" --no-version-check build)
+"$build/sharp/bin/package-library" "$library"
+rm -rf "$build"
 cd "$project"
 # The standard library the project requires, copied and not linked, as a release's package is installed.
 cat > composer.json << JSON
@@ -31,6 +39,15 @@ cat > composer.json << JSON
 JSON
 "$install/bin/sharp" restore
 "$repository/.github/actions/archive/host" "$install/bin/sharp"
+
+status=0
+for copy in "$project/vendor/heyjordanparker/php-sharp-composer" "$install/libexec/sharp/library"; do
+  "$install/bin/sharp" --no-version-check run load.php "$copy" || status=$?
+done
+if ((status != 0)); then
+  echo "::error::A class of the standard library doesn't load, as the lines above name it."
+  exit 1
+fi
 
 # sharp add package puts the package in composer.json and composer.lock.
 "$install/bin/sharp" add package psr/log

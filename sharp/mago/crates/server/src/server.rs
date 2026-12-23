@@ -132,6 +132,14 @@ impl Server {
         self
     }
 
+    /// Name no file outside the project's folder as an input of a compiled file, as
+    /// [`IncrementalAnalysisService::with_package_sources_only`] does.
+    #[must_use]
+    pub fn with_package_sources_only(mut self) -> Self {
+        self.service = self.service.with_package_sources_only();
+        self
+    }
+
     /// Take the standard library from `library`, its codex, in place of its files, as
     /// [`IncrementalAnalysisService::with_library`] does.
     #[must_use]
