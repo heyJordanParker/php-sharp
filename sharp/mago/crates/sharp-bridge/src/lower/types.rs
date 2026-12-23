@@ -268,6 +268,14 @@ impl<'analysis> Types<'analysis> {
         CodebasePatternNames { names: &self.names, codebase: self.codebase, artifacts: self.artifacts }
     }
 
+    /// The type arguments the analysis found the generic call at `call` gives its method, in declaration order.
+    #[must_use]
+    pub fn inferred_type_arguments(&self, call: &Expression) -> Option<&'analysis [TUnion]> {
+        let span = call.span();
+
+        self.artifacts.inferred_type_arguments.get(&(span.start.offset, span.end.offset)).map(Vec::as_slice)
+    }
+
     /// The type the analysis gave `expression`.
     #[must_use]
     pub fn expression_type(&self, expression: &Expression) -> &'analysis TUnion {
