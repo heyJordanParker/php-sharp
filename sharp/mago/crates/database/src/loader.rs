@@ -1494,6 +1494,11 @@ pub(crate) fn resolve_file_type(
 /// - "src/" matching src/b.php: ~100 (directory, 1 component)
 /// - "src" matching src/b.php: ~100 (directory, 1 component)
 pub(crate) fn calculate_pattern_specificity(pattern: &[u8]) -> usize {
+    // The whole workspace holds every other root, so it is the least specific of all.
+    if pattern == b"." {
+        return 0;
+    }
+
     let pattern_path = bytes_to_path(pattern);
 
     let component_count = pattern_path.components().count();
