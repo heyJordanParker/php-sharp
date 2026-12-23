@@ -24,7 +24,8 @@
 //
 // With --native <runtime> <system> [<sharp>], it compiles each example that runs with the native compiler, which
 // <sharp>, or else the sharp of the engine's build folder, holds when it is built with it, and runs the program. It counts the examples whose program
-// gives every value their lines claim, and fails when an example sharp/baseline/native-spec lists no longer does.
+// gives every value their lines claim, and fails when an example sharp/baseline/native-spec lists no longer does. It
+// also counts the examples the compiler refuses, those it leaves out and those that give a different result.
 
 declare(strict_types=1);
 
@@ -35,6 +36,8 @@ const BASELINE = 'sharp/baseline/spec';
 const NATIVE_BASELINE = 'sharp/baseline/native-spec';
 const SELF_TEST = 'sharp/spec-self-test.md';
 const HARNESS = 'sharp/harness';
+// Records nothing itself: sharp's native compiler writes what each call of `value` is given.
+const NATIVE_OUTCOME = "namespace App;\n\ninternal class Outcome\n{\n    public static void value<T>(int line, T value) {}\n}\n";
 // What measures an example: this script. A pull request that changes it changes nothing else that runs, so a feature
 // can't move the measure it is judged by. Feature pull requests add harness classes, so the harness is not guarded:
 // the pull request body lists a harness change, and its review checks that no stub makes an example pass falsely.
@@ -1472,16 +1475,15 @@ function projects(string $root, string $folder): int
 
 /**
  * The entry file of an example's run as the Commands class of a console program, or null when the run is not a method
- * of a class of App. A program has no Outcome class, so each line that records a value writes it beside its key.
+ * of a class of App. native() gives the program an Outcome class of its own, whose calls the compiler records.
  */
-function native_entry(array $file): ?array
+function native_entry(array $file, array $claims): ?array
 {
     $class = substr(strrchr('\\' . $file['entry'], '\\'), 1);
     $contents = $file['contents'];
     if ($file['entry'] !== "App\\$class") {
         return null;
     }
-    $contents = preg_replace('~\bimport App\.Outcome;~', '', $contents);
     $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
     // A program builds no services, so an example class with a constructor of its own runs on the engine only.
     if (preg_match('~\b' . $class . '\s*\(~', $contents) === 1) {
@@ -1490,9 +1492,44 @@ function native_entry(array $file): ?array
     $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{\n    public Commands(private Console console) {}\n", $contents, 1);
     $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
-    $contents = preg_replace('~\bOutcome\.value\((\d+), (.*)\);~', 'this.console.writeLine(`\1 \${\2}`);', $contents);
+    // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
+    // the message.
+    $contents = preg_replace_callback(
+        '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
+        static function (array $m) use ($claims): string {
+            $class = $claims[(int) $m[1]]['class'] ?? 'Exception';
+
+            return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
+        },
+        $contents,
+    );
 
     return ['path' => 'app/Commands.sharp', 'contents' => $contents, 'names' => ['App\\Commands']] + $file;
+}
+
+/**
+ * The outcomes the records of a native program's standard output hold, as Outcome writes them on the engine: a record is
+ * a NUL, the line, the value's PHP type, the length of what follows and a NUL, then a `string`'s bytes, or the value as
+ * `var_export` writes it.
+ *
+ * @param array<int, array<string, mixed>> $claims
+ */
+function native_outcomes(string $stdout, array $claims): string
+{
+    $outcomes = '';
+    $at = 0;
+    while (preg_match('~\0(\d+) (\w+) (\d+)\0~', $stdout, $m, PREG_OFFSET_CAPTURE, $at) === 1) {
+        $line = (int) $m[1][0];
+        $payload = substr($stdout, $m[0][1] + strlen($m[0][0]), (int) $m[3][0]);
+        $at = $m[0][1] + strlen($m[0][0]) + strlen($payload);
+        $expect = $claims[$line] ?? [];
+        $outcome = ($expect['kind'] ?? 'value') === 'value'
+            ? ['line' => $line, 'kind' => 'value', 'type' => $m[2][0], 'value' => $m[2][0] === 'string' ? $payload : null, 'export' => $payload]
+            : ['line' => $line, 'kind' => 'threw', 'class' => $expect['class'] ?? 'Exception', 'message' => $payload, 'types' => [$expect['class'] ?? 'Exception']];
+        $outcomes .= json_encode($outcome, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+    }
+
+    return $outcomes;
 }
 
 /** The harness's PHP# files under app/ that $files name, and those that those name. */
@@ -1561,42 +1598,59 @@ function native(string $root, string $runtime, string $system, string $sharp): i
                 }
             }
         }
+        $claims = [];
+        foreach ($example['blocks'] as $b => $block) {
+            foreach ($reads[$b] as $i => $line) {
+                if (in_array($line['expect']['kind'], RUNTIME, true) && runs($block, $reads[$b], $i)) {
+                    $claims[outcome_key($b, $i)] = $line['expect'];
+                }
+            }
+        }
         $files = variant_files($example, $reads, $variant);
         $entries = array_keys(array_filter($files, static fn (array $file): bool => $file['entry'] !== null));
-        $entry = count($entries) === 1 ? native_entry($files[$entries[0]]) : null;
+        $entry = count($entries) === 1 ? native_entry($files[$entries[0]], $claims) : null;
         if ($entry === null) {
             continue;
         }
         $files[$entries[0]] = $entry;
         $folder = "$work/$id";
         write_project($root, $folder, native_harness($root, $harness, $files), $files);
-        $examples[$folder] = [$id, $example, $reads];
-        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system], ['MAGO_THREADS' => '1']];
+        // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
+        // engine.
+        file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
+        $examples[$folder] = [$id, $example, $reads, $claims];
+        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
     }
 
     $runs = [];
-    foreach (run_all($compiles, $work) as $folder => [, , $status]) {
+    $refused = [];
+    foreach (run_all($compiles, $work) as $folder => [$stdout, $stderr, $status]) {
         if ($status === 0) {
             $runs[$folder] = [["$folder/program"], []];
+        } else {
+            $refused[$examples[$folder][0]] = trim($stderr . $stdout);
         }
     }
     $same = [];
+    $differ = [];
     foreach (run_all($runs, $work) as $folder => [$stdout]) {
-        [$id, $example, $reads] = $examples[$folder];
-        $outcomes = '';
-        foreach (explode("\n", $stdout) as $line) {
-            if (preg_match('~^(\d+) (.*)$~', $line, $m) === 1) {
-                $outcomes .= json_encode(['line' => (int) $m[1], 'kind' => 'value', 'type' => 'integer', 'value' => null, 'export' => $m[2]], JSON_THROW_ON_ERROR) . "\n";
-            }
-        }
-        if (check_run($example, $reads, $outcomes) === []) {
+        [$id, $example, $reads, $claims] = $examples[$folder];
+        $problems = check_run($example, $reads, native_outcomes($stdout, $claims));
+        if ($problems === []) {
             $same[] = $id;
+        } else {
+            $differ[$id] = $problems;
         }
     }
     sort($same);
 
     echo implode('', array_map(static fn (string $id): string => "same: $id\n", $same));
+    foreach ($differ as $id => $problems) {
+        echo "differs: $id: " . implode('; ', $problems) . "\n";
+    }
     echo count($same) . " of $total examples that run give the same on the native build.\n";
+    echo count($refused) . ' are refused by the compiler, ' . ($total - count($examples)) . ' are left out by the runner, and '
+        . count($differ) . " compile and give a different result.\n";
     $listed = is_file("$root/" . NATIVE_BASELINE) ? file("$root/" . NATIVE_BASELINE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
     $lost = array_diff($listed, $same);
     foreach ($lost as $id) {
