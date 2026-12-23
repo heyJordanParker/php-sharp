@@ -228,22 +228,28 @@ pub fn init(
             rest.insert(key.to_owned(), value);
         }
     }
-    // A project with no `[dependencies]` table is one Composer still installs, so a moved one always has it.
-    rest.insert("dependencies".to_owned(), toml::Value::Table(dependencies));
-    if !test_dependencies.is_empty() {
-        let test = toml::Table::from_iter([("dependencies".to_owned(), toml::Value::Table(test_dependencies))]);
-        let feature = toml::Table::from_iter([("test".to_owned(), toml::Value::Table(test))]);
-        rest.insert("feature".to_owned(), toml::Value::Table(feature));
-    }
     let workspace = toml::Table::from_iter([("workspace".to_owned(), toml::Value::Table(workspace))]);
     let write = |table: &toml::Table| toml::to_string(table).map_err(|error| error.to_string());
-    let sharp_toml = format!("{}\n{}", write(&workspace)?, write(&rest)?);
+    let mut sharp_toml = write(&workspace)?;
+    if !rest.is_empty() {
+        sharp_toml = format!("{sharp_toml}\n{}", write(&rest)?);
+    }
+    // A project with no `[dependencies]` table is one Composer still installs, so a moved one always has it.
+    sharp_toml = [sharp_toml, "\n[dependencies]\n".to_owned(), lines(dependencies)].concat();
+    if !test_dependencies.is_empty() {
+        sharp_toml = [sharp_toml, "\n[feature.test.dependencies]\n".to_owned(), lines(test_dependencies)].concat();
+    }
 
     let laravel = composer.get("require").and_then(|require| require.get("laravel/framework")).is_some();
     for key in composer.keys() {
         let moved =
             ["name", "version", "type", "autoload", "autoload-dev", "require", "require-dev", "repositories", "extra"];
-        if moved.contains(&key.as_str()) || DROPPED_KEYS.contains(&key.as_str()) {
+        // Composer's own defaults need nothing.
+        let default = matches!(
+            (key.as_str(), &composer[key]),
+            ("minimum-stability", Value::String(stability)) if stability == "stable"
+        ) || key == "prefer-stable";
+        if default || moved.contains(&key.as_str()) || DROPPED_KEYS.contains(&key.as_str()) {
             continue;
         }
         left_out.push(match key.as_str() {
@@ -440,6 +446,15 @@ fn entry(
     }
 
     toml::Value::String(range.to_owned())
+}
+
+/// One line for each package, with its source inline.
+fn lines(table: toml::Table) -> String {
+    let line = |(name, value): (String, toml::Value)| {
+        [toml::Value::String(name).to_string(), " = ".to_owned(), value.to_string(), "\n".to_owned()].concat()
+    };
+
+    table.into_iter().map(line).collect()
 }
 
 fn inline<const KEYS: usize>(keys: [(&str, String); KEYS]) -> toml::Value {
