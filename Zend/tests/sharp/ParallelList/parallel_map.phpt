@@ -12,12 +12,7 @@ opcache.enable_cli=1
 opcache.file_update_protection=0
 --FILE--
 <?php
-function slow(): void
-{
-    for ($i = 0, $x = 0; $i < 20000; $i++) {
-        $x += $i;
-    }
-}
+require __DIR__ . '/onThreads.inc';
 
 $numbers = range(1, 2000);
 $work = static function (int $n): array {
@@ -27,8 +22,8 @@ $work = static function (int $n): array {
 
     return [$n * 2, zend_thread_id()];
 };
-$results = Sharp\Internal\parallelMap($numbers, $work);
-var_dump(array_column($results, 0) === array_map(static fn (int $n): int => $n * 2, $numbers));
+$results = onThreads(count($numbers), static fn (int $count): array => Sharp\Internal\parallelMap(range(1, $count), $work));
+var_dump(array_column($results, 0) === range(2, 2 * count($results), 2));
 var_dump(count(array_unique(array_column($results, 1))) > 1);
 
 $limit = 1000;
