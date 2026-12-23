@@ -4,23 +4,36 @@
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
+use mago_hash::HashMap;
 use mago_names::PROGRAM_ENTRY;
+use mago_names::binding::Binding;
 use mago_sharp_bridge::CheckedProgram;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Literal;
+use mago_syntax::cst::LocalDeclaration;
+use mago_syntax::cst::LocalTarget;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
-use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::StringPart;
+use mago_syntax::cst::UnaryPostfixOperator;
+use mago_syntax::cst::UnaryPrefixOperator;
 use mago_word::word;
 
 use crate::mir;
+use crate::mir::Type;
 
 const CONSOLE: &str = "Sharp\\IO\\Console";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
@@ -50,9 +63,8 @@ pub fn lower(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Resul
     let Some(class) = front.entry_class(statements)? else {
         return Err(front.unsupported(0, "A program with no class that has a `main` method"));
     };
-    let main = front.main(class)?;
 
-    Ok(mir::Program { functions: vec![main], main: mir::FunctionId(0) })
+    front.class(class)
 }
 
 struct Front<'program, 'check> {
@@ -60,9 +72,55 @@ struct Front<'program, 'check> {
     codebase: &'check CodebaseMetadata,
 }
 
+/// What a method of the entry class takes and gives.
+struct Signature {
+    id: mir::FunctionId,
+    parameters: Vec<Type>,
+    returns: Option<Type>,
+}
+
+/// The class whose methods are compiled, and their signatures by name.
+struct Methods {
+    class: Vec<u8>,
+    signatures: HashMap<Vec<u8>, Signature>,
+}
+
+/// The locals of the method being written, and which of them each name in scope reads.
+struct Body<'methods> {
+    methods: &'methods Methods,
+    locals: Vec<Type>,
+    scopes: Vec<HashMap<Vec<u8>, mir::Local>>,
+    returns: Option<Type>,
+}
+
+impl Body<'_> {
+    fn declare(&mut self, name: &[u8], kind: Type) -> mir::Local {
+        let local = self.temporary(kind);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_vec(), local);
+        }
+
+        local
+    }
+
+    fn temporary(&mut self, kind: Type) -> mir::Local {
+        self.locals.push(kind);
+
+        mir::Local(self.locals.len() - 1)
+    }
+
+    fn local(&self, name: &[u8]) -> Option<mir::Local> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+    }
+}
+
 impl<'program> Front<'program, '_> {
     fn unsupported(&self, offset: u32, construct: &'static str) -> Unsupported {
         Unsupported { file: String::from_utf8_lossy(&self.checked.file().name).into_owned(), offset, construct }
+    }
+
+    fn refuse<T>(&self, node: &impl HasSpan, construct: &'static str) -> Result<T, Unsupported> {
+        Err(self.unsupported(node.span().start.offset, construct))
     }
 
     fn entry_class(
@@ -75,7 +133,7 @@ impl<'program> Front<'program, '_> {
                 Statement::Namespace(namespace) => self.entry_class(namespace.statements().as_slice())?,
                 Statement::Class(class) if main_of(class).is_some() => Some(class),
                 Statement::Use(_) => None,
-                _ => return Err(self.unsupported(statement.span().start.offset, "This declaration")),
+                _ => return self.refuse(statement, "This declaration"),
             };
             entry = entry.or(found);
         }
@@ -83,79 +141,536 @@ impl<'program> Front<'program, '_> {
         Ok(entry)
     }
 
-    /// The `main` method of `class`, whose constructor only takes the console.
-    fn main(&self, class: &'program Class<'program>) -> Result<mir::Function, Unsupported> {
-        let mut statements = Vec::new();
+    /// The methods of `class`, whose constructor only takes the console.
+    fn class(&self, class: &'program Class<'program>) -> Result<mir::Program, Unsupported> {
+        let mut methods =
+            Methods { class: self.checked.names().get(&class.name).to_vec(), signatures: HashMap::default() };
+        let mut bodies = Vec::new();
         for member in &class.members {
-            let offset = member.span().start.offset;
             let ClassLikeMember::Method(method) = member else {
-                return Err(self.unsupported(offset, "A member that is not a method"));
+                return self.refuse(member, "A member that is not a method");
             };
             let MethodBody::Concrete(body) = &method.body else {
-                return Err(self.unsupported(offset, "A method with no body"));
+                return self.refuse(member, "A method with no body");
             };
-            if method.name.value == PROGRAM_ENTRY.as_bytes() {
-                if !method.parameter_list.parameters.is_empty() {
-                    return Err(self.unsupported(offset, "A `main` method with parameters"));
-                }
-                for statement in &body.statements {
-                    statements.push(self.statement(statement)?);
-                }
-            } else {
-                if method.name.value != class.name.value || !body.statements.is_empty() {
-                    return Err(self.unsupported(offset, "A method other than `main`"));
+            if method.name.value == class.name.value {
+                if !body.statements.is_empty() {
+                    return self.refuse(member, "A constructor with a body");
                 }
                 self.console_parameters(method)?;
+                continue;
             }
+            let parameters = method
+                .parameter_list
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    if parameter.default_value.is_some() || parameter.ellipsis.is_some() {
+                        return self.refuse(parameter, "A parameter with a default value or `...`");
+                    }
+                    match &parameter.hint {
+                        Some(hint) => self.value_type(hint),
+                        None => self.refuse(parameter, "A parameter with no type"),
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let returns = match &method.return_type_hint {
+                Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
+                Some(hint) => Some(self.value_type(&hint.hint)?),
+                None => return self.refuse(member, "A method with no return type"),
+            };
+            let id = mir::FunctionId(bodies.len());
+            methods.signatures.insert(method.name.value.to_vec(), Signature { id, parameters, returns });
+            bodies.push((method, body));
         }
-        let class_name = String::from_utf8_lossy(class.name.value);
+        let Some(main) = methods.signatures.get(PROGRAM_ENTRY.as_bytes()) else {
+            return self.refuse(class, "A class with no `main` method");
+        };
+        if !main.parameters.is_empty() || main.returns == Some(Type::Float) || main.returns == Some(Type::Bool) {
+            return self.refuse(class, "A `main` method that takes parameters or gives no `int`");
+        }
+        let main = main.id;
+        let class_name = String::from_utf8_lossy(class.name.value).into_owned();
+        let mut functions = Vec::with_capacity(bodies.len());
+        for (method, body) in bodies {
+            let Some(signature) = methods.signatures.get(method.name.value) else {
+                return self.refuse(method, "This method");
+            };
+            let mut written = Body {
+                methods: &methods,
+                locals: Vec::new(),
+                scopes: vec![HashMap::default()],
+                returns: signature.returns,
+            };
+            for (parameter, kind) in method.parameter_list.parameters.iter().zip(&signature.parameters) {
+                let name = parameter.variable.name;
+                written.declare(name.strip_prefix(b"$").unwrap_or(name), *kind);
+            }
+            let statements = self.statements(&mut written, body.statements.as_slice())?;
+            let method_name = String::from_utf8_lossy(method.name.value);
+            functions.push(mir::Function {
+                name: format!("{class_name}::{method_name}").into_bytes(),
+                parameters: signature.parameters.len(),
+                locals: written.locals,
+                returns: signature.returns,
+                body: statements,
+            });
+        }
 
-        Ok(mir::Function { name: format!("{class_name}::{PROGRAM_ENTRY}").into_bytes(), body: statements })
+        Ok(mir::Program { functions, main })
     }
 
     fn console_parameters(&self, constructor: &Method<'_>) -> Result<(), Unsupported> {
         for parameter in &constructor.parameter_list.parameters {
-            let offset = parameter.span().start.offset;
             let is_console = matches!(&parameter.hint, Some(Hint::Identifier(name))
                 if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()));
             if !is_console || parameter.default_value.is_some() {
-                return Err(self.unsupported(offset, "A constructor parameter other than a `Console`"));
+                return self.refuse(parameter, "A constructor parameter other than a `Console`");
             }
         }
 
         Ok(())
     }
 
-    fn statement(&self, statement: &Statement<'_>) -> Result<mir::Statement, Unsupported> {
-        let offset = statement.span().start.offset;
-        let Statement::Expression(statement) = statement else {
-            return Err(self.unsupported(offset, "This statement"));
-        };
-        let Expression::Call(Call::Method(call)) = statement.expression else {
-            return Err(self.unsupported(offset, "An expression statement that is not a method call"));
-        };
-
-        self.write_line(statement.expression, call).map(mir::Statement::Call)
+    fn value_type(&self, hint: &Hint<'_>) -> Result<Type, Unsupported> {
+        match hint {
+            Hint::Integer(_) => Ok(Type::Int),
+            Hint::Float(_) => Ok(Type::Float),
+            Hint::Bool(_) => Ok(Type::Bool),
+            _ => self.refuse(hint, "A type other than `int`, `float` and `bool`"),
+        }
     }
 
-    fn write_line(&self, expression: &Expression<'_>, call: &MethodCall<'_>) -> Result<mir::Call, Unsupported> {
-        let offset = call.arrow.start.offset;
-        let target = self.checked.types().call_target(expression);
-        let writes_line = target.is_some_and(|target| {
+    /// The type the checker found `expression` to have.
+    fn type_of(&self, expression: &Expression<'_>) -> Result<Type, Unsupported> {
+        let found = self.checked.types().expression_type(expression);
+        if found.is_int() {
+            Ok(Type::Int)
+        } else if found.is_float() {
+            Ok(Type::Float)
+        } else if found.is_bool() {
+            Ok(Type::Bool)
+        } else {
+            self.refuse(expression, "A value that is no `int`, `float` or `bool`")
+        }
+    }
+
+    fn statements(
+        &self,
+        body: &mut Body<'_>,
+        statements: &[Statement<'_>],
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        body.scopes.push(HashMap::default());
+        let mut written = Vec::new();
+        for statement in statements {
+            self.statement(body, statement, &mut written)?;
+        }
+        body.scopes.pop();
+
+        Ok(written)
+    }
+
+    fn statement(
+        &self,
+        body: &mut Body<'_>,
+        statement: &Statement<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        match statement {
+            Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
+            Statement::LocalDeclaration(declaration) => written.push(self.declaration(body, declaration)?),
+            Statement::Expression(statement) => written.push(self.effect(body, statement.expression)?),
+            Statement::Return(r#return) => {
+                let value = match r#return.value {
+                    Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                    None => None,
+                };
+                written.push(mir::Statement::Return(value));
+            }
+            Statement::Noop(_) => {}
+            Statement::If(r#if) => {
+                let IfBody::Statement(if_body) = &r#if.body else {
+                    return self.refuse(statement, "This `if`");
+                };
+                let mut otherwise = match &if_body.else_clause {
+                    Some(clause) => self.statements(body, std::slice::from_ref(clause.statement))?,
+                    None => Vec::new(),
+                };
+                for clause in if_body.else_if_clauses.iter().rev() {
+                    let condition = self.expression(body, clause.condition)?;
+                    let then = self.statements(body, std::slice::from_ref(clause.statement))?;
+                    otherwise = vec![mir::Statement::If { condition, then, otherwise }];
+                }
+                let condition = self.expression(body, r#if.condition)?;
+                let then = self.statements(body, std::slice::from_ref(if_body.statement))?;
+                written.push(mir::Statement::If { condition, then, otherwise });
+            }
+            Statement::While(r#while) => {
+                if r#while.label.is_some() {
+                    return self.refuse(statement, "A loop with a label");
+                }
+                let condition = self.expression(body, r#while.condition)?;
+                let turn = self.statements(body, r#while.body.statements())?;
+                written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
+            }
+            Statement::DoWhile(r#do) => {
+                if r#do.label.is_some() {
+                    return self.refuse(statement, "A loop with a label");
+                }
+                let turn = self.statements(body, std::slice::from_ref(r#do.statement))?;
+                let condition = self.expression(body, r#do.condition)?;
+                written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: false });
+            }
+            Statement::For(r#for) => {
+                if r#for.label.is_some() {
+                    return self.refuse(statement, "A loop with a label");
+                }
+                body.scopes.push(HashMap::default());
+                if let Some(declaration) = &r#for.declaration {
+                    written.push(self.declaration(body, declaration)?);
+                }
+                for initialization in r#for.initializations.iter() {
+                    written.push(self.effect(body, initialization)?);
+                }
+                let mut conditions = r#for.conditions.iter();
+                let condition = match (conditions.next(), conditions.next()) {
+                    (None, _) => mir::Expression::Bool(true),
+                    (Some(condition), None) => self.expression(body, condition)?,
+                    _ => return self.refuse(statement, "A `for` with several conditions"),
+                };
+                let step = r#for
+                    .increments
+                    .iter()
+                    .map(|increment| self.effect(body, increment))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let turn = self.statements(body, r#for.body.statements())?;
+                body.scopes.pop();
+                written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
+            }
+            Statement::Break(r#break) if r#break.label.is_none() && r#break.level.is_none() => {
+                written.push(mir::Statement::Break);
+            }
+            Statement::Continue(r#continue) if r#continue.label.is_none() && r#continue.level.is_none() => {
+                written.push(mir::Statement::Continue);
+            }
+            _ => return self.refuse(statement, "This statement"),
+        }
+
+        Ok(())
+    }
+
+    fn declaration(
+        &self,
+        body: &mut Body<'_>,
+        declaration: &LocalDeclaration<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let LocalTarget::Name(name) = &declaration.target else {
+            return self.refuse(declaration.value, "A declaration of several locals");
+        };
+        let kind = match declaration.hint {
+            Some(hint) => self.value_type(hint)?,
+            None => self.type_of(declaration.value)?,
+        };
+        let value = self.expression_as(body, declaration.value, Some(kind))?;
+        let local = body.declare(name.value, kind);
+
+        Ok(mir::Statement::Set(local, value))
+    }
+
+    /// A statement that runs `expression` for what it does.
+    fn effect(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
+        if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
+            && self.writes_line(expression)
+        {
+            if !matches!(call.object, Expression::Access(Access::Property(_))) {
+                return self.refuse(expression, "A `Console` that is no property");
+            }
+            self.system_console(expression.span().start.offset)?;
+            let mut arguments = call.argument_list.arguments.iter();
+            let (Some(Argument::Positional(text)), None) = (arguments.next(), arguments.next()) else {
+                return self.refuse(expression, "A `writeLine` of other than one argument");
+            };
+            let mut parts = Vec::new();
+            self.text(body, text.value, &mut parts)?;
+
+            return Ok(mir::Statement::WriteLine(parts));
+        }
+
+        Ok(mir::Statement::Evaluate(self.expression(body, expression)?))
+    }
+
+    fn writes_line(&self, expression: &Expression<'_>) -> bool {
+        self.checked.types().call_target(expression).is_some_and(|target| {
             target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes()) && target.name.as_bytes() == b"writeLine"
-        });
-        if !writes_line || !matches!(call.object, Expression::Access(Access::Property(_))) {
-            return Err(self.unsupported(offset, "A call other than `Console.writeLine` on a property"));
-        }
-        self.system_console(offset)?;
-        let mut arguments = call.argument_list.arguments.iter();
-        match (arguments.next().map(|argument| argument.value()), arguments.next()) {
-            (Some(Expression::Literal(Literal::String(text))), None) => match text.value {
-                Some(value) => Ok(mir::Call::WriteLine(value.to_vec())),
-                None => Err(self.unsupported(offset, "A string with no value")),
+        })
+    }
+
+    /// The parts of a `string` that is written out: literals, and `int`s an interpolation writes.
+    fn text(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        parts: &mut Vec<mir::Part>,
+    ) -> Result<(), Unsupported> {
+        match expression.unparenthesized() {
+            Expression::Literal(Literal::String(text)) => match text.value {
+                Some(value) => parts.push(mir::Part::Text(value.to_vec())),
+                None => return self.refuse(expression, "A string with no value"),
             },
-            _ => Err(self.unsupported(offset, "An argument that is not one string literal")),
+            Expression::CompositeString(CompositeString::Interpolated(string)) => {
+                for part in string.parts.iter() {
+                    let value = match part {
+                        StringPart::Literal(literal) => match literal.value {
+                            Some(value) => {
+                                parts.push(mir::Part::Text(value.to_vec()));
+                                continue;
+                            }
+                            None => return self.refuse(expression, "A string with no value"),
+                        },
+                        StringPart::Expression(value) => value,
+                        StringPart::BracedExpression(braced) => braced.expression,
+                    };
+                    if self.type_of(value)? != Type::Int {
+                        return self.refuse(value, "An interpolated value other than an `int`");
+                    }
+                    parts.push(mir::Part::Int(self.expression(body, value)?));
+                }
+            }
+            _ => return self.refuse(expression, "A string that is no literal or interpolation"),
         }
+
+        Ok(())
+    }
+
+    /// `expression` written where `kind` is expected, which turns an `int` into a `float`.
+    fn expression_as(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        kind: Option<Type>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let written = self.expression(body, expression)?;
+        if kind == Some(Type::Float) && self.type_of(expression)? == Type::Int {
+            return Ok(mir::Expression::IntToFloat(Box::new(written)));
+        }
+
+        Ok(written)
+    }
+
+    fn expression(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        Ok(match expression {
+            Expression::Parenthesized(parenthesized) => self.expression(body, parenthesized.expression)?,
+            Expression::Literal(Literal::True(_)) => mir::Expression::Bool(true),
+            Expression::Literal(Literal::False(_)) => mir::Expression::Bool(false),
+            Expression::Literal(Literal::Integer(integer)) => {
+                match integer.value.and_then(|value| i64::try_from(value).ok()) {
+                    Some(value) => mir::Expression::Int(value),
+                    None => return self.refuse(expression, "An integer past the `int` range"),
+                }
+            }
+            Expression::Literal(Literal::Float(float)) => mir::Expression::Float(float.value.into_inner()),
+            Expression::ConstantAccess(name) => {
+                let local = match self.checked.names().binding(&name.name) {
+                    Some(Binding::Local(_)) => body.local(name.name.value()),
+                    _ => None,
+                };
+                match local {
+                    Some(local) => mir::Expression::Local(local),
+                    None => return self.refuse(expression, "A name that is no local"),
+                }
+            }
+            Expression::Binary(binary) => {
+                let lhs = self.expression(body, binary.lhs)?;
+                let rhs = self.expression(body, binary.rhs)?;
+                match binary.operator {
+                    BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
+                    BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
+                    operator => {
+                        let Some(operator) = operator_of(operator) else {
+                            return self.refuse(expression, "This operator");
+                        };
+                        let sides = (self.type_of(binary.lhs)?, self.type_of(binary.rhs)?);
+                        self.binary(expression, operator, sides, lhs, rhs)?
+                    }
+                }
+            }
+            Expression::UnaryPrefix(unary) => match &unary.operator {
+                UnaryPrefixOperator::PreIncrement(_) => self.step(body, unary.operand, mir::Binary::Add)?,
+                UnaryPrefixOperator::PreDecrement(_) => self.step(body, unary.operand, mir::Binary::Subtract)?,
+                UnaryPrefixOperator::Plus(_) => self.expression(body, unary.operand)?,
+                operator => {
+                    let operand = Box::new(self.expression(body, unary.operand)?);
+                    let kind = self.type_of(unary.operand)?;
+                    match (operator, kind) {
+                        (UnaryPrefixOperator::Negation(_), Type::Int) => {
+                            mir::Expression::Unary(mir::Unary::NegateInt, operand)
+                        }
+                        (UnaryPrefixOperator::Negation(_), Type::Float) => {
+                            mir::Expression::Unary(mir::Unary::NegateFloat, operand)
+                        }
+                        (UnaryPrefixOperator::Not(_), Type::Bool) => mir::Expression::Unary(mir::Unary::Not, operand),
+                        (UnaryPrefixOperator::BitwiseNot(_), Type::Int) => {
+                            mir::Expression::Unary(mir::Unary::BitwiseNot, operand)
+                        }
+                        (UnaryPrefixOperator::IntCast(..), Type::Float) => mir::Expression::FloatToInt(operand),
+                        (UnaryPrefixOperator::IntCast(..), Type::Int) => *operand,
+                        (UnaryPrefixOperator::FloatCast(..), Type::Int) => mir::Expression::IntToFloat(operand),
+                        (UnaryPrefixOperator::FloatCast(..), Type::Float) => *operand,
+                        _ => return self.refuse(expression, "This operator"),
+                    }
+                }
+            },
+            Expression::UnaryPostfix(unary) => {
+                let operator = match unary.operator {
+                    UnaryPostfixOperator::PostIncrement(_) => mir::Binary::Add,
+                    UnaryPostfixOperator::PostDecrement(_) => mir::Binary::Subtract,
+                };
+                match self.step(body, unary.operand, operator)? {
+                    mir::Expression::Assign(local, value) => mir::Expression::Replace(local, value),
+                    _ => return self.refuse(expression, "This step"),
+                }
+            }
+            Expression::Assignment(assignment) => {
+                let local = self.assigned(body, assignment.lhs)?;
+                let kind = body.locals[local.0];
+                let value = match operator_of_assignment(&assignment.operator) {
+                    None if assignment.operator.is_assign() => self.expression_as(body, assignment.rhs, Some(kind))?,
+                    Some(operator) => {
+                        let lhs = self.expression(body, assignment.lhs)?;
+                        let rhs = self.expression(body, assignment.rhs)?;
+                        let sides = (kind, self.type_of(assignment.rhs)?);
+                        self.binary(expression, operator, sides, lhs, rhs)?
+                    }
+                    None => return self.refuse(expression, "This assignment"),
+                };
+                mir::Expression::Assign(local, Box::new(value))
+            }
+            Expression::Conditional(conditional) => {
+                let Some(then) = conditional.then else {
+                    return self.refuse(expression, "A `?:`");
+                };
+                let kind = self.type_of(expression)?;
+                mir::Expression::Conditional(
+                    Box::new(self.expression(body, conditional.condition)?),
+                    Box::new(self.expression_as(body, then, Some(kind))?),
+                    Box::new(self.expression_as(body, conditional.r#else, Some(kind))?),
+                )
+            }
+            Expression::Call(_) => self.call(body, expression)?,
+            _ => return self.refuse(expression, "This expression"),
+        })
+    }
+
+    fn assigned(&self, body: &Body<'_>, target: &Expression<'_>) -> Result<mir::Local, Unsupported> {
+        let local = match target.unparenthesized() {
+            Expression::ConstantAccess(name) => body.local(name.name.value()),
+            _ => None,
+        };
+        match local {
+            Some(local) => Ok(local),
+            None => self.refuse(target, "A write of other than a local"),
+        }
+    }
+
+    /// Adds or takes one from the local `target`, and gives its new value.
+    fn step(
+        &self,
+        body: &Body<'_>,
+        target: &Expression<'_>,
+        operator: mir::Binary,
+    ) -> Result<mir::Expression, Unsupported> {
+        let local = self.assigned(body, target)?;
+        let kind = body.locals[local.0];
+        let one = match kind {
+            Type::Int => mir::Expression::Int(1),
+            Type::Float => mir::Expression::Float(1.0),
+            Type::Bool => return self.refuse(target, "A step of a `bool`"),
+        };
+        let value = mir::Expression::Binary(operator, kind, Box::new(mir::Expression::Local(local)), Box::new(one));
+
+        Ok(mir::Expression::Assign(local, Box::new(value)))
+    }
+
+    /// An operator on two values, which turns the `int` side of a mixed pair into a `float`.
+    fn binary(
+        &self,
+        expression: &Expression<'_>,
+        operator: mir::Binary,
+        sides: (Type, Type),
+        mut lhs: mir::Expression,
+        mut rhs: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = match sides {
+            (Type::Int, Type::Float) => {
+                lhs = mir::Expression::IntToFloat(Box::new(lhs));
+                Type::Float
+            }
+            (Type::Float, Type::Int) => {
+                rhs = mir::Expression::IntToFloat(Box::new(rhs));
+                Type::Float
+            }
+            (left, right) if left == right => left,
+            _ => return self.refuse(expression, "An operator on two types"),
+        };
+        let compiled = match kind {
+            Type::Int => true,
+            Type::Float => matches!(
+                operator,
+                mir::Binary::Add
+                    | mir::Binary::Subtract
+                    | mir::Binary::Multiply
+                    | mir::Binary::Divide
+                    | mir::Binary::Equal
+                    | mir::Binary::NotEqual
+                    | mir::Binary::Less
+                    | mir::Binary::LessOrEqual
+                    | mir::Binary::Greater
+                    | mir::Binary::GreaterOrEqual
+            ),
+            Type::Bool => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
+        };
+        if !compiled {
+            return self.refuse(expression, "This operator on these values");
+        }
+
+        Ok(mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)))
+    }
+
+    /// A call of a method of the entry class, on `this` or on the class's name.
+    fn call(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        let (name, arguments) = match expression {
+            Expression::Call(Call::Method(call))
+                if matches!(call.object, Expression::ConstantAccess(object)
+                    if matches!(self.checked.names().binding(&object.name), Some(Binding::This | Binding::Class))) =>
+            {
+                (&call.method, &call.argument_list)
+            }
+            Expression::Call(Call::StaticMethod(call)) => (&call.method, &call.argument_list),
+            _ => return self.refuse(expression, "A call other than one of a method of this class"),
+        };
+        let ClassLikeMemberSelector::Identifier(name) = name else {
+            return self.refuse(expression, "A call of a computed name");
+        };
+        let target = self.checked.types().call_target(expression);
+        let methods = body.methods;
+        let signature = target
+            .filter(|target| target.class.as_bytes().eq_ignore_ascii_case(&methods.class))
+            .and_then(|_| methods.signatures.get(name.value));
+        let Some(signature) = signature else {
+            return self.refuse(expression, "A call of a method of another class");
+        };
+        let mut values = Vec::with_capacity(signature.parameters.len());
+        for (argument, kind) in arguments.arguments.iter().zip(&signature.parameters) {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(expression, "A named argument");
+            };
+            values.push(self.expression_as(body, argument.value, Some(*kind))?);
+        }
+        if values.len() != signature.parameters.len() {
+            return self.refuse(expression, "A call that leaves arguments out");
+        }
+
+        Ok(mir::Expression::Call(signature.id, values))
     }
 
     /// Refuses a project whose modules give `Console` anything but `SystemConsole`.
@@ -179,6 +694,46 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// The operator of `operator`, where one of the middle form answers it.
+fn operator_of(operator: BinaryOperator<'_>) -> Option<mir::Binary> {
+    Some(match operator {
+        BinaryOperator::Addition(_) => mir::Binary::Add,
+        BinaryOperator::Subtraction(_) => mir::Binary::Subtract,
+        BinaryOperator::Multiplication(_) => mir::Binary::Multiply,
+        BinaryOperator::Division(_) => mir::Binary::Divide,
+        BinaryOperator::Modulo(_) => mir::Binary::Remainder,
+        BinaryOperator::Equal(_) | BinaryOperator::Identical(_) => mir::Binary::Equal,
+        BinaryOperator::NotEqual(_) | BinaryOperator::NotIdentical(_) => mir::Binary::NotEqual,
+        BinaryOperator::LessThan(_) => mir::Binary::Less,
+        BinaryOperator::LessThanOrEqual(_) => mir::Binary::LessOrEqual,
+        BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
+        BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
+        BinaryOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
+        BinaryOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
+        BinaryOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
+        BinaryOperator::LeftShift(_) => mir::Binary::ShiftLeft,
+        BinaryOperator::RightShift(_) => mir::Binary::ShiftRight,
+        _ => return None,
+    })
+}
+
+/// The operator a compound assignment applies, as `+=` applies `+`.
+fn operator_of_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> {
+    Some(match operator {
+        AssignmentOperator::Addition(_) => mir::Binary::Add,
+        AssignmentOperator::Subtraction(_) => mir::Binary::Subtract,
+        AssignmentOperator::Multiplication(_) => mir::Binary::Multiply,
+        AssignmentOperator::Division(_) => mir::Binary::Divide,
+        AssignmentOperator::Modulo(_) => mir::Binary::Remainder,
+        AssignmentOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
+        AssignmentOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
+        AssignmentOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
+        AssignmentOperator::LeftShift(_) => mir::Binary::ShiftLeft,
+        AssignmentOperator::RightShift(_) => mir::Binary::ShiftRight,
+        _ => return None,
+    })
 }
 
 fn main_of<'program>(class: &'program Class<'program>) -> Option<&'program Method<'program>> {
