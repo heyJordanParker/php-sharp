@@ -4,7 +4,7 @@
 
 /// The class-likes declared directly in `Sharp`: each public one of the standard library, and each one of the
 /// prelude. Sorted.
-pub(crate) const SHARP_CLASSES: [&str; 58] = [
+pub(crate) const SHARP_CLASSES: [&str; 59] = [
     "Sharp\\ArgumentException",
     "Sharp\\ArgumentOutOfRangeException",
     "Sharp\\Async",
@@ -47,6 +47,7 @@ pub(crate) const SHARP_CLASSES: [&str; 58] = [
     "Sharp\\Math",
     "Sharp\\Method",
     "Sharp\\OverflowException",
+    "Sharp\\ParallelList",
     "Sharp\\Parameter",
     "Sharp\\ParseError",
     "Sharp\\Position",
