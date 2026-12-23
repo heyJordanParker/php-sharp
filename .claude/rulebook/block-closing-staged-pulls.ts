@@ -1,8 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 
 // closed-pull-request.yml cancels every staging run whose batch merges a pull request closed unmerged, so a close while
-// staging tests it cancels every other pull request of that batch: on 12-14 at 16:34Z closing #2714, whose commit had
-// moved into #2743, cancelled staging run 49330514161 with #2737, #2741, #2716 and #2712 in it after 28 minutes.
+// staging tests it cancels every other pull request of that batch.
 function staged(number: string): boolean {
   const compare = Bun.spawnSync(
     ['gh', 'api', 'repos/{owner}/{repo}/compare/master...staging', '--jq', '.commits[].commit.message'],

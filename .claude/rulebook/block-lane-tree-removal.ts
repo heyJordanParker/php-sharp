@@ -1,10 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 
-// Each lane's worktree and builder are fixed (the language owner, 12-16 23:2xZ: "our worktrees and agents are fixed.
-// They don't change or get deleted. Ever."). At 22:38Z that day the maintainer removed the speed lane's worktrees/2851,
-// and the builder's next git ran in the main checkout and moved it off master. Only a process change's own tree,
-// worktrees/chore-<name>, is removed or moved. A lane's tree moves only to its lane's name, the layout the language
-// owner approved on 12-22 ("sure that's all fine; get it done").
+// A builder whose worktree is gone runs its next git in the main checkout and moves it off master. A lane's tree moves
+// only to its lane's name.
 const NAMED_TREE = /(?:^|\/)worktrees\/(?:engine|laws|speed|bugs)\/?$/
 const LANE_TREE = /(?:^|\/)worktrees\/(?!chore-)[^/\s]+\/?$/
 

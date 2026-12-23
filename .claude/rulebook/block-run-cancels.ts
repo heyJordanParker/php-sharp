@@ -3,9 +3,8 @@ import { defineRule } from '@cmodjs/rulebook'
 const CANCEL_ENDPOINT = /actions\/runs\/\d+\/(force-)?cancel(\/|$)/
 
 // A builder never cancels a run: a run is superseded by the concurrency groups `sharp.yml` defines and stopped by its
-// own `cancel-failed-run` step when a check fails, and 9 builder cancels cost 135 of the one Mac runner's minutes on
-// 11-23 and 11-24. The maintainer cancels a run hung past its job's time limit, which holds every landing behind it:
-// staging run 46448978186 sat 2 h 40 min in a hung watch test on 11-30 while this rule refused its cancel.
+// own `cancel-failed-run` step when a check fails. The maintainer may cancel a run hung past its job's time limit,
+// which holds every landing behind it.
 export default defineRule({
   description: "Don't cancel a CI run as a builder.",
   message:

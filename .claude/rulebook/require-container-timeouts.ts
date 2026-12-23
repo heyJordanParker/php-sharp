@@ -1,9 +1,7 @@
 import { defineRule } from '@cmodjs/rulebook'
 
 // A `timeout` before `docker run` stops the docker client, and the container runs on: its first process is PID 1, which
-// ignores the SIGTERM docker passes on, so a run past its limit keeps the test host's CPU. On 12-16 the speed lane's
-// frozen count ran 7 min 45 s under `timeout 280 … docker run` (09:52Z), and the engine lane's ran 7 min 43 s (11:3xZ).
-// So the limit goes inside the container, as the command after the image: `docker run … php-sharp-linux timeout 290 …`.
+// ignores the SIGTERM docker passes on, so a run past its limit keeps the test host's CPU. So the limit goes inside the container, as the command after the image: `docker run … php-sharp-linux timeout 290 …`.
 const RUN = /\bdocker\s+run\b([^;&|]*)/g
 
 export default defineRule({

@@ -2,15 +2,10 @@ import { defineRule } from '@cmodjs/rulebook'
 import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // A push to a pull request whose head passed CI starts a whole new run and discards the green one, as a push removes a
-// pull request from GitHub's merge queue. Of the 23 extra runs the 54 pull requests merged from 12-02 19:30Z to 12-03
-// 19:30Z took, 13 replaced a green run that needed no change: 6 next cuts pushed onto the open pull request, 5 GitHub
-// update-branch merges of one master commit and 2 merges of master with no conflict, 238.6 runner-minutes (#1608
-// part 2). A pull request GitHub can't merge has a conflict, a red check its lane fixes, so its push passes. So does a
-// head the queue's staging run failed alone, which queue.yml marks `<!-- queue: failed alone at <head> on <master> -->`
-// and leaves out until its head moves: that green run can never land. #1740's image fix was refused on 12-04 18:1xZ
-// after staging failed its head twice on a gcc error the pull request run doesn't build. A head whose tree is the tree
-// that staging run tested failed too, though its sha differs: on 12-05 20:20Z the queue merged #1900's old head into
-// master as #1900's lane pushed the same merge the other way round, and the push of its fix was refused.
+// pull request from GitHub's merge queue. A pull request GitHub can't merge has a conflict its lane fixes, so its push
+// passes. So does a head the queue's staging run failed alone, which queue.yml marks
+// `<!-- queue: failed alone at <head> on <master> -->` and leaves out until its head moves: that green run can never land.
+// A head whose tree is the tree that staging run tested failed too, though its sha differs.
 const BRANCH = /^(?:[^:]*:)?(?:refs\/heads\/)?((?:issue|blocking)\/[\w.-]+)$/
 const FAILED_RUN = /actions\/runs\/(\d+) failed with only this pull request in its batch/
 
@@ -43,13 +38,13 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
     comments: { body: string }[]
     statusCheckRollup: { name?: string; context?: string; conclusion?: string; state?: string; completedAt?: string }[]
   }
-  // The head's newest CI_PASSED decides, as GitHub's merge gate reads it: on 12-14 16:0xZ #2743's head kept the success of
-  // #2715's run on the same commit beside its own newer failure, which blocked the pull request.
+  // The head's newest CI_PASSED decides, as GitHub's merge gate reads it, because a head can also
+  // hold another pull request's older run on the same commit.
   const newest = pull.statusCheckRollup
     .filter((check) => (check.name ?? check.context) === 'CI_PASSED')
     .sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))[0]
-  // Any other check whose newest run on the head failed blocks the merge too: on 12-16 #2961's head passed CI_PASSED while
-  // SPEC_GUARD, a workflow of its own, failed it, and the push of its fix was refused.
+  // Any other check whose newest run on the head failed blocks the merge too, such as SPEC_GUARD, a workflow of
+  // its own.
   const newestOf = new Map<string, (typeof pull.statusCheckRollup)[number]>()
   for (const check of pull.statusCheckRollup) {
     const name = check.name ?? check.context ?? ''
@@ -61,8 +56,7 @@ function greenAndMergeable(branch: string, folder: string): number | undefined {
   const failedInStaging =
     pull.comments.some((comment) => comment.body.includes(`<!-- queue: failed alone at ${pull.headRefOid} on `)) ||
     (passed && treeFailedInStaging(pull.headRefOid, pull.comments, folder))
-  // A pull request the maintainer closed unmerged is refused too: on 12-13 08:0xZ #2551, closed with a green head that
-  // reproduced nothing, was pushed to and reopened, and its run repeated a pull request's whole CI for the next attempt.
+  // A pull request the maintainer closed unmerged is refused too.
   return pull.state !== 'MERGED' && pull.mergeable !== 'CONFLICTING' && passed && !failedInStaging
     ? pull.number
     : undefined
