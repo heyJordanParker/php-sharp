@@ -1140,7 +1140,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         {
             let cause = (empty_word(), self.text(function.span()));
             if function_type.types.iter().any(|atomic| matches!(atomic, TAtomic::Callable(_))) {
-                self.summary.opaque_calls.push((None, span, cause, cause.1));
+                self.unseen_function(span, cause.1);
             }
             for effect in declared_effects(self.context.codebase, function_type) {
                 self.summary.effects.push((Effect::Class(effect), span, cause));
@@ -1811,8 +1811,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             && !self.is_effect_taking_parameter(value)
             && self.is_function_value(value)
         {
-            let cause = (empty_word(), self.text(span));
-            self.summary.opaque_calls.push((None, span, cause, cause.1));
+            self.unseen_function(span, self.text(span));
         }
 
         // A value the analysis gave no type passes no function type's effects.
@@ -2185,6 +2184,14 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         }
 
         named
+    }
+
+    /// Records the function value written `written` that the body runs or passes on at `span`, whose lambda it can't
+    /// see. The standard library passes its caller's function on, and the check reads it where the caller writes it.
+    fn unseen_function(&mut self, span: Span, written: Word) {
+        if !self.context.codebase.is_standard_library_file(self.context.source_file.id) {
+            self.summary.opaque_calls.push((None, span, (empty_word(), written), written));
+        }
     }
 
     fn is_function_value(&self, value: &Expression<'arena>) -> bool {
