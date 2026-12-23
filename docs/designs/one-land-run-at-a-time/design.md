@@ -43,7 +43,7 @@ Watch it with gh run watch 51262855075 --interval 30, and land again once it end
 - A run that passed and was not pushed yet does not count. Its builder may still be measuring that build, or may
   keep it off `master`, and holds up nobody.
 
-Of the 8 stopped runs, 6 started while another run was checking on the same `master`, so this stops them. The other 2 started after that run had passed and before its builder pushed it, 5 and 9 minutes later, and they stay possible.
+Of the 8 stopped runs, 5 started while another run was checking on the same `master`, so this stops them. A sixth started 5 seconds after another, which this can miss. The other 2 started 1 and 5 minutes after that run had passed, before its builder pushed it, and they stay possible.
 
 ### Depends on
 
@@ -102,4 +102,4 @@ After it, the thread closes on a count: over the 24 hours that follow, `CANCEL_S
 ## Revisions
 
 - 1: the first design.
-- 2: the counts come from the workflow's own logs, and the 2 runs it does not save are named.
+- 2: the counts come from the workflow's own logs, and the 3 runs it may not save are named.
