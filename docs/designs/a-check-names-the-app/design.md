@@ -1,27 +1,36 @@
-# A check names the app, and the build compiles only the check
+# A check reads the app and never runs it, so a build compiles the app once
 
 ## Problem
 
-A PHP# developer can write checks of their own that run inside every build, in an extension host. The host's code sits in the app and can use any class of it. So a build first finds every file that code can reach, compiles those files into a second folder, starts the host on it, and compiles the rest of the app into that folder too.
+A PHP# developer can write checks of their own that run inside every build. A check can run any code of the app. So a build first finds every file the check can reach, compiles those into a second folder, starts the check on it, and compiles the rest of the app into that folder too.
 
-Who pays: a project with checks, on every build, for as long as it has them. And PHP#, which repairs this second compile again and again: 23 of its 231 fixes since 12-14.
+A project with checks pays for it on every build. PHP# pays by repairing this second compile again and again.
 
-Measured on 12-23 with 0.24.152, one check, and an app of 1,504 files. Wall time, 4 cores of the test host, the median of 5 saves and one first build:
+Measured on 12-23 with 0.24.152 on an app of 1,504 files, 4 cores of the test host, the median of 5 saves and one first build:
 
 | The project | first build | save | second folder |
 | --- | --- | --- | --- |
 | has no check | 0.45 s | 0.17 s | none |
 | has one check that names one class | 1.12 s | 0.27 s | 115 MB |
 
-Source: PHP#'s daily review of 12-23, problem 1 of `th_yzqutgla65ta`, which Jarvis accepted.
+Source: PHP#'s daily review of 12-23, problem 1 of `th_yzqutgla65ta`. The checks themselves are the language owner's request of 12-17:
+
+> but 3rd party code might want to add MORE chekcs on top. where do they add & how? like mago can have checks
 
 ### Cause
 
-A check may run any code of the app, so all of the app has to be there, compiled, before the check starts.
+A check may run any code of the app, so all of the app has to be compiled before the check starts.
 
-A check needs far less. It names the app: which class, which method. On 12-23 a check that says `typeof(Orders).name()` and `nameof(Orders.total)` printed `App.Shop.Orders.total`, and the engine had loaded one class, the check's own. `Orders` was never loaded. Passing `typeof(Orders)` to a method that reads its `name()` loads nothing either.
+A check needs far less. It names the app: which class, which method, which case of an enum. On 12-23 a check that says `typeof(Orders).name()` and `nameof(Orders.total)` printed `App.Shop.Orders.total`, and the engine had loaded one class, the check's own. Passing `typeof(Orders)` to a method that reads its `name()` loaded nothing either.
 
-Our one project with checks uses the app this way in 49 files: 10 times `nameof`, 67 times `typeof(X)` for its name alone, and two classes it runs. One is a helper of one line, the other an enum.
+Our one project with checks uses the app this way in 49 files: 10 times `nameof`, 67 times `typeof(X)` for its name alone, one enum case in an attribute, and one helper of one line, which it runs.
+
+### Which repairs end
+
+Since 12-14, 23 of PHP#'s 231 fixes and speedups are on the checks' start and compile:
+
+- **14 can't come back.** 10 were for a file of the app whose error stopped the check, crashed the build or slowed each save. 4 were for the second compile's own analysis and its copies of the app's files.
+- **9 stay as they are.** The check's own files keep a folder and its lock (2), a check still loads the library (2), still starts beside the build (1), and still takes part in the analysis (4).
 
 ## sharp/mago
 
@@ -30,25 +39,48 @@ Our one project with checks uses the app this way in 49 files: 10 times `nameof`
 ```diff
   - A PHP# developer can set the extension hosts in sharp.toml.
 + - A PHP# developer can write checks of their own, which run in every build.
-+ - A PHP# developer can name any class, method or property of the app in a check, and a rename
-+   that forgets the check stops the build.
++ - A PHP# developer can name any class, method, property or enum case of the app in a check, and a
++   rename that forgets the check stops the build.
   - A PHP# developer can inspect the configured extensions.
 ```
 
-Both added lines hold today and were never written down. One thing goes, which no line named: a check can no longer run code of the app.
+Both hold today, except for the enum case, and were never written down. One thing goes, which no line named: a check can no longer run code of the app.
 
 ### Precedent
 
 ```diff
-+ - Extension hosts: Swift's macro plugins. A plugin is code of its own, which the compiler builds
-+   before the program and which never holds the program's code.
++ - A project's own checks: Roslyn's analyzers. An analyzer gets the program as the compiler read it,
++   an attribute's arguments included, and never runs the program's code.
 ```
 
-`th_ika7yk3twbiz` adds the same Precedent for the native build. One deviation: a Swift macro can't refer to the program at all, and a check can name it, because that is what stops a rename that forgets the check.
+Roslyn is already the Precedent of PHP#'s type checker.
+
+One deviation: a Roslyn analyzer is a project of its own and names the program in text. A PHP# check sits in the app and names it in code, because that is what stops the build after a rename.
 
 ### API changes
 
-none. `[extension-hosts.<name>]` keeps its keys, and a check stays in its folder inside the app.
+`nameof` takes an enum case, as C#'s does, and gives its name:
+
+```diff lang="csharp"
+- nameof(Audience.Owner);   // compile error: Audience.Owner is no property, field or method
++ nameof(Audience.Owner);   // "Owner"
+```
+
+`Sharp.Analysis` gives an attribute's argument as Roslyn's `TypedConstant` does, by its kind and its parts, and creates no value of the app:
+
+```diff lang="csharp" title="ConstantExpression and AttributeMetadata"
+  kind, value, constant, items, arguments
++ public bool isCase<T>(Class<T> type, string name)
+- public Any? evaluate()
+- public Map<int|string, Any?> evaluateArguments()
+- public Object newInstance()
+```
+
+- `isCase(typeof(Audience), nameof(Audience.Owner))` compares the names the source holds. It is false for a case of another enum and for an argument that is no case.
+- `value` still gives a text, a number or a boolean, and `items` a list.
+- Our one project with checks calls `evaluate()` once, for that case, and the other two never.
+
+`[extension-hosts.<name>]` keeps its keys, and a check stays in its folder inside the app.
 
 ### Depends on
 
@@ -56,7 +88,7 @@ As today.
 
 ## Overlaps
 
-- The native build (`th_ika7yk3twbiz`) compiles each host to a program of its own. With this design that program holds the check alone. Without it, it holds each part of the app the check reaches.
+- The native build (`th_ika7yk3twbiz`) compiles each host to a program of its own, which now holds the check alone. Its design names Swift's macro plugins as the hosts' Precedent, and the line above replaces that one.
 - `th_d7nqt43vtme4` makes a save one store of answers. It has one copy of the compiled app to keep right, in place of two.
 
 ## UX changes
@@ -69,78 +101,61 @@ As today.
 ```
 
 ```text title="sharp build"
-app/Checks/PriceRule.sharp:14:21: error[check-runs-the-app]: This check runs `Prices.round`, and a
-check runs before the app is compiled.
- = Help: Move `App.Shop.Prices` into `app/Checks/`, where the app can still use it, or only name it,
-   as in `nameof(Prices.round)`.
+app/Checks/PriceRule.sharp:14:21: error[check-runs-the-app]: This check runs `Prices.round`. A check
+reads the app and never runs it.
+ = Help: Name it, as in `nameof(Prices.round)`, or write what the check has to run in `app/Checks/`.
 ```
 
-What a check may write:
+| In a check | After |
+| --- | --- |
+| `nameof(Orders.total)`, `typeof(Orders)` for its `name()`, every method of `Codebase` | works as today |
+| the check's own folder, a package's class, the standard library | works as today |
+| an attribute's argument compared with `Audience.Owner` | `isCase(typeof(Audience), nameof(Audience.Owner))` |
+| `Prices.round(3)`, `new Prices()`, `extends Orders`, `typeof(Orders).fields()` | compile error |
 
-| In a check | Today | After |
-| --- | --- | --- |
-| `nameof(Orders.total)` | works | works, with the same error after a rename |
-| `typeof(Orders)`, for its `name()`, also passed to a method first | works | works, with the same error after a rename |
-| a package's class, such as Laravel's `Model` | works | works |
-| `Codebase.method("App.Shop.Orders", "total")` | works | works |
-| code in the check's own folder, a package, the standard library | works | works |
-| `Prices.round(3)`, `new Prices()`, `Status.Paid`, `extends Orders`, `typeof(Orders).fields()` | works | compile error |
-
-The app may use a class in the check's folder, as today. So code both need has one home, and is written once.
-
-That holds for an enum too. A check that compares an attribute's argument with `Audience.Owner` keeps `evaluate()`, which gives the case, once `Audience` sits in the check's folder. `evaluate()` on a constant, a case or a `new` of any other app class throws, and the message names that class and the folder to move it to.
+No class of the app moves. A helper of the app that a check runs is written once more beside the check.
 
 ## Architecture
 
-1. **One Precedent:** Swift's macro plugins, with the one deviation above.
-2. **The Module's Precedents still hold.** rust-analyzer's salsa is untouched.
-3. **From first principles:** a check needs its own code compiled, and the app's declarations to check the names against. The build has read those declarations before any host starts.
-4. **Today's Architecture works around it.** It answers "which of the app can this code run?" by walking names from file to file, and then compiles the whole app again to be sure.
-5. **One call:** every command starts its hosts through one function, on one set of files.
+1. **One Precedent:** Roslyn's analyzers, with the one deviation above.
+2. **The Module's Precedents still hold,** rust-analyzer's salsa included.
+3. **From first principles:** a check needs its own code compiled, and the app's declarations to read and to check names against. The build has both before any check starts.
+4. **Today's Architecture works around it.** It walks names from file to file to learn which code a check could run, and then compiles the whole app again to be sure.
+5. **One call:** every command starts its checks through one function, on one set of files.
 
 ```text title="sharp build with a check, after"
 sharp build
 ├── read and analyze the app
-├── compile the check's own folder        <- the only files a host's folder holds
-├── start the host                        <- beside the next step, as today
+├── compile the check's own folder        <- the only files the second folder holds
+├── start the check                       <- beside the next step, as today
 └── compile the app into .sharp/          <- once
 ```
 
-What a host's folder holds becomes a fixed list: each file under the host's folder. Today's build already lowers a host's files from the one analysis, ahead of the rest, and that path stays. These go from `compile.rs`:
+Today's build already lowers the check's files from the one analysis, ahead of the rest, and that path stays. These go from `compile.rs`, 526 lines: `hosts_reach`, `Restored` and `RestoredNames`, which walk from file to file, and `compile_into`, `write_hosts_folder` and `write_hosts`, which compile the whole app again.
 
-- `hosts_reach`, `Restored` and `RestoredNames`, the walk from file to file: 271 lines
-- `compile_into`, `write_hosts_folder` and `write_hosts`, the second compile of the whole app: 255 lines
-- their callers' branches, and the error that tells a developer a class "isn't named from" a host's folder
+The second folder stays in sharp's cache with its lock. A check starts before the build has accepted the app, so it can't read `.sharp/`.
 
-The hosts' folder in sharp's cache stays, with its lock, and holds the check's own files. A host has to start before the build has accepted the app, so it can't read `.sharp/`.
+The new error is one rule in the analyzer. On a file of a host's folder it reports each use of a class outside that folder, the packages and the standard library, unless it stands in `nameof` or `typeof`. On a `typeof` of such a class, only `name()` and `==` are allowed. The rule can't see a `Class<T>` value that reaches `fields()` through a method. That call fails when the check runs, and the build prints the class and the check's line.
 
-The new error is one rule in the analyzer. It runs on a file of a host's folder and reports each use of a class outside that folder, the packages and the standard library, unless it stands in `nameof` or `typeof`. On a `typeof` of such a class, only `name()` and `==` are allowed. The rule can't see a `Class<T>` value that reaches `fields()` or `parse` through a method. That call fails when the check runs, and the build prints the class and the check's line.
-
-A check that names a class with a type error still starts, as today, because it never loads that class.
-
-**Decision, for `docs/decisions/`:** a check names the app and never runs it. A host in a package of its own was refused: it can't write `nameof(Orders.total)`, so a rename would no longer stop the build. Compiling only what a host reaches was refused: one name reached 1,500 files.
-
-**What it costs a build:** nothing is added. The table's 0.10 s of a save and 0.68 s of a first build shrink to the host's start and its own files.
-
-**What a project has to do:** move each class its checks run into the checks' folder. The build names every line.
+**Decision, for `docs/decisions/`:** a check reads the app and never runs it. A host in a package of its own was refused: it can't write `nameof(Orders.total)`, so a rename would no longer stop the build. Moving what a check compares with into its folder was refused: a rule of the app would live beside its lints. Compiling only what a check reaches was refused: one name reached 1,500 files.
 
 ## Verification
 
-1. On the app of 1,504 files with one check, the hosts' folder holds the check's files alone, and no file under `app/Shop/`. Fails today, with 1,505.
+1. On the app of 1,504 files with one check, the second folder holds the check's files alone. Fails today.
 2. The same app, 5 saves and 5 first builds alternated with 0.24.152: a save takes at most 0.03 s longer than with no check.
-3. Rename `Orders.total` and leave the check: the build stops at the check's line.
-4. Each row of the table above, one test per row.
+3. Rename `Orders.total`, then `Audience.Owner`, and leave the check: each build stops at the check's line.
+4. One test per row of the table above.
 5. A check whose named class has a type error starts, and reports.
-6. An attribute's argument that holds an enum case: `evaluate()` gives the case when the enum is in the check's folder, and throws the message above when it is not.
+6. `isCase` on the case, another case, a case of another enum, and a boolean: true, then false three times.
 7. On the frozen project, once its checks run no code of the app: the same errors as 0.24.152, line for line.
 
 ## Done when
 
 - A build compiles no file of the app for a check: check 1.
 - A project's checks report the same errors as before: check 7.
-- `hosts_reach`, `compile_into`, `write_hosts_folder` and `write_hosts` are gone from `compile.rs`.
 
 ## Revisions
 
 1. First version.
-2. What a check does with a class value it passes on, and with an enum case, from the count of our one project with checks.
+2. What a check does with a class value it passes on, and with an enum case.
+3. An enum stays in the app, and `isCase` and `nameof` name its case. The Precedent is Roslyn. The repairs that end are counted.
