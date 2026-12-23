@@ -81,18 +81,62 @@ fn a_publish_with_a_refused_file_exits_1_and_deletes_nothing() {
 
 /// The refused push of an image leaves the project with what its tests use.
 #[cfg(unix)]
-#[test]
-fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
-    // An install as a release archive unpacks one, whose engine host only says which platform it is.
+/// An install as a release archive unpacks one, whose engine host only says which platform it is.
+fn install() -> tempfile::TempDir {
     let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let libexec = install.path().join("libexec/sharp");
     std::fs::create_dir_all(install.path().join("bin")).unwrap();
     std::fs::create_dir_all(&libexec).unwrap();
-    let sharp = install.path().join("bin/sharp");
-    std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), &sharp).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), install.path().join("bin/sharp")).unwrap();
     common::script(&libexec.join("php-http"), "echo '{\"php\":\"8.4.0\"}'\n");
     std::fs::write(libexec.join("composer.phar"), "").unwrap();
 
+    install
+}
+
+/// The `sharp` of `install`, run with `arguments` in `root`.
+fn installed(install: &tempfile::TempDir, root: &Path, arguments: &[&str]) -> Output {
+    process::output(
+        Command::new(install.path().join("bin/sharp"))
+            .args(["--no-version-check", "--colors", "never"])
+            .args(arguments)
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_container_publish_of_a_fresh_checkout_compiles_against_what_it_installs() {
+    let install = install();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("shop");
+    let billing = "[workspace]\nname = \"acme/billing\"\nnamespace = \"Acme\"\nlibrary = true\n";
+    write(directory.path(), "billing/sharp.toml", billing);
+    write(directory.path(), "billing/app/Money.sharp", MONEY);
+    write(
+        &root,
+        "sharp.toml",
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\nlibrary = true\n\n\
+         [dependencies]\n\"acme/billing\" = { path = \"../billing\" }\n\n\
+         [container]\nbase-image = \"127.0.0.1:1/php:1\"\n",
+    );
+    write(
+        &root,
+        "app/Order.sharp",
+        "namespace App;\n\nimport Acme.Money;\n\npublic class Order\n{\n    public int total() => new Money().cents();\n}\n",
+    );
+
+    let output = installed(&install, &root, &["publish", "--container", "--registry", "127.0.0.1:1"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    assert!(printed(&output).contains("127.0.0.1:1"), "{}", printed(&output));
+    assert!(!printed(&output).contains("Acme.Money"), "{}", printed(&output));
+}
+
+#[test]
+fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
+    let install = install();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("shop");
     write(directory.path(), "fixtures/composer.json", "{\"name\": \"acme/fixtures\", \"version\": \"1.0.0\"}\n");
@@ -104,16 +148,7 @@ fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
          [container]\nbase-image = \"127.0.0.1:1/php:1\"\n",
     );
     write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
-    let sharp = |arguments: &[&str]| {
-        process::output(
-            Command::new(&sharp)
-                .args(["--no-version-check", "--colors", "never"])
-                .args(arguments)
-                .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
-                .current_dir(&root),
-        )
-        .unwrap()
-    };
+    let sharp = |arguments: &[&str]| installed(&install, &root, arguments);
     let restored = sharp(&["restore"]);
     assert!(restored.status.success(), "{}", printed(&restored));
     let fixtures = root.join("vendor/acme/fixtures/composer.json");

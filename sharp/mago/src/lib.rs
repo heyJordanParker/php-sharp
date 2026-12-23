@@ -41,6 +41,8 @@ use tracing::trace;
 
 use crate::commands::project::MigrationsCommand;
 use crate::commands::project::MigrationsSubcommand;
+use crate::commands::publish::PublishCommand;
+use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::DatabaseSubcommand;
 use crate::commands::sharp::DebugCommand;
@@ -157,6 +159,16 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     if let SharpCommand::Format(_) = &command {
         for line in move_mago_toml(workspace.as_deref().unwrap_or(&CURRENT_DIR))? {
             eprintln!("{line}");
+        }
+    }
+
+    // A container image holds what its packages hold, so `sharp publish --container` installs them before it reads the
+    // settings, which name the source files of each installed package.
+    if let SharpCommand::Publish(PublishCommand { container: true, .. }) = &command {
+        let folder = workspace.as_deref().unwrap_or(&CURRENT_DIR);
+        let restored = (RestoreCommand { locked: false, frozen: false }).execute(folder);
+        if restored != ExitCode::SUCCESS {
+            return Ok(restored);
         }
     }
 

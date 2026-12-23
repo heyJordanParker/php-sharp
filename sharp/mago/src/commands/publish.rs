@@ -32,7 +32,6 @@ use crate::commands::compile::EXPORTS;
 use crate::commands::compile::compile_code;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::packages;
-use crate::commands::restore::RestoreCommand;
 use crate::config::Configuration;
 use crate::container;
 use crate::error::Error;
@@ -87,15 +86,6 @@ impl PublishCommand {
     /// code, or of writing a file.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let workspace = configuration.source.workspace.clone();
-        if self.container && (RestoreCommand { locked: false, frozen: false }).execute(&workspace) != ExitCode::SUCCESS
-        {
-            return Ok(CommandOutcome {
-                exit_code: ExitCode::FAILURE,
-                changed_files: std::collections::BTreeMap::new(),
-                summary: None,
-                carries: Default::default(),
-            });
-        }
         let mut outcome = CompileCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
             return Ok(outcome);

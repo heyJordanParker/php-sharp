@@ -7,6 +7,9 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
+use toml_edit::DocumentMut;
+use toml_edit::Item;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -82,8 +85,9 @@ pub fn build_layer(project: &Path, compiled: &Path, archive: Option<&Path>, user
     let encoder = GzEncoder::new(compressed, Compression::default());
     let mut tar = tar::Builder::new(Hashing::new(encoder));
     tar.mode(tar::HeaderMode::Deterministic);
-    append_folder(&mut tar, project, Path::new(APP_FOLDER), archive, user, true)?;
-    append_folder(&mut tar, compiled, &Path::new(APP_FOLDER).join(COMPILED_FOLDER), None, user, false)?;
+    let alone = without_the_workspace_root(project)?;
+    append_folder(&mut tar, project, Path::new(APP_FOLDER), archive, &alone, user, true)?;
+    append_folder(&mut tar, compiled, &Path::new(APP_FOLDER).join(COMPILED_FOLDER), None, &[], user, false)?;
     let tar = tar.into_inner().map_err(|error| format!("Failed to write the layer: {error}"))?;
     let (encoder, diff_id, _) = tar.finish();
     let compressed = encoder.finish().map_err(|error| format!("Failed to compress the layer: {error}"))?;
@@ -92,12 +96,36 @@ pub fn build_layer(project: &Path, compiled: &Path, archive: Option<&Path>, user
     Ok(Layer { file, digest, diff_id, size })
 }
 
-/// Appends the folder `folder` as `name`, then its entries in name order, each as `name` and its own name.
+/// Each settings file of the project in `project` that names a workspace root, with its text without that key.
+///
+/// The image holds the project alone, its neighbors copied into `vendor/`, so it has no root above it.
+fn without_the_workspace_root(project: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let Some(settings) = mago_database::workspace::settings(project)? else {
+        return Ok(Vec::new());
+    };
+    let mut alone = Vec::new();
+    for file in settings.files {
+        let mut document = std::fs::read_to_string(&file)
+            .map_err(|error| format!("Failed to read {}: {error}", file.display()))?
+            .parse::<DocumentMut>()
+            .map_err(|error| format!("Failed to parse {}: {error}", file.display()))?;
+        let workspace = document.get_mut("workspace").and_then(Item::as_table_like_mut);
+        if workspace.and_then(|workspace| workspace.remove("root")).is_some() {
+            alone.push((file, document.to_string()));
+        }
+    }
+
+    Ok(alone)
+}
+
+/// Appends the folder `folder` as `name`, then its entries in name order, each as `name` and its own name, and each
+/// file that `replaced` names with the text there.
 fn append_folder<W: Write>(
     tar: &mut tar::Builder<W>,
     folder: &Path,
     name: &Path,
     archive: Option<&Path>,
+    replaced: &[(PathBuf, String)],
     user: u32,
     is_root: bool,
 ) -> Result<(), String> {
@@ -120,7 +148,7 @@ fn append_folder<W: Write>(
         let unreadable = |error: std::io::Error| format!("Failed to read {}: {error}", path.display());
         let metadata = std::fs::symlink_metadata(&path).map_err(unreadable)?;
         if metadata.is_dir() {
-            append_folder(tar, &path, &target, archive, user, false)?;
+            append_folder(tar, &path, &target, archive, replaced, user, false)?;
         } else if metadata.is_symlink() {
             let link = std::fs::read_link(&path).map_err(unreadable)?;
             let mut header = tar::Header::new_gnu();
@@ -132,6 +160,9 @@ fn append_folder<W: Write>(
             header.set_size(0);
             tar.append_link(&mut header, &target, &link)
                 .map_err(|error| format!("Failed to write {}: {error}", path.display()))?;
+        } else if let Some((_, text)) = replaced.iter().find(|(file, _)| *file == path) {
+            let mode = file_mode(&metadata);
+            append_entry(tar, &target, tar::EntryType::Regular, mode, user, &mut text.as_bytes(), text.len() as u64)?;
         } else if metadata.is_file() {
             let mut source = File::open(&path).map_err(unreadable)?;
             let mode = file_mode(&metadata);
@@ -646,6 +677,40 @@ mod tests {
         assert!(names.contains(&"app/public/build/app.js".to_owned()));
         assert!(names.contains(&"app/.sharp/autoload.php".to_owned()));
         assert!(!names.iter().any(|name| name.starts_with("app/.git") || name == "app/.env"));
+    }
+
+    #[test]
+    fn a_members_layer_names_no_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        std::fs::create_dir(directory.path().join("config")).unwrap();
+        std::fs::write(directory.path().join("sharp.toml"), "include = [\"config/name.toml\"]\n\n[server]\n").unwrap();
+        std::fs::write(
+            directory.path().join("config/name.toml"),
+            "[workspace]\nname = \"app/api\"\nroot = \"../..\"\n",
+        )
+        .unwrap();
+
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
+
+        assert_eq!(content(&layer, "app/config/name.toml"), "[workspace]\nname = \"app/api\"\n");
+        assert_eq!(content(&layer, "app/sharp.toml"), "include = [\"config/name.toml\"]\n\n[server]\n");
+    }
+
+    fn content(layer: &Layer, name: &str) -> String {
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(File::open(layer.file.path()).unwrap()).read_to_end(&mut decoded).unwrap();
+        let mut archive = tar::Archive::new(decoded.as_slice());
+        let mut entry = archive
+            .entries()
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.path().unwrap().to_string_lossy() == name)
+            .unwrap();
+        let mut content = String::new();
+        entry.read_to_string(&mut content).unwrap();
+
+        content
     }
 
     #[test]
