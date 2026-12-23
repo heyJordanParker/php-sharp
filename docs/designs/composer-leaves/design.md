@@ -130,7 +130,7 @@ A package's own `composer.json` is still read, since Packagist's packages descri
    - every carrier in #th_mxoecvugml7a-3k99pj: `composer.phar`, the plugin, and its release job
    - our own CI, benchmarks and scripts move to `sharp restore`
 
-**Task 2 waits for one production project.** It first moves to the newest release, which alone gives 1,745 errors on the frozen project. Once task 1 is released, its orchestrator gets a task for both.
+**Task 2 follows task 1 on master,** once the frozen project passes its check below. A project names the release it runs, so one not yet moved keeps Composer until it upgrades. The production project gets a task to move once task 1 is released.
 
 **The two packages stay on Packagist** for older projects.
 
@@ -168,13 +168,14 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 
 ## Done when
 
-1. `sharp init && sharp restore && sharp build` passes with no edit by hand on a new Laravel app and on the project with the production shape, and `php artisan` runs the app's own command.
+1. `sharp init && sharp restore && sharp build` passes with no edit by hand on a new Laravel app and on the production shape, and `php artisan` runs the app's own command.
 2. No archive or image holds `composer.phar`, and `sharp init` is the only command that takes anything from a project's `composer.json` or `composer.lock`.
 3. Each check above gives its expected result.
 
 ## Revisions
 
-- 1: the first.
-- 2: one package for `database/`, a smaller `init`, and a new Laravel app as the main check.
-- 3: a folder of the project is used where it is, and the production project's shape moves.
+- 1: first.
+- 2: one package for `database/`, a smaller `init`.
+- 3: a project's folder is used where it is, and the production shape moves.
 - 4: excludes follow a moved folder, and the class map holds plain PHP.
+- 5: task 2 waits for no production project.
