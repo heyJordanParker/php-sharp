@@ -510,6 +510,16 @@ impl<'context> Writer<'context, '_> {
             }
             Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
+            Expression::Copy(class, source) => self.copy(*class, source)?,
+            Expression::Initialize(object, class, values) => {
+                let object = self.value(object)?;
+                for (index, value) in values {
+                    let value = self.value(value)?;
+                    let slot = self.slot(object.into_pointer_value(), *class, *index)?;
+                    self.store(slot, value)?;
+                }
+                object
+            }
             Expression::Field(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
@@ -632,18 +642,12 @@ impl<'context> Writer<'context, '_> {
         Ok(())
     }
 
-    /// A new object, with one holder, once its constructor ran.
-    fn object(
-        &mut self,
-        class: ClassId,
-        constructor: usize,
-        arguments: &[Expression],
-    ) -> Result<BasicValueEnum<'context>, Failure> {
+    /// A new object of the class, with one holder and every field zero.
+    fn allocate(&self, class: ClassId) -> Result<PointerValue<'context>, Failure> {
         let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
-        let table = layout.table;
-        let header = layout.object;
+        let (table, header) = (layout.table, layout.object);
         let object = self
             .builder
             .build_call(self.runtime.allocate, &[integer.const_int(1, false).into(), size.into()], "")?
@@ -655,6 +659,44 @@ impl<'context> Writer<'context, '_> {
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
+
+        Ok(object)
+    }
+
+    fn copy(&mut self, class: ClassId, source: &Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let source = self.value(source)?.into_pointer_value();
+        let copy = self.allocate(class)?;
+        for (index, kind) in self.classes[class.0].fields.clone().into_iter().enumerate() {
+            let from = self.slot(source, class, index)?;
+            let value = self.builder.build_load(value_type(self.context, kind), from, "")?;
+            self.retain(value)?;
+            let to = self.slot(copy, class, index)?;
+            self.builder.build_store(to, value)?;
+        }
+        self.release(source.into())?;
+
+        Ok(copy.into())
+    }
+
+    fn slot(
+        &self,
+        object: PointerValue<'context>,
+        class: ClassId,
+        index: usize,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let position = HEADER + u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+
+        Ok(self.builder.build_struct_gep(self.classes[class.0].object, object, position, "")?)
+    }
+
+    /// A new object, with one holder, once its constructor ran.
+    fn object(
+        &mut self,
+        class: ClassId,
+        constructor: usize,
+        arguments: &[Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let object = self.allocate(class)?;
         // The constructor holds the object too, and releases it when it returns.
         self.retain(object.into())?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
@@ -703,10 +745,8 @@ impl<'context> Writer<'context, '_> {
         index: usize,
     ) -> Result<(BasicValueEnum<'context>, PointerValue<'context>, BasicTypeEnum<'context>), Failure> {
         let object = self.value(object)?;
-        let layout = &self.classes[class.0];
-        let (header, kind) = (layout.object, value_type(self.context, layout.fields[index]));
-        let position = HEADER + u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
-        let slot = self.builder.build_struct_gep(header, object.into_pointer_value(), position, "")?;
+        let kind = value_type(self.context, self.classes[class.0].fields[index]);
+        let slot = self.slot(object.into_pointer_value(), class, index)?;
 
         Ok((object, slot, kind))
     }
