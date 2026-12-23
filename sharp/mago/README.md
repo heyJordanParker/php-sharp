@@ -31,7 +31,7 @@
 
 ## Installation
 
-The most common way to install Mago on macOS and Linux is by using our shell script:
+Install `sharp`, PHP#'s command, on macOS and Linux with our shell script. It puts the whole release in `~/.local/share/sharp` and links `sharp` from `/usr/local/bin`:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/heyJordanParker/php-sharp/master/sharp/mago/scripts/install.sh | bash
