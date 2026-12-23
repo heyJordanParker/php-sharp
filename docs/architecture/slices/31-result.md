@@ -140,7 +140,7 @@ Every rule without an example of its own was probed in one scratch project, `~/.
 
 # Every rule of section 31, its state and its mechanism
 
-The states are **works**, **refused** (an error that names the feature as missing, or a parse error), **silently accepted** (code the spec refuses compiles), and **wrong error** (refused, but not for the spec's reason). The mechanism is what the Slice changes: **checker** is `sharp/mago/` up to the analyzer, **bridge** is `crates/sharp-bridge`, **library** is `sharp/composer/library/Sharp/`, **engine** is `ext/sharp` and `Zend/`. "none" means the rule holds on master and the Slice keeps it under test.
+The states are **works**, **refused** (an error that names the feature as missing, or a parse error), **silently accepted** (code the spec refuses compiles), and **wrong error** (refused, but not for the spec's reason). The mechanism is what the Slice changes: **checker** is `sharp/mago/` up to the analyzer, **bridge** is `crates/sharp-bridge`, **library** is `sharp/composer/app/`, **engine** is `ext/sharp` and `Zend/`. "none" means the rule holds on master and the Slice keeps it under test.
 
 | Rule | Spec line | State on master | Mechanism | Reuses |
 |---|---|---|---|---|
@@ -190,7 +190,7 @@ and parse errors on every line after it. `GenericEnum.sharp`, `enum GenericEnum<
 - **Codex:** `register_enum` passes the list to `scan_class_like`, as `register_class` does. `register_case_classes` gives each case class the enum's type parameters and the header `Result<T, TError>`, types a field by them, as `Ok`'s `value` is `T`, and gives each factory the enum's type parameters as its leading own ones, as R4 part 1 gives a static method of a generic class.
 - **Semantics:** the type parameters get the checks a class's get (`check_type_parameters`). A backed enum with type parameters is a compile error (Q6).
 - **Bridge:** `data_enum` writes the enum's `class_metadata` and each case's, so the engine knows `Sharp\Result`'s bounds, `Any?, Sharp.Error`, and that `Ok` and `Err` pass their type arguments to `Sharp.Result<$0, $1>`. A field typed by a type parameter erases to its bound's PHP type and keeps its PHP# type text, as any generic property does.
-- **Library:** `sharp/composer/library/Sharp/Result.sharp` declares the enum as line 4028 writes it. `Result` joins `shadowable_default_classes`, so a class of the file's namespace still wins (section 23), as `result-enum`'s own `App.Result` does.
+- **Library:** `sharp/composer/app/Result.sharp` declares the enum as line 4028 writes it. `Result` joins `shadowable_default_classes`, so a class of the file's namespace still wins (section 23), as `result-enum`'s own `App.Result` does.
 - **Engine:** none. A generic abstract class with generic final subclasses is what #102's headers run.
 - **R2** holds through `check_template_arguments`: `Result<Order, string>` breaks `TError`'s bound.
 
@@ -235,7 +235,7 @@ docs/spec.md:4047 expects no error, and the checker reports: Parse error encount
 
 **E2:** "`public interface Error { string message { get; } }`" in the standard library's `Sharp`. A bare `Error` is refused today: `BareError.sharp:5:28`, "Cannot find type `Error`.". An interface with a property already works: `Payments.render(Failure failure) => failure.message` printed `'class'` for a class with `public string message => "class";`.
 
-- **Library:** `sharp/composer/library/Sharp/Error.sharp` declares it as line 4061 writes it. It lowers to `interface Error { public string $message { get; } }` in `Sharp`, as #133 lowers an interface property.
+- **Library:** `sharp/composer/app/Error.sharp` declares it as line 4061 writes it. It lowers to `interface Error { public string $message { get; } }` in `Sharp`, as #133 lowers an interface property.
 - **Names:** `Sharp\Error` joins `default_class`'s fixed names, beside `Sharp\List` and `Sharp\Int`, so no class of the file's namespace wins over it (Q4).
 
 **E3:** "`public enum PaymentError : Error`" with "`public string message => match (this) { … };`". Refused: the spec run printed `docs/spec.md:4073 expects no error, and the checker reports: Enum `PaymentError` cannot have properties.`. `CardFailure.sharp` (a data case and a plain case) and `MissingFailure.sharp` (one plain case) gave the same.
@@ -306,7 +306,7 @@ sharp/mago/crates/
 └── formatter/, linter/, fingerprint/, sharp-lean/
                                            <- each exhaustive match on Expression takes Propagate: the formatter prints
                                               it, sharp-lean reports it unmodeled, the others treat it as its operand
-sharp/composer/library/Sharp/
+sharp/composer/app/
 ├── Result.sharp                           <- new: section 31's Result
 └── Error.sharp                            <- new: section 31's Error
 Zend/zend_compile.c                        <- zend_compile_prop_decl lets a property with a PHP# type through on an enum
@@ -362,7 +362,7 @@ abstract class PaymentError implements \Sharp\Error {
 team-lead approves these. Everything not here is tactical.
 
 - **`Sharp\Result`, with the cases `Ok` and `Err` and the fields `value` and `error`,** and **`Sharp\Error`, with `message`.** The spec names all of them. Plain PHP sees the classes `Sharp\Result\Ok` and `Sharp\Result\Err`, as Slice 21's question 6 names a case.
-- **`sharp/composer/library/Sharp/Result.sharp` and `Error.sharp`,** new library files.
+- **`sharp/composer/app/Result.sharp` and `Error.sharp`,** new library files.
 - **`sharp/harness/app/PaymentError.sharp` and `CheckoutGateway.sharp`,** new harness files, and `Order.receipt()`.
 - **`Enum.type_parameters: Option<TypeParameterList>`,** a field on an existing node, named as on `Class` and `Interface`.
 - **`Enum::runs_as_classes()`,** replacing `has_data_case()`: an enum runs as classes when a case carries data or the enum declares type parameters.

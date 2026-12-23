@@ -10,7 +10,7 @@ const HELPERS = "namespace App;\n\npublic static class Helpers\n{\n    public st
 const LOUD = "namespace App;\n\npublic static class Loud\n{\n    extension(string text)\n    {\n        public string capitalized() => \"loud\";\n    }\n}\n";
 
 // The standard library's StringMembers declares the default extension.
-define('WORDS_PATH', library_folder() . '/library/Sharp/Text/StringMembers.sharp');
+define('WORDS_PATH', library_folder() . '/app/Text/StringMembers.sharp');
 
 $root = compile_project('extension-inputs', ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./"]}}']);
 mkdir("$root/App");

@@ -675,7 +675,7 @@ fn a_library_gets_the_checks_that_read_no_use_of_the_code() {
         ]
     );
     assert_eq!(
-        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Bag.sharp", kit), &[]),
+        issues(("vendor/heyjordanparker/php-sharp-composer/app/Bag.sharp", kit), &[]),
         Vec::<String>::new()
     );
 }
@@ -708,8 +708,8 @@ fn a_class_in_a_test_folder_needs_no_use() {
 #[test]
 fn a_class_with_an_exported_method_is_used() {
     let export = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Export.sharp",
-        include_str!("../../../../composer/library/Sharp/Interop/Export.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Interop/Export.sharp",
+        include_str!("../../../../composer/app/Interop/Export.sharp"),
     );
     let exported = "namespace App.Hooks;\n\nimport Sharp.Interop.Export;\n\npublic static class Overrides\n{\n    [Export(\"app_title\")]\n    public static string title(string text) => text;\n}\n";
     let unmarked = "namespace App.Hooks;\n\npublic static class Overrides\n{\n    public static string title(string text) => text;\n}\n";
@@ -1090,8 +1090,8 @@ fn a_public_type_nothing_outside_its_namespace_uses_is_too_wide() {
 #[test]
 fn a_public_member_whose_attribute_a_framework_reads_by_reflection_is_not_too_wide() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let listen = "<?php\n\nnamespace Lib;\n\n#[\\Attribute(\\Attribute::TARGET_METHOD)]\n#[\\Sharp\\DynamicallyAccessed]\nfinal class Listen\n{\n}\n";
     let field = "<?php\n\nnamespace Lib;\n\n#[\\Attribute(\\Attribute::TARGET_PROPERTY | \\Attribute::TARGET_CLASS_CONSTANT)]\n#[\\Sharp\\DynamicallyAccessed]\nfinal class Field\n{\n}\n";
@@ -1125,8 +1125,8 @@ fn a_public_member_whose_attribute_a_framework_reads_by_reflection_is_not_too_wi
 #[test]
 fn an_attribute_on_an_extern_line_is_the_declaration_s_own() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let listener = "<?php\n\nnamespace Symfony\\Component\\EventDispatcher\\Attribute;\n\n#[\\Attribute(\\Attribute::TARGET_CLASS | \\Attribute::TARGET_METHOD)]\nclass AsEventListener\n{\n}\n";
     let stubs = "namespace App.Stubs;\n\nimport Symfony.Component.EventDispatcher.Attribute.AsEventListener;\n\n[DynamicallyAccessed]\nextern AsEventListener uses none;\n";
@@ -1181,8 +1181,8 @@ fn an_attribute_on_an_extern_line_is_the_declaration_s_own() {
 #[test]
 fn a_marked_attribute_on_a_class_or_a_member_counts_it_as_used_and_the_mark_goes_on_no_member() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let controller = "namespace App.Web;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_CLASS)]\n[DynamicallyAccessed]\npublic class Controller\n{\n}\n";
     let handles = "namespace App.Events;\n\nimport Attribute;\n\n[Attribute(Attribute.TARGET_METHOD)]\n[DynamicallyAccessed]\npublic class Handles\n{\n}\n";
@@ -1221,8 +1221,8 @@ fn a_marked_attribute_on_a_class_or_a_member_counts_it_as_used_and_the_mark_goes
 #[test]
 fn a_member_a_marked_class_inherits_and_a_test_folder_class_are_not_too_wide() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let scheduled = (
         "src/App/Jobs/Scheduled.sharp",
@@ -1313,8 +1313,8 @@ fn a_member_only_a_test_file_uses_is_too_wide_and_its_class_unused() {
 #[test]
 fn the_dynamically_accessed_mark_on_a_base_class_reaches_its_subclasses() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let base = "namespace App.Shop;\n\n[DynamicallyAccessed]\npublic abstract class DomainRecord\n{\n}\n";
     let order = "namespace App.Web;\n\nimport App.Shop.DomainRecord;\n\npublic final class Order : DomainRecord\n{\n    public string total() => \"0\";\n}\n";
@@ -1342,12 +1342,12 @@ fn a_test_method_marked_test_is_reached_by_the_runner() {
     let test = "namespace App.Shop;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic final class OrderTest\n{\n    [Test]\n    public void itLists() { Expect.that(this.one() == 1); }\n\n    private int one() => 1;\n\n    public void helper() { }\n}\n";
     let files = vec![
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+            include_str!("../../../../composer/app/Testing/Test.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+            include_str!("../../../../composer/app/Testing/Expect.sharp"),
         ),
         ("tests/Shop/OrderTest.sharp", test),
     ];
@@ -1375,8 +1375,8 @@ const MARKED_COMMAND: [(&str, &str); 2] = [
 #[test]
 fn an_internal_helper_of_a_marked_base_class_subclass_compiles() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let report = "namespace App.Console;\n\nimport Lib.Command;\n\npublic class SendReport : Command\n{\n    public void handle() { this.helper(); }\n\n    internal string helper() => \"report\";\n\n    public void neverCalled() { }\n}\n";
     let mut files = MARKED_COMMAND.to_vec();
@@ -1391,8 +1391,8 @@ fn an_internal_helper_of_a_marked_base_class_subclass_compiles() {
 #[test]
 fn an_internal_member_of_a_class_carrying_a_marked_attribute_compiles() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let wired =
         "namespace App.Wiring;\n\nimport Attribute;\n\n[Attribute]\n[DynamicallyAccessed]\npublic class Wired\n{\n}\n";
@@ -1409,8 +1409,8 @@ fn an_internal_member_of_a_class_carrying_a_marked_attribute_compiles() {
 #[test]
 fn a_protected_method_of_a_marked_base_class_subclass_is_reached() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let report = "namespace App.Console;\n\nimport Lib.Command;\n\npublic final class SendReport : Command\n{\n    protected string fallback() => \"report\";\n}\n";
     let mut files = MARKED_COMMAND.to_vec();
@@ -1431,8 +1431,8 @@ fn a_protected_method_of_a_marked_base_class_subclass_is_reached() {
 #[test]
 fn a_framework_reaches_a_public_member_of_an_internal_base_through_the_interface_it_implements() {
     let marker = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/DynamicallyAccessed.sharp",
+        include_str!("../../../../composer/app/DynamicallyAccessed.sharp"),
     );
     let model = "namespace App.Repro;\n\npublic abstract class Model { }\n";
     let page = "namespace App.Repro;\n\npublic final class Page : Model { }\n";
@@ -2217,7 +2217,7 @@ fn a_by_reference_write_that_can_never_fit_the_written_type_of_a_local_is_report
     let php = "<?php\n\nnamespace Demo;\n\nclass Response\n{\n    /** @return list<string> */\n    public static function line(): array\n    {\n        $file = '';\n        $line = [];\n        headers_sent($file, $line);\n        return $line;\n    }\n}\n";
 
     assert_eq!(
-        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Response.sharp", sharp), &[]),
+        issues(("vendor/heyjordanparker/php-sharp-composer/app/Response.sharp", sharp), &[]),
         ["9:35 invalid-local-assignment-value"]
     );
     assert_eq!(issues(("src/Demo/Response.php", php), &[]), ["13:16 invalid-return-statement"]);
@@ -3418,7 +3418,7 @@ fn a_constant_read_from_a_plain_php_constant_has_its_type() {
     let code = "namespace Sharp;\n\npublic class Limits\n{\n    public const int TOP = global.PHP_INT_MAX;\n\n    public static int top() => Limits.TOP;\n}\n";
 
     assert_eq!(
-        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Limits.sharp", code), &[]),
+        issues(("vendor/heyjordanparker/php-sharp-composer/app/Limits.sharp", code), &[]),
         Vec::<String>::new()
     );
 }
@@ -4526,7 +4526,7 @@ fn global_is_an_ordinary_name_in_a_project_s_code() {
     assert_ne!(refusals(("app/Stubs/Builtins.sharp", declared("global")), &[]), Vec::<String>::new());
     assert_eq!(
         issues(
-            ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp", written("global", "Sharp")),
+            ("vendor/heyjordanparker/php-sharp-composer/app/Probe.sharp", written("global", "Sharp")),
             &[]
         ),
         Vec::<String>::new()
@@ -4684,7 +4684,7 @@ fn a_call_of_a_function_whose_extern_declares_an_effect_is_never_unused() {
 #[test]
 fn a_spread_of_an_empty_list_passes_no_values() {
     let math = "namespace Sharp.Math;\n\npublic static class Math\n{\n    public static int max(int first, int ...rest) => global.max([first, ...rest]);\n}\n";
-    let library = [("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math/Math.sharp", math)];
+    let library = [("vendor/heyjordanparker/php-sharp-composer/app/Math/Math.sharp", math)];
     let sharp = "namespace Demo;\n\nimport Sharp.Math.Math;\n\nclass Sizes\n{\n    public static int largest() => Math.max(0, ...[]);\n}\n";
 
     assert_eq!(refusals(("src/Demo/Sizes.sharp", sharp), &library), Vec::<String>::new());
@@ -4860,7 +4860,7 @@ fn a_global_call_named_like_a_method_of_its_class_calls_the_php_function() {
     let sharp = "namespace Sharp.Math;\n\npublic static class Math\n{\n    public static float ceil(float x) => global.ceil(x);\n\n    public static int count(List<int> values) => global.count(values);\n}\n";
 
     assert_eq!(
-        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math/Math.sharp", sharp), &[]),
+        issues(("vendor/heyjordanparker/php-sharp-composer/app/Math/Math.sharp", sharp), &[]),
         Vec::<String>::new()
     );
 }
@@ -5586,8 +5586,8 @@ fn die_compact_extract_and_clone_are_functions_php_sharp_has_not() {
 /// The standard library's `Int` and `Float`, with the library's signatures, which a project reads from `vendor/`.
 const LIBRARY_TYPE_CLASSES: [(&str, &str); 4] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Float.sharp",
-        include_str!("../../../../composer/library/Sharp/Float.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Float.sharp",
+        include_str!("../../../../composer/app/Float.sharp"),
     ),
     PARSE_LIBRARY[0],
     PARSE_LIBRARY[1],
@@ -6370,7 +6370,7 @@ fn a_program_hook_that_skips_a_file_reports_only_its_own_issues() {
 /// after the analysis too. With no function call hook the call is analyzed as usual.
 #[test]
 fn function_call_hooks_see_a_global_call_as_php_call() {
-    let library = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp";
+    let library = "vendor/heyjordanparker/php-sharp-composer/app/Probe.sharp";
     let sharp = "namespace Sharp;\n\nclass Probe\n{\n    public Any? up() => global.strtoupper(\"a\");\n\n    public Any? down() => global.strtolower(\"a\");\n\n    public Any? same() => global.strrev(\"a\");\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Probe\n{\n    public function up(): mixed\n    {\n        return \\strtoupper('a');\n    }\n\n    public function down(): mixed\n    {\n        return \\strtolower('a');\n    }\n\n    public function same(): mixed\n    {\n        return \\strrev('a');\n    }\n}\n";
     let mut registry = PluginRegistry::default();
@@ -6490,7 +6490,7 @@ fn a_list_member_whose_result_goes_into_a_plain_php_parameter_takes_its_type() {
     let sharp = "namespace Sharp;\n\npublic static class Joined\n{\n    public static string run(List<int> numbers) => global.implode(\", \", numbers.map(n => n * 2));\n}\n";
 
     assert_eq!(
-        issues(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Joined.sharp", sharp), &[]),
+        issues(("vendor/heyjordanparker/php-sharp-composer/app/Joined.sharp", sharp), &[]),
         Vec::<String>::new()
     );
 }
@@ -7350,7 +7350,7 @@ fn a_plain_php_function_called_through_global_narrows_as_in_php() {
             let (_, artifacts) = analyze_with_artifacts(
                 &PLUGIN_REGISTRY,
                 settings(),
-                ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp", sharp),
+                ("vendor/heyjordanparker/php-sharp-composer/app/Probe.sharp", sharp),
                 &[],
             );
             let start = sharp.rfind(read).unwrap() as u32;
@@ -7407,7 +7407,7 @@ fn a_plain_php_function_called_through_its_library_s_namespace_is_checked_as_in_
 /// the hooks report on it.
 #[test]
 fn a_function_call_hook_checks_every_call_of_its_function() {
-    let library = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp";
+    let library = "vendor/heyjordanparker/php-sharp-composer/app/Probe.sharp";
     let rows = [
         (library, "global.intdiv(5, 0)", "invalid-operand"),
         ("src/Demo/Probe.php", "\\intdiv(5, 0)", "invalid-operand"),
@@ -8199,7 +8199,7 @@ fn a_named_argument_fills_a_plain_php_variadic_parameter_under_its_name() {
 /// the standard library calls, takes its `...` values by position.
 #[test]
 fn a_named_argument_never_fills_a_php_sharp_or_built_in_variadic_parameter() {
-    let library = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp";
+    let library = "vendor/heyjordanparker/php-sharp-composer/app/Report.sharp";
     let sharp = "namespace Sharp;\n\nclass Report\n{\n    public static int sum(int ...values) => global.max(0, ...values);\n\n    public static int run()\n    {\n        const named = Report.sum(first: 1, second: 2);\n        const own = Report.sum(values: 1);\n        const after = Report.sum(1, values: 2);\n        return named + own + after + global.strlen(global.sprintf(\"%d\", 1, other: 2));\n    }\n}\n";
     let php = "<?php\n\nnamespace Demo;\n\nclass Report\n{\n    public static function sum(int ...$values): int { return max(0, ...$values); }\n\n    public static function run(): int\n    {\n        $named = Report::sum(first: 1, second: 2);\n        $own = Report::sum(values: 1);\n        $after = Report::sum(1, values: 2);\n        return $named + $own + $after + strlen(sprintf(\"%d\", 1, other: 2));\n    }\n}\n";
 
@@ -9182,12 +9182,12 @@ fn a_removed_byte_member_is_refused_with_its_replacement() {
             &[
                 LIBRARY_TYPE_CLASSES[0],
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                    include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp",
+                    include_str!("../../../../composer/app/Text/StringMembers.sharp"),
                 ),
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-                    include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/app/Text/NormalizationForm.sharp",
+                    include_str!("../../../../composer/app/Text/NormalizationForm.sharp"),
                 ),
             ]
         ),
@@ -9220,12 +9220,12 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
             ("app/Shop/Checks.sharp", checks),
             ("library/Kit/Checks.sharp", library),
             (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
+                "vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp",
+                include_str!("../../../../composer/app/Text/StringMembers.sharp"),
             ),
             (
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
+                "vendor/heyjordanparker/php-sharp-composer/app/Text/NormalizationForm.sharp",
+                include_str!("../../../../composer/app/Text/NormalizationForm.sharp"),
             ),
         ]),
         [
@@ -9358,13 +9358,13 @@ fn a_bare_map_read_of_a_fixed_key_through_a_call_reports_one_error() {
 
 /// The standard library's `StringMembers.sharp`, which a call on a `string` runs, and the file it needs.
 const STRING_MEMBERS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-    include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp",
+    include_str!("../../../../composer/app/Text/StringMembers.sharp"),
 );
 
 const NORMALIZATION_FORM: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/NormalizationForm.sharp",
-    include_str!("../../../../composer/library/Sharp/Text/NormalizationForm.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Text/NormalizationForm.sharp",
+    include_str!("../../../../composer/app/Text/NormalizationForm.sharp"),
 );
 
 /// Spec section 25: the static of a class known only while the code runs is reached through `methods()`, as
@@ -11171,7 +11171,7 @@ fn a_line_the_semantic_check_refuses_gives_its_refusal_alone() {
 fn a_name_without_its_import_names_the_import() {
     const JSON: &str = "namespace Sharp.Encoding;\n\npublic static class Json\n{\n    public static string encode(int value) => \"1\";\n}\n";
     let others = [
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp", JSON),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Encoding/Json.sharp", JSON),
         ("src/App/Domain/Event.sharp", "namespace App.Domain;\n\npublic class Event\n{\n}\n"),
         ("src/App/Domain/Match.sharp", "namespace App.Domain;\n\npublic class Match\n{\n}\n"),
         ("src/App/Domain/Case.sharp", "namespace App.Domain;\n\npublic class Case\n{\n}\n"),
@@ -11229,9 +11229,9 @@ fn a_missing_class_is_one_error_that_names_it_as_php_sharp_does() {
     const HIDDEN: &str = "namespace Sharp.Internal;\n\npublic class Hidden\n{\n}\n";
     const STALE: &str = "namespace Sharp;\n\npublic class StaleError\n{\n}\n";
     let others = [
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Fresh.sharp", FRESH),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Internal/Hidden.sharp", HIDDEN),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/StaleError.sharp", STALE),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Fresh.sharp", FRESH),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Internal/Hidden.sharp", HIDDEN),
+        ("vendor/heyjordanparker/php-sharp-composer/app/StaleError.sharp", STALE),
     ];
     let missing = |at: &str, name: &str| {
         format!(
@@ -11941,12 +11941,12 @@ fn never_is_a_method_return_type() {
             ("src/App/Probe/Stopper.sharp", stopper),
             &[
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Process.sharp",
-                    include_str!("../../../../composer/library/Sharp/System/Process.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/app/System/Process.sharp",
+                    include_str!("../../../../composer/app/System/Process.sharp"),
                 ),
                 (
-                    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/ExitCode.sharp",
-                    include_str!("../../../../composer/library/Sharp/System/ExitCode.sharp"),
+                    "vendor/heyjordanparker/php-sharp-composer/app/System/ExitCode.sharp",
+                    include_str!("../../../../composer/app/System/ExitCode.sharp"),
                 ),
             ]
         ),
@@ -13688,7 +13688,7 @@ fn a_reference_parameter_gives_a_map_keyed_by_a_backed_enum_back_as_that_map() {
 fn a_plain_php_function_takes_its_type_arguments_from_the_array_a_map_crosses_into() {
     let sharp = "namespace Sharp;\n\npublic static class Calls\n{\n    public static List<Any?> run(Map<Status, int> counts, List<Map<Status, int>> rows, Map<string, int> named, Map<Code, int> coded) => [global.iterator_to_array(counts), global.array_merge(...rows), global.iterator_to_array(named), global.iterator_to_array(coded)];\n}\n";
     let code = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Code.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Code.sharp",
         "namespace Sharp;\n\npublic enum Code : string\n{\n    case Five = \"5\";\n    case Tea = \"tea\";\n}\n",
     );
 
@@ -13727,7 +13727,7 @@ fn a_spread_that_crosses_nothing_fills_plain_php_parameters_with_its_elements() 
 
 /// A standard library file's backed enum, whose cases' values write no integer.
 const LIBRARY_STATUS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Status.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Status.sharp",
     "namespace Sharp;\n\npublic enum Status : string\n{\n    case Open = \"open\";\n    case Paid = \"paid\";\n}\n",
 );
 
@@ -13738,7 +13738,7 @@ fn library_call_types(sharp: &'static str, others: &[(&'static str, &'static str
     let (issues, artifacts) = analyze_with_artifacts(
         &PLUGIN_REGISTRY,
         settings(),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Calls.sharp", sharp),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Calls.sharp", sharp),
         &files,
     );
     assert!(issues.is_empty(), "{issues:?}");
@@ -14174,8 +14174,8 @@ fn a_struct_that_declares_equality_compares_and_keys_by_it() {
 #[test]
 fn json_parse_gives_its_type_argument_the_struct_parse_check() {
     let json = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Json.sharp",
+        include_str!("../../../../composer/app/Encoding/Json.sharp"),
     );
     let declared = [
         (
@@ -15123,8 +15123,8 @@ fn a_conditional_of_two_any_values_or_two_lists_of_any_goes_into_a_declared_any(
         refusals(
             ("src/Demo/Pipe.sharp", sharp),
             &[(
-                "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
-                include_str!("../../../../composer/library/Sharp/Text/StringMembers.sharp"),
+                "vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp",
+                include_str!("../../../../composer/app/Text/StringMembers.sharp"),
             )]
         ),
         Vec::<String>::new()
@@ -19724,7 +19724,7 @@ fn the_declared_type_a_call_goes_into_fixes_its_type_arguments() {
 
 /// The standard library's `Text`, a static class with a native body, spec section 29.
 const TEXT: (&str, &str) = (
-    "library/Sharp/Text/Text.sharp",
+    "app/Text/Text.sharp",
     "namespace Sharp.Text;\n\npublic static class Text\n{\n    public static extern string slug(string title);\n}\n",
 );
 
@@ -22535,8 +22535,8 @@ fn a_call_has_the_effects_of_its_class_s_line_and_of_the_functions_it_is_given()
 /// The standard library's declarations of PHP's built-in functions and exception classes, as `sharp/bin/builtins`
 /// writes them.
 const BUILTINS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Internal/Builtins.sharp",
-    include_str!("../../../../composer/library/Sharp/Internal/Builtins.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Internal/Builtins.sharp",
+    include_str!("../../../../composer/app/Internal/Builtins.sharp"),
 );
 
 /// Spec section 29: every PHP built-in exception class comes declared pure, so pure code may create and throw one: a
@@ -22550,7 +22550,7 @@ fn creating_a_built_in_exception_is_pure() {
         "namespace App.Shop;\n\npublic class Gauge\n{\n    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ArgumentException(\"empty\");\n\n    public int parsed(string text) => text.isNotEmpty() ? 1 : throw new FormatException(\"blank\");\n\n    law firstOfOne(Gauge gauge) => gauge.first([1]) == 1;\n\n    law parsedOfOne(Gauge gauge) => gauge.parsed(\"1\") == 1;\n}\n",
     );
     let seeds = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/System/Seeds.sharp",
         "namespace Sharp.System;\n\nimport Random.RandomException;\n\npublic class Seeds\n{\n    public int seeded(int seed) => seed > 0 ? seed : throw new RandomException(\"no seed\");\n\n    law seededOfOne(Seeds seeds) => seeds.seeded(1) == 1;\n}\n",
     );
 
@@ -22562,7 +22562,7 @@ fn creating_a_built_in_exception_is_pure() {
     assert_eq!(
         effect_issues_beside(&package_library(&undeclared), &[gauge, seeds]),
         [
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Seeds.sharp:7:60 missing-extern: `RandomException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern RandomException uses any;`, and name its effects in place of `any` when you know them.",
+            "vendor/heyjordanparker/php-sharp-composer/app/System/Seeds.sharp:7:60 missing-extern: `RandomException` has no `extern` line. Help: Declare it in a .sharp file, such as `extern RandomException uses any;`, and name its effects in place of `any` when you know them.",
         ]
     );
 }
@@ -22575,15 +22575,15 @@ fn creating_a_built_in_exception_is_pure() {
 #[test]
 fn a_date_member_that_can_read_the_clock_has_the_effect_clock() {
     let reading = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Reading.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Time/Reading.sharp",
         "namespace Sharp.Time;\n\nimport DateTimeImmutable;\n\npublic interface Reading\n{\n    int moved(DateTimeImmutable given);\n\n    int made();\n\n    int read(DateTimeImmutable given);\n}\n",
     );
     let stamped = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Stamped.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Time/Stamped.sharp",
         "namespace Sharp.Time;\n\nimport DateTimeImmutable;\n\npublic class Stamped : DateTimeImmutable\n{\n    public Stamped() : super(\"now\") { }\n}\n",
     );
     let pure = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/PureReading.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Time/PureReading.sharp",
         "namespace Sharp.Time;\n\nimport DateTimeImmutable;\n\npublic class PureReading : Reading\n{\n    public int moved(DateTimeImmutable given) => given.modify(\"now\").getTimestamp();\n\n    public int made() => new Stamped().getTimestamp();\n\n    public int read(DateTimeImmutable given) => given.getTimestamp();\n}\n",
     );
 
@@ -22591,9 +22591,9 @@ fn a_date_member_that_can_read_the_clock_has_the_effect_clock() {
     assert_eq!(
         effect_issues(&[pure, reading, stamped, BUILTINS]),
         [
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/PureReading.sharp:7:50 incompatible-effects: `PureReading.moved` calls `DateTimeImmutable.modify`, which has the effect `Clock`, so the pure `Reading.moved` cannot accept it.",
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/PureReading.sharp:9:26 incompatible-effects: `PureReading.made` reaches `Stamped.Stamped`, which calls `DateTimeImmutable.__construct` with the effect `Clock`, so the pure `Reading.made` cannot accept it.",
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Time/Stamped.sharp:7:22 incompatible-effects: `Stamped.Stamped` calls `DateTimeImmutable.__construct`, which has the effect `Clock`, and a constructor has no effects. Help: Write `extern DateTimeImmutable.__construct uses none;` when `DateTimeImmutable`'s constructor calls no effect.",
+            "vendor/heyjordanparker/php-sharp-composer/app/Time/PureReading.sharp:7:50 incompatible-effects: `PureReading.moved` calls `DateTimeImmutable.modify`, which has the effect `Clock`, so the pure `Reading.moved` cannot accept it.",
+            "vendor/heyjordanparker/php-sharp-composer/app/Time/PureReading.sharp:9:26 incompatible-effects: `PureReading.made` reaches `Stamped.Stamped`, which calls `DateTimeImmutable.__construct` with the effect `Clock`, so the pure `Reading.made` cannot accept it.",
+            "vendor/heyjordanparker/php-sharp-composer/app/Time/Stamped.sharp:7:22 incompatible-effects: `Stamped.Stamped` calls `DateTimeImmutable.__construct`, which has the effect `Clock`, and a constructor has no effects. Help: Write `extern DateTimeImmutable.__construct uses none;` when `DateTimeImmutable`'s constructor calls no effect.",
         ]
     );
 }
@@ -22603,11 +22603,11 @@ fn a_date_member_that_can_read_the_clock_has_the_effect_clock() {
 #[test]
 fn a_name_lookup_of_php_has_the_effect_dns() {
     let lookup = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/Lookup.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Net/Lookup.sharp",
         "namespace Sharp.Net;\n\npublic interface Lookup\n{\n    string overHttp(string host) uses Http;\n\n    string overDns(string host) uses Dns;\n}\n",
     );
     let host_lookup = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/HostLookup.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Net/HostLookup.sharp",
         "namespace Sharp.Net;\n\npublic class HostLookup : Lookup\n{\n    public string overHttp(string host) => global.gethostbyname(host);\n\n    public string overDns(string host) => global.gethostbyname(host);\n}\n",
     );
 
@@ -22615,7 +22615,7 @@ fn a_name_lookup_of_php_has_the_effect_dns() {
     assert_eq!(
         effect_issues(&[host_lookup, lookup, BUILTINS]),
         [
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/HostLookup.sharp:5:44 incompatible-effects: `HostLookup.overHttp` calls `gethostbyname`, which has the effect `Dns`, so `uses Http` on `Lookup.overHttp` cannot accept it."
+            "vendor/heyjordanparker/php-sharp-composer/app/Net/HostLookup.sharp:5:44 incompatible-effects: `HostLookup.overHttp` calls `gethostbyname`, which has the effect `Dns`, so `uses Http` on `Lookup.overHttp` cannot accept it."
         ]
     );
 }
@@ -22653,7 +22653,7 @@ fn a_sharp_file_names_spl_file_info_through_its_import_and_reads_its_path_purely
 #[test]
 fn an_is_bool_test_of_a_false_or_resource_value_can_hold_after_or() {
     let temporary = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/IO/Temporary.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/IO/Temporary.sharp",
         "namespace Sharp.IO;\n\npublic class Temporary\n{\n    public bool missing()\n    {\n        const output = global.tmpfile();\n        const errorOutput = global.tmpfile();\n\n        return output is bool || errorOutput is bool;\n    }\n\n    public bool alone()\n    {\n        const errorOutput = global.tmpfile();\n\n        return errorOutput is bool;\n    }\n}\n",
     );
 
@@ -22665,11 +22665,11 @@ fn an_is_bool_test_of_a_false_or_resource_value_can_hold_after_or() {
 #[test]
 fn unpack_of_one_number_is_a_list_whatever_writes_its_format() {
     let order = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Order.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Order.sharp",
         "namespace Sharp;\n\npublic enum Order : string\n{\n    case Big = \"J\";\n    case Little = \"P\";\n}\n",
     );
     let bytes = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Packed.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Packed.sharp",
         "namespace Sharp;\n\npublic class Packed\n{\n    public static int? literal(string bytes) => global.unpack(\"J\", bytes) is [int value] ? value : null;\n\n    public static int? ordered(string bytes, Order order) => global.unpack(order.value, bytes) is [int value] ? value : null;\n}\n",
     );
 
@@ -22712,7 +22712,7 @@ fn a_php_built_in_class_is_the_name_a_misspelled_class_is() {
     }
 
     let library = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Data/Stamp.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Data/Stamp.sharp",
         "namespace Sharp.Data;\n\nimport DateTimeImmutable;\nimport PDO;\n\npublic class Stamp\n{\n    public string year(DateTimeImmutable moment) => moment.format(\"Y\");\n\n    public int drivers() => PDO.getAvailableDrivers().count();\n\n    public DateTimeImmutable? at(string text)\n    {\n        const parsed = DateTimeImmutable.createFromFormat(\"Y-m-d\", text);\n        return parsed is DateTimeImmutable ? parsed : null;\n    }\n\n    public PDO open() => new PDO(\"sqlite::memory:\");\n}\n",
     );
     assert_eq!(issues(library, &[]), Vec::<String>::new());
@@ -23639,8 +23639,8 @@ fn a_transient_disposable_taken_by_a_class_that_isnt_disposable_is_refused() {
 }
 
 const BEHAVIOR_LIBRARY: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Behavior.sharp",
-    include_str!("../../../../composer/library/Sharp/Behavior.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Behavior.sharp",
+    include_str!("../../../../composer/app/Behavior.sharp"),
 );
 
 /// Spec sections 6.1 and 6.4: a behavior's `get` and `set` are the property's accessors, so each reaches no effect, and
@@ -24306,28 +24306,28 @@ fn an_effect_object_is_created_only_in_a_module_binding() {
 /// The standard library's reflection of a class's members, spec section 25, as a project installs it.
 const REFLECTION: [(&str, &str); 7] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-        include_str!("../../../../composer/library/Sharp/ClassMembers.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ClassMembers.sharp",
+        include_str!("../../../../composer/app/ClassMembers.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Field.sharp",
-        include_str!("../../../../composer/library/Sharp/Field.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Field.sharp",
+        include_str!("../../../../composer/app/Field.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Method.sharp",
-        include_str!("../../../../composer/library/Sharp/Method.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Method.sharp",
+        include_str!("../../../../composer/app/Method.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Parameter.sharp",
-        include_str!("../../../../composer/library/Sharp/Parameter.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Parameter.sharp",
+        include_str!("../../../../composer/app/Parameter.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Property.sharp",
-        include_str!("../../../../composer/library/Sharp/Property.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Property.sharp",
+        include_str!("../../../../composer/app/Property.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Visibility.sharp",
-        include_str!("../../../../composer/library/Sharp/Visibility.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Visibility.sharp",
+        include_str!("../../../../composer/app/Visibility.sharp"),
     ),
     BUILTINS,
 ];
@@ -24691,20 +24691,20 @@ fn class_parse_of_an_open_or_a_final_class_is_pure() {
 /// The standard library's `Json`, `JsonValue`, `Query` and `Url`, which `Json.parse<T>` and `Query.parse<T>` run.
 const TEXT_READERS: [(&str, &str); 4] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Json.sharp",
+        include_str!("../../../../composer/app/Encoding/Json.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/JsonValue.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/JsonValue.sharp",
+        include_str!("../../../../composer/app/Encoding/JsonValue.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Query.sharp",
-        include_str!("../../../../composer/library/Sharp/Encoding/Query.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Query.sharp",
+        include_str!("../../../../composer/app/Encoding/Query.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/Url.sharp",
-        include_str!("../../../../composer/library/Sharp/Net/Url.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Net/Url.sharp",
+        include_str!("../../../../composer/app/Net/Url.sharp"),
     ),
 ];
 
@@ -25026,8 +25026,8 @@ fn a_static_method_keeps_its_effects() {
 #[test]
 fn attribute_data_and_rebuilding_from_it_are_pure() {
     let attribute_data = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/AttributeData.sharp",
-        include_str!("../../../../composer/library/Sharp/AttributeData.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/AttributeData.sharp",
+        include_str!("../../../../composer/app/AttributeData.sharp"),
     );
     let counting =
         ("app/Shop/Counting.sharp", "namespace App.Shop;\n\npublic interface Counting\n{\n    int count();\n}\n");
@@ -26219,12 +26219,12 @@ fn a_plain_php_to_string_is_the_classes_to_string() {
 fn interop_attributes_mark_static_methods_of_one_name_each() {
     let interop = [
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Import.sharp",
-            include_str!("../../../../composer/library/Sharp/Interop/Import.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Interop/Import.sharp",
+            include_str!("../../../../composer/app/Interop/Import.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Interop/Export.sharp",
-            include_str!("../../../../composer/library/Sharp/Interop/Export.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Interop/Export.sharp",
+            include_str!("../../../../composer/app/Interop/Export.sharp"),
         ),
         (
             "src/Demo/Other.sharp",
@@ -26878,20 +26878,20 @@ fn only_the_apps_top_module_binds_the_dispatcher() {
 
 /// The standard library's `Dispatcher`, as `sharp/composer/` ships it.
 const DISPATCHER: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp",
-    include_str!("../../../../composer/library/Sharp/Dispatcher.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Dispatcher.sharp",
+    include_str!("../../../../composer/app/Dispatcher.sharp"),
 );
 
 /// The standard library's `Test` attribute and `Expect` checks, which a test file's class marks and writes its tests
 /// with.
 const TESTING: [(&str, &str); 2] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-        include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+        include_str!("../../../../composer/app/Testing/Test.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-        include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+        include_str!("../../../../composer/app/Testing/Expect.sharp"),
     ),
 ];
 
@@ -26975,14 +26975,14 @@ fn code_without_a_body_allows_emit_with_uses_events() {
 
 /// The standard library's `Json`, as `sharp/composer/` ships it.
 const JSON: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Json.sharp",
-    include_str!("../../../../composer/library/Sharp/Encoding/Json.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Json.sharp",
+    include_str!("../../../../composer/app/Encoding/Json.sharp"),
 );
 
 /// The standard library's `JsonValue`, which `Json.parse` returns, as `sharp/composer/` ships it.
 const JSON_VALUE: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/JsonValue.sharp",
-    include_str!("../../../../composer/library/Sharp/Encoding/JsonValue.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Encoding/JsonValue.sharp",
+    include_str!("../../../../composer/app/Encoding/JsonValue.sharp"),
 );
 
 /// The checker reads which method writes its argument as JSON text from the `EncodedAsJson` mark on its parameter,
@@ -26991,7 +26991,7 @@ const JSON_VALUE: (&str, &str) = (
 #[test]
 fn a_parameter_marked_encoded_as_json_refuses_a_map_key_with_no_json_text() {
     let feed = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Encoding/Feed.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Encoding/Feed.sharp",
         "namespace Sharp.Encoding;\n\nimport Sharp.Internal.EncodedAsJson;\n\npublic static class Feed\n{\n    public static string write(int indent, [EncodedAsJson] Any? value) => Json.encode(value);\n}\n",
     );
     let report = (
@@ -27010,14 +27010,14 @@ fn a_parameter_marked_encoded_as_json_refuses_a_map_key_with_no_json_text() {
 
 /// The standard library's `Key`, as `sharp/composer/` ships it.
 const KEY: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Key.sharp",
-    include_str!("../../../../composer/library/Sharp/Key.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Key.sharp",
+    include_str!("../../../../composer/app/Key.sharp"),
 );
 
 /// The standard library's `Tag`, as `sharp/composer/` ships it.
 const TAG: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Tag.sharp",
-    include_str!("../../../../composer/library/Sharp/Tag.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Tag.sharp",
+    include_str!("../../../../composer/app/Tag.sharp"),
 );
 
 /// Spec section 10: `Json.encode` writes a struct or a class from the properties its `parse` reads, so a main
@@ -27109,14 +27109,14 @@ fn a_family_refuses_a_variant_without_a_name_a_name_twice_and_a_field_that_reads
 
 /// The standard library's `Events`, as `sharp/composer/` ships it.
 const EVENTS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Events.sharp",
-    include_str!("../../../../composer/library/Sharp/Events.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Events.sharp",
+    include_str!("../../../../composer/app/Events.sharp"),
 );
 
 /// The standard library's `Scope`, as `sharp/composer/` ships it.
 const SCOPE: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Scope.sharp",
-    include_str!("../../../../composer/library/Sharp/Scope.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Scope.sharp",
+    include_str!("../../../../composer/app/Scope.sharp"),
 );
 
 /// Spec section 32: the standard library's `Scope` analyzes clean, `Scope.run` awaits its body and returns its result
@@ -28475,11 +28475,11 @@ fn a_pattern_reads_no_local_and_names_the_when_that_compares_it() {
 /// The standard library's `Result` and `Error`, spec section 31, as a project reads them from `vendor/`.
 const RESULT_LIBRARY: [(&str, &str); 2] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Result.sharp",
         "namespace Sharp;\n\npublic enum Result<out T, out TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Error.sharp",
         "namespace Sharp;\n\npublic interface Error { string message { get; } }\n",
     ),
 ];
@@ -28487,16 +28487,16 @@ const RESULT_LIBRARY: [(&str, &str); 2] = [
 /// The standard library's `Result`, `Error` and `ParseError`, which every `parse` gives, spec sections 10 and 31.
 const PARSE_LIBRARY: [(&str, &str); 3] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        include_str!("../../../../composer/library/Sharp/Result.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Result.sharp",
+        include_str!("../../../../composer/app/Result.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
-        include_str!("../../../../composer/library/Sharp/Error.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Error.sharp",
+        include_str!("../../../../composer/app/Error.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp",
-        include_str!("../../../../composer/library/Sharp/ParseError.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ParseError.sharp",
+        include_str!("../../../../composer/app/ParseError.sharp"),
     ),
 ];
 
@@ -28784,12 +28784,12 @@ function run(Order $order): int
 #[test]
 fn a_struct_reads_a_value_as_text_and_a_json_value_through_their_own_parse() {
     let decimal = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Decimal.sharp",
-        include_str!("../../../../composer/library/Sharp/Decimal.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Decimal.sharp",
+        include_str!("../../../../composer/app/Decimal.sharp"),
     );
     let rounding = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/RoundingMode.sharp",
-        include_str!("../../../../composer/library/Sharp/RoundingMode.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/RoundingMode.sharp",
+        include_str!("../../../../composer/app/RoundingMode.sharp"),
     );
     let wallet = (
         "app/Shop/Wallet.sharp",

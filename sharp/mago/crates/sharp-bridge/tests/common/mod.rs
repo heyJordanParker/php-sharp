@@ -96,16 +96,16 @@ pub const FAILURES: (&str, &str) = (
 /// The standard library's `Result`, `Error` and `ParseError`, which every `parse` gives, spec sections 10 and 31.
 pub const PARSE_LIBRARY: [(&str, &str); 3] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
-        include_str!("../../../../../composer/library/Sharp/Result.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Result.sharp",
+        include_str!("../../../../../composer/app/Result.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
-        include_str!("../../../../../composer/library/Sharp/Error.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Error.sharp",
+        include_str!("../../../../../composer/app/Error.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp",
-        include_str!("../../../../../composer/library/Sharp/ParseError.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ParseError.sharp",
+        include_str!("../../../../../composer/app/ParseError.sharp"),
     ),
 ];
 
@@ -113,40 +113,40 @@ pub const PARSE_LIBRARY: [(&str, &str); 3] = [
 /// `parse` reads through `typeof(List<T>).parse`.
 pub const CLASS_MEMBERS: [(&str, &str); 6] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
-        include_str!("../../../../../composer/library/Sharp/ClassMembers.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/ClassMembers.sharp",
+        include_str!("../../../../../composer/app/ClassMembers.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Field.sharp",
-        include_str!("../../../../../composer/library/Sharp/Field.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Field.sharp",
+        include_str!("../../../../../composer/app/Field.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Method.sharp",
-        include_str!("../../../../../composer/library/Sharp/Method.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Method.sharp",
+        include_str!("../../../../../composer/app/Method.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Parameter.sharp",
-        include_str!("../../../../../composer/library/Sharp/Parameter.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Parameter.sharp",
+        include_str!("../../../../../composer/app/Parameter.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Property.sharp",
-        include_str!("../../../../../composer/library/Sharp/Property.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Property.sharp",
+        include_str!("../../../../../composer/app/Property.sharp"),
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Visibility.sharp",
-        include_str!("../../../../../composer/library/Sharp/Visibility.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Visibility.sharp",
+        include_str!("../../../../../composer/app/Visibility.sharp"),
     ),
 ];
 
 /// The standard library's `Sharp\Int`, with a `parse` that gives a `Result` as the library's does.
 pub const INT: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Int.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Int.sharp",
     "namespace Sharp;\n\npublic static class Int\n{\n    public static Result<int, ParseError> parse(Any? value) => Result.Ok(0);\n}\n",
 );
 
 /// The standard library's `Sharp\Float`, with a `parse` that gives a `Result` as the library's does.
 pub const FLOAT: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Float.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Float.sharp",
     "namespace Sharp;\n\npublic static class Float\n{\n    public static Result<float, ParseError> parse(Any? value) => Result.Ok(0.0);\n}\n",
 );
 

@@ -14,8 +14,8 @@ is_dir($folder) || mkdir($folder);
 file_put_contents("$folder/preload.php", "<?php const TESTS = " . var_export(__DIR__, true) . ";\n" . <<<'SCRIPT'
 
 require TESTS . '/harness/Attributes.php';
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentException.sharp';
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentOutOfRangeException.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/ArgumentException.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/ArgumentOutOfRangeException.sharp';
 require TESTS . '/ConstantValues/Plan.sharp';
 require TESTS . '/ConstantValues/Tier.sharp';
 require TESTS . '/ConstantValues/Rates.sharp';

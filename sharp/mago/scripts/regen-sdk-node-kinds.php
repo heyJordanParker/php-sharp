@@ -48,7 +48,7 @@ $sharp =
     . $cases
     . "}\n";
 
-$written = file_put_contents(__DIR__ . '/../../composer/library/Sharp/Analysis/Syntax/NodeKind.sharp', $sharp);
+$written = file_put_contents(__DIR__ . '/../../composer/app/Analysis/Syntax/NodeKind.sharp', $sharp);
 if ($written === false) {
     throw new RuntimeException('Unable to write the PHP# NodeKind declaration.');
 }

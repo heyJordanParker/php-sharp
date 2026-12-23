@@ -219,8 +219,8 @@ fn analyze_skips_a_member_whose_vendored_attribute_is_dynamically_accessed() {
     );
     write(
         &directory.path().join("vendor/heyjordanparker/php-sharp-composer"),
-        "library/Sharp/DynamicallyAccessed.sharp",
-        include_str!("../../composer/library/Sharp/DynamicallyAccessed.sharp"),
+        "app/DynamicallyAccessed.sharp",
+        include_str!("../../composer/app/DynamicallyAccessed.sharp"),
     );
     write(directory.path(), "vendor/acme/events/composer.json", "{\n    \"name\": \"acme/events\"\n}\n");
     write(
@@ -480,7 +480,7 @@ fn fix_adds_the_missing_extern_lines_to_the_declarations_file() {
 }
 
 /// The `composer.json` of the standard library's package.
-const LIBRARY_PACKAGE: &str = "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n";
+const LIBRARY_PACKAGE: &str = "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"app/\"}}}\n";
 
 /// The `composer.json` of a workspace whose test is about something other than spec section 5's strict rules, which run
 /// on every package that does not say it is a library.
@@ -828,7 +828,7 @@ fn compile_inlines_a_vendored_library_form_into_a_project_caller() {
     assert!(page.windows(b"mb_ucfirst".len()).any(|window| window == b"mb_ucfirst"), "the form is inlined");
 }
 
-/// Without a `composer.json` that names the package, `library/Sharp/` is project code: its namespace of the standard
+/// Without a `composer.json` that names the package, `app/` is project code: its namespace of the standard
 /// library is refused.
 #[test]
 fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_library() {
@@ -836,8 +836,8 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
     let root = directory.path();
     write(
         root,
-        "app/library/Sharp/Text/StringMembers.sharp",
-        include_str!("../../composer/library/Sharp/Text/StringMembers.sharp"),
+        "app/app/Text/StringMembers.sharp",
+        include_str!("../../composer/app/Text/StringMembers.sharp"),
     );
 
     let output = run(root, "build", &[]);
@@ -845,7 +845,7 @@ fn compile_refuses_extern_under_library_sharp_without_the_composer_json_of_the_l
 
     assert_eq!(output.status.code(), Some(1), "{printed}");
     assert!(
-        generation_file(&newest_generation(root).join("app/library/Sharp/Text/StringMembers.sharpc")).is_none(),
+        generation_file(&newest_generation(root).join("app/app/Text/StringMembers.sharpc")).is_none(),
         "{printed}"
     );
     assert!(printed.contains("reserved-name-outside-library"), "{printed}");
@@ -1024,7 +1024,7 @@ fn only_the_standard_library_is_checked_against_the_engine_s_php_version() {
     write(
         directory.path(),
         "composer.json",
-        r#"{"name": "heyjordanparker/php-sharp-composer", "require": {"php": "^8.4"}, "autoload": {"psr-4": {"Sharp\\": "library/Sharp/"}, "classmap": ["example/"]}}"#,
+        r#"{"name": "heyjordanparker/php-sharp-composer", "require": {"php": "^8.4"}, "autoload": {"psr-4": {"Sharp\\": "app/"}, "classmap": ["example/"]}}"#,
     );
     write(directory.path(), "example/composer.json", "{\n    \"name\": \"acme/example\"\n}\n");
     write(
@@ -1953,8 +1953,8 @@ fn write_behavior_project(root: &Path, extra: &[(&str, &str)]) {
     write(root, "vendor/heyjordanparker/php-sharp-composer/composer.json", LIBRARY_PACKAGE);
     write(
         root,
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Behavior.sharp",
-        include_str!("../../composer/library/Sharp/Behavior.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Behavior.sharp",
+        include_str!("../../composer/app/Behavior.sharp"),
     );
     release_library(&root.join("vendor/heyjordanparker/php-sharp-composer"));
     write(root, "src/App/Shop/Behavior.sharp", BEHAVIOR_CLASS);

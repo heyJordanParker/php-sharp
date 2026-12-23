@@ -125,7 +125,7 @@ impl Shared {
     /// project's own, as `mago compile` loads a package's PHP# files, so its forms come from the files the compile
     /// accepts.
     fn new() -> Self {
-        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../composer/library").canonicalize().unwrap();
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../composer/app").canonicalize().unwrap();
         let mut database = Database::new(DatabaseConfiguration::new(&library, vec![], vec![], vec![], vec![]));
         let mut sources = Vec::new();
         files_of(&library, "sharp", &mut sources);

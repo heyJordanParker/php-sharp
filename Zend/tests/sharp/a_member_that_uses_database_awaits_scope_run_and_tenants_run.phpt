@@ -21,7 +21,7 @@ $counter = static fn (string $class, string $import, string $call) => <<<SHARP
     }
     SHARP;
 $files = [
-    'composer.json' => '{"type": "library", "require": {"heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/library/"]}}',
+    'composer.json' => '{"type": "library", "require": {"heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/app/"]}}',
     "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
     'Demo/Counter.sharp' => "namespace Demo;\n\nimport Sharp.Data.Database;\n\npublic interface Counter\n{\n    async int count() uses Database;\n}\n",
     'Demo/Tenant.sharp' => "namespace Demo;\n\npublic class Tenant\n{\n}\n",

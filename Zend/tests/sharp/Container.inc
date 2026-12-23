@@ -19,8 +19,8 @@ function container_project(string $name, array $files = []): string
 // class of Sharp from the library's.
 function container_load(string $root): void
 {
-    $library = library_folder() . '/library';
-    Sharp\Internal\readModule("$library/Sharp/Module.sharp");
+    $library = library_folder() . '/app';
+    Sharp\Internal\readModule("$library/Module.sharp");
     // The class map names the standard library's classes in the engine's library, which a test's copy stands for.
     $engine = Sharp\Internal\libraryFolder();
     $classes = array_map(
@@ -34,7 +34,7 @@ function container_load(string $root): void
         $file = str_replace('\\', '/', $class) . '.sharp';
 
         return match (true) {
-            str_starts_with($class, 'Sharp\\') => "$library/$file",
+            str_starts_with($class, 'Sharp\\') => "$library/" . substr($file, strlen('Sharp/')),
             default => "$root/" . lcfirst($file),
         };
     };

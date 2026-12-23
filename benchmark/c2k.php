@@ -74,7 +74,7 @@ const HAPPENED = <<<'SHARP'
 /** The host's reading of `App\Rules\Naming`'s message as it loads, through the classes' compiled files. */
 const LOADS_NAMING = <<<'PHP'
     spl_autoload_register(static function (string $class): void {
-        $folders = ['Sharp\\' => '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/', 'App\\' => '/app/'];
+        $folders = ['Sharp\\' => '/vendor/heyjordanparker/php-sharp-composer/app/', 'App\\' => '/app/'];
         foreach ($folders as $prefix => $folder) {
             if (str_starts_with($class, $prefix)) {
                 require dirname(__DIR__) . $folder . str_replace('\\', '/', substr($class, strlen($prefix))) . '.sharp';

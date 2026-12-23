@@ -57,7 +57,7 @@ Rejected: a message that looks for `vendor/bin/sharp` first and names what it fi
 ## Verification
 
 - `sharp/bin/test` on the `.phpt` files whose texts change.
-- `git grep vendor/bin/sharp -- ext sapi sharp/mago/src 'sharp/mago/crates/*/src' sharp/composer/library` finds nothing. It finds 16 lines today, `new key` and `MAGO_LOG=debug` among them.
+- `git grep vendor/bin/sharp -- ext sapi sharp/mago/src 'sharp/mago/crates/*/src' sharp/composer/app` finds nothing. It finds 16 lines today, `new key` and `MAGO_LOG=debug` among them.
 
 ## Done when
 

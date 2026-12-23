@@ -17,13 +17,13 @@ class PlainPair
 {
 }
 class_alias(PlainPair::class, 'App\Pair');
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/InvalidOperationException.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/InvalidOperationException.sharp';
 require TESTS . '/TypeArgumentsAlias/Twin.sharp';
 require TESTS . '/TypeArgumentsAlias/Maker.sharp';
 class_alias(Aliased\Twin::class, 'App\Node');
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp';
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp';
-require TESTS . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParseError.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/Error.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/Result.sharp';
+require TESTS . '/vendor/heyjordanparker/php-sharp-composer/app/ParseError.sharp';
 require TESTS . '/Demo/Stamp.sharp';
 require TESTS . '/harness/Probe.php';
 require TESTS . '/harness/Reach.php';

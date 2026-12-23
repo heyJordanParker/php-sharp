@@ -16,7 +16,7 @@ define('SHARP_LIBRARY', __DIR__);
 // each compiled file was built for as it loads the file, so an engine the library wasn't built for refuses the first
 // PHP# class, with the library's version.
 if (function_exists('Sharp\Internal\readModule')) {
-    \Sharp\Internal\readModule(__DIR__ . '/library/Sharp/Module.sharp');
+    \Sharp\Internal\readModule(__DIR__ . '/app/Module.sharp');
 }
 
 // Each project whose Composer autoloader is registered, and the one this package is installed in, by the folder of its
@@ -55,7 +55,7 @@ $includeFile = Closure::bind(static function (string $file): void {
 
 $findFile = static function (string $class): ?string {
     $path = strtr($class, '\\', DIRECTORY_SEPARATOR) . '.sharp';
-    if (str_starts_with($class, 'Sharp\\') && is_file($file = __DIR__ . '/library/' . $path)) {
+    if (str_starts_with($class, 'Sharp\\') && is_file($file = __DIR__ . '/app/' . substr($path, 6))) {
         return $file;
     }
 
