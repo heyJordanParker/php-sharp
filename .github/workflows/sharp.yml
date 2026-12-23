@@ -896,7 +896,6 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -920,18 +919,12 @@ jobs:
             /sharp/docker/tools/Dockerfile
             /sharp/docker/lean-imports
             /sharp/docker/closure.lean
+            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
+            /sharp/mago/Cargo.toml
             /sharp/composer/
             /benchmark/speed.php
             /benchmark/c2k.php
             /benchmark/laws/
-            # sharp/bin/library-speed builds sharp/runtime's benches in sharp/mago's workspace.
-            /sharp/.cargo/
-            /sharp/mago/
-            /sharp/runtime/
-            /ext/sharp/
-            /ext/pcre/pcre2lib/
-            /benchmark/natives.php
-            /benchmark/natives-lines.php
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -960,8 +953,6 @@ jobs:
           sharp/docker/run env CARGO_TARGET_DIR=/src/sharp/build/speed SPEED_BASELINE=/src/sharp/build/speed/baseline \
             SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_PROFILE=/src/sharp/build/speed/profile \
             SPEED_COMMIT="$COMMIT" sharp/bin/check speed
-      - name: Time each library function against PHP's and Rust's
-        run: sharp/bin/library-speed
       # benchmark/speed.php prints each count that rose past its bar and exits 0, and writes the lines as `rises`.
       - name: Read each rise the count printed
         id: rises
