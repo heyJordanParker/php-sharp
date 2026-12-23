@@ -41,7 +41,6 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
     let mut out = Vec::new();
     let mut values = values.iter();
     for (code, count) in entries(format) {
-        out.reserve(count.unwrap_or(values.len()).min(values.len()) * 8);
         let few = ValueError(match code {
             b'C' => "Type C: too few arguments",
             b'N' => "Type N: too few arguments",
@@ -55,11 +54,16 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
             return Err(few);
         };
         values = after.iter();
+        // Most values are ints already, which the loop reads with no call.
+        let mut int = |value: Scalar<'_>| match value {
+            Scalar::Int(value) => value,
+            other => other.to_int(warn),
+        };
         match code {
-            b'C' => out.extend(taken.iter().map(|value| value.to_int(warn) as u8)),
-            b'N' => append(&mut out, taken, |value| (value.to_int(warn) as u32).to_be_bytes()),
-            b'J' => append(&mut out, taken, |value| value.to_int(warn).to_be_bytes()),
-            b'P' => append(&mut out, taken, |value| value.to_int(warn).to_le_bytes()),
+            b'C' => out.extend(taken.iter().map(|&value| int(value) as u8)),
+            b'N' => append(&mut out, taken, |value| (int(value) as u32).to_be_bytes()),
+            b'J' => append(&mut out, taken, |value| int(value).to_be_bytes()),
+            b'P' => append(&mut out, taken, |value| int(value).to_le_bytes()),
             _ => append(&mut out, taken, |value| value.to_float().to_le_bytes()),
         }
     }
@@ -75,7 +79,11 @@ fn append<const SIZE: usize>(
     values: &[Scalar<'_>],
     mut bytes: impl FnMut(Scalar<'_>) -> [u8; SIZE],
 ) {
-    out.extend(values.iter().flat_map(|&value| bytes(value)));
+    if out.is_empty() {
+        *out = values.iter().flat_map(|&value| bytes(value)).collect();
+    } else {
+        out.extend(values.iter().flat_map(|&value| bytes(value)));
+    }
 }
 
 /// PHP's `unpack` of `data` from `offset` with one code, as its array's values, whose keys count from 1, or `None`
