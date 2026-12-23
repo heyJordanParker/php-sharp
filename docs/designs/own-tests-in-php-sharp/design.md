@@ -6,7 +6,7 @@ The thread is #th_rri3sryoj3dz.
 
 The agents who build PHP# don't use its `[Test]` and `sharp test` for the language and its library. So a fault in them reaches a project first: constructor could not test on a real database, and we didn't know. On `master`, 549 of PHP#'s tests are `.phpt` files, each a plain PHP program that PHP's `run-tests.php` runs and whose printed text is compared. 82 more are PHP# programs whose printed text is compared. They need PHP, which leaves PHP# with #th_ika7yk3twbiz. They also cost about 375 of the suite's 1,800 processor seconds, #th_qxth7y5icvig-4q1d.
 
-Source: Jordan, 12-23, "Also, separately, our php# tests need to be in php#." and 11-25, "we hsould be using php# as much as humanly possible internally, not fucking php."
+Source: the language owner, 12-23, "Also, separately, our php# tests need to be in php#." and 11-25, "we hsould be using php# as much as humanly possible internally, not fucking php."
 
 ## The standard library
 
