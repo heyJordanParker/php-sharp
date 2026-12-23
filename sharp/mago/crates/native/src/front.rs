@@ -975,8 +975,15 @@ impl<'program> Front<'program, '_> {
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
-            Hint::Identifier(name) => Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new()),
-            Hint::Generic(generic) if !generic.is_iterable() && generic.case.is_none() => {
+            // A name the resolver gives no class, as a built-in type's.
+            Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
+                Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
+            }
+            Hint::Generic(generic)
+                if !generic.is_iterable()
+                    && generic.case.is_none()
+                    && self.checked.names().resolve(&generic.name).is_some() =>
+            {
                 let arguments = generic
                     .type_arguments
                     .arguments
