@@ -12,6 +12,7 @@ rust-version.workspace = true
 workspace = "../mago"
 # Every integration test is a module of tests/main.rs, so the crate links one test binary.
 autotests = false
+autobenches = false
 
 [lints]
 workspace = true
@@ -19,6 +20,11 @@ workspace = true
 [[test]]
 name = "sharp-runtime"
 path = "tests/main.rs"
+
+[[bench]]
+name = "ours"
+path = "benches/ours.rs"
+harness = false
 
 [dependencies]
 crc32fast = "1.5"
