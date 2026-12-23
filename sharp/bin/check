@@ -1994,7 +1994,7 @@ land_fixture() {
   # The release a land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of gh is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   chmod +x "$folder/bin/gh"
 }
 land_in() {
@@ -2042,6 +2042,71 @@ land_refuses_what_spec_guard_refuses() {
     echo "sharp/bin/land refused a commit Spec guard refuses without the guard's words: $printed" >&2
     return 1
   fi
+}
+# sharp/bin/land-free refuses a thread while another thread's run is ahead of it, and only then, and sharp/bin/land
+# makes no commit and pushes nothing on that refusal. The fake gh answers with the run each case records.
+land_refuses_while_a_run_is_ahead() {
+  local folder="$TMPDIR/land-free" printed head older run status conclusion ago branch expected now=2000000000 failed=0
+  land_fixture "$folder"
+  # The other thread's land head: its change and its release commit on master's tip.
+  git -C "$folder/tree" switch -q -c other
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: theirs"
+  git -C "$folder/tree" commit -q --allow-empty -m "release: 0.1.1" -m "Version: 0.1.1"
+  head=$(git -C "$folder/tree" rev-parse HEAD)
+  git -C "$folder/tree" push -q origin "HEAD:refs/heads/land/other"
+  git -C "$folder/tree" switch -q -c mine HEAD~2
+  # Each case: what it is, the run's status, conclusion, seconds since it ended, branch, and land-free's exit status.
+  while IFS='|' read -r run status conclusion ago branch expected; do
+    printf '7 %s %s %s %s %s\n' "$head" "$branch" "$status" "$conclusion" "$((now - ago))" > "$folder/bin/runs"
+    status=0
+    printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)" || status=$?
+    if ((status != expected)); then
+      echo "sharp/bin/land-free exited $status, not $expected, on $run, and printed: $printed" >&2
+      failed=1
+    elif ((expected == 1)) && [[ $printed != *"Run 7 checks land/other on master "*", so only one of you can land."* ]]; then
+      echo "sharp/bin/land-free didn't name the run ahead on $run: $printed" >&2
+      failed=1
+    fi
+  done <<'CASES'
+another thread's running run|in_progress|null|0|land/other|1
+a run that passed 5 minutes ago|completed|success|300|land/other|1
+a run that passed 19 minutes 59 seconds ago|completed|success|1199|land/other|1
+a run that passed 20 minutes ago|completed|success|1200|land/other|0
+a run that passed 21 minutes ago|completed|success|1260|land/other|0
+a run whose branch was deleted|completed|success|300|land/gone|0
+a failed run|completed|failure|300|land/other|0
+a cancelled run|completed|cancelled|300|land/other|0
+the builder's own run|in_progress|null|0|land/mine|0
+CASES
+  # A thread's second run on one master keeps nobody out.
+  printf '8 %s land/other in_progress null %s\n7 %s land/other completed failure %s\n' \
+    "$head" "$now" "$head" "$now" > "$folder/bin/runs"
+  if ! printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)"; then
+    echo "sharp/bin/land-free refused on a thread's second run on this master: $printed" >&2
+    failed=1
+  fi
+  printf '7 %s land/other in_progress null %s\n' "$head" "$now" > "$folder/bin/runs"
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: mine"
+  note_passed "$folder" mine
+  older=$(git -C "$folder/tree" rev-parse HEAD)
+  if printed="$(land_in "$folder" mine "chore: mine")"; then
+    echo "sharp/bin/land landed while a run was ahead, and printed: $printed" >&2
+    failed=1
+  fi
+  not_pushed "$folder" mine || failed=1
+  if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$older" ]]; then
+    echo "sharp/bin/land made a commit while a run was ahead." >&2
+    failed=1
+  fi
+  # A run on an older master keeps nobody out.
+  git -C "$folder/tree" switch -q -c newer "$head~2"
+  git -C "$folder/tree" commit -q --allow-empty -m "release: 0.1.2" -m "Version: 0.1.2"
+  git -C "$folder/tree" push -q origin HEAD:refs/heads/master
+  if ! printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)"; then
+    echo "sharp/bin/land-free refused on a run on an older master: $printed" >&2
+    failed=1
+  fi
+  return "$failed"
 }
 # Writes the note sharp/bin/check pre-land writes on the fixture's commit, where its land of <thread> reads it.
 note_passed() {
@@ -2276,6 +2341,7 @@ gate_mago_checks() {
   step land_refuses_unformatted_rust
   step land_refuses_a_commit_with_no_note
   step land_refuses_what_spec_guard_refuses
+  step land_refuses_while_a_run_is_ahead
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked

@@ -125,6 +125,9 @@ while read -r run head; do
 done < <(sharp/bin/network gh api \
   "repos/{owner}/{repo}/actions/workflows/sharp.yml/runs?branch=land/$thread&event=push&per_page=100" \
   --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | "\(.id) \(.head_sha)"')
+# Only one of two runs on the same master can land, and the lost one holds the machines the other needs, so the land
+# makes no commit while another thread's run is ahead.
+sharp/bin/land-free "$thread" >&2
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
 made=$(git rev-parse HEAD)
