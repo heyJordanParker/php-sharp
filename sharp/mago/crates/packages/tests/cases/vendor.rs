@@ -139,3 +139,27 @@ fn a_package_the_lock_drops_leaves_vendor() {
     let psr4 = fs::read_to_string(project.join("vendor/composer/autoload_psr4.php")).unwrap();
     assert!(!psr4.contains("acme/log"), "{psr4}");
 }
+
+/// As Laravel's script for Composer's `post-autoload-dump` does, so a published app never loads the providers of a
+/// package its `vendor/` doesn't hold.
+#[test]
+fn an_install_of_laravel_clears_the_package_caches_of_the_one_before() {
+    let project = cache("vendor-laravel");
+    let caches = ["bootstrap/cache/packages.php", "bootstrap/cache/services.php"].map(|file| project.join(file));
+    fs::create_dir_all(project.join("bootstrap/cache")).unwrap();
+    for cache in &caches {
+        fs::write(cache, "<?php return [];\n").unwrap();
+    }
+
+    restore(&project, LOCK);
+    assert!(caches.iter().all(|cache| cache.is_file()), "a project with no Laravel keeps them");
+
+    let lock = Lock::parse(&LOCK.replace("acme/log", "laravel/framework")).unwrap();
+    let files = fixtures().join("packages/acme/log");
+    let framework = lock.packages.iter().find(|package| package.name == "laravel/framework").unwrap();
+    let fetched = [Fetched { package: framework, files: &files, editable: false, mirrored: false }];
+    let autoload = json!({});
+    write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &autoload }, &fetched, true).unwrap();
+
+    assert!(!caches.iter().any(|cache| cache.exists()));
+}
