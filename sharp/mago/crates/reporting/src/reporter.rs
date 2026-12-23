@@ -162,8 +162,7 @@ impl Reporter {
 }
 
 /// The issues with each span in a `.sharphtml` file moved from the PHP# class the file lowers to onto the file's own
-/// bytes, so each formatter points at the line and the column the author wrote. An edit in such a file is left out,
-/// since its text edits the class and not the file.
+/// bytes, so each formatter points at the line and the column the author wrote.
 fn in_contents(issues: IssueCollection, database: &ReadDatabase) -> IssueCollection {
     issues
         .into_iter()
@@ -179,7 +178,6 @@ fn in_contents(issues: IssueCollection, database: &ReadDatabase) -> IssueCollect
                 annotation.span.start.offset = file.contents_offset(annotation.span.start.offset, false);
                 annotation.span.end.offset = file.contents_offset(annotation.span.end.offset, true);
             }
-            issue.edits.retain(|file_id, _| database.get_ref(file_id).is_ok_and(|file| file.lowered().is_none()));
 
             issue
         })

@@ -78,6 +78,22 @@ use crate::externs::Externs;
 use crate::externs::psr4_roots;
 use crate::utils;
 
+/// The issues, each without its edits when one of them is in a view. An edit counts in the text the parser reads, which
+/// for a view is the PHP# class it lowers to and not the file, and applying the other edits alone would leave the fix
+/// half done.
+fn without_view_edits(issues: IssueCollection, database: &Database<'_>) -> IssueCollection {
+    issues
+        .into_iter()
+        .map(|mut issue| {
+            if issue.edits.keys().any(|file| database.get_ref(file).is_ok_and(|file| file.lowered().is_some())) {
+                issue.edits.clear();
+            }
+
+            issue
+        })
+        .collect()
+}
+
 /// Core issue processor for reporting and fixing analysis issues.
 ///
 /// This processor is the main service for handling issues found during linting,
@@ -230,6 +246,8 @@ impl IssueProcessor {
                 );
             }
         }
+
+        let issues = without_view_edits(issues, database);
 
         if self.fix {
             self.handle_fix_mode(orchestrator, database, issues)

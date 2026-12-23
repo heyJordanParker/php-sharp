@@ -219,3 +219,15 @@ fn a_sharp_file_ignores_the_project_formatter_settings() {
     assert_eq!(formatted_sharp, sharp);
     assert!(formatted_php.contains("class Shop {\n  public function first(): int"), "{formatted_php}");
 }
+
+/// A view formats to its own bytes, whether or not the lowering refuses it, since the formatter reads the PHP# class it
+/// lowers to.
+#[test]
+fn a_view_formats_to_its_own_bytes() {
+    for view in [
+        "<h1>@this.title</h1>\n\n@code {\n    [Parameter] public string title { get; init; }\n}\n",
+        "<h1>@this.title\n",
+    ] {
+        assert_eq!(format_with("HomePage.sharphtml", view.as_bytes(), FormatSettings::default()).unwrap(), view);
+    }
+}

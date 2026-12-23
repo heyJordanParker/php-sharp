@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 
+use mago_allocator::Arena;
 use mago_allocator::LocalArena;
 
 use mago_database::file::File;
@@ -101,6 +102,11 @@ impl<'arena> Formatter<'arena> {
     ///
     /// Returns the first [`ParseError`] if the file's content contains syntax errors.
     pub fn format_file<'ctx>(&self, file: &'ctx File) -> Result<&'arena [u8], ParseError<'arena>> {
+        // A view's code is the PHP# class it lowers to, and what that formats to is no view, so the view stays as it is.
+        if file.lowered().is_some() {
+            return Ok(self.arena.alloc_slice_copy(file.contents()));
+        }
+
         let program = parse_file_with_settings(self.arena, file, self.parser_settings);
         if let Some(error) = program.errors.first() {
             return Err(*error);

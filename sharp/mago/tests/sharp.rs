@@ -707,6 +707,16 @@ fn a_view_refuses_a_member_the_view_does_not_have() {
 }
 
 #[test]
+fn a_view_quotes_a_call_that_misses_await_as_the_author_wrote_it() {
+    let errors = view_errors(
+        "Paused.sharphtml",
+        "<p>x</p>\n\n@code {\n    public void go()\n    {\n        this.pause();\n    }\n\n    public async void pause() {}\n}\n",
+    );
+
+    assert!(errors.iter().any(|error| error.contains("`this.pause()`")), "{errors:?}");
+}
+
+#[test]
 fn a_view_refuses_to_print_a_value_that_is_not_text_and_says_to_format_it() {
     let errors = view_errors(
         "Created.sharphtml",

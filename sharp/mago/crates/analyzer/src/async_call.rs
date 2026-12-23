@@ -386,7 +386,7 @@ fn report_second_await<'ctx>(
 fn async_declaration(context: &Context<'_, '_>, method: &FunctionLikeMetadata) -> Option<(String, u32)> {
     let name_span = method.name_span?;
     let returned = method.return_type_declaration_metadata.as_ref()?.span;
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
     let mut depth = 0u32;
     let mut end = name_span.end.offset as usize;
     for (offset, byte) in contents.iter().enumerate().skip(name_span.end.offset as usize) {
@@ -434,7 +434,7 @@ pub(crate) fn in_old_migration_up(context: &Context<'_, '_>, block_context: &Blo
 }
 
 pub(crate) fn text(context: &Context<'_, '_>, span: Span) -> String {
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
 
     String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
         .into_owned()
@@ -568,7 +568,7 @@ fn awaited_in_turn(
         return None;
     }
     let statement = enclosing.start.offset as usize;
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
     let line = contents.get(..statement)?.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
     let indent = String::from_utf8_lossy(contents.get(line..statement)?).into_owned();
     if !indent.chars().all(char::is_whitespace) {
@@ -597,7 +597,7 @@ fn import_line(context: &Context<'_, '_>, sentence: &str) -> Option<TextEdit> {
     if !line.starts_with("import ") || line.contains('`') || line.contains(" as ") {
         return None;
     }
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
     let mut offset = 0;
     let mut after = None;
     for text in contents.split(|byte| *byte == b'\n') {
@@ -753,7 +753,7 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
     if compound {
         context.compound_async_origins.insert(origin);
     }
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
     let line_start =
         contents[..origin.start.offset as usize].iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
     let prefix = String::from_utf8_lossy(&contents[line_start..origin.start.offset as usize]).trim_start().to_owned();

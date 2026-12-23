@@ -258,7 +258,7 @@ fn written(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
         return String::from_utf8_lossy(text).into_owned();
     }
     let span = value.span();
-    let contents = context.source_file.contents();
+    let contents = context.source_file.sharp_source();
 
     String::from_utf8_lossy(contents.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default())
         .into_owned()

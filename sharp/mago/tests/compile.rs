@@ -7393,6 +7393,51 @@ fn a_build_prints_the_refusals_of_a_hosts_file_whose_emits_need_async_and_no_eng
     }
 }
 
+/// `sharp format` writes no view: a new web project keeps every byte of its view, also one with a call that misses
+/// `await`, while a `.sharp` file beside it is formatted.
+#[test]
+fn format_leaves_every_view_as_its_author_wrote_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let sharp = |folder: &Path, arguments: &[&str]| {
+        process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never"])
+                .args(arguments)
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(folder),
+        )
+        .unwrap()
+    };
+    let created = sharp(directory.path(), &["new", "web", "shop"]);
+    assert!(created.status.success(), "{}", printed(&created));
+    let root = directory.path().join("shop");
+    let view = root.join("app/Home/HomePage.sharphtml");
+    let route = root.join("app/Home/HomeRoute.sharp");
+    let written = std::fs::read_to_string(&view).unwrap();
+    let routed = std::fs::read_to_string(&route).unwrap();
+    std::fs::write(&route, routed.replace("namespace App.Home;\n\n", "namespace App.Home;\n\n\n\n")).unwrap();
+
+    let formatted = sharp(&root, &["format"]);
+    let checked = sharp(&root, &["format", "--verify-no-changes"]);
+
+    assert!(formatted.status.success(), "{}", printed(&formatted));
+    assert_eq!(std::fs::read_to_string(&view).unwrap(), written, "{}", printed(&formatted));
+    assert_eq!(std::fs::read_to_string(&route).unwrap(), routed, "{}", printed(&formatted));
+    assert!(checked.status.success(), "{}", printed(&checked));
+
+    let unawaited = written.replace(
+        "@code {\n",
+        "@code {\n    public void go()\n    {\n        this.pause();\n    }\n\n    public async void pause() {}\n\n",
+    );
+    std::fs::write(&view, &unawaited).unwrap();
+
+    let formatted = sharp(&root, &["format"]);
+
+    assert_eq!(std::fs::read_to_string(&view).unwrap(), unawaited, "{}", printed(&formatted));
+    assert!(!printed(&formatted).contains("This is a bug in Mago"), "{}", printed(&formatted));
+}
+
 /// A host that fails to start doesn't stop `sharp format`: a project whose host loads a file with an `emit` in a
 /// method that isn't `async` is upgraded by one `sharp format`, which makes the method `async` and awaits the `emit`
 /// without that host, and the build after it starts the host and passes.

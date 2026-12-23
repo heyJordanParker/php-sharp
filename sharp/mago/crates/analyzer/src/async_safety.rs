@@ -73,7 +73,7 @@ pub(crate) fn check_method<'ctx, 'arena>(
             names: context.resolved_names,
             codebase: context.codebase,
             artifacts,
-            source: context.source_file.contents(),
+            source: context.source_file.sharp_source(),
             class,
             method_name: method_display(class, method),
             awaited: None,

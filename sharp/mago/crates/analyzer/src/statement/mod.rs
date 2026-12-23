@@ -786,7 +786,7 @@ fn analyze_emit<'ctx, 'arena>(
             let written = String::from_utf8_lossy(
                 context
                     .source_file
-                    .contents()
+                    .sharp_source()
                     .get(emit.span().start.offset as usize..emit.terminator.span().start.offset as usize)
                     .unwrap_or_default(),
             )

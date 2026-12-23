@@ -1121,7 +1121,7 @@ pub(super) fn encode_after_file_analysis_request(
         backend,
         node_analysis_requirements
             .is_some_and(NodeAnalysisRequirements::includes_source_text)
-            .then_some(file.contents()),
+            .then_some(file.sharp_source()),
     )?;
     Ok(writer.finish())
 }
@@ -1151,7 +1151,7 @@ pub(super) fn encode_after_file_analysis_batch_request(
                             session.generation()
                         ))
                     })?
-                    .contents(),
+                    .sharp_source(),
             )
         } else {
             None
@@ -1608,7 +1608,7 @@ pub(super) fn handle_analysis_query(
                     ))
                 })?;
 
-            writer.write_bytes(source.contents())?;
+            writer.write_bytes(source.sharp_source())?;
             file.write_source_snapshot(&mut writer)?;
         }
         value => return Err(protocol(format!("unknown analysis query operation {value}"))),

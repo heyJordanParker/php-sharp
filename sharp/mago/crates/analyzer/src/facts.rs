@@ -461,7 +461,7 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
                 PatternMatchArm::Pattern(arm) => {
                     let span = arm.pattern.span();
                     let pattern = word(
-                        &self.context.source_file.contents()[span.start.offset as usize..span.end.offset as usize],
+                        &self.context.source_file.sharp_source()[span.start.offset as usize..span.end.offset as usize],
                     );
                     let test = Term::Is { subject: Box::new(subject.clone()), pattern };
                     taken.learn(&test, true);
@@ -769,7 +769,7 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
     fn term(&mut self, expression: &Expression<'arena>) -> Term {
         let source = TermSource {
             names: self.context.resolved_names,
-            code: self.context.source_file.contents(),
+            code: self.context.source_file.sharp_source(),
             parameters: &[],
         };
         let term = source.term(expression);
@@ -790,7 +790,7 @@ impl<'ast, 'arena: 'ast> Path<'_, '_, 'arena> {
 
     fn source(&self, span: Span) -> String {
         String::from_utf8_lossy(
-            &self.context.source_file.contents()[span.start.offset as usize..span.end.offset as usize],
+            &self.context.source_file.sharp_source()[span.start.offset as usize..span.end.offset as usize],
         )
         .into_owned()
     }

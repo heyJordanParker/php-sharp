@@ -164,7 +164,7 @@ pub fn scan_method<'arena>(
         let parameters: Vec<u32> =
             method.parameter_list.parameters.iter().map(|parameter| parameter.variable.span.start.offset).collect();
         let source =
-            TermSource { names: context.resolved_names, code: context.file.contents(), parameters: &parameters };
+            TermSource { names: context.resolved_names, code: context.file.sharp_source(), parameters: &parameters };
         metadata.condition = method.condition.map(|condition| Box::new(source.term(condition.expression)));
         // A `when` is a throw, its method's first statement.
         if metadata.condition.is_some() {
