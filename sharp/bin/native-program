@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods and objects. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces and structs. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -106,6 +106,11 @@ public class Commands
         }
         this.console.writeLine(`tally ${tally.result()}`);
         this.console.writeLine(`area ${this.area(new Square(3)) + this.area(new Rectangle(4, 5))}`);
+        let start = new Point { x: 1, y: 2 };
+        let moved = start.moved(2, 0);
+        let same = moved == new Point { x: 3, y: 2 } ? 1 : 0;
+        let differs = moved != start ? 1 : 0;
+        this.console.writeLine(`point ${start.x} ${moved.x} ${moved.y}, same ${same}, differs ${differs}`);
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -213,6 +218,17 @@ internal class Rectangle : Shape
     }
 }
 SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    internal int x { get; init; }
+    internal int y { get; init; }
+
+    internal Point moved(int dx, int dy) => this with { x: this.x + dx, y: this.y + dy };
+}
+SHARP
 "$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 status=0
 "$project/numbers" > numbers.out 2> numbers.err || status=$?
@@ -224,6 +240,7 @@ bits 23, shifted -4, past 0
 larger 120, held 3, turns 4, gcd 12
 tally 999999999999
 area 29
+point 1 3 2, same 1, differs 1
 OUTPUT
 diff - numbers.err <<'ERROR'
 Uncaught DivisionByZeroError: division by zero
