@@ -1,5 +1,7 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::string::addcslashes;
 use sharp_runtime::string::bin2hex;
+use sharp_runtime::string::chr;
 use sharp_runtime::string::crc32;
 use sharp_runtime::string::explode;
 use sharp_runtime::string::implode;
@@ -7,9 +9,14 @@ use sharp_runtime::string::ord;
 use sharp_runtime::string::rtrim;
 use sharp_runtime::string::str_contains;
 use sharp_runtime::string::str_ends_with;
+use sharp_runtime::string::str_replace;
 use sharp_runtime::string::str_starts_with;
 use sharp_runtime::string::strlen;
+use sharp_runtime::string::strpbrk;
 use sharp_runtime::string::strpos;
+use sharp_runtime::string::strrpos;
+use sharp_runtime::string::strtolower;
+use sharp_runtime::string::strtr;
 use sharp_runtime::string::substr;
 use sharp_runtime::string::trim;
 
@@ -132,4 +139,36 @@ fn explode_counts_its_limit_from_either_end() {
 
     let empty = ValueError("explode(): Argument #1 ($separator) must not be empty");
     assert_eq!(explode(b"", b"a", i64::MAX), Err(empty));
+}
+
+#[test]
+fn chr_wraps_and_strtolower_lowers_ascii() {
+    let mut warnings = 0;
+
+    assert_eq!(chr(65, &mut |_| warnings += 1), b'A');
+    assert_eq!(chr(-191, &mut |_| warnings += 1), b'A');
+    assert_eq!(warnings, 1);
+    assert_eq!(strtolower(b"AbC\xC3\x89"), b"abc\xC3\x89");
+}
+
+#[test]
+fn strpbrk_and_strrpos_search_bytes() {
+    assert_eq!(strpbrk(b"a=b;c", b";="), Ok(Some(b"=b;c".as_slice())));
+    assert_eq!(strpbrk(b"abc", b";"), Ok(None));
+    assert_eq!(
+        strpbrk(b"abc", b""),
+        Err(ValueError("strpbrk(): Argument #2 ($characters) must be a non-empty string"))
+    );
+    assert_eq!(strrpos(b"a.b.c", b"."), Some(3));
+    assert_eq!(strrpos(b"abc", b""), Some(3));
+    assert_eq!(strrpos(b"abc", b"."), None);
+}
+
+#[test]
+fn str_replace_strtr_and_addcslashes_rewrite_bytes() {
+    assert_eq!(str_replace(&[b"~", b"/"], &[b"~0", b"~1"], b"a/~b"), b"a~1~0b");
+    assert_eq!(str_replace(&[b"a", b""], &[], b"banana"), b"bnn");
+    assert_eq!(strtr(b"a+b/c", b"+/", b"-_"), b"a-b_c");
+    assert_eq!(strtr(b"abc", b"abc", b"x"), b"xbc");
+    assert_eq!(addcslashes(b"50%_\\a\n\x01", b"%_\\\n\x01", &mut |_| {}), b"50\\%\\_\\\\a\\n\\001");
 }

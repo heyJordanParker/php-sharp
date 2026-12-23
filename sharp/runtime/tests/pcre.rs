@@ -1,5 +1,6 @@
 use sharp_runtime::pcre::PregError;
 use sharp_runtime::pcre::preg_match;
+use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
 
 /// What PHP's `preg_match` and `$matches` hold, as `name=value` and `value` entries, and each warning.
@@ -98,4 +99,19 @@ fn preg_split_names_itself_in_a_warning() {
 
     assert_eq!(pieces, Err(PregError::Internal));
     assert_eq!(warnings, ["preg_split(): Compilation failed: missing closing parenthesis at offset 1"]);
+}
+
+#[test]
+fn preg_replace_writes_each_group_the_replacement_names() {
+    for (pattern, replacement, subject, limit, expected, count) in [
+        ("/(\\d+)-(\\d+)/", "$2.\\1.${1}", "1-2 3-4", -1, "2.1.1 4.3.3", 2),
+        ("/a/", "\\\\$0\\$1$9", "aaa", 1, "\\a$1aa", 1),
+        ("/x*/", "-", "abc", -1, "-a-b-c-", 4),
+        ("/a/", "b", "aaa", 0, "aaa", 0),
+    ] {
+        let mut ignore = |_: &str| {};
+        let replaced = preg_replace(pattern.as_bytes(), replacement.as_bytes(), subject.as_bytes(), limit, &mut ignore);
+
+        assert_eq!(replaced, Ok((expected.as_bytes().to_vec(), count)), "{pattern} {replacement}");
+    }
 }
