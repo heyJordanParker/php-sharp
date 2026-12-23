@@ -9043,7 +9043,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
 
 A bare call of a replaced function names no function (section 8), and a PHP built-in class names no class (section 23), so only the standard library reaches them. Inside it, creating a built-in class has the effects its `extern` lists, as creating a `DateTimeImmutable` reads the clock.
 
-**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events>`, so the body reaches the database and emits, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `IOException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
+**`Database.transaction(body)` is the one way to write in a transaction.** It begins a serializable transaction, commits when `body` returns and rolls back when it throws, and gives what `body` returns. Its parameter is a `Function<T() uses Database, Events, Clock>`, so the body reaches the database, emits, reads the time and enqueues a job, which commits or rolls back with the body's rows, and a body that sends mail or calls an API is a compile error, since a rollback can't take either back. When the database refuses the transaction because another one changed what it read, the whole body runs again, up to `Database.ATTEMPTS` times, five, and then `transaction` throws a `IOException` whose previous exception is the last refusal. So two requests that read a stock count and write it back one lower both take effect, where at Read Committed one sale is lost. Each `await emit` in the body returns at once, and its event waits until the transaction commits, and then reaches the app's `Dispatcher`, whichever class the app binds, in emit order, and `transaction` awaits its listeners before it returns. A rollback, or a run of the body again, drops it, so no listener acts on a change that didn't land. A `transaction` called inside a body runs in the open transaction.
 
 <!-- example database-transaction -->
 ```csharp
@@ -9078,7 +9078,7 @@ public class Stock
     }
 
     public async void announce(string sku, MailMessage message)
-        => await this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database and Events
+        => await this.database.transaction(() => this.mail.send(message));   // compile error: the body allows only Database, Events and Clock
 }
 ```
 
