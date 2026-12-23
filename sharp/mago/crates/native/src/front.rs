@@ -52,19 +52,112 @@ impl std::fmt::Display for Unsupported {
     }
 }
 
-/// The program that runs the `main` method of the class `checked` declares.
+/// The file whose class's `main` method the program runs.
+pub const PROGRAM: &str = "app/Commands.sharp";
+
+/// A method of one of the program's classes, as a call in any of its files reaches it.
+#[derive(Debug)]
+pub struct Declared {
+    file: Vec<u8>,
+    class: Vec<u8>,
+    name: Vec<u8>,
+    parameters: Vec<Type>,
+    returns: Option<Type>,
+}
+
+/// Every method of the program's classes, each with the id of its function.
+#[derive(Debug)]
+pub struct Methods {
+    signatures: HashMap<(Vec<u8>, Vec<u8>), Signature>,
+    main: mir::FunctionId,
+}
+
+impl Methods {
+    /// Numbers the methods of every file's classes, in the order of their classes and names.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when [`PROGRAM`] declares no `main` method that takes nothing and gives an `int` or nothing.
+    pub fn new(mut declared: Vec<Declared>) -> Result<Self, String> {
+        declared.sort_by(|left, right| (&left.class, &left.name).cmp(&(&right.class, &right.name)));
+        let main = declared.iter().position(|method| {
+            method.file == PROGRAM.as_bytes()
+                && method.name == PROGRAM_ENTRY.as_bytes()
+                && method.parameters.is_empty()
+                && matches!(method.returns, None | Some(Type::Int))
+        });
+        let Some(main) = main else {
+            return Err(format!(
+                "{PROGRAM} declares no `main` method that takes nothing and gives an `int` or nothing."
+            ));
+        };
+        let signatures = declared
+            .into_iter()
+            .enumerate()
+            .map(|(index, method)| {
+                let signature =
+                    Signature { id: mir::FunctionId(index), parameters: method.parameters, returns: method.returns };
+
+                ((method.class, method.name), signature)
+            })
+            .collect();
+
+        Ok(Self { signatures, main: mir::FunctionId(main) })
+    }
+
+    /// The program of the functions [`lower`] wrote for each file.
+    #[must_use]
+    pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
+        functions.sort_by_key(|(id, _)| id.0);
+
+        mir::Program { functions: functions.into_iter().map(|(_, function)| function).collect(), main: self.main }
+    }
+}
+
+/// The methods the classes of `checked` declare.
+///
+/// # Errors
+///
+/// Returns the first declaration that is not compiled yet.
+pub fn declare(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Declared>, Unsupported> {
+    let front = Front { checked, codebase };
+    let mut declared = Vec::new();
+    for class in front.classes(checked.program().statements.as_slice())? {
+        let class_name = checked.names().get(&class.name).to_ascii_lowercase();
+        for method in front.methods(class)? {
+            let (parameters, returns) = front.signature(method)?;
+            declared.push(Declared {
+                file: checked.file().name.to_vec(),
+                class: class_name.clone(),
+                name: method.name.value.to_vec(),
+                parameters,
+                returns,
+            });
+        }
+    }
+
+    Ok(declared)
+}
+
+/// The functions of the methods the classes of `checked` declare, which call the program's `methods`.
 ///
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<mir::Program, Unsupported> {
+pub fn lower(
+    checked: &CheckedProgram<'_>,
+    codebase: &CodebaseMetadata,
+    methods: &Methods,
+) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
     let front = Front { checked, codebase };
-    let statements = checked.program().statements.as_slice();
-    let Some(class) = front.entry_class(statements)? else {
-        return Err(front.unsupported(0, "A program with no class that has a `main` method"));
-    };
+    let mut functions = Vec::new();
+    for class in front.classes(checked.program().statements.as_slice())? {
+        for method in front.methods(class)? {
+            functions.push(front.function(methods, class, method)?);
+        }
+    }
 
-    front.class(class)
+    Ok(functions)
 }
 
 struct Front<'program, 'check> {
@@ -72,17 +165,12 @@ struct Front<'program, 'check> {
     codebase: &'check CodebaseMetadata,
 }
 
-/// What a method of the entry class takes and gives.
+/// What a method takes and gives.
+#[derive(Debug)]
 struct Signature {
     id: mir::FunctionId,
     parameters: Vec<Type>,
     returns: Option<Type>,
-}
-
-/// The class whose methods are compiled, and their signatures by name.
-struct Methods {
-    class: Vec<u8>,
-    signatures: HashMap<Vec<u8>, Signature>,
 }
 
 /// The locals of the method being written, and which of them each name in scope reads.
@@ -123,101 +211,99 @@ impl<'program> Front<'program, '_> {
         Err(self.unsupported(node.span().start.offset, construct))
     }
 
-    fn entry_class(
+    fn classes(
         &self,
         statements: &'program [Statement<'program>],
-    ) -> Result<Option<&'program Class<'program>>, Unsupported> {
-        let mut entry = None;
+    ) -> Result<Vec<&'program Class<'program>>, Unsupported> {
+        let mut classes = Vec::new();
         for statement in statements {
-            let found = match statement {
-                Statement::Namespace(namespace) => self.entry_class(namespace.statements().as_slice())?,
-                Statement::Class(class) if main_of(class).is_some() => Some(class),
-                Statement::Use(_) => None,
+            match statement {
+                Statement::Namespace(namespace) => classes.extend(self.classes(namespace.statements().as_slice())?),
+                Statement::Class(class) if class.extends.is_none() && class.implements.is_none() => classes.push(class),
+                Statement::Use(_) | Statement::Module(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
-            };
-            entry = entry.or(found);
+            }
         }
 
-        Ok(entry)
+        Ok(classes)
     }
 
-    /// The methods of `class`, whose constructor only takes the console.
-    fn class(&self, class: &'program Class<'program>) -> Result<mir::Program, Unsupported> {
-        let mut methods =
-            Methods { class: self.checked.names().get(&class.name).to_vec(), signatures: HashMap::default() };
-        let mut bodies = Vec::new();
+    /// The methods of `class` but its constructor, which only takes the console.
+    fn methods(&self, class: &'program Class<'program>) -> Result<Vec<&'program Method<'program>>, Unsupported> {
+        let mut methods = Vec::new();
         for member in &class.members {
             let ClassLikeMember::Method(method) = member else {
                 return self.refuse(member, "A member that is not a method");
             };
-            let MethodBody::Concrete(body) = &method.body else {
-                return self.refuse(member, "A method with no body");
-            };
-            if method.name.value == class.name.value {
-                if !body.statements.is_empty() {
-                    return self.refuse(member, "A constructor with a body");
-                }
-                self.console_parameters(method)?;
+            if method.name.value != class.name.value {
+                methods.push(method);
                 continue;
             }
-            let parameters = method
-                .parameter_list
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    if parameter.default_value.is_some() || parameter.ellipsis.is_some() {
-                        return self.refuse(parameter, "A parameter with a default value or `...`");
-                    }
-                    match &parameter.hint {
-                        Some(hint) => self.value_type(hint),
-                        None => self.refuse(parameter, "A parameter with no type"),
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let returns = match &method.return_type_hint {
-                Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
-                Some(hint) => Some(self.value_type(&hint.hint)?),
-                None => return self.refuse(member, "A method with no return type"),
-            };
-            let id = mir::FunctionId(bodies.len());
-            methods.signatures.insert(method.name.value.to_vec(), Signature { id, parameters, returns });
-            bodies.push((method, body));
-        }
-        let Some(main) = methods.signatures.get(PROGRAM_ENTRY.as_bytes()) else {
-            return self.refuse(class, "A class with no `main` method");
-        };
-        if !main.parameters.is_empty() || main.returns == Some(Type::Float) || main.returns == Some(Type::Bool) {
-            return self.refuse(class, "A `main` method that takes parameters or gives no `int`");
-        }
-        let main = main.id;
-        let class_name = String::from_utf8_lossy(class.name.value).into_owned();
-        let mut functions = Vec::with_capacity(bodies.len());
-        for (method, body) in bodies {
-            let Some(signature) = methods.signatures.get(method.name.value) else {
-                return self.refuse(method, "This method");
-            };
-            let mut written = Body {
-                methods: &methods,
-                locals: Vec::new(),
-                scopes: vec![HashMap::default()],
-                returns: signature.returns,
-            };
-            for (parameter, kind) in method.parameter_list.parameters.iter().zip(&signature.parameters) {
-                let name = parameter.variable.name;
-                written.declare(name.strip_prefix(b"$").unwrap_or(name), *kind);
+            if !matches!(&method.body, MethodBody::Concrete(body) if body.statements.is_empty()) {
+                return self.refuse(member, "A constructor with a body");
             }
-            let statements = self.statements(&mut written, body.statements.as_slice())?;
-            let method_name = String::from_utf8_lossy(method.name.value);
-            functions.push(mir::Function {
-                name: format!("{class_name}::{method_name}").into_bytes(),
+            self.console_parameters(method)?;
+        }
+
+        Ok(methods)
+    }
+
+    fn signature(&self, method: &Method<'_>) -> Result<(Vec<Type>, Option<Type>), Unsupported> {
+        let parameters = method
+            .parameter_list
+            .parameters
+            .iter()
+            .map(|parameter| {
+                if parameter.default_value.is_some() || parameter.ellipsis.is_some() {
+                    return self.refuse(parameter, "A parameter with a default value or `...`");
+                }
+                match &parameter.hint {
+                    Some(hint) => self.value_type(hint),
+                    None => self.refuse(parameter, "A parameter with no type"),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let returns = match &method.return_type_hint {
+            Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
+            Some(hint) => Some(self.value_type(&hint.hint)?),
+            None => return self.refuse(method, "A method with no return type"),
+        };
+
+        Ok((parameters, returns))
+    }
+
+    fn function(
+        &self,
+        methods: &Methods,
+        class: &Class<'_>,
+        method: &Method<'_>,
+    ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
+        let MethodBody::Concrete(body) = &method.body else {
+            return self.refuse(method, "A method with no body");
+        };
+        let key = (self.checked.names().get(&class.name).to_ascii_lowercase(), method.name.value.to_vec());
+        let Some(signature) = methods.signatures.get(&key) else {
+            return self.refuse(method, "This method");
+        };
+        let mut written =
+            Body { methods, locals: Vec::new(), scopes: vec![HashMap::default()], returns: signature.returns };
+        for (parameter, kind) in method.parameter_list.parameters.iter().zip(&signature.parameters) {
+            let name = parameter.variable.name;
+            written.declare(name.strip_prefix(b"$").unwrap_or(name), *kind);
+        }
+        let statements = self.statements(&mut written, body.statements.as_slice())?;
+        let name = [class.name.value, b"::", method.name.value].concat();
+
+        Ok((
+            signature.id,
+            mir::Function {
+                name,
                 parameters: signature.parameters.len(),
                 locals: written.locals,
                 returns: signature.returns,
                 body: statements,
-            });
-        }
-
-        Ok(mir::Program { functions, main })
+            },
+        ))
     }
 
     fn console_parameters(&self, constructor: &Method<'_>) -> Result<(), Unsupported> {
@@ -636,7 +722,7 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)))
     }
 
-    /// A call of a method of the entry class, on `this` or on the class's name.
+    /// A call of a method on `this` or on a class's name.
     fn call(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         let (name, arguments) = match expression {
             Expression::Call(Call::Method(call))
@@ -646,18 +732,17 @@ impl<'program> Front<'program, '_> {
                 (&call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => (&call.method, &call.argument_list),
-            _ => return self.refuse(expression, "A call other than one of a method of this class"),
+            _ => return self.refuse(expression, "A call of a method on an object"),
         };
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
-        let target = self.checked.types().call_target(expression);
         let methods = body.methods;
-        let signature = target
-            .filter(|target| target.class.as_bytes().eq_ignore_ascii_case(&methods.class))
-            .and_then(|_| methods.signatures.get(name.value));
+        let signature = self.checked.types().call_target(expression).and_then(|target| {
+            methods.signatures.get(&(target.class.as_bytes().to_ascii_lowercase(), name.value.to_vec()))
+        });
         let Some(signature) = signature else {
-            return self.refuse(expression, "A call of a method of another class");
+            return self.refuse(expression, "A call of a method that is not the program's");
         };
         let mut values = Vec::with_capacity(signature.parameters.len());
         for (argument, kind) in arguments.arguments.iter().zip(&signature.parameters) {
@@ -733,12 +818,5 @@ fn operator_of_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> 
         AssignmentOperator::LeftShift(_) => mir::Binary::ShiftLeft,
         AssignmentOperator::RightShift(_) => mir::Binary::ShiftRight,
         _ => return None,
-    })
-}
-
-fn main_of<'program>(class: &'program Class<'program>) -> Option<&'program Method<'program>> {
-    class.members.iter().find_map(|member| match member {
-        ClassLikeMember::Method(method) if method.name.value == PROGRAM_ENTRY.as_bytes() => Some(method),
-        _ => None,
     })
 }
