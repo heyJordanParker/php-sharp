@@ -103,7 +103,7 @@ An `extern` line of a project that says `uses any` always counts as a real effec
 ### What the hash covers
 
 - The definition hash of each declaration the walk reaches, and which listeners and bindings it found. Moving a method within its file changes none.
-- sharp's version, sharp.toml, sharp.lock and composer.lock. A change to one of them runs every test, so an updated package runs every test.
+- the build id of sharp and of the engine it runs, sharp.toml, sharp.lock and composer.lock. A change to one of them runs every test, so an updated package runs every test.
 - **Plain PHP in the project, or in a package linked to a folder.** The compiler doesn't follow it, so a test that calls any covers all of those files.
 - **A type named in the code is no special case.** `typeof(TRoute)` in a page names its class where the page is written, so the walk follows it as any reference. Only a class value the code can't name, such as one read from a list of the project's classes, covers every file.
 
@@ -148,3 +148,4 @@ Each is a test in `sharp/mago/tests`, on a project it writes. The first two are 
 1. First version.
 2. A call reaches only classes the test's code creates, and the walk goes through `TestServer` and events, so tests of an app are skipped too. composer.lock and linked packages are covered. `--filter` runs each match, as today. It says who has the Problem.
 3. Objects made from data count as created, and a type named in the code is followed as any reference.
+4. The key holds the build id of sharp and of its engine, not the version, so a new build of the compiler runs every test.
