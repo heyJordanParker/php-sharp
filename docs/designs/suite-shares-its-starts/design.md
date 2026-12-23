@@ -10,11 +10,11 @@ A builder's whole suite must finish in under 30 seconds on the test host, and un
 | --- | --- | --- | --- |
 | A test starts `php-http`, which starts one worker for each core | 459 starts | 557 | one for each starting state: 78 of the 148 tests of `http.rs` have 8 |
 | The spec run compiles its 101-file harness and reads the spec, once for each slice | 71 | ~142 | 1 |
-| One test of the hosts folder makes 800 projects, and each rescans all | 1 test | 70 | 1 scan |
+| One test of the hosts folder makes 800 projects, and each rescans all | 1 test | 70 | 80 folders at most, in place of 800 |
 | Rust tests read the same standard library and prelude into a codebase | ~5,000 | ~53 | once for each thread |
 | `sharp/bin/build-mago` replaces an unchanged `sharp`, and macOS checks the new file on its first start | every run | 4.7 s of waiting | 0 |
 
-Source: Jordan, 12-23, "TESTS TAKE LESS THAN 2 F*CKING MINUTES. THE FULL F*CKING SUITES."
+Source: the language owner, 12-23, "TESTS TAKE LESS THAN 2 F*CKING MINUTES. THE FULL F*CKING SUITES."
 
 ## sharp
 
@@ -50,7 +50,7 @@ none.
 
 1. **Servers.** The 78 tests in #th_qxth7y5icvig-4q26 use the shared server of their group. The 70 in #th_qxth7y5icvig-4q2a keep their own. A shared server lives for the test binary, and ends with it.
 2. **Spec.** One process compiles the harness once. Each worker project starts as a copy of that compiled harness, and one pool runs every example. CI's two jobs each do so for their half.
-3. **Hosts folder.** The test writes its 800 stores itself, and then compiles one project. It still fails when a gone project's store stays, or a living one's goes.
+3. **Hosts folder.** The test keeps its 800 projects, as 10 rounds of 8 threads with 10 projects each, and each round starts with an empty folder. Two first builds at once are what it guards, so it can't become one compile. With the old bug put back it failed 20 of 20 runs, and it passes 20 of 20 on today's code, for 6 CPU seconds in place of 41.
 4. **Codebases.** Each test binary fills in the standard library and the prelude once, and each case starts from a copy. It stays in the test binary's memory, never on disk.
 5. **The `sharp` file.** `build-mago` leaves the file in place when the new one holds the same bytes.
 
@@ -76,3 +76,4 @@ none.
 ## Revisions
 
 1. First version.
+2. The hosts folder test keeps its builds at once, in rounds.
