@@ -171,6 +171,8 @@ pub struct Declared {
     fields: Vec<(Vec<u8>, Written)>,
     methods: Vec<DeclaredMethod>,
     implements: Vec<Vec<u8>>,
+    /// The exception type of `Sharp` the class extends.
+    exception: Option<mir::Exception>,
     is_interface: bool,
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
@@ -343,8 +345,13 @@ impl Tables {
             }
             let fields = held.iter().map(Concrete::kind).collect();
             let cases = template.cases.iter().map(|(_, value)| value.iter().copied().collect()).collect();
-            let mut layout =
-                mir::Class { name: template.name.clone(), fields, methods: vec![None; slots.len()], cases };
+            let mut layout = mir::Class {
+                name: template.name.clone(),
+                fields,
+                methods: vec![None; slots.len()],
+                cases,
+                exception: template.exception,
+            };
             if template.kind == Kind::Struct {
                 structs.push((instance.clone(), id, template.name.clone(), held));
             }
@@ -682,6 +689,7 @@ impl<'program> Front<'program, '_> {
             fields: Vec::new(),
             methods,
             implements: Vec::new(),
+            exception: None,
             is_interface: true,
             kind: Kind::Class,
             cases: Vec::new(),
@@ -865,6 +873,18 @@ impl<'program> Front<'program, '_> {
             }
         }
         methods.push(constructor);
+        // PHP# writes a base class and interfaces in one list, after `:`.
+        let mut implements: Vec<Vec<u8>> = class
+            .inheritance
+            .into_iter()
+            .flat_map(|inheritance| inheritance.names())
+            .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
+            .collect();
+        let exception = implements.iter().find_map(|base| exception_of(base));
+        implements.retain(|base| exception_of(base).is_none());
+        if exception.is_some() && !type_parameters.is_empty() {
+            return self.refuse(class.name, "A generic exception class");
+        }
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -873,13 +893,8 @@ impl<'program> Front<'program, '_> {
             type_parameters,
             fields,
             methods,
-            // PHP# writes a base class and interfaces in one list, after `:`.
-            implements: class
-                .inheritance
-                .into_iter()
-                .flat_map(|inheritance| inheritance.names())
-                .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
-                .collect(),
+            implements,
+            exception,
             is_interface: false,
             kind: class.kind,
             cases,
@@ -1066,6 +1081,21 @@ impl<'program> Front<'program, '_> {
                 index,
                 Box::new(mir::Expression::Local(local)),
             )));
+        }
+        let thrown = tables.templates.get(&instance.class).is_some_and(|template| template.exception.is_some());
+        let initializer = declared.and_then(|method| method.initializer.as_ref());
+        match initializer {
+            Some(initializer) if thrown => {
+                let (object, _) = body.this.as_ref().map_or_else(
+                    || self.refuse(class.name, "This constructor"),
+                    |(local, instance)| Ok((mir::Expression::Local(*local), instance)),
+                )?;
+                let message = self.message(&initializer.argument_list, class.name)?;
+                statements.push(mir::Statement::Message(object, message));
+            }
+            Some(initializer) => return self.refuse(&initializer.argument_list, "A `super(…)` or a `this(…)`"),
+            None if thrown => return self.refuse(class.name, "An exception class with no `super(…)`"),
+            None => {}
         }
         if let Some(method) = declared {
             let MethodBody::Concrete(block) = &method.body else {
@@ -1350,30 +1380,45 @@ impl<'program> Front<'program, '_> {
         let Expression::Instantiation(instantiation) = expression.unparenthesized() else {
             return self.refuse(expression, "A `throw` of other than a new exception or a caught one");
         };
-        let Some(kind) = self.class_of(body, expression).and_then(|instance| exception_of(&instance.class)) else {
+        let Some(instance) = self.class_of(body, expression) else {
+            return self.refuse(expression, "A `throw` of other than a class");
+        };
+        if body.tables.templates.get(&instance.class).is_some_and(|template| template.exception.is_some()) {
+            let new = self.expression(body, expression)?;
+            return Ok(self.at(expression, new));
+        }
+        let Some(kind) = exception_of(&instance.class) else {
             return self.refuse(expression, "An exception type that is none of `Sharp`'s");
         };
-        let arguments = instantiation.argument_list.as_ref().map(|list| list.arguments.iter().collect::<Vec<_>>());
-        // `ArgumentOutOfRangeException` names its parameter first, which no compiled code reads yet.
-        let message = match (kind, arguments.as_deref()) {
-            (
-                mir::Exception::ArgumentOutOfRange,
-                Some([Argument::Positional(parameter), Argument::Positional(message)]),
-            ) if matches!(parameter.value.unparenthesized(), Expression::Literal(_)) => message,
-            (mir::Exception::ArgumentOutOfRange, _) => {
-                return self.refuse(expression, "An exception with these arguments");
-            }
-            (_, Some([Argument::Positional(message)])) => message,
+        let Some(arguments) = &instantiation.argument_list else {
+            return self.refuse(expression, "An exception with no message");
+        };
+        let message = match (kind, arguments.arguments.len()) {
+            (mir::Exception::ArgumentOutOfRange, 2) | (_, 1) => self.message(arguments, expression)?,
             _ => return self.refuse(expression, "An exception with other than a message"),
         };
-        let Expression::Literal(Literal::String(literal)) = message.value.unparenthesized() else {
-            return self.refuse(message.value, "A message that is no literal");
-        };
-        let Some(text) = literal.value else {
-            return self.refuse(message.value, "A string with no value");
-        };
 
-        Ok(self.at(expression, mir::Expression::Exception(kind, text.to_vec())))
+        Ok(self.at(expression, mir::Expression::Exception(kind, message)))
+    }
+
+    /// The message an exception's arguments give: the last, where each is a literal. `ArgumentOutOfRangeException`
+    /// names its parameter first, which no compiled code reads yet.
+    fn message(&self, arguments: &ArgumentList<'_>, node: impl HasSpan) -> Result<Vec<u8>, Unsupported> {
+        let mut message = None;
+        for argument in arguments.arguments.iter() {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(&node, "A named argument of an exception");
+            };
+            let Expression::Literal(Literal::String(literal)) = argument.value.unparenthesized() else {
+                return self.refuse(argument.value, "A message that is no literal");
+            };
+            message = literal.value.map(<[u8]>::to_vec);
+        }
+
+        match message {
+            Some(message) => Ok(message),
+            None => self.refuse(&node, "An exception with no message"),
+        }
     }
 
     /// `expression`, with the line `node` is on.
@@ -1389,7 +1434,7 @@ impl<'program> Front<'program, '_> {
         let tried = self.statements(body, attempt.block.statements.as_slice())?;
         let mut catches = Vec::new();
         for clause in attempt.catch_clauses.iter() {
-            let types = self.caught(&clause.hint)?;
+            let types = self.caught(body.tables, &clause.hint)?;
             body.scopes.push(HashMap::default());
             let local =
                 clause.variable.as_ref().map(|variable| body.declare(&variable_name(variable.name), Type::Object));
@@ -1405,12 +1450,12 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Statement::Try { body: tried, catches, finally })
     }
 
-    /// The exception types a `catch` of `hint` takes, or none of them when it takes every one.
-    fn caught(&self, hint: &Hint<'_>) -> Result<Vec<mir::Exception>, Unsupported> {
+    /// The tags of the exception types a `catch` of `hint` takes, or none of them when it takes every one.
+    fn caught(&self, tables: &Tables, hint: &Hint<'_>) -> Result<Vec<u64>, Unsupported> {
         match hint {
-            Hint::Parenthesized(parenthesized) => self.caught(parenthesized.hint),
+            Hint::Parenthesized(parenthesized) => self.caught(tables, parenthesized.hint),
             Hint::Union(union) => {
-                let (mut left, right) = (self.caught(union.left)?, self.caught(union.right)?);
+                let (mut left, right) = (self.caught(tables, union.left)?, self.caught(tables, union.right)?);
                 if left.is_empty() || right.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -1422,14 +1467,29 @@ impl<'program> Front<'program, '_> {
                 if class == b"throwable" {
                     return Ok(Vec::new());
                 }
-                match exception_of(&class) {
-                    // `ArgumentOutOfRangeException` extends `ArgumentException`.
-                    Some(mir::Exception::Argument) => {
-                        Ok(vec![mir::Exception::Argument, mir::Exception::ArgumentOutOfRange])
-                    }
-                    Some(kind) => Ok(vec![kind]),
-                    None => self.refuse(hint, "A `catch` of other than `Sharp`'s exceptions and `Throwable`"),
+                let instance = Instance { class: class.clone(), arguments: Vec::new() };
+                if tables.templates.get(&class).is_some_and(|template| template.exception.is_some())
+                    && let Some(info) = tables.classes.get(&instance)
+                {
+                    return Ok(vec![mir::Exception::tag_of(info.id)]);
                 }
+                let Some(kind) = exception_of(&class) else {
+                    return self.refuse(hint, "A `catch` of a class that is no exception of `Sharp` or of the program");
+                };
+                // `ArgumentOutOfRangeException` extends `ArgumentException`.
+                let mut kinds = vec![kind];
+                if kind == mir::Exception::Argument {
+                    kinds.push(mir::Exception::ArgumentOutOfRange);
+                }
+                let own = tables.classes.iter().filter_map(|(instance, info)| {
+                    let base = tables.templates.get(&instance.class)?.exception?;
+                    kinds.contains(&base).then(|| mir::Exception::tag_of(info.id))
+                });
+                let mut tags: Vec<u64> = own.collect();
+                tags.sort_unstable();
+                tags.extend(kinds.into_iter().map(mir::Exception::tag));
+
+                Ok(tags)
             }
             _ => self.refuse(hint, "This `catch`"),
         }
@@ -1500,7 +1560,8 @@ impl<'program> Front<'program, '_> {
             Expression::Binary(_)
             | Expression::UnaryPrefix(_)
             | Expression::UnaryPostfix(_)
-            | Expression::Assignment(_) => self.at(expression, written),
+            | Expression::Assignment(_)
+            | Expression::Instantiation(_) => self.at(expression, written),
             _ => written,
         })
     }

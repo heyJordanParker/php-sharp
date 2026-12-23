@@ -34,6 +34,7 @@ use inkwell::values::PointerValue;
 use crate::link::MACOS;
 use crate::mir::Binary;
 use crate::mir::Catch;
+use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Exception;
 use crate::mir::Expression;
@@ -137,7 +138,10 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
     let mut classes = program
         .classes
         .iter()
-        .map(|class| counting.class(&String::from_utf8_lossy(&class.name), &class.fields))
+        .map(|class| {
+            let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER };
+            counting.class(&String::from_utf8_lossy(&class.name), header, &class.fields)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program
         .functions
@@ -192,6 +196,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             functions: &functions,
             counting: &counting,
             classes: &classes,
+            declared: &program.classes,
             objects: Vec::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -250,6 +255,19 @@ fn signature<'context>(
     }
 }
 
+fn text_type(context: &Context) -> StructType<'_> {
+    context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
+}
+
+/// The slots of [`EXCEPTION_HEADER`].
+fn exception_slots(context: &Context) -> Vec<BasicTypeEnum<'_>> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let text = text_type(context);
+
+    vec![integer.into(), pointer.into(), integer.into(), text.into(), text.into(), text.into(), integer.into()]
+}
+
 /// The exception object, as sharp/runtime reads it: the count and table of every object, its type, the type's name,
 /// its message, its file and its line.
 #[derive(Clone, Copy)]
@@ -260,14 +278,14 @@ struct ExceptionLayout<'context> {
 
 impl<'context> ExceptionLayout<'context> {
     const KIND: u32 = 2;
+    const NAME: u32 = 3;
+    const MESSAGE: u32 = 4;
+    const FILE: u32 = 5;
+    const LINE: u32 = 6;
 
     fn new(context: &'context Context, module: &Module<'context>, runtime: Runtime<'context>) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
-        let integer = context.i64_type();
-        let text = context.struct_type(&[pointer.into(), integer.into()], false);
-        let slots =
-            [integer.into(), pointer.into(), integer.into(), text.into(), text.into(), text.into(), integer.into()];
-        let object = context.struct_type(&slots, false);
+        let object = context.struct_type(&exception_slots(context), false);
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let drop = module.add_function("drop.exception", signature, Some(Linkage::Internal));
         let builder = context.create_builder();
@@ -298,9 +316,15 @@ enum Scope<'context, 'body> {
 /// An object starts with its count and its class's table, whose first function frees it, then holds one slot for each field.
 const HEADER: u32 = 2;
 
+/// An exception object goes on with its type's tag, the type's name, its message, its file and its line, before the
+/// fields of a class that extends it.
+const EXCEPTION_HEADER: u32 = 7;
+
 /// A class's objects.
 struct Layout<'context> {
     object: StructType<'context>,
+    /// How many slots come before the first field.
+    header: u32,
     fields: Vec<Type>,
     drop: FunctionValue<'context>,
     table: PointerValue<'context>,
@@ -360,9 +384,13 @@ impl<'context, 'module> Counting<'context, 'module> {
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(&self, name: &str, fields: &[Type]) -> Result<Layout<'context>, Failure> {
+    fn class(&self, name: &str, before: u32, fields: &[Type]) -> Result<Layout<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let header = [self.context.i64_type().into(), pointer.into()];
+        let header = if before == EXCEPTION_HEADER {
+            exception_slots(self.context)
+        } else {
+            vec![self.context.i64_type().into(), pointer.into()]
+        };
         let slots: Vec<BasicTypeEnum<'context>> =
             header.into_iter().chain(fields.iter().map(|kind| value_type(self.context, *kind))).collect();
         let object = self.context.struct_type(&slots, false);
@@ -371,7 +399,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        for (index, kind) in (HEADER..).zip(fields) {
+        for (index, kind) in (before..).zip(fields) {
             if *kind == Type::Object {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
@@ -381,7 +409,14 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.build_call(self.free, &[held.into()], "")?;
         builder.build_return(None)?;
 
-        Ok(Layout { object, fields: fields.to_vec(), drop, table: pointer.const_null(), cases: Vec::new() })
+        Ok(Layout {
+            object,
+            header: before,
+            fields: fields.to_vec(),
+            drop,
+            table: pointer.const_null(),
+            cases: Vec::new(),
+        })
     }
 }
 
@@ -395,6 +430,7 @@ struct Writer<'context, 'program, 'body> {
     functions: &'program [FunctionValue<'context>],
     counting: &'program Counting<'context, 'program>,
     classes: &'program [Layout<'context>],
+    declared: &'program [Class],
     /// The locals that hold an object, which each return releases.
     objects: Vec<PointerValue<'context>>,
     locals: Vec<PointerValue<'context>>,
@@ -566,6 +602,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(false);
             }
             Statement::Try { body, catches, finally } => return self.attempt(body, catches, finally),
+            Statement::Message(exception, message) => {
+                let exception = self.value(exception)?;
+                self.write_text(exception.into_pointer_value(), ExceptionLayout::MESSAGE, message)?;
+                self.release(exception)?;
+            }
         }
 
         Ok(true)
@@ -710,11 +751,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 takes_every = true;
                 self.builder.build_unconditional_branch(takes)?;
             } else {
-                let cases: Vec<_> = catch
-                    .types
-                    .iter()
-                    .map(|taken| (self.context.i64_type().const_int(*taken as u64, false), takes))
-                    .collect();
+                let cases: Vec<_> =
+                    catch.types.iter().map(|taken| (self.context.i64_type().const_int(*taken, false), takes)).collect();
                 self.builder.build_switch(kind, next, &cases)?;
             }
             self.builder.position_at_end(takes);
@@ -787,30 +825,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// A new exception of `kind`, at the site being written.
     fn thrown(&self, kind: Exception, message: &[u8]) -> Result<PointerValue<'context>, Failure> {
-        let integer = self.context.i64_type();
         let layout = *self.exception;
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
-        self.builder.build_store(object, integer.const_int(1, false))?;
-        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
-        let texts = [kind.name().as_bytes(), message, file.as_bytes()].map(|text| self.text(text));
+        self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
         self.builder.build_store(table, layout.table)?;
-        let slot = self.builder.build_struct_gep(layout.object, object, ExceptionLayout::KIND, "")?;
-        self.builder.build_store(slot, integer.const_int(kind as u64, false))?;
-        let text =
-            self.context.struct_type(&[self.context.ptr_type(AddressSpace::default()).into(), integer.into()], false);
-        for (position, [pointer, length]) in (ExceptionLayout::KIND + 1..).zip(texts) {
-            let slot = self.builder.build_struct_gep(layout.object, object, position, "")?;
-            let bytes = self.builder.build_struct_gep(text, slot, 0, "")?;
-            self.builder.build_store(bytes, pointer.into_pointer_value())?;
-            let count = self.builder.build_struct_gep(text, slot, 1, "")?;
-            self.builder.build_store(count, length.into_int_value())?;
-        }
-        let slot = self.builder.build_struct_gep(layout.object, object, ExceptionLayout::KIND + 4, "")?;
-        self.builder.build_store(slot, integer.const_int(u64::from(line), false))?;
+        self.describe(object, kind.tag(), kind.name().as_bytes())?;
+        self.write_text(object, ExceptionLayout::MESSAGE, message)?;
 
         Ok(object)
+    }
+
+    /// Writes an exception's tag, its type's name, and the file and line of the site being written.
+    fn describe(&self, object: PointerValue<'context>, tag: u64, name: &[u8]) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let layout = self.exception.object;
+        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let slot = self.builder.build_struct_gep(layout, object, ExceptionLayout::KIND, "")?;
+        self.builder.build_store(slot, integer.const_int(tag, false))?;
+        self.write_text(object, ExceptionLayout::NAME, name)?;
+        self.write_text(object, ExceptionLayout::FILE, file.as_bytes())?;
+        let slot = self.builder.build_struct_gep(layout, object, ExceptionLayout::LINE, "")?;
+        self.builder.build_store(slot, integer.const_int(u64::from(line), false))?;
+
+        Ok(())
+    }
+
+    /// Writes the pointer and length of `text` to an exception's slot.
+    fn write_text(&self, object: PointerValue<'context>, position: u32, text: &[u8]) -> Result<(), Failure> {
+        let [pointer, length] = self.text(text);
+        let slot = self.builder.build_struct_gep(self.exception.object, object, position, "")?;
+        let bytes = self.builder.build_struct_gep(text_type(self.context), slot, 0, "")?;
+        self.builder.build_store(bytes, pointer.into_pointer_value())?;
+        let count = self.builder.build_struct_gep(text_type(self.context), slot, 1, "")?;
+        self.builder.build_store(count, length.into_int_value())?;
+
+        Ok(())
     }
 
     /// `size` bytes of zeroed memory.
@@ -1101,7 +1152,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         class: ClassId,
         index: usize,
     ) -> Result<PointerValue<'context>, Failure> {
-        let position = HEADER + u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
+        let position = self.classes[class.0].header
+            + u32::try_from(index).map_err(|_| Failure::new("a class has too many fields"))?;
 
         Ok(self.builder.build_struct_gep(self.classes[class.0].object, object, position, "")?)
     }
@@ -1114,6 +1166,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         arguments: &'body [Expression],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let object = self.allocate(class)?;
+        if self.declared[class.0].exception.is_some() {
+            self.describe(object, Exception::tag_of(class), &self.declared[class.0].name)?;
+        }
         // The constructor holds the object too, and releases it when it returns.
         self.retain(object.into())?;
         let mark = self.kept.len();
