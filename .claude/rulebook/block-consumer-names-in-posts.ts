@@ -21,8 +21,7 @@ export default defineRule({
     return {
       Command(command) {
         if (command.program !== 'gh') return
-        // On 12-02 a lane's comment named the consumer's host through a body this rule never read, so the whole command,
-        // heredocs and substitutions included, and every file `--input`, `@path` or `$(cat path)` names, are read too.
+        // A body can come from a heredoc, a substitution, or a file `--input`, `@path` or `$(cat path)` names.
         const text = context.sourceCode.text
         if (CONSUMER.test(text)) context.report({ node: command })
         for (const [, path] of text.matchAll(/(?:--input[ =]|=@|\$\(cat )([^\s)'"]+)/g)) {
