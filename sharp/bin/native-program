@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow and methods. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -54,3 +54,81 @@ if [[ $output != "Hello from cli." ]]; then
   exit 1
 fi
 echo "The native program printed: $output"
+
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        int sum = 0;
+        for (int i = 0; i < 10; i++) {
+            if (i == 3) {
+                continue;
+            } else if (i == 8) {
+                break;
+            }
+            sum += i;
+        }
+        this.console.writeLine(`sum ${sum}`);
+
+        let n = 5;
+        let factorial = 1;
+        while (n > 1) {
+            factorial *= n--;
+        }
+        let turns = 0;
+        do {
+            ++turns;
+        } while (turns < 3);
+        this.console.writeLine(`factorial ${factorial}, turns ${turns}, n ${n}`);
+
+        float half = 7 / 2.0;
+        let whole = (int) (half * 4);
+        this.console.writeLine(`whole ${whole}, quotient ${-7 / 2}, remainder ${-7 % 2}`);
+        this.console.writeLine(`bits ${(1 << 4 | 3) & ~1 ^ 5}, shifted ${-16 >> 2}, past ${1 << 64}`);
+
+        let larger = sum > factorial ? sum : factorial;
+        let held = turns++;
+        if (half > 3 && !(larger == 0) || this.divide(1, 0) == 0) {
+            this.console.writeLine(`larger ${larger}, held ${held}, turns ${turns}, gcd ${this.gcd(84, 36)}`);
+        }
+        this.console.writeLine(`${this.divide(1, 0)}`);
+    }
+
+    private int gcd(int a, int b)
+    {
+        return b == 0 ? a : this.gcd(b, a % b);
+    }
+
+    private int divide(int a, int b)
+    {
+        return a / b;
+    }
+}
+SHARP
+"$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+"$project/numbers" > numbers.out 2> numbers.err || status=$?
+diff - numbers.out <<'OUTPUT'
+sum 25
+factorial 120, turns 3, n 1
+whole 14, quotient -3, remainder -1
+bits 23, shifted -4, past 0
+larger 120, held 3, turns 4, gcd 12
+OUTPUT
+diff - numbers.err <<'ERROR'
+Uncaught DivisionByZeroError: division by zero
+ERROR
+if [[ $status != 255 ]]; then
+  echo "The native program ended with $status, not 255." >&2
+  exit 1
+fi
+echo "The native program's numbers, control flow and methods ran as expected."
