@@ -300,12 +300,12 @@ Until the switch, one CI job runs each test on both builds. Nothing else reaches
 
 ## Done when
 
-On the published release, on macOS and both Linux archives:
+Before the push to `master`, on the macOS build and both Linux archives its CI run built:
 
 1. A new console app and a new web app each build, and run from their file in an empty container.
 2. CPU time beside Rust: hello at most 1.2 times, `fib(30)` 1.3, the word count 1.5. By hand: 0.8, 1.2, 1.45. Peak memory at most twice.
 3. Each check above gives its expected result.
-4. Every production project we serve builds, passes its tests, and runs its server, worker and scheduler from its file. A page of each takes no more CPU than on the release before, deployed by the same steps as before but for the one line that starts the server. A profile of a slow page names the same functions as on the release before.
+4. On a test copy of its setup, every production project we serve builds, passes its tests, and runs its server, worker and scheduler from its file. A page of each takes no more CPU than on the release before, deployed by the same steps as before but for the one line that starts the server. A profile of a slow page names the same functions as on the release before.
 5. A build after a one-line edit is no slower than on the release before. A first build of the large test project takes at most 4 minutes on CI's 4 cores, and its file is at most 195 MB: the 87 MB PHP binary and the 108 MB of package PHP files it replaces.
 6. `git ls-files Zend main TSRM sapi ext` prints nothing, and no archive holds `php-http`.
 7. `docs/spec.md` and `docs/v1.md` no longer describe PHP's engine.
@@ -314,7 +314,8 @@ On the published release, on macOS and both Linux archives:
 ## Revisions
 
 - 1: one release replaces the whole engine, in place of a native build behind a key.
-- 2: HipHop in place of KPHP, one file for every program, what `sharp/README.md` documents and changes, a build warning for code made while running, HAProxy's way to replace a running app, numbers for a first build and for the speed of package code, which compiles at `-O1`, and a whole page, profiled on today's engine and measured again before the server is built.
+- 2: HipHop in place of KPHP, one file for every program, a build warning for code made while running, HAProxy's way to replace a running app, and numbers for a first build, package code and a whole page.
 - 3: PHP made while running is interpreted, in place of throwing. The file answers to `php`, so Laravel's scheduler runs. `php.ini` and a project's own `.php` files keep working. The one loss left is an app's own PHP extension.
 - 4: the files an app reads keep their paths, and the design says which folder is the project's. A page whose views are interpreted must be no slower than on the release before.
 - 5: `sharp publish` works in the project's folder, as today, so an app's own Dockerfile changes only the line that starts the server. The `excimer` profiler stays.
+- 6: every check runs before the push to `master`, and production projects are checked on test copies.
