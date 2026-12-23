@@ -2957,7 +2957,7 @@ fn an_mcp_server_answers_each_kind_of_tool() {
         call("swipe.fail", 1),
         answered(r#"{"content":[{"type":"text","text":"An error occurred invoking 'swipe.fail'."}],"isError":true}"#)
     );
-    assert!(stderr().contains("secret detail"), "{}", stderr());
+    assert!(server.writes_to_stderr("secret detail"), "{}", stderr());
 }
 
 /// A front controller whose `/orders` group's filter writes the endpoint it reads after `next` returns as a header, and
