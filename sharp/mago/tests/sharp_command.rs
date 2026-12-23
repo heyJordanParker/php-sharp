@@ -245,6 +245,28 @@ fn a_command_in_a_folder_of_a_project_prints_each_path_as_it_was_typed() {
     assert!(printed.contains("\"path\":\"Module.sharp\""), "{printed}");
     let refused = String::from_utf8_lossy(&effects.stderr);
     assert!(refused.contains("`missing.json`"), "{refused}");
+    assert!(!refused.contains("Overriding workspace"), "{refused}");
+}
+
+#[test]
+fn only_a_workspace_the_person_names_is_reported() {
+    let directory = tempfile::tempdir().unwrap();
+    let member = directory.path().join("api");
+    std::fs::create_dir_all(member.join("app")).unwrap();
+    std::fs::write(directory.path().join("sharp.toml"), "[workspace]\nname = \"app/shop\"\nmembers = [\"api\"]\n")
+        .unwrap();
+    std::fs::write(member.join("sharp.toml"), "[workspace]\nname = \"app/api\"\nnamespace = \"App\"\nroot = \"..\"\n")
+        .unwrap();
+    std::fs::write(member.join("app/Module.sharp"), "namespace App;\n\nmodule\n{}\n").unwrap();
+
+    let every_member = run(directory.path(), "format", &[]);
+    let named = run(directory.path(), "--workspace", &["api", "format"]);
+
+    let stderr = String::from_utf8_lossy(&every_member.stderr);
+    assert!(every_member.status.success(), "{stderr}");
+    assert!(!stderr.contains("Overriding workspace"), "{stderr}");
+    let stderr = String::from_utf8_lossy(&named.stderr);
+    assert!(stderr.contains("Overriding workspace directory with api."), "{stderr}");
 }
 
 #[test]

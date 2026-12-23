@@ -92,7 +92,7 @@ fn every_member(found: &Workspace, done: &str) -> Result<ExitCode, String> {
     for member in &found.members {
         println!("{}:", member.path);
         let mut command = Command::new(&sharp);
-        command.arg("--workspace").arg(&member.folder).args(&arguments);
+        command.current_dir(&member.folder).args(&arguments);
         let status = mago_database::process::status(&mut command)
             .map_err(|error| format!("sharp can't run {}: {error}.", sharp.display()))?;
         passed += usize::from(status.success());

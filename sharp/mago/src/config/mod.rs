@@ -384,8 +384,6 @@ impl Configuration {
         }
 
         if let Some(workspace) = &cli_overrides.workspace {
-            tracing::info!("Overriding workspace directory with {}.", workspace.display());
-
             configuration.source.workspace = workspace.clone();
         }
 
