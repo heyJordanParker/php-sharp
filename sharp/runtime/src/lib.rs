@@ -8,6 +8,7 @@ pub mod console;
 pub mod number;
 pub mod pcre;
 pub mod string;
+pub mod throw;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
