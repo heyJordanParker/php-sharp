@@ -178,9 +178,8 @@ fn main() {
             format::sprintf(black_box(format.as_bytes()), black_box(arguments), &mut |_| {})
         );
     }
-    for (size, value) in [("short", Scalar::Int(-5)), ("long", Scalar::Float(-5.5))] {
-        answered!("abs", size, |v| scalar(v.unwrap()), math::abs(black_box(value)));
-    }
+    answered!("abs", "short", |v| scalar(v), math::abs_int(black_box(-5)));
+    answered!("abs", "long", |v| scalar(Scalar::Float(v)), math::abs_float(black_box(-5.5)));
     for (size, value) in [("short", 3.7), ("long", -1e15 + 0.5)] {
         answered!("floor", size, |v| format!("{v:.1}").into_bytes(), math::floor(black_box(value)));
         answered!("is_finite", size, |v| flag(v).to_vec(), math::is_finite(black_box(value)));

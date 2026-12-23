@@ -4507,6 +4507,7 @@ dependencies = [
  "itoa",
  "libc",
  "memchr",
+ "mimalloc",
  "pcre2",
  "percent-encoding",
  "regex",

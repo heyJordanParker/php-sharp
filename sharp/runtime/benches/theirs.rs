@@ -161,6 +161,10 @@ fn jit(pattern: &str) -> pcre2::bytes::Regex {
     pcre2::bytes::RegexBuilder::new().jit(true).build(pattern).expect("the pattern compiles")
 }
 
+/// The allocator sharp-runtime sets, so a twin allocates as fast as ours.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();

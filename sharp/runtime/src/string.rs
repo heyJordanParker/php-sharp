@@ -232,7 +232,7 @@ pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
 #[must_use]
 #[inline]
 pub fn strtolower(text: &[u8]) -> Vec<u8> {
-    text.to_ascii_lowercase()
+    text.iter().map(u8::to_ascii_lowercase).collect()
 }
 
 /// PHP's `strpbrk`: `text` from the first byte that is one of `characters`.

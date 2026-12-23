@@ -23,6 +23,9 @@ pub mod random;
 pub mod string;
 pub mod url;
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ValueError(pub &'static str);

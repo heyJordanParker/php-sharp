@@ -3,20 +3,18 @@
 use crate::Scalar;
 use crate::ValueError;
 
-/// PHP's `abs` of an int or a float. The smallest int's is a float.
-///
-/// # Errors
-///
-/// Returns a `ValueError` for a value that is neither.
+/// PHP's `abs` of an int. The smallest int's is a float.
+#[must_use]
 #[inline]
-pub fn abs(value: Scalar<'_>) -> Result<Scalar<'static>, ValueError> {
-    match value {
-        Scalar::Int(value) => {
-            Ok(value.checked_abs().map_or(Scalar::Float(i64::MIN.unsigned_abs() as f64), Scalar::Int))
-        }
-        Scalar::Float(value) => Ok(Scalar::Float(value.abs())),
-        _ => Err(ValueError("abs(): only an int and a float are built")),
-    }
+pub fn abs_int(value: i64) -> Scalar<'static> {
+    value.checked_abs().map_or(Scalar::Float(i64::MIN.unsigned_abs() as f64), Scalar::Int)
+}
+
+/// PHP's `abs` of a float.
+#[must_use]
+#[inline]
+pub fn abs_float(value: f64) -> f64 {
+    value.abs()
 }
 
 /// PHP's `floor`.

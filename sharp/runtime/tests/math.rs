@@ -1,6 +1,7 @@
 use sharp_runtime::Scalar;
 use sharp_runtime::ValueError;
-use sharp_runtime::math::abs;
+use sharp_runtime::math::abs_float;
+use sharp_runtime::math::abs_int;
 use sharp_runtime::math::floor;
 use sharp_runtime::math::is_finite;
 use sharp_runtime::math::max;
@@ -8,10 +9,9 @@ use sharp_runtime::math::min;
 
 #[test]
 fn abs_of_the_smallest_int_is_a_float() {
-    assert_eq!(abs(Scalar::Int(-3)), Ok(Scalar::Int(3)));
-    assert_eq!(abs(Scalar::Float(-0.5)), Ok(Scalar::Float(0.5)));
-    assert_eq!(abs(Scalar::Int(i64::MIN)), Ok(Scalar::Float(9_223_372_036_854_776_000.0)));
-    assert_eq!(abs(Scalar::Null), Err(ValueError("abs(): only an int and a float are built")));
+    assert_eq!(abs_int(-3), Scalar::Int(3));
+    assert_eq!(abs_float(-0.5).to_bits(), 0.5f64.to_bits());
+    assert_eq!(abs_int(i64::MIN), Scalar::Float(9_223_372_036_854_776_000.0));
 }
 
 #[test]
