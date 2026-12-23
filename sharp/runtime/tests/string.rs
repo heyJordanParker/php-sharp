@@ -1,11 +1,17 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::string::bin2hex;
 use sharp_runtime::string::crc32;
+use sharp_runtime::string::explode;
+use sharp_runtime::string::implode;
+use sharp_runtime::string::ord;
 use sharp_runtime::string::rtrim;
 use sharp_runtime::string::str_contains;
+use sharp_runtime::string::str_ends_with;
 use sharp_runtime::string::str_starts_with;
 use sharp_runtime::string::strlen;
 use sharp_runtime::string::strpos;
 use sharp_runtime::string::substr;
+use sharp_runtime::string::trim;
 
 #[test]
 fn strlen_counts_bytes() {
@@ -89,4 +95,41 @@ fn crc32_answers_an_unsigned_number() {
     assert_eq!(crc32(b""), 0);
     assert_eq!(crc32(b"Sharp.Decimal::digits"), 971_182_074);
     assert_eq!(crc32(b"The quick brown fox jumps over the lazy dog"), 1_095_738_169);
+}
+
+#[test]
+fn trim_str_ends_with_ord_bin2hex_and_implode_answer_on_bytes() {
+    let mut ignore = |_: &str| {};
+
+    assert_eq!(trim(b" \t line \r\n\0", None, &mut ignore), b"line");
+    assert_eq!(trim(b"//a//", Some(b"/"), &mut ignore), b"a");
+    assert_eq!(trim(b"   ", None, &mut ignore), b"");
+    assert!(str_ends_with(b"abc", b""));
+    assert!(str_ends_with(b"abc", b"bc"));
+    assert!(!str_ends_with(b"abc", b"ab"));
+    assert_eq!((ord(b""), ord(b"A"), ord("é".as_bytes())), (0, 65, 195));
+    assert_eq!(bin2hex(b"\x00\x7f\xffa"), b"007fff61");
+    assert_eq!(implode(b", ", &[b"a", b"", b"c"]), b"a, , c");
+    assert_eq!(implode(b", ", &[]), b"");
+}
+
+#[test]
+fn explode_counts_its_limit_from_either_end() {
+    let cases: [(&str, i64, &[&str]); 8] = [
+        ("a,b,c", i64::MAX, &["a", "b", "c"]),
+        ("a,b,c", 2, &["a", "b,c"]),
+        ("a,b,c", 1, &["a,b,c"]),
+        ("a,b,c", 0, &["a,b,c"]),
+        ("a,b,c", -1, &["a", "b"]),
+        ("abc", -1, &[]),
+        ("", 0, &[""]),
+        ("", -1, &[]),
+    ];
+    for (text, limit, expected) in cases {
+        let expected: Vec<&[u8]> = expected.iter().map(|piece| piece.as_bytes()).collect();
+        assert_eq!(explode(b",", text.as_bytes(), limit), Ok(expected), "explode(\",\", {text:?}, {limit})");
+    }
+
+    let empty = ValueError("explode(): Argument #1 ($separator) must not be empty");
+    assert_eq!(explode(b"", b"a", i64::MAX), Err(empty));
 }

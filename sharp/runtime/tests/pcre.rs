@@ -1,5 +1,6 @@
 use sharp_runtime::pcre::PregError;
 use sharp_runtime::pcre::preg_match;
+use sharp_runtime::pcre::preg_split;
 
 /// What PHP's `preg_match` and `$matches` hold, as `name=value` and `value` entries, and each warning.
 fn run(pattern: &[u8], subject: &[u8]) -> (Result<Option<Vec<String>>, PregError>, Vec<String>) {
@@ -70,4 +71,31 @@ fn preg_match_warns_about_a_pattern_it_cannot_read() {
         let expected = (Err(PregError::Internal), vec![format!("preg_match(): {warning}")]);
         assert_eq!(run(pattern.as_bytes(), b"abc"), expected, "{pattern}");
     }
+}
+
+#[test]
+fn preg_split_cuts_at_each_match() {
+    let cases: [(&str, &str, &[&str]); 7] = [
+        ("/\\r\\n|\\n|\\r/", "a\r\nb\nc\r", &["a", "b", "c", ""]),
+        ("/,/", "", &[""]),
+        ("//", "ab", &["", "a", "b", ""]),
+        ("//u", "né", &["", "n", "é", ""]),
+        ("/x*/", "axb", &["", "a", "", "b", ""]),
+        ("/(,)/", "a,b", &["a", "b"]),
+        ("/\\d*/", "a1", &["", "a", "", ""]),
+    ];
+    for (pattern, subject, expected) in cases {
+        let expected: Vec<&[u8]> = expected.iter().map(|piece| piece.as_bytes()).collect();
+        let pieces = preg_split(pattern.as_bytes(), subject.as_bytes(), &mut |_| {});
+        assert_eq!(pieces, Ok(expected), "preg_split({pattern:?}, {subject:?})");
+    }
+}
+
+#[test]
+fn preg_split_names_itself_in_a_warning() {
+    let mut warnings = Vec::new();
+    let pieces = preg_split(b"/(/", b"a", &mut |warning| warnings.push(warning.to_owned()));
+
+    assert_eq!(pieces, Err(PregError::Internal));
+    assert_eq!(warnings, ["preg_split(): Compilation failed: missing closing parenthesis at offset 1"]);
 }

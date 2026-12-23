@@ -3,7 +3,7 @@
 The library every native PHP# executable links. No PHP# program links it yet.
 
 ## Public API
-- PHP's functions, each answering as it does on PHP's engine: `string`, `number` and `pcre`.
+- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `pcre`, `filter`, `format` and `pack`.
 
 ## Depends on
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.
