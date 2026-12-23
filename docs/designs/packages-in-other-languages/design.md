@@ -1,4 +1,4 @@
-# An app imports packages written in Rust, Go, C and C++
+# An app imports Rust crates and Go modules, and C and C++ libraries through their crates
 
 ## Problem
 
@@ -10,7 +10,7 @@ Source, the language owner, who started the work on 12-22:
 
 > what the shit, no fucking wrappers should be required OBVIOUSLY
 
-> I want the minimum surface area so those 3rd party plugins can work, not lower level code that turns off our safety & native validation
+> the goal of the language is to be STICT & SAFE so agent smake fewer mistakes. I want the minimum surface area so those 3rd party plugins can work, not lower level code that turns off our safety & native validation
 
 ## sharp
 
@@ -20,7 +20,7 @@ Source, the language owner, who started the work on 12-22:
 
 ```diff
 + - A PHP# developer can use a Rust crate or a Go module as a package.
-+ - A PHP# developer can use a C or C++ library, through its crate or straight from its header.
++ - A PHP# developer can use a C or C++ library through the crate that carries it.
 + - A PHP# developer can see which parts of a package PHP# leaves out, and why.
 ```
 
@@ -33,8 +33,8 @@ Source, the language owner, who started the work on 12-22:
 
 Deviations:
 
-- **No pointer type.** Swift lets a developer read through a C pointer. In PHP# an app can only pass it on.
-- **Two readers more:** `rustdoc` and Go's type checker, beside Swift's own, Clang.
+- **No C headers and no pointers.** Swift reads C headers too, and hands their pointers to the developer unchecked. PHP# reads only Rust and Go, whose types say who owns each value.
+- **Its two readers** are `rustdoc` and Go's type checker, in place of Clang.
 
 ### API changes
 
@@ -44,14 +44,14 @@ axum = { crate = "^0.8" }
 tokio = { crate = "^1", features = ["net"] }
 goldmark = { go = "github.com/yuin/goldmark", version = "^1.8" }
 rusqlite = { crate = "^0.44", features = ["bundled"] }   # SQLite, which is C
-pricer = { path = "packages/pricer", header = "pricer.h" }  # C or C++ with no crate
+geo = { path = "packages/geo" }                          # a crate or a Go module of the app's own
 ```
 
-`sharp add package` writes the line, with `--crate`, `--go` or `--header`.
+`sharp add package` writes the line, with `--crate` or `--go`.
 
-**A C or C++ library is best used through its crate.** A header doesn't say how long a text is, who frees a value, or whether the library keeps it. The crate says so in Rust's types, so PHP# checks an app's use of SQLite as it checks its own code. I counted the crates of 60 well-known C and C++ libraries: 52 have mostly safe functions.
+**A C or C++ library comes in its crate.** A C header doesn't say how long a text is, who frees a value, or whether the library keeps it. The crate says it in Rust's types, so PHP# checks an app's use of SQLite as it checks its own code. I counted 60 well-known C and C++ libraries. 52 have a crate of their own with mostly safe functions, and the other 8 have another crate that does their job, as `tokio-postgres` does for `libpq`.
 
-**One with no crate comes from its header, and nobody writes a wrapper.** As in a Swift package's C target, its folder's C and C++ files are compiled, or its `.a` file is linked. 280 of SQLite's 291 functions map, and all 168 of libpq's. PHP# checks each type, not what the library does with it. As in Swift and C#, a wrong length or a closed handle can break the program's memory. The build names each such package.
+**A library with no crate can't be imported,** such as C code a company wrote for itself. Someone writes its crate first. The language owner decides that limit before the build.
 
 ```csharp
 import Rusqlite.Connection;
@@ -90,18 +90,15 @@ Without `tokio` in the file, the error names the command that adds it.
 | any other type | a class |
 | trait, Go interface | an interface a PHP# class can implement |
 | closure, function pointer | a function value. A plain one fits where Rust wants an `async` one |
-| C text, `const char *` | `string`, up to its first zero byte |
-| C data going in, `const void *` | `Bytes`, lent for the call |
-| C pointer coming out | a class with no members. C fills a `T **` parameter, so the call returns it |
 | generic | a generic, filled with the types the app uses |
 | `async fn`, or a result Rust can await | an `async` method |
 | a `Serialize` or `Deserialize` bound | any value `Json` can write or read |
 
-**An imported item has `uses any`.** What stays out, as a compile error with its reason: an `unsafe` function, a raw pointer in Rust, a union, a macro the caller must invoke, a C function with `...`, and Go's `any`.
+**An imported item has `uses any`.** What stays out, as a compile error with its reason: an `unsafe` function, a raw pointer, a union, a macro the caller must invoke, and Go's `any`.
 
 ### Depends on
 
-sharp/runtime, and Rust, Go and Clang where a project needs them. `sharp restore` downloads them from conda-forge, in the versions this `sharp` was tested with. macOS's C headers are Zig's. The crates of SQLite, zstd, libgit2 and WebP compiled with them and no Apple SDK.
+sharp/runtime, and Rust, Go and Clang where a project needs them. Clang compiles the C inside a crate. `sharp restore` downloads them from conda-forge, in the versions this `sharp` was tested with. macOS's C headers are Zig's. The crates of SQLite, zstd, libgit2 and WebP compiled with them and no Apple SDK.
 
 ## sharp-runtime
 
@@ -140,16 +137,16 @@ unchanged
 
 1. **One Precedent:** Swift's importer.
 2. **Each Module's Precedent still holds.**
-3. **From first principles** it needs a package's declarations and each value's owner. Rust's types and Go's collector say both. A C header says only the first.
+3. **From first principles** it needs a package's declarations and each value's owner. Rust's types and Go's collector say both.
 4. **Today's Architecture supports it** once #th_ika7yk3twbiz links native code.
 
 ```text
-package ─▶ rustdoc │ go/types │ Clang ─▶ importer ─▶ declarations ─▶ checker
+package ─▶ rustdoc │ go/types ─▶ importer ─▶ declarations ─▶ checker
                                                └▶ glue ─▶ its own compiler ─▶ linker
 ```
 
 ```diff
-+ sharp/mago/crates/importer/   the mapping, three readers and their glue
++ sharp/mago/crates/importer/   the mapping, two readers and their glue
   sharp/mago/crates/packages/   the new keys, and each lock inside sharp.lock
 ```
 
@@ -174,10 +171,9 @@ package ─▶ rustdoc │ go/types │ Clang ─▶ importer ─▶ declaration
 
 **Rejected:**
 
-- **C only through crates,** as revision 6. A library with no crate then needs a wrapper first.
-- **Checking C at run time,** as revision 5. It misses a library's pool.
+- **C from its header.** An app then reads and frees memory by hand, and one wrong length breaks the program. Checks at run time miss a library's own pool.
 
-**Tasks,** each complete, after #th_wiuvoywillt3: Rust, Go, then headers.
+**Tasks,** each complete, after #th_wiuvoywillt3: Rust, then Go.
 
 ## Verification
 
@@ -185,7 +181,6 @@ package ─▶ rustdoc │ go/types │ Clang ─▶ importer ─▶ declaration
 | --- | --- | --- |
 | Mapping | import `reqwest`, `tokio-postgres` and `goldmark` | each item is imported, or named with its reason |
 | Both programs above | build them as written | they run |
-| A header alone | open a C library, pass a text, read one, close it | right answers, with only its line written |
 | C in crates | an app with SQLite, zstd and libgit2, on macOS and Linux | right answers, from one file |
 | A lent row | use `row` after `query_row` | `InvalidOperationException` |
 | Rust | `reqwest` sends one request twice | a compile error |
@@ -210,3 +205,4 @@ Before the push to `master`, on the `sharp` its CI run built, with no Rust, Go o
 - 1 to 5: C and C++ from headers, checked at run time.
 - 6: only through crates.
 - 7: a header where there is no crate.
+- 8: only through crates again. All 60 libraries counted have one.
