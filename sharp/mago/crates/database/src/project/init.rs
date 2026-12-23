@@ -455,7 +455,7 @@ fn entry(
                         (None, None) => ("tag", version.to_owned()),
                     };
 
-                    return inline([("git", format!("git+{url}")), at]);
+                    return inline([("git", (*url).to_owned()), at]);
                 }
             }
             Repository::Archive(name, url) => {

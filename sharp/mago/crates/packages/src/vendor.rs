@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -163,7 +164,7 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>], producti
         } else if !kept {
             remove(&folder)?;
             if *editable {
-                point(files, &folder)?;
+                point(files, &folder, !Path::new(&package.url).is_absolute())?;
             } else {
                 copy(files, &folder)?;
             }
@@ -373,20 +374,31 @@ fn link(source: &Path, target: &Path) -> Result<(), InstallError> {
     fs::copy(source, target).map_err(unwritten(target)).map(drop)
 }
 
-/// Makes `target` a link to the folder `source`.
+/// Makes `target` a link to the folder `source`. As Composer links a path repository, a folder the project names by a
+/// relative path is linked by one, so the link holds wherever the two move together.
 #[cfg(unix)]
-fn point(source: &Path, target: &Path) -> Result<(), InstallError> {
-    let source = fs::canonicalize(source).map_err(unwritten(source))?;
+fn point(source: &Path, target: &Path, relative: bool) -> Result<(), InstallError> {
+    let mut leads = fs::canonicalize(source).map_err(unwritten(source))?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(unwritten(parent))?;
+        if relative {
+            let from = fs::canonicalize(parent).map_err(unwritten(parent))?;
+            let shared = from.components().zip(leads.components()).take_while(|(one, other)| one == other).count();
+            leads = from
+                .components()
+                .skip(shared)
+                .map(|_| Component::ParentDir)
+                .chain(leads.components().skip(shared))
+                .collect();
+        }
     }
 
-    std::os::unix::fs::symlink(source, target).map_err(unwritten(target))
+    std::os::unix::fs::symlink(leads, target).map_err(unwritten(target))
 }
 
 /// Where a link can't be made, the folder's files are copied.
 #[cfg(not(unix))]
-fn point(source: &Path, target: &Path) -> Result<(), InstallError> {
+fn point(source: &Path, target: &Path, _relative: bool) -> Result<(), InstallError> {
     copy(source, target)
 }
 

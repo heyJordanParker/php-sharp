@@ -219,3 +219,72 @@ fn a_project_with_a_dependencies_table_and_no_lock_publishes() {
     assert!(output.status.success(), "{}", printed(&output));
     assert!(!root.join("sharp.lock").exists());
 }
+
+fn git(folder: &Path, arguments: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(folder).args(["-c", "user.name=test", "-c", "user.email=test@acme.test"]).args(arguments);
+    let ran = process::output(&mut command).unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+
+    String::from_utf8_lossy(&ran.stdout).trim().to_owned()
+}
+
+#[test]
+fn restore_installs_the_git_packages_init_moved() {
+    let install = install();
+    for (version, range) in [("dev-trunk", "dev-trunk"), ("1.0.0", "^1.0")] {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("log");
+        write(directory.path(), "log/composer.json", "{\"name\": \"acme/log\"}\n");
+        git(&repository, &["init", "--quiet", "--initial-branch=trunk"]);
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "--quiet", "-m", "first"]);
+        git(&repository, &["tag", "v1.0.0"]);
+        let reference = git(&repository, &["rev-parse", "HEAD"]);
+        let url = format!("file://{}", repository.display());
+        let root = directory.path().join("shop");
+        let composer = serde_json::json!({
+            "name": "acme/shop",
+            "repositories": [{"type": "vcs", "url": url}],
+            "require": {"acme/log": range},
+            "autoload": {"psr-4": {"App\\": "app/"}},
+        });
+        let source = serde_json::json!({"type": "git", "url": url, "reference": reference});
+        let lock = serde_json::json!({
+            "packages": [{"name": "acme/log", "version": version, "source": source}],
+            "packages-dev": [],
+        });
+        write(&root, "composer.json", &composer.to_string());
+        write(&root, "composer.lock", &lock.to_string());
+        write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
+
+        for command in ["init", "restore"] {
+            let output = installed(&install, &root, &[command]);
+
+            assert!(output.status.success(), "{command} {version}: {}", printed(&output));
+        }
+        assert!(root.join("vendor/acme/log/composer.json").is_file(), "{version}");
+    }
+}
+
+#[test]
+fn a_folder_package_is_still_found_after_the_project_moves() {
+    let install = install();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("build");
+    write(
+        &root,
+        "sharp.toml",
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[dependencies]\n\
+         \"acme/database\" = { path = \"database\" }\n",
+    );
+    write(&root, "database/composer.json", "{\"name\": \"acme/database\", \"version\": \"1.0.0\"}\n");
+    write(&root, "database/Seeder.php", "<?php\n");
+    let restored = installed(&install, &root, &["restore"]);
+    assert!(restored.status.success(), "{}", printed(&restored));
+
+    let moved = directory.path().join("www");
+    std::fs::rename(&root, &moved).unwrap();
+
+    assert!(moved.join("vendor/acme/database/Seeder.php").is_file());
+}
