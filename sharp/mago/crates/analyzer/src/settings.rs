@@ -383,6 +383,10 @@ pub struct Settings {
     /// parameters of its public and protected members keep their types, spec section 34. Defaults to `false`.
     pub library_package: bool,
 
+    /// The project's `sharp.toml` names what it compiles, so its other plain PHP, in any folder but `vendor/`, what it
+    /// excludes and its test folders, is read for the uses it holds alone, spec section 5. Defaults to `false`.
+    pub plain_uses: bool,
+
     /// The files of the project's extension hosts, each its file and every file of its code folder, by its path under
     /// the workspace: the files that may import `Sharp.Analysis`, which only a host loads.
     pub extension_host_files: Vec<String>,
@@ -427,6 +431,7 @@ impl Settings {
             register_super_globals: true,
             diff: false,
             library_package: false,
+            plain_uses: false,
             extension_host_files: Vec::new(),
             trust_existence_checks: true,
             class_initializers: Vec::new(),
