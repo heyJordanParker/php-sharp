@@ -7668,6 +7668,39 @@ fn format_moves_a_mago_toml_whose_sources_name_a_php_sharp_file() {
     assert!(!root.join("mago.toml").exists(), "{formatted}");
 }
 
+/// In a project with a `sharp.toml`, `sharp format` moves a `mago.toml`'s settings there and writes no `composer.json`,
+/// which would set two files naming the project.
+#[test]
+fn format_moves_a_mago_toml_into_sharp_toml() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n");
+    write(root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n}\n");
+    write(
+        root,
+        "mago.toml",
+        "php-version = \"8.5\"\n\n[source]\npaths = [\"app\", \"lib\"]\nexcludes = [\"app/fixtures\"]\n\n\
+         [server]\nlisten = \"0.0.0.0:8080\"\n",
+    );
+
+    let run = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--no-extensions", "--colors", "never", "format"])
+            .current_dir(root),
+    )
+    .unwrap();
+    let formatted = printed(&run);
+
+    assert_eq!(run.status.code(), Some(0), "{formatted}");
+    assert!(!root.join("mago.toml").exists(), "{formatted}");
+    assert!(!root.join("composer.json").exists(), "{formatted}");
+    let written = std::fs::read_to_string(root.join("sharp.toml")).unwrap();
+    assert!(written.contains("exclude = [\"app/fixtures\"]"), "{written}");
+    assert!(written.contains("[server]\nlisten = \"0.0.0.0:8080\""), "{written}");
+    assert!(formatted.contains("Dropped php-version from mago.toml"), "{formatted}");
+    assert!(formatted.contains("Dropped lib from mago.toml's source paths"), "{formatted}");
+}
+
 /// A web entry outside `app/` and `tests/` is refused once, with the one change that leaves the app a single web entry,
 /// `app/Web.sharp`: deleted when the app has that file, which already holds the entry, and moved to it otherwise. After
 /// that change the project builds with no `project-shape` error.
