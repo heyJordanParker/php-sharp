@@ -2570,7 +2570,7 @@ The cores run the function at the same time, so it shares nothing it changes. Ea
 
 - **It has an effect,** or it is `async`: `parallel-effect`. `Async.parallel` runs I/O at once (section 34).
 - **It changes something that existed before the call,** an element, a captured variable, an object either one holds, or a static: `parallel-shared-write`. It may change what it creates itself.
-- **It calls what the checker can't see into,** a function value whose lambda isn't written in the call, or a plain PHP method on or with an object the function did not create: `parallel-unknown-call`. A method that takes a function and passes it to `parallel().map` is refused too.
+- **It calls what the checker can't see into,** a function value whose lambda isn't written in the call, or a plain PHP method on or with an object the function did not create: `parallel-unknown-call`. A method that takes a function and passes it to `parallel().map` is refused too. The check trusts a plain PHP method that is given nothing the function shares, so one that hands back an object its own static holds is not caught.
 - **It uses a value that can't move from one core to another,** one of PHP's own objects, such as a `Dom.HTMLDocument` or a `DateTimeImmutable`, as an element, as its result, in a captured variable, or in a field of `this` it reads: `parallel-not-copied`. A `DateTime`, a `Decimal` and the collections do move.
 
 **`List`, `Map` and `Set` each have the static `parse`,** called on the type, which reads a value as the collection it names and gives a `Result` with a `ParseError` when the value doesn't fit, as `List<Order>.parse(rows)` does (section 26).
