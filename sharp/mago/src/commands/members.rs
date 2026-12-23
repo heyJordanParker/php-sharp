@@ -27,19 +27,16 @@ pub fn project_folder(named: Option<&Path>) -> PathBuf {
     mago_database::workspace::project_above(&current).unwrap_or(current)
 }
 
-/// The files and folders `command` names on the command line.
+/// The files and folders `command` names on the command line and finds in the project's folder.
+///
+/// A command that opens its paths from the current folder, as `debug outline` does, isn't listed, so it prints each as
+/// it was typed.
 pub fn paths_named(command: &mut SharpCommand) -> Vec<&mut PathBuf> {
     match command {
         SharpCommand::Build(build) => build.path.iter_mut().collect(),
         SharpCommand::Format(format) => format.path.iter_mut().collect(),
         SharpCommand::Convert(convert) => convert.paths.iter_mut().collect(),
-        SharpCommand::Publish(publish) => publish.archive.iter_mut().collect(),
-        SharpCommand::Debug(DebugCommand { command }) => match command {
-            DebugSubcommand::Cst(cst) => vec![&mut cst.file],
-            DebugSubcommand::Outline(outline) => outline.paths.iter_mut().collect(),
-            DebugSubcommand::Effects(effects) => vec![&mut effects.report],
-            _ => Vec::new(),
-        },
+        SharpCommand::Debug(DebugCommand { command: DebugSubcommand::Cst(cst) }) => vec![&mut cst.file],
         _ => Vec::new(),
     }
 }

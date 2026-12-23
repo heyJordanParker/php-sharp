@@ -398,12 +398,20 @@ fn a_batch_prints_each_file_in_the_order_given() {
         "Zend/tests/sharp/Generics/Catalog.sharp",
     ];
 
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("sharp.toml"), "[workspace]\nname = \"app/outline\"\nnamespace = \"App\"\n")
+        .unwrap();
+    for path in paths {
+        std::fs::create_dir_all(project.path().join(path).parent().unwrap()).unwrap();
+        std::fs::copy(repository_file(path), project.path().join(path)).unwrap();
+    }
+
     for threads in ["1", "4"] {
         let output = process::output(
             Command::new(env!("CARGO_BIN_EXE_sharp"))
                 .args(["--threads", threads, "debug", "outline", "--json"])
                 .args(paths)
-                .current_dir(repository_file("")),
+                .current_dir(project.path()),
         )
         .unwrap();
         let printed: Vec<String> = String::from_utf8_lossy(&output.stdout)
