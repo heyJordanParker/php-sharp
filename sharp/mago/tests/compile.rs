@@ -1848,6 +1848,31 @@ fn an_edit_that_adds_a_name_to_a_reached_file_reaches_the_file_it_names() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
 }
 
+/// A file a host loads that the compile refused for a method it uses is compiled once the class that lacked the method
+/// gains it, though the file itself did not change, and the host starts on it in that same build.
+#[test]
+fn a_host_starts_on_a_refused_rule_once_the_class_it_uses_gains_the_method() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project_with_a_host_asking_a_rule();
+    let root = directory.path();
+    write(root, "app/Rules/Tone.sharp", "namespace App.Rules;\n\npublic class Tone\n{\n}\n");
+    write(
+        root,
+        "app/Rules/Naming.sharp",
+        "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => Tone.word();\n}\n",
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let refused = analyze_with_cache(root, cache.path());
+    write(root, "app/Rules/Tone.sharp", &tone("second"));
+
+    let fixed = analyze_with_cache(root, cache.path());
+
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(fixed.status.success(), "{}", printed(&fixed));
+    assert!(std::fs::read_to_string(root.join("host.log")).unwrap().ends_with("second\n"));
+}
+
 /// A class beside the rule [`naming`] that nothing names until an edit does, whose word is `word`.
 fn tone(word: &str) -> String {
     format!("namespace App.Rules;\n\npublic class Tone\n{{\n    public static string word() => \"{word}\";\n}}\n")
