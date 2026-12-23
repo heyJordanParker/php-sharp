@@ -3,11 +3,9 @@ import { homedir } from 'node:os'
 import { basename, dirname } from 'node:path'
 import { setting } from '../rulebook-lib/private.ts'
 
-// The repository is open source, so it names no machine, path or person of today's setup: the language owner, 12-14,
-// "make sure you're not hardcoding CURRENT setup specifics in an open source repository". The values come from the
-// private settings, as git-secrets keeps its patterns in local config, so this file holds none of them
-// (proposals/test-host.md). Each value is matched whole: the host, the loop's folder, the frozen project and its volume,
-// and the home folder and its owner's name, which the runner's old name and any home path hold.
+// The values come from the private settings, as git-secrets keeps its patterns in local config, so this file holds none
+// of them. Each is matched whole: the host, the loop's folder, the frozen project and its volume, and the home folder and
+// its owner's name.
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const specifics = (): RegExp => {
@@ -30,7 +28,7 @@ export default defineRule({
   files: ['**'],
   create(context) {
     // docs/agents/ is the agents' untracked working folder, and .claude/settings.local.json, which git ignores, is
-    // where the values live: on 12-15 the rule refused pointing SHARP_FROZEN at a new snapshot there.
+    // where the values live.
     if (/(^|\/)docs\/agents\/|(^|\/)\.claude\/settings\.local\.json$/.test(context.filename)) return {}
     const pattern = specifics()
     context.sourceCode.lines.forEach((line, at) => {

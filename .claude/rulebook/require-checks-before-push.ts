@@ -4,15 +4,12 @@ import { defineRule } from '@cmodjs/rulebook'
 import { setting } from '../rulebook-lib/private.ts'
 import { program } from '../rulebook-lib/taskpolicy.ts'
 
-// A push whose commits CI refuses costs a whole run: PR #2344 went red on Clippy and MAGO_CHECKS four times after it was
-// cleared to land, and PR #2330 failed Spec guard on a fence `sharp/bin/spec` would have refused (retros 12-11 00:50Z
-// finding 3 and 03:52Z finding 2). So a push of Rust under sharp/mago waits for a Clippy run, and a push of docs/spec.md
-// for a `sharp/bin/spec` run, each since the branch's newest commit, read from the session's record tool_record.py keeps.
-// The Clippy run needs the test host: the MacBook's linker refuses the proc-macro dylibs cargo builds there ("mis-aligned
-// LINKEDIT string pool", #2517 on 12-14). While monitor.sh's host.down says the test host refuses ssh, the pull request's
-// MAGO_CHECKS is the only machine that can run it, so the Rust check waits for none. A pushed commit whose PHP# run
-// passed was checked by CI itself, as a land run checks the exact commit master takes, so it needs no local rerun: the
-// laws lane's cut 1 passed its land run and was refused here (12-19, 6649fe37-c4w).
+// A push whose commits CI refuses costs a whole run. So a push of Rust under sharp/mago waits for a Clippy run, and a push
+// of docs/spec.md for a `sharp/bin/spec` run, each since the branch's newest commit, read from the session's record
+// tool_record.py keeps. The Clippy run needs the test host: the MacBook's linker refuses the proc-macro dylibs cargo
+// builds there ("mis-aligned LINKEDIT string pool"). While monitor.sh's host.down says the test host refuses ssh, only the
+// pull request's MAGO_CHECKS can run it, so the Rust check waits for none. A commit whose PHP# run passed was checked by
+// CI itself, so it needs no local rerun.
 const CHECKS: { changed: RegExp; ran: RegExp; name: string; host?: true }[] = [
   { changed: /^sharp\/mago\/.*\.rs$/m, ran: /\bsharp\/bin\/build-mago\b(?![^\n]*--(?:bin|engine|test-run|profiling)\b)/, name: 'the lint CI runs (`sharp/bin/build-mago`, or `--crate <package>`)', host: true },
   { changed: /^docs\/spec\.md$/m, ran: /\bsharp\/bin\/spec\b/, name: '`php sharp/bin/spec --base origin/master`' },
