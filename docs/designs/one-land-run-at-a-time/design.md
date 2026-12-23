@@ -2,7 +2,7 @@
 
 ## Problem
 
-#th_wep4t6uikx5q. PHP#'s four builders need each change on `master` after one CI run. From 01:00Z to 06:00Z on 12-23, `master` moving cancelled 9 of the 23 land runs before they ended, after 81 minutes of running. The thread's goal is 1 run per change, and it was 2.33 on 12-21.
+#th_wep4t6uikx5q. PHP#'s four builders need each change on `master` after one CI run. From 01:00Z to 06:00Z on 12-23, `CANCEL_STALE_LANDS` stopped 8 of the 23 land runs because `master` had moved, after 80 minutes of running. The thread's goal is 1 run per change, and it was 2.33 on 12-21.
 
 A land run checks one exact commit on top of `master`, and `master` takes only that commit. So when two builders' runs check at once, at most one can reach `master`, and `CANCEL_STALE_LANDS` stops the other. At 06:22Z on 12-23, four runs stood on `d77adae6ffa`, all sharing one Mac runner, and so did the release.
 
@@ -40,7 +40,10 @@ Watch it with gh run watch 51262855075 --interval 30, and land again once it end
 
 - A run on an older `master` does not count. `CANCEL_STALE_LANDS` stops it.
 - A run of the builder's own thread does not count. A new push replaces it, as today.
-- A run that passed and was not pushed does not count, so a builder who keeps a change off `master` holds up nobody.
+- A run that passed and was not pushed yet does not count. Its builder may still be measuring that build, or may
+  keep it off `master`, and holds up nobody.
+
+Of the 8 stopped runs, 6 started while another run was checking on the same `master`, so this stops them. The other 2 started after that run had passed and before its builder pushed it, 5 and 9 minutes later, and they stay possible.
 
 ### Depends on
 
@@ -94,8 +97,9 @@ Before the push to `master`:
 
 1. The three checks above give their expected results. Today the first one pushes a second run.
 
-After it, the thread closes on a count: over the 24 hours that follow, `CANCEL_STALE_LANDS` cancels no run that had started after another run on the same `master`, except one pushed in the same minute.
+After it, the thread closes on a count: over the 24 hours that follow, `CANCEL_STALE_LANDS` stops no run that started while another one was checking on the same `master`, except two pushed in the same minute.
 
 ## Revisions
 
 - 1: the first design.
+- 2: the counts come from the workflow's own logs, and the 2 runs it does not save are named.
