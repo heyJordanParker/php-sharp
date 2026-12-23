@@ -4,7 +4,7 @@ The thread is #th_rri3sryoj3dz.
 
 ## Problem
 
-The agents who build PHP# don't use its `[Test]` and `sharp test` for the language and its library. So a fault in them reaches a project first: constructor could not test on a real database, and we didn't know. On `master`, 549 of PHP#'s tests are `.phpt` files, each a plain PHP program that PHP's `run-tests.php` runs and whose printed text is compared. 82 more are PHP# programs whose printed text is compared. They need PHP, which leaves PHP# with #th_ika7yk3twbiz. They also cost about 375 of the suite's 1,800 processor seconds, #th_qxth7y5icvig-4q1d.
+The agents who build PHP# don't use its `[Test]` and `sharp test` for the language and its library. So a fault in them reaches a project first: constructor could not test on a real database, and we didn't know. On `master`, 549 of PHP#'s tests are `.phpt` files, each a plain PHP program that PHP's `run-tests.php` runs and whose printed text is compared. 82 more are PHP# programs whose printed text is compared. They need PHP, which leaves PHP# with #th_ika7yk3twbiz. They also cost about 375 of the suite's 1,800 processor seconds, #th_qxth7y5icvig-4q1d. About 2,000 more are Rust tests that hand PHP# code to the compiler and check what it says or does.
 
 Source: the language owner, 12-23, "Also, separately, our php# tests need to be in php#." and 11-25, "we hsould be using php# as much as humanly possible internally, not fucking php."
 
@@ -54,6 +54,7 @@ The `sharp` under test, the standard library, and `plain/`, a package in a folde
 
 - **#th_bx2vxchdehki** lets a test module bind the real `Files`, `Process` and databases. These tests need it, so it is built first.
 - **#th_qxth7y5icvig** owns the suite's speed. The double compile of the `.phpt` files is not repaired there, because it goes away here.
+- **#th_sr6upt2nwgmx** skips a test that no edit can reach. Whoever builds PHP# edits the compiler and the engine, not the tests, and the version stays the same between releases. So its key holds the build id of `sharp` and of the engine, in place of the version: a new build of either runs every test here. That design is changed to say so.
 - **#th_ika7yk3twbiz** checks its native builds with these tests. A `.phpt` can't run there without PHP, and this project can, so each group moves before that build is judged on it.
 - **#th_mxoecvugml7a**, task 2, turns `sharp/composer` into a PHP# project with `app/`. The library's tests don't wait for it.
 
@@ -78,11 +79,20 @@ none.
 | A build's errors | 89 | `Errors/`. Several refusals of one rule share one small project |
 | A program or project runs | 147 | the same, by what it tests. A program that must exit or get a signal runs through `Project.run` |
 | The `sharp` command | 25 | `Command/` |
+| `sharp/mago/tests/*.rs` but `laws.rs`: Rust tests that start `sharp` on a small project | about 350 | `Command/`, `Errors/` or `Language/`, by what each checks |
 | `laws.rs`, Rust tests that build a law's project | 205 | `Laws/`. Laws with one starting state share one project |
+| `analyzer/tests/sharp.rs` and `semantics/tests/sharp.rs`: PHP# code, and the errors it gets | about 1,480 | `Errors/`. One test for each rule, whose one project holds a file for each of its cases |
+| The refusals in `syntax/tests/sharp.rs` | part of 269 | `Errors/`, the same way |
 | PHP's opcache, JIT and preload | 34 | stay `.phpt`, and are deleted with PHP's engine |
 
-These stay in Rust, because they call Rust functions inside one process: the unit tests of `sharp`'s crates, and the analyzer's case files, where a build for each would cost about 300 processor seconds more. `sapi/http/tests/http.rs` stays too: it sends bytes that no PHP# client can send.
-The spec's examples stay in the spec, checked by `sharp/bin/spec`.
+These stay in Rust, about 3,800 tests, because what they check exists only inside the compiler and no PHP# program can see it:
+
+- the shape of a syntax tree and its tokens, how two types combine, and a file's fingerprint
+- which stored results an edit makes the compiler work out again
+- the code a method is lowered to
+- the analyzer's 2,582 case files, which are plain PHP and test no PHP#
+
+`sapi/http/tests/http.rs` stays too: it sends malformed bytes that no PHP# client can send, and it goes when the server does. The spec's examples stay in the spec, checked by `sharp/bin/spec`.
 
 ### What a move keeps
 
@@ -93,7 +103,7 @@ The spec's examples stay in the spec, checked by `sharp/bin/spec`.
 
 ### Order
 
-Each is a push of its own that finishes its area: `Errors/` and `Command/`, then `Laws/`, then the library's, then `Language/`.
+Each is a push of its own that finishes its area: `Command/`, then `Errors/`, then `Laws/`, then the library's, then `Language/`.
 
 ## Verification
 
@@ -106,8 +116,10 @@ Each is a push of its own that finishes its area: `Errors/` and `Command/`, then
 
 1. Each test of the language, its library and its command is a `[Test]` that `sharp test` runs, but the kinds named above with their reason.
 2. CI runs both projects on Linux and the Mac, and each behavior a deleted file covered has its test.
-3. They cost at most 100 processor seconds on the test host in both macOS modes, where the `.phpt` files cost about 375.
+3. The `.phpt` files cost about 375 processor seconds on the test host in both macOS modes, and what replaces them costs at most 100. What replaces the Rust tests costs no more than they do.
+4. A change to the compiler that breaks one rule makes `sharp test` red with no `--all`.
 
 ## Revisions
 
 1. First version.
+2. The Rust tests that check PHP# code move too, each kind that stays has its reason, and a new build of the compiler runs every test.
