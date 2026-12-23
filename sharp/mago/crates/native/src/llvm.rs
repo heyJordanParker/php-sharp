@@ -21,8 +21,8 @@ use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
 use inkwell::targets::TargetTriple;
 use inkwell::types::BasicMetadataTypeEnum;
-use inkwell::types::BasicType;
 use inkwell::types::BasicTypeEnum;
+use inkwell::types::FunctionType;
 use inkwell::types::StructType;
 use inkwell::values::BasicMetadataValueEnum;
 use inkwell::values::BasicValueEnum;
@@ -33,11 +33,14 @@ use inkwell::values::PointerValue;
 
 use crate::link::MACOS;
 use crate::mir::Binary;
+use crate::mir::Catch;
 use crate::mir::ClassId;
+use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Part;
 use crate::mir::Program;
+use crate::mir::Site;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
@@ -57,10 +60,10 @@ impl From<BuilderError> for Failure {
     }
 }
 
-const OVERFLOW: &str = "OverflowException: the result is outside the range of `int`";
-const DIVISION: &str = "DivisionByZeroError: division by zero";
-const MEMORY: &str = "Error: the program is out of memory";
-const SHIFT: &str = "OverflowException: a shift by a negative count";
+const OVERFLOW: (Exception, &str) = (Exception::Overflow, "Integer overflow");
+const DIVISION: (Exception, &str) = (Exception::DivideByZero, "Division by zero");
+const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
+const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
 
 /// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
 ///
@@ -110,7 +113,8 @@ struct Runtime<'context> {
     write: FunctionValue<'context>,
     write_int: FunctionValue<'context>,
     end_line: FunctionValue<'context>,
-    throw: FunctionValue<'context>,
+    uncaught: FunctionValue<'context>,
+    out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
 }
@@ -124,7 +128,8 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
-        throw: module.add_function("sharp_throw", nothing.fn_type(&text, false), None),
+        uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
+        out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function("calloc", pointer.fn_type(&[integer.into(), integer.into()], false), None),
         free: module.add_function("free", nothing.fn_type(&[pointer.into()], false), None),
     };
@@ -141,10 +146,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             let name = String::from_utf8_lossy(&function.name);
             let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                 function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let signature = match function.returns {
-                Some(kind) => value_type(context, kind).fn_type(&parameters, false),
-                None => nothing.fn_type(&parameters, false),
-            };
+            let signature = signature(context, function.returns, &parameters);
 
             module.add_function(&name, signature, Some(Linkage::Internal))
         })
@@ -179,6 +181,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             layout.cases.push(case.as_pointer_value());
         }
     }
+    let exception = ExceptionLayout::new(context, module, runtime)?;
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
             context,
@@ -191,7 +194,10 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             classes: &classes,
             objects: Vec::new(),
             locals: Vec::new(),
-            loops: Vec::new(),
+            scopes: Vec::new(),
+            kept: Vec::new(),
+            site: None,
+            exception: &exception,
         };
         writer.write(function)?;
     }
@@ -200,14 +206,93 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
     let main = module.add_function("main", status.fn_type(&[], false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
-    let call = builder.build_call(functions[program.main.0], &[], "code")?;
-    let code = match call.try_as_basic_value().basic() {
-        Some(code) => builder.build_int_truncate(code.into_int_value(), status, "status")?,
+    let result = builder
+        .build_call(functions[program.main.0], &[], "code")?
+        .try_as_basic_value()
+        .basic()
+        .ok_or(Failure::new("a function gives no result"))?;
+    let (code, thrown) = match result {
+        BasicValueEnum::StructValue(pair) => (
+            Some(builder.build_extract_value(pair, 0, "")?.into_int_value()),
+            builder.build_extract_value(pair, 1, "")?.into_pointer_value(),
+        ),
+        thrown => (None, thrown.into_pointer_value()),
+    };
+    let (ends, returns) = (context.append_basic_block(main, "throws"), context.append_basic_block(main, "returns"));
+    let fine = builder.build_is_null(thrown, "")?;
+    builder.build_conditional_branch(fine, returns, ends)?;
+    builder.position_at_end(ends);
+    builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
+    builder.build_unreachable()?;
+    builder.position_at_end(returns);
+    let code = match code {
+        Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
     };
     builder.build_return(Some(&code))?;
 
     Ok(())
+}
+
+/// A function gives its value and the exception it threw, which is null when it returned. A `void` one gives the
+/// exception alone.
+fn signature<'context>(
+    context: &'context Context,
+    returns: Option<Type>,
+    parameters: &[BasicMetadataTypeEnum<'context>],
+) -> FunctionType<'context> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    match returns {
+        Some(kind) => {
+            context.struct_type(&[value_type(context, kind), pointer.into()], false).fn_type(parameters, false)
+        }
+        None => pointer.fn_type(parameters, false),
+    }
+}
+
+/// The exception object, as sharp/runtime reads it: the count and table of every object, its type, the type's name,
+/// its message, its file and its line.
+#[derive(Clone, Copy)]
+struct ExceptionLayout<'context> {
+    object: StructType<'context>,
+    table: PointerValue<'context>,
+}
+
+impl<'context> ExceptionLayout<'context> {
+    const KIND: u32 = 2;
+
+    fn new(context: &'context Context, module: &Module<'context>, runtime: Runtime<'context>) -> Result<Self, Failure> {
+        let pointer = context.ptr_type(AddressSpace::default());
+        let integer = context.i64_type();
+        let text = context.struct_type(&[pointer.into(), integer.into()], false);
+        let slots =
+            [integer.into(), pointer.into(), integer.into(), text.into(), text.into(), text.into(), integer.into()];
+        let object = context.struct_type(&slots, false);
+        let signature = context.void_type().fn_type(&[pointer.into()], false);
+        let drop = module.add_function("drop.exception", signature, Some(Linkage::Internal));
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(drop, "entry"));
+        let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?;
+        builder.build_call(runtime.free, &[held.into()], "")?;
+        builder.build_return(None)?;
+        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value()]);
+        let table = module.add_global(entries.get_type(), None, "table");
+        table.set_initializer(&entries);
+        table.set_constant(true);
+        table.set_linkage(Linkage::Private);
+
+        Ok(Self { object, table: table.as_pointer_value() })
+    }
+}
+
+/// What a `break`, a `continue`, a `return` or a throw passes on its way out.
+#[derive(Clone, Copy)]
+enum Scope<'context, 'body> {
+    /// The blocks `continue` and `break` go to.
+    Loop { next: BasicBlock<'context>, after: BasicBlock<'context> },
+    /// A throw goes to `handler`, which reads the exception from `thrown`, and releases the objects kept after the
+    /// first `kept`. Leaving runs `finally`.
+    Try { handler: BasicBlock<'context>, thrown: PointerValue<'context>, kept: usize, finally: &'body [Statement] },
 }
 
 /// An object starts with its count and its class's table, whose first function frees it, then holds one slot for each field.
@@ -301,7 +386,7 @@ impl<'context, 'module> Counting<'context, 'module> {
 }
 
 /// Writes one function's body.
-struct Writer<'context, 'program> {
+struct Writer<'context, 'program, 'body> {
     context: &'context Context,
     module: &'program Module<'context>,
     builder: Builder<'context>,
@@ -313,12 +398,17 @@ struct Writer<'context, 'program> {
     /// The locals that hold an object, which each return releases.
     objects: Vec<PointerValue<'context>>,
     locals: Vec<PointerValue<'context>>,
-    /// The block `continue` and `break` go to, of each loop around the statement being written.
-    loops: Vec<(BasicBlock<'context>, BasicBlock<'context>)>,
+    /// Each loop and `try` around the statement being written, the innermost last.
+    scopes: Vec<Scope<'context, 'body>>,
+    /// The objects the expression being written holds, which a throw releases.
+    kept: Vec<BasicValueEnum<'context>>,
+    /// Where the source writes the expression being written.
+    site: Option<&'body Site>,
+    exception: &'program ExceptionLayout<'context>,
 }
 
-impl<'context> Writer<'context, '_> {
-    fn write(mut self, function: &Function) -> Result<(), Failure> {
+impl<'context, 'body> Writer<'context, '_, 'body> {
+    fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
         for (index, kind) in function.locals.iter().enumerate() {
@@ -341,12 +431,11 @@ impl<'context> Writer<'context, '_> {
         }
         match function.returns {
             // The checker refuses a method that can end without a value, so no run reaches this.
-            Some(_) => self.builder.build_unreachable()?,
-            None => {
-                self.release_locals()?;
-                self.builder.build_return(None)?
+            Some(_) => {
+                self.builder.build_unreachable()?;
             }
-        };
+            None => self.give(None)?,
+        }
 
         Ok(())
     }
@@ -360,7 +449,7 @@ impl<'context> Writer<'context, '_> {
     }
 
     /// Writes each statement, and says whether the run goes on past the last one.
-    fn statements(&mut self, statements: &[Statement]) -> Result<bool, Failure> {
+    fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         for statement in statements {
             if !self.statement(statement)? {
                 return Ok(false);
@@ -370,7 +459,7 @@ impl<'context> Writer<'context, '_> {
         Ok(true)
     }
 
-    fn statement(&mut self, statement: &Statement) -> Result<bool, Failure> {
+    fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
@@ -427,11 +516,11 @@ impl<'context> Writer<'context, '_> {
                 let condition = self.condition(condition)?;
                 self.builder.build_conditional_branch(condition, turn, after)?;
                 self.builder.position_at_end(turn);
-                self.loops.push((next, after));
+                self.scopes.push(Scope::Loop { next, after });
                 if self.statements(body)? {
                     self.builder.build_unconditional_branch(next)?;
                 }
-                self.loops.pop();
+                self.scopes.pop();
                 self.builder.position_at_end(next);
                 if self.statements(step)? {
                     self.builder.build_unconditional_branch(test)?;
@@ -440,29 +529,308 @@ impl<'context> Writer<'context, '_> {
             }
             Statement::Break | Statement::Continue => {
                 // The front end refuses either outside a loop, as the checker does.
-                if let Some((next, after)) = self.loops.last().copied() {
+                let Some((depth, next, after)) =
+                    self.scopes.iter().enumerate().rev().find_map(|(depth, scope)| match scope {
+                        Scope::Loop { next, after } => Some((depth, *next, *after)),
+                        Scope::Try { .. } => None,
+                    })
+                else {
+                    return Ok(true);
+                };
+                if self.leave(depth + 1)? {
                     let target = if matches!(statement, Statement::Break) { after } else { next };
                     self.builder.build_unconditional_branch(target)?;
-                    return Ok(false);
                 }
-            }
-            Statement::Return(value) => {
-                match value {
-                    Some(value) => {
-                        let value = self.value(value)?;
-                        self.release_locals()?;
-                        self.builder.build_return(Some(&value))?
-                    }
-                    None => {
-                        self.release_locals()?;
-                        self.builder.build_return(None)?
-                    }
-                };
                 return Ok(false);
             }
+            Statement::Return(value) => {
+                let value = match value {
+                    Some(value) => Some(self.value(value)?),
+                    None => None,
+                };
+                // A throw in a `finally` releases the value in place of returning it.
+                let mark = self.kept.len();
+                if let Some(value) = value {
+                    self.keep(value);
+                }
+                if self.leave(0)? {
+                    self.kept.truncate(mark);
+                    self.give(value)?;
+                }
+                self.kept.truncate(mark);
+                return Ok(false);
+            }
+            Statement::Throw(exception) => {
+                let thrown = self.value(exception)?.into_pointer_value();
+                self.raise(thrown)?;
+                return Ok(false);
+            }
+            Statement::Try { body, catches, finally } => return self.attempt(body, catches, finally),
         }
 
         Ok(true)
+    }
+
+    /// Runs the `finally` of each `try` past the first `depth` scopes, the innermost first, and says whether the run
+    /// goes on past the last one.
+    fn leave(&mut self, depth: usize) -> Result<bool, Failure> {
+        let scopes = self.scopes.clone();
+        let mut goes_on = true;
+        for (index, scope) in scopes.iter().enumerate().skip(depth).rev() {
+            if let Scope::Try { finally, .. } = scope {
+                self.scopes.truncate(index);
+                goes_on = self.statements(finally)?;
+                if !goes_on {
+                    break;
+                }
+            }
+        }
+        self.scopes = scopes;
+
+        Ok(goes_on)
+    }
+
+    /// Returns `value` to the caller, with no exception.
+    fn give(&self, value: Option<BasicValueEnum<'context>>) -> Result<(), Failure> {
+        let nothing = self.context.ptr_type(AddressSpace::default()).const_null();
+        self.release_locals()?;
+        match value {
+            Some(value) => self.pair(value, nothing)?,
+            None => {
+                self.builder.build_return(Some(&nothing))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn pair(&self, value: BasicValueEnum<'context>, thrown: PointerValue<'context>) -> Result<(), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let kind = self.context.struct_type(&[value.get_type(), pointer.into()], false);
+        let pair = self.builder.build_insert_value(kind.get_undef(), value, 0, "")?.into_struct_value();
+        let pair = self.builder.build_insert_value(pair, thrown, 1, "")?.into_struct_value();
+        self.builder.build_return(Some(&pair))?;
+
+        Ok(())
+    }
+
+    /// Throws `thrown`: to the innermost `try`, or else to the caller.
+    fn raise(&self, thrown: PointerValue<'context>) -> Result<(), Failure> {
+        let handler = self.scopes.iter().rev().find_map(|scope| match scope {
+            Scope::Try { handler, thrown, kept, .. } => Some((*handler, *thrown, *kept)),
+            Scope::Loop { .. } => None,
+        });
+        let from = handler.map_or(0, |(_, _, kept)| kept);
+        for value in self.kept[from..].iter().copied() {
+            self.release(value)?;
+        }
+        if let Some((block, slot, _)) = handler {
+            self.builder.build_store(slot, thrown)?;
+            self.builder.build_unconditional_branch(block)?;
+            return Ok(());
+        }
+        self.release_locals()?;
+        match self.function.get_type().get_return_type() {
+            Some(BasicTypeEnum::StructType(kind)) => {
+                let pair = self.builder.build_insert_value(kind.get_undef(), thrown, 1, "")?.into_struct_value();
+                self.builder.build_return(Some(&pair))?;
+            }
+            _ => {
+                self.builder.build_return(Some(&thrown))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Goes on when a call threw nothing, and throws on what it threw.
+    fn rethrow(&self, raised: PointerValue<'context>) -> Result<(), Failure> {
+        let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
+        let fine = self.builder.build_is_null(raised, "")?;
+        self.builder.build_conditional_branch(fine, goes_on, throws)?;
+        self.builder.position_at_end(throws);
+        self.raise(raised)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// The value a call of a program's function gave, once what it threw is thrown on.
+    fn result(&self, result: Option<BasicValueEnum<'context>>) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        match result {
+            Some(BasicValueEnum::StructValue(pair)) => {
+                let value = self.builder.build_extract_value(pair, 0, "")?;
+                let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+                self.rethrow(thrown)?;
+                Ok(Some(value))
+            }
+            Some(thrown) => {
+                self.rethrow(thrown.into_pointer_value())?;
+                Ok(None)
+            }
+            None => Err(Failure::new("a function gives no result")),
+        }
+    }
+
+    fn attempt(
+        &mut self,
+        body: &'body [Statement],
+        catches: &'body [Catch],
+        finally: &'body [Statement],
+    ) -> Result<bool, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let (handler, cleanup, after) = (self.block("catch"), self.block("cleanup"), self.block("after"));
+        // A slot in the entry block is one slot however many times the `try` runs.
+        let entry = self.function.get_first_basic_block().ok_or(Failure::new("a function has no block"))?;
+        let slots = self.context.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => slots.position_before(&first),
+            None => slots.position_at_end(entry),
+        }
+        let (thrown, rethrown) = (slots.build_alloca(pointer, "thrown")?, slots.build_alloca(pointer, "rethrown")?);
+        let kept = self.kept.len();
+        let mut goes_on = false;
+
+        self.scopes.push(Scope::Try { handler, thrown, kept, finally });
+        let ran = self.statements(body)?;
+        self.scopes.pop();
+        if ran && self.statements(finally)? {
+            self.builder.build_unconditional_branch(after)?;
+            goes_on = true;
+        }
+
+        self.builder.position_at_end(handler);
+        let exception = self.builder.build_load(pointer, thrown, "")?.into_pointer_value();
+        let slot = self.builder.build_struct_gep(self.exception.object, exception, ExceptionLayout::KIND, "")?;
+        let kind = self.builder.build_load(self.context.i64_type(), slot, "")?.into_int_value();
+        let mut takes_every = false;
+        for catch in catches {
+            let (takes, next) = (self.block("takes"), self.block("next"));
+            if catch.types.is_empty() {
+                takes_every = true;
+                self.builder.build_unconditional_branch(takes)?;
+            } else {
+                let cases: Vec<_> = catch
+                    .types
+                    .iter()
+                    .map(|taken| (self.context.i64_type().const_int(*taken as u64, false), takes))
+                    .collect();
+                self.builder.build_switch(kind, next, &cases)?;
+            }
+            self.builder.position_at_end(takes);
+            match catch.local {
+                Some(local) => self.store(self.locals[local.0], exception.into())?,
+                None => self.release(exception.into())?,
+            }
+            // A throw in the `catch` runs the `finally`, and goes on out.
+            self.scopes.push(Scope::Try { handler: cleanup, thrown: rethrown, kept, finally });
+            let ran = self.statements(&catch.body)?;
+            self.scopes.pop();
+            if ran && self.statements(finally)? {
+                self.builder.build_unconditional_branch(after)?;
+                goes_on = true;
+            }
+            self.builder.position_at_end(next);
+            if takes_every {
+                break;
+            }
+        }
+        if takes_every {
+            self.builder.build_unreachable()?;
+        } else {
+            self.unwind(exception, finally)?;
+        }
+
+        self.builder.position_at_end(cleanup);
+        let exception = self.builder.build_load(pointer, rethrown, "")?.into_pointer_value();
+        self.unwind(exception, finally)?;
+
+        self.builder.position_at_end(after);
+        if !goes_on {
+            self.builder.build_unreachable()?;
+        }
+
+        Ok(goes_on)
+    }
+
+    /// Runs `finally`, then throws `exception` on.
+    fn unwind(&mut self, exception: PointerValue<'context>, finally: &'body [Statement]) -> Result<(), Failure> {
+        let mark = self.kept.len();
+        self.keep(exception.into());
+        let ran = self.statements(finally)?;
+        self.kept.truncate(mark);
+        if ran {
+            self.raise(exception)?;
+        }
+
+        Ok(())
+    }
+
+    /// Holds `value`, an object or not, until the code that consumes it, so a throw before that releases it.
+    fn keep(&mut self, value: BasicValueEnum<'context>) {
+        if value.is_pointer_value() {
+            self.kept.push(value);
+        }
+    }
+
+    /// The values of `expressions`, each kept while the ones after it are worked out.
+    fn values(&mut self, expressions: &'body [Expression]) -> Result<Vec<BasicValueEnum<'context>>, Failure> {
+        expressions
+            .iter()
+            .map(|expression| {
+                let value = self.value(expression)?;
+                self.keep(value);
+                Ok(value)
+            })
+            .collect()
+    }
+
+    /// A new exception of `kind`, at the site being written.
+    fn thrown(&self, kind: Exception, message: &[u8]) -> Result<PointerValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let layout = *self.exception;
+        let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
+        let object = self.memory(size)?;
+        self.builder.build_store(object, integer.const_int(1, false))?;
+        let (file, line) = self.site.map_or(("", 0), |site| (site.file.as_str(), site.line));
+        let texts = [kind.name().as_bytes(), message, file.as_bytes()].map(|text| self.text(text));
+        let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
+        self.builder.build_store(table, layout.table)?;
+        let slot = self.builder.build_struct_gep(layout.object, object, ExceptionLayout::KIND, "")?;
+        self.builder.build_store(slot, integer.const_int(kind as u64, false))?;
+        let text =
+            self.context.struct_type(&[self.context.ptr_type(AddressSpace::default()).into(), integer.into()], false);
+        for (position, [pointer, length]) in (ExceptionLayout::KIND + 1..).zip(texts) {
+            let slot = self.builder.build_struct_gep(layout.object, object, position, "")?;
+            let bytes = self.builder.build_struct_gep(text, slot, 0, "")?;
+            self.builder.build_store(bytes, pointer.into_pointer_value())?;
+            let count = self.builder.build_struct_gep(text, slot, 1, "")?;
+            self.builder.build_store(count, length.into_int_value())?;
+        }
+        let slot = self.builder.build_struct_gep(layout.object, object, ExceptionLayout::KIND + 4, "")?;
+        self.builder.build_store(slot, integer.const_int(u64::from(line), false))?;
+
+        Ok(object)
+    }
+
+    /// `size` bytes of zeroed memory.
+    fn memory(&self, size: IntValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        let one = self.context.i64_type().const_int(1, false);
+        let memory = self
+            .builder
+            .build_call(self.runtime.allocate, &[one.into(), size.into()], "")?
+            .try_as_basic_value()
+            .unwrap_basic()
+            .into_pointer_value();
+        let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
+        let missing = self.builder.build_is_null(memory, "")?;
+        self.builder.build_conditional_branch(missing, fails, goes_on)?;
+        self.builder.position_at_end(fails);
+        self.builder.build_call(self.runtime.out_of_memory, &[], "")?;
+        self.builder.build_unreachable()?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(memory)
     }
 
     /// The pointer and length of `text`, as a constant of the object.
@@ -477,30 +845,29 @@ impl<'context> Writer<'context, '_> {
         [global.as_pointer_value().into(), length.into()]
     }
 
-    /// Throws `message`'s exception when `fails` holds.
-    fn throw_if(&self, fails: IntValue<'context>, message: &str) -> Result<(), Failure> {
+    /// Throws the exception `of` names when `fails` holds.
+    fn throw_if(&self, fails: IntValue<'context>, of: (Exception, &str)) -> Result<(), Failure> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
         self.builder.build_conditional_branch(fails, throws, goes_on)?;
         self.builder.position_at_end(throws);
-        let arguments = self.text(message.as_bytes());
-        self.builder.build_call(self.runtime.throw, &arguments, "")?;
-        self.builder.build_unreachable()?;
+        let exception = self.thrown(of.0, of.1.as_bytes())?;
+        self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 
         Ok(())
     }
 
     /// The value of an expression that has one.
-    fn value(&mut self, expression: &Expression) -> Result<BasicValueEnum<'context>, Failure> {
+    fn value(&mut self, expression: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
         // The checker refuses a `void` call where a value is read.
         self.expression(expression)?.ok_or(Failure::new("a `void` call has no value"))
     }
 
-    fn condition(&mut self, expression: &Expression) -> Result<IntValue<'context>, Failure> {
+    fn condition(&mut self, expression: &'body Expression) -> Result<IntValue<'context>, Failure> {
         Ok(self.value(expression)?.into_int_value())
     }
 
-    fn expression(&mut self, expression: &Expression) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+    fn expression(&mut self, expression: &'body Expression) -> Result<Option<BasicValueEnum<'context>>, Failure> {
         let integer = self.context.i64_type();
         Ok(Some(match expression {
             Expression::Int(value) => integer.const_int(value.cast_unsigned(), true).into(),
@@ -519,9 +886,19 @@ impl<'context> Writer<'context, '_> {
             }
             Expression::Replace(local, value) => {
                 let held = self.load(local.0)?;
+                let mark = self.kept.len();
+                self.keep(held);
                 let value = self.value(value)?;
+                self.kept.truncate(mark);
                 self.builder.build_store(self.locals[local.0], value)?;
                 held
+            }
+            Expression::Exception(kind, message) => self.thrown(*kind, message)?.into(),
+            Expression::At(site, expression) => {
+                let outer = self.site.replace(site);
+                let value = self.expression(expression);
+                self.site = outer;
+                return value;
             }
             Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
@@ -533,11 +910,14 @@ impl<'context> Writer<'context, '_> {
             Expression::Copy(class, source) => self.copy(*class, source)?,
             Expression::Initialize(object, class, values) => {
                 let object = self.value(object)?;
+                let mark = self.kept.len();
+                self.keep(object);
                 for (index, value) in values {
                     let value = self.value(value)?;
                     let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                     self.store(slot, value)?;
                 }
+                self.kept.truncate(mark);
                 object
             }
             Expression::Field(object, class, index) => {
@@ -549,7 +929,10 @@ impl<'context> Writer<'context, '_> {
             }
             Expression::SetField(object, class, index, value) => {
                 let (object, slot, _) = self.field(object, *class, *index)?;
+                let mark = self.kept.len();
+                self.keep(object);
                 let value = self.value(value)?;
+                self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
                 self.release(object)?;
@@ -567,7 +950,11 @@ impl<'context> Writer<'context, '_> {
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
-                let (lhs, rhs) = (self.value(lhs)?, self.value(rhs)?);
+                let lhs = self.value(lhs)?;
+                let mark = self.kept.len();
+                self.keep(lhs);
+                let rhs = self.value(rhs)?;
+                self.kept.truncate(mark);
                 match kind {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
@@ -594,13 +981,12 @@ impl<'context> Writer<'context, '_> {
                 phi.as_basic_value()
             }
             Expression::Call(id, arguments) => {
-                let arguments = arguments.iter().map(|argument| Ok(self.value(argument)?.into())).collect::<Result<
-                    Vec<BasicMetadataValueEnum<'context>>,
-                    Failure,
-                >>(
-                )?;
+                let mark = self.kept.len();
+                let arguments = self.values(arguments)?;
+                self.kept.truncate(mark);
+                let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
                 let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
-                return Ok(call.try_as_basic_value().basic());
+                return self.result(call.try_as_basic_value().basic());
             }
             Expression::IntToFloat(value) => {
                 let value = self.value(value)?.into_int_value();
@@ -686,14 +1072,7 @@ impl<'context> Writer<'context, '_> {
         let layout = &self.classes[class.0];
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
         let (table, header) = (layout.table, layout.object);
-        let object = self
-            .builder
-            .build_call(self.runtime.allocate, &[integer.const_int(1, false).into(), size.into()], "")?
-            .try_as_basic_value()
-            .unwrap_basic()
-            .into_pointer_value();
-        let missing = self.builder.build_is_null(object, "")?;
-        self.throw_if(missing, MEMORY)?;
+        let object = self.memory(size)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
         self.builder.build_store(slot, table)?;
@@ -701,7 +1080,7 @@ impl<'context> Writer<'context, '_> {
         Ok(object)
     }
 
-    fn copy(&mut self, class: ClassId, source: &Expression) -> Result<BasicValueEnum<'context>, Failure> {
+    fn copy(&mut self, class: ClassId, source: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
         let source = self.value(source)?.into_pointer_value();
         let copy = self.allocate(class)?;
         for (index, kind) in self.classes[class.0].fields.clone().into_iter().enumerate() {
@@ -732,16 +1111,22 @@ impl<'context> Writer<'context, '_> {
         &mut self,
         class: ClassId,
         constructor: usize,
-        arguments: &[Expression],
+        arguments: &'body [Expression],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let object = self.allocate(class)?;
         // The constructor holds the object too, and releases it when it returns.
         self.retain(object.into())?;
+        let mark = self.kept.len();
+        self.keep(object.into());
+        self.keep(object.into());
+        let arguments = self.values(arguments)?;
+        // The constructor releases what it takes, and the caller's own count stays kept while it runs.
+        self.kept.truncate(mark + 1);
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
-        for argument in arguments {
-            values.push(self.value(argument)?.into());
-        }
-        self.builder.build_call(self.functions[constructor], &values, "")?;
+        values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
+        let call = self.builder.build_call(self.functions[constructor], &values, "")?;
+        self.result(call.try_as_basic_value().basic())?;
+        self.kept.truncate(mark);
 
         Ok(object.into())
     }
@@ -750,10 +1135,12 @@ impl<'context> Writer<'context, '_> {
         &mut self,
         slot: usize,
         returns: Option<Type>,
-        arguments: &[Expression],
+        arguments: &'body [Expression],
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let values = arguments.iter().map(|argument| self.value(argument)).collect::<Result<Vec<_>, _>>()?;
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
         let header = self.context.struct_type(&[self.context.i64_type().into(), pointer.into()], false);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
@@ -765,20 +1152,17 @@ impl<'context> Writer<'context, '_> {
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
         let parameters: Vec<BasicMetadataTypeEnum<'context>> =
             values.iter().map(|value| value.get_type().into()).collect();
-        let signature = match returns {
-            Some(kind) => value_type(self.context, kind).fn_type(&parameters, false),
-            None => self.context.void_type().fn_type(&parameters, false),
-        };
+        let signature = signature(self.context, returns, &parameters);
         let values: Vec<BasicMetadataValueEnum<'context>> = values.iter().map(|value| (*value).into()).collect();
         let call = self.builder.build_indirect_call(signature, method, &values, "")?;
 
-        Ok(call.try_as_basic_value().basic())
+        self.result(call.try_as_basic_value().basic())
     }
 
     /// The object, the slot of its field, and the field's type.
     fn field(
         &mut self,
-        object: &Expression,
+        object: &'body Expression,
         class: ClassId,
         index: usize,
     ) -> Result<(BasicValueEnum<'context>, PointerValue<'context>, BasicTypeEnum<'context>), Failure> {
@@ -800,7 +1184,12 @@ impl<'context> Writer<'context, '_> {
     }
 
     /// `&&` when `and` holds, or else `||`: the right side runs only when the left one doesn't decide.
-    fn either(&mut self, lhs: &Expression, rhs: &Expression, and: bool) -> Result<BasicValueEnum<'context>, Failure> {
+    fn either(
+        &mut self,
+        lhs: &'body Expression,
+        rhs: &'body Expression,
+        and: bool,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let left = self.condition(lhs)?;
         let left_end = self.current()?;
         let (right, after) = (self.block("right"), self.block("after"));
@@ -847,28 +1236,25 @@ impl<'context> Writer<'context, '_> {
         rhs: IntValue<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let integer = lhs.get_type();
-        let compare = |predicate| self.builder.build_int_compare(predicate, lhs, rhs, "");
+        let compare = |writer: &Self, predicate| writer.builder.build_int_compare(predicate, lhs, rhs, "");
         Ok(match operator {
             Binary::Add => self.checked("llvm.sadd.with.overflow", lhs, rhs)?,
             Binary::Subtract => self.checked("llvm.ssub.with.overflow", lhs, rhs)?,
             Binary::Multiply => self.checked("llvm.smul.with.overflow", lhs, rhs)?,
             Binary::Divide => {
-                self.throw_if(
-                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?,
-                    DIVISION,
-                )?;
+                let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
+                self.throw_if(zero, DIVISION)?;
                 let smallest = integer.const_int(i64::MIN.cast_unsigned(), true);
                 let by_minus_one =
                     self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;
                 let from_smallest = self.builder.build_int_compare(IntPredicate::EQ, lhs, smallest, "")?;
-                self.throw_if(self.builder.build_and(by_minus_one, from_smallest, "")?, OVERFLOW)?;
+                let past = self.builder.build_and(by_minus_one, from_smallest, "")?;
+                self.throw_if(past, OVERFLOW)?;
                 self.builder.build_int_signed_div(lhs, rhs, "")?
             }
             Binary::Remainder => {
-                self.throw_if(
-                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?,
-                    DIVISION,
-                )?;
+                let zero = self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?;
+                self.throw_if(zero, MODULO)?;
                 // Every number leaves 0 by -1, and LLVM's remainder of the smallest `int` by -1 is undefined.
                 let by_minus_one =
                     self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;
@@ -880,12 +1266,12 @@ impl<'context> Writer<'context, '_> {
             Binary::BitwiseOr => self.builder.build_or(lhs, rhs, "")?,
             Binary::BitwiseXor => self.builder.build_xor(lhs, rhs, "")?,
             Binary::ShiftLeft | Binary::ShiftRight => return self.shift(operator, lhs, rhs),
-            Binary::Equal => compare(IntPredicate::EQ)?,
-            Binary::NotEqual => compare(IntPredicate::NE)?,
-            Binary::Less => compare(IntPredicate::SLT)?,
-            Binary::LessOrEqual => compare(IntPredicate::SLE)?,
-            Binary::Greater => compare(IntPredicate::SGT)?,
-            Binary::GreaterOrEqual => compare(IntPredicate::SGE)?,
+            Binary::Equal => compare(self, IntPredicate::EQ)?,
+            Binary::NotEqual => compare(self, IntPredicate::NE)?,
+            Binary::Less => compare(self, IntPredicate::SLT)?,
+            Binary::LessOrEqual => compare(self, IntPredicate::SLE)?,
+            Binary::Greater => compare(self, IntPredicate::SGT)?,
+            Binary::GreaterOrEqual => compare(self, IntPredicate::SGE)?,
         }
         .into())
     }
@@ -917,22 +1303,23 @@ impl<'context> Writer<'context, '_> {
         lhs: FloatValue<'context>,
         rhs: FloatValue<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let compare = |predicate| self.builder.build_float_compare(predicate, lhs, rhs, "");
+        let compare = |writer: &Self, predicate| writer.builder.build_float_compare(predicate, lhs, rhs, "");
         Ok(match operator {
             Binary::Add => self.builder.build_float_add(lhs, rhs, "")?.into(),
             Binary::Subtract => self.builder.build_float_sub(lhs, rhs, "")?.into(),
             Binary::Multiply => self.builder.build_float_mul(lhs, rhs, "")?.into(),
             Binary::Divide => {
                 let zero = self.context.f64_type().const_zero();
-                self.throw_if(self.builder.build_float_compare(FloatPredicate::OEQ, rhs, zero, "")?, DIVISION)?;
+                let by_zero = self.builder.build_float_compare(FloatPredicate::OEQ, rhs, zero, "")?;
+                self.throw_if(by_zero, DIVISION)?;
                 self.builder.build_float_div(lhs, rhs, "")?.into()
             }
-            Binary::Equal => compare(FloatPredicate::OEQ)?.into(),
-            Binary::NotEqual => compare(FloatPredicate::UNE)?.into(),
-            Binary::Less => compare(FloatPredicate::OLT)?.into(),
-            Binary::LessOrEqual => compare(FloatPredicate::OLE)?.into(),
-            Binary::Greater => compare(FloatPredicate::OGT)?.into(),
-            Binary::GreaterOrEqual => compare(FloatPredicate::OGE)?.into(),
+            Binary::Equal => compare(self, FloatPredicate::OEQ)?.into(),
+            Binary::NotEqual => compare(self, FloatPredicate::UNE)?.into(),
+            Binary::Less => compare(self, FloatPredicate::OLT)?.into(),
+            Binary::LessOrEqual => compare(self, FloatPredicate::OLE)?.into(),
+            Binary::Greater => compare(self, FloatPredicate::OGT)?.into(),
+            Binary::GreaterOrEqual => compare(self, FloatPredicate::OGE)?.into(),
             // The front end writes no other operator on two floats.
             _ => return Err(Failure::new("an operator that takes two `int`s")),
         })
