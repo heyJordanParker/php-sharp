@@ -56,6 +56,10 @@ pub enum Type {
     Text,
     /// A counted reference to a `List`, as sharp/runtime holds it.
     List(Element),
+    /// An `int?`, held with whether it is there. A counted `T?` is its own type, and null is no object.
+    MaybeInt,
+    MaybeFloat,
+    MaybeBool,
 }
 
 /// How a `List` holds each element.
@@ -76,12 +80,29 @@ impl Type {
         matches!(self, Type::Object | Type::Text | Type::List(_))
     }
 
-    /// How a `List` of the type holds each element.
+    /// The type of a `T?` of the type.
+    #[must_use]
+    pub const fn maybe(self) -> Type {
+        match self {
+            Type::Int => Type::MaybeInt,
+            Type::Float => Type::MaybeFloat,
+            Type::Bool => Type::MaybeBool,
+            other => other,
+        }
+    }
+
+    /// Whether a value of the type holds another value or null, which only a `T?` of a value that is not counted does.
+    #[must_use]
+    pub const fn is_maybe(self) -> bool {
+        matches!(self, Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool)
+    }
+
+    /// How a `List` of the type holds each element. No `List` holds a `T?`.
     #[must_use]
     pub const fn element(self) -> Element {
         match self {
-            Type::Int | Type::Float => Element::Word,
-            Type::Bool => Element::Byte,
+            Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
+            Type::Bool | Type::MaybeBool => Element::Byte,
             Type::Object | Type::Text | Type::List(_) => Element::Counted,
         }
     }
@@ -260,6 +281,16 @@ pub enum Expression {
     /// Replaces the element of the list the place holds at the index, and gives the new value. Throws for an index the
     /// list does not have.
     SetElement(Box<Place>, Box<Expression>, Box<Expression>),
+    /// The element of the list at the index as a `T?` of the type, null for an index the list does not have.
+    Find(Box<Expression>, Box<Expression>, Type),
+    /// Null, as a value of the type.
+    Null(Type),
+    /// The value, which is not null, as a `T?` that is not counted.
+    Some(Box<Expression>),
+    /// The value a `T?` that is not counted holds, where the checker proved it is not null.
+    Unwrap(Box<Expression>),
+    /// Whether a `T?` is null.
+    IsNull(Box<Expression>),
     /// How many elements the list has.
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
