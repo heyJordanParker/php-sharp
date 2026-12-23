@@ -229,6 +229,25 @@ fn files_under(root: &Path) -> Vec<String> {
 }
 
 #[test]
+fn a_command_in_a_folder_of_a_project_prints_each_path_as_it_was_typed() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = directory.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(directory.path().join("sharp.toml"), "[workspace]\nname = \"app/shop\"\nnamespace = \"App\"\n")
+        .unwrap();
+    std::fs::write(app.join("Module.sharp"), "namespace App;\n\nmodule\n{}\n").unwrap();
+
+    let outlined = run(&app, "debug", &["outline", "--json", "Module.sharp"]);
+    let effects = run(&app, "debug", &["effects", "missing.json"]);
+
+    let printed = String::from_utf8_lossy(&outlined.stdout);
+    assert!(outlined.status.success(), "{}", String::from_utf8_lossy(&outlined.stderr));
+    assert!(printed.contains("\"path\":\"Module.sharp\""), "{printed}");
+    let refused = String::from_utf8_lossy(&effects.stderr);
+    assert!(refused.contains("`missing.json`"), "{refused}");
+}
+
+#[test]
 fn new_web_writes_the_web_project_in_the_one_shape() {
     let directory = tempfile::tempdir().unwrap();
 
