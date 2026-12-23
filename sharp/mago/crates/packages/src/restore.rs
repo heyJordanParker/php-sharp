@@ -299,14 +299,18 @@ impl Project<'_> {
                 .par_iter()
                 .map(|package| {
                     let source = self.sources.iter().find(|source| source.name == package.name);
-                    match source.and_then(|source| source.folder) {
-                        Some(_) if self.neighbors.contains(&package.name) => {
-                            Ok((self.folder.join(&package.url), false))
-                        }
-                        Some(editable) => Ok((self.folder.join(&package.url), editable)),
-                        // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
-                        None if package.h1.is_empty() => Ok((self.folder.join(&package.url), false)),
-                        None => Ok((store.get(package)?, false)),
+                    let editable = source.and_then(|source| source.folder);
+                    // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
+                    if editable.is_some() || package.h1.is_empty() {
+                        let folder = self.folder.join(&package.url);
+                        // A folder inside the project is used where it is, so an edit there runs at once. A workspace
+                        // neighbor is copied.
+                        let linked = !self.neighbors.contains(&package.name)
+                            && (editable == Some(true) || within(self.folder, &folder));
+
+                        Ok((folder, linked))
+                    } else {
+                        Ok((store.get(package)?, false))
                     }
                 })
                 .collect::<Result<Vec<_>, InstallError>>()
@@ -503,4 +507,12 @@ fn differ(locks: &BTreeMap<String, Lock>) -> Vec<(String, Vec<(String, String)>)
     }
 
     versions.into_iter().filter(|(_, held)| held.len() > 1).map(|(name, held)| (name.to_owned(), held)).collect()
+}
+
+/// Whether `folder` is below `project`, once each link and `..` of both is followed.
+fn within(project: &Path, folder: &Path) -> bool {
+    match (project.canonicalize(), folder.canonicalize()) {
+        (Ok(project), Ok(folder)) => folder != project && folder.starts_with(project),
+        _ => false,
+    }
 }
