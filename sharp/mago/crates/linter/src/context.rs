@@ -94,6 +94,17 @@ impl<'ctx, 'arena> LintContext<'ctx, 'arena> {
         self.imports.take_sole_function_import_use_span(local)
     }
 
+    /// Whether the node being linted is in a method of a class named `casts`, or in the default value of a property
+    /// named `$casts`, the two places Laravel reads a model's casts from.
+    #[must_use]
+    pub fn is_in_casts(&self) -> bool {
+        self.ancestors.iter().any(|node| match node {
+            Node::Method(method) => method.name.value.eq_ignore_ascii_case(b"casts"),
+            Node::PropertyConcreteItem(property) => property.variable.name == b"$casts",
+            _ => false,
+        })
+    }
+
     /// Checks if we are currently inside a constant expression context.
     ///
     /// Constant expression contexts include attribute arguments, parameter default values,
