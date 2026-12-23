@@ -1636,7 +1636,7 @@ function build_folder(string $root): string
 /**
  * Compiles every example that isn't ignored, with the harness, and runs those whose lines claim a value or a throw.
  * Returns the problems found for each example, by id. Each example variant compiles as an edit of a worker project
- * under $work-<process ID>, one of as many as sharp/bin/jobs prints, which hold the harness and compile it once here, so
+ * under $work-<process ID>, one of as many as sharp/bin/jobs prints, which hold the harness, compiled once here, so
  * a variant's compile checks the example's files against the compiled harness instead of compiling its 101 files again
  * (#1895).
  *
@@ -1699,18 +1699,21 @@ function measure(string $root, string $work, array $examples): array
     if ($parallel < 1) {
         fail(__DIR__ . '/jobs printed no number of jobs.');
     }
-    $workers = [];
-    for ($n = 0; $n < $parallel; $n++) {
-        $workers["$work/worker$n"] = $compile("$work/worker$n");
-        write_project($root, "$work/worker$n", $harness, []);
+    write_project($root, "$work/worker0", $harness, []);
+    [$stdout, $stderr, $status] = run_all(["$work/worker0" => $compile("$work/worker0")], $work)["$work/worker0"];
+    if ($status !== 0) {
+        $errors = array_map(static fn (array $error): string => "$error[name]:$error[line]: $error[message]", compile_errors($stdout));
+        fail("the harness in sharp/harness/ does not compile:\n" . implode("\n", $errors ?: [trim($stderr)]));
     }
-    foreach (run_all($workers, $work) as [$stdout, $stderr, $status]) {
+    // A copy that keeps each file's times holds the compiled harness, so no other worker compiles it again.
+    $workers = ["$work/worker0"];
+    for ($n = 1; $n < $parallel; $n++) {
+        exec('cp -Rp ' . escapeshellarg("$work/worker0") . ' ' . escapeshellarg("$work/worker$n"), $output, $status);
         if ($status !== 0) {
-            $errors = array_map(static fn (array $error): string => "$error[name]:$error[line]: $error[message]", compile_errors($stdout));
-            fail("the harness in sharp/harness/ does not compile:\n" . implode("\n", $errors ?: [trim($stderr)]));
+            fail("cp could not copy the compiled harness to $work/worker$n.");
         }
+        $workers[] = "$work/worker$n";
     }
-    $workers = array_keys($workers);
 
     $reads = [];
     $projects = [];
