@@ -4215,6 +4215,30 @@ fn a_form_post_reaches_its_handler_only_with_the_antiforgery_token_of_its_page()
 }
 
 #[test]
+fn a_request_no_browser_can_be_made_to_send_needs_no_antiforgery_token() {
+    let server = forms();
+    let page = server.get("/form", &[]);
+    let cookie = cookie_to_send(&page, "__Host-Antiforgery").expect("the antiforgery cookie");
+    let form = "application/x-www-form-urlencoded";
+    let status = |method: &str, target: &str, headers: &[(&str, &str)], body: &str| {
+        request(&mut server.connection(), method, target, headers, body.as_bytes()).status
+    };
+
+    for authorization in ["Bearer abc", "bearer abc"] {
+        for method in ["DELETE", "POST"] {
+            assert_eq!(status(method, "/transfer", &[("Authorization", authorization)], ""), 200, "{method}");
+        }
+    }
+    for target in ["/token", "/programs/callback"] {
+        assert_eq!(status("POST", target, &[("Content-Type", form)], "code=abc"), 200, "{target}");
+    }
+    assert_eq!(status("POST", "/page", &[("Content-Type", form)], "code=abc"), 400);
+    assert_eq!(status("DELETE", "/transfer", &[("Cookie", &cookie)], ""), 400);
+    let basic = [("Content-Type", form), ("Cookie", cookie.as_str()), ("Authorization", "Basic eDp5")];
+    assert_eq!(status("POST", "/transfer", &basic, "to=mallory"), 400);
+}
+
+#[test]
 fn a_form_post_with_the_request_token_of_another_visitor_answers_400() {
     let server = forms();
 

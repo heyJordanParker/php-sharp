@@ -37,6 +37,10 @@ public static class Paths
 
     public static RoutePath<HealthRoute> transfer => new RoutePath<HealthRoute>("/transfer");
 
+    public static RoutePath<HealthRoute> token => new RoutePath<HealthRoute>("/token");
+
+    public static RoutePath<HealthRoute> callback => new RoutePath<HealthRoute>("/programs/callback");
+
     public static RoutePath<HealthRoute> page => new RoutePath<HealthRoute>("/page");
 
     public static RoutePath<SlugRoute> about => new RoutePath<SlugRoute>("/about");
