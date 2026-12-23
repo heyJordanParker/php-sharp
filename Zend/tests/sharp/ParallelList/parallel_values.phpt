@@ -62,14 +62,23 @@ file_put_contents("$project/program.php", <<<'PROGRAM'
 <?php
 require __DIR__ . '/classes.php';
 
-function same(string $what, array $items, Closure $function): void
+function ran(array $items, Closure $function): array
 {
-    $threads = [];
-    $results = Sharp\Internal\parallelMap($items, static function (mixed $item) use ($function): array {
+    return Sharp\Internal\parallelMap($items, static function (mixed $item) use ($function): array {
         work();
 
         return [$function($item), zend_thread_id()];
     });
+}
+
+function same(string $what, Closure $items, Closure $function): void
+{
+    $results = onThreads(500, static fn (int $count): array => ran($items($count), $function));
+    report($what, $items(count($results)), $function, $results);
+}
+
+function report(string $what, array $items, Closure $function, array $results): void
+{
     $alone = array_map($function, $items);
     $parallel = array_column($results, 0);
     $identical = count($alone) === count($parallel);
@@ -97,7 +106,9 @@ $pairs = Sharp\Internal\parallelMap($nodes, static function (Node $node): Node {
 });
 var_dump($back === $nodes, $nexts[499] === $nodes[499]->next, $pairs[499]->next === $nodes[499], $pairs[499] !== $nodes[499]);
 
-$colours = array_map(static fn (int $i): Colour => $i % 2 ? Colour::Red : Colour::Green, range(1, 500));
+$colours = static fn (int $count): array =>
+    array_map(static fn (int $i): Colour => $i % 2 ? Colour::Red : Colour::Green, range(1, $count));
+$numbers = static fn (int $count): array => range(1, $count);
 $green = Colour::Green;
 same('enum', $colours, static fn (Colour $colour): array => [$colour, $colour === Colour::Green, $colour === $green]);
 
@@ -105,21 +116,23 @@ $map = new Sharp\Map();
 $map[Colour::Red] = 'r';
 $map[Colour::Green] = 'g';
 $set = Sharp\Internal\toSet([Colour::Green]);
-same('map', range(1, 500), static fn (int $n): string => $map[$n % 2 ? Colour::Red : Colour::Green]);
+same('map', $numbers, static fn (int $n): string => $map[$n % 2 ? Colour::Red : Colour::Green]);
 same('set', $colours, static fn (Colour $colour): bool => isset($set[$colour]));
-same('number', range(1, 500), static fn (int $n): string => (string) (new BcMath\Number('1.50') + $n));
+same('number', $numbers, static fn (int $n): string => (string) (new BcMath\Number('1.50') + $n));
 
 Rates::$used = ['eur' => 2];
-same('static', range(1, 500), static fn (int $n): int => Rates::$used['eur'] * $n + Rates::$late);
+same('static', $numbers, static fn (int $n): int => Rates::$used['eur'] * $n + Rates::$late);
 
 $double = static fn (int $n): int => $n * 2;
-same('function', range(1, 500), static fn (int $n): int => $double($n));
-same('generator', array_map(static fn (int $i): Generator => (static fn () => yield $i)(), range(1, 100)),
-    static fn (Generator $made): int => 1);
+same('function', $numbers, static fn (int $n): int => $double($n));
+$generators = array_map(static fn (int $i): Generator => (static fn () => yield $i)(), range(1, 100));
+$one = static fn (Generator $made): int => 1;
+report('generator', $generators, $one, ran($generators, $one));
 
 $holder = new Holder();
 var_dump($holder->widths(range(1, 500)) === range(7, 3500, 7));
 PROGRAM);
+require __DIR__ . '/onThreads.inc';
 require "$project/program.php";
 ?>
 --CLEAN--
