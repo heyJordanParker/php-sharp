@@ -1,4 +1,4 @@
-//! ext/pcre/php_pcre.c's `preg_match` and `preg_split`, on PCRE2.
+//! ext/pcre/php_pcre.c's `preg_match`, `preg_replace` and `preg_split`, on PCRE2.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,6 +11,8 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 
 use crate::Warn;
+use crate::ctype::is_alnum;
+use crate::ctype::is_space;
 
 /// What `preg_last_error()` answers after a `preg_match` that returned false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,26 @@ pub fn preg_split<'subject>(
     MATCHER.with(|matcher| regex.split(matcher, subject))
 }
 
+/// PHP's `preg_replace` of one pattern in one subject.
+///
+/// It answers `subject` with `replacement` for its first `limit` matches, or for every one where `limit` is below 0, and
+/// the number replaced. `replacement` names a group as `\1`, `$1` or `${1}`.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns null, as [`preg_match`] does where it returns false.
+pub fn preg_replace(
+    pattern: &[u8],
+    replacement: &[u8],
+    subject: &[u8],
+    limit: i64,
+    warn: &mut Warn<'_>,
+) -> Result<(Vec<u8>, i64), PregError> {
+    let regex = cached("preg_replace", pattern, warn)?;
+
+    MATCHER.with(|matcher| regex.replace(matcher, replacement, subject, limit))
+}
+
 /// PHP's `PCRE_CACHE_SIZE`.
 const CACHE_SIZE: usize = 4096;
 
@@ -117,13 +139,13 @@ struct Parsed<'subject> {
 }
 
 fn parse<'subject>(pattern: &'subject [u8], warn: &mut Warn<'_>) -> Option<Parsed<'subject>> {
-    let mut at = pattern.iter().position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r')).unwrap_or(pattern.len());
+    let mut at = pattern.iter().position(|&byte| !is_space(byte)).unwrap_or(pattern.len());
     let Some(&start) = pattern.get(at) else {
         warn("Empty regular expression");
         return None;
     };
     at += 1;
-    if start.is_ascii_alphanumeric() || start == b'\\' || start == 0 {
+    if is_alnum(start) || start == b'\\' || start == 0 {
         warn("Delimiter must not be alphanumeric, backslash, or NUL byte");
         return None;
     }
@@ -310,55 +332,76 @@ impl Regex {
 
     /// php_pcre_split_impl: the pieces of `subject` between the matches.
     fn split<'subject>(&self, matcher: &Matcher, subject: &'subject [u8]) -> Result<Vec<&'subject [u8]>, PregError> {
-        // SAFETY: the data is made for this pattern, and freed below.
-        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
-        let start = if subject.is_empty() { c"".as_ptr().cast() } else { subject.as_ptr() };
-        // Matches the subject from `offset`, and answers the match's two ends.
-        let find = |offset: usize, options: u32| {
-            // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
-            let count = unsafe {
-                ffi::pcre2_match_8(self.code.as_ptr(), start, subject.len(), offset, options, data, matcher.context)
-            };
-            if count == ffi::ERROR_NOMATCH {
-                return Ok(None);
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        self.each_match(matcher, subject, -1, |offsets| {
+            if let &[from, to, ..] = offsets {
+                pieces.push(&subject[start..from]);
+                start = to;
             }
-            if count < 0 {
-                return Err(match_error(count));
-            }
-            // SAFETY: a match filled `data`.
-            let ovector = unsafe { ffi::pcre2_get_ovector_pointer_8(data) };
-            // SAFETY: the ovector's first two offsets are the whole match's ends.
-            let ends = unsafe { std::slice::from_raw_parts(ovector, 2) };
-            // \K inside a lookaround can end a match before it starts.
-            if ends[1] < ends[0] {
-                return Err(PregError::Internal);
-            }
+        })?;
+        pieces.push(&subject[start..]);
 
-            Ok(Some((ends[0], ends[1])))
-        };
-        let pieces = self.pieces(subject, find);
-        // SAFETY: the pieces borrow nothing of `data`, which is freed once, here.
-        unsafe { ffi::pcre2_match_data_free_8(data) };
-
-        pieces
+        Ok(pieces)
     }
 
-    fn pieces<'subject>(
+    /// php_pcre_replace_impl.
+    fn replace(
         &self,
-        subject: &'subject [u8],
-        find: impl Fn(usize, u32) -> Result<Option<(usize, usize)>, PregError>,
-    ) -> Result<Vec<&'subject [u8]>, PregError> {
-        let mut pieces = Vec::new();
-        let mut piece_start = 0;
-        let mut found = find(0, if self.utf { 0 } else { ffi::NO_UTF_CHECK })?;
-        while let Some((from, to)) = found {
-            pieces.push(&subject[piece_start..from]);
-            piece_start = to;
-            let mut offset = to;
+        matcher: &Matcher,
+        replacement: &[u8],
+        subject: &[u8],
+        limit: i64,
+    ) -> Result<(Vec<u8>, i64), PregError> {
+        let mut replaced = Vec::with_capacity(subject.len());
+        let mut start = 0;
+        let mut count = 0;
+        self.each_match(matcher, subject, limit, |offsets| {
+            if let &[from, to, ..] = offsets {
+                replaced.extend_from_slice(&subject[start..from]);
+                expand(replacement, subject, offsets, &mut replaced);
+                start = to;
+                count += 1;
+            }
+        })?;
+        replaced.extend_from_slice(&subject[start..]);
+
+        Ok((replaced, count))
+    }
+
+    /// Gives `visit` the offsets of each match and its groups in turn, `limit` matches at most where it is 0 or more.
+    fn each_match(
+        &self,
+        matcher: &Matcher,
+        subject: &[u8],
+        limit: i64,
+        mut visit: impl FnMut(&[usize]),
+    ) -> Result<(), PregError> {
+        // SAFETY: the data is made for this pattern, and freed when `search` drops.
+        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
+        let mut search = Search { regex: self, context: matcher.context, data, subject };
+        let mut left = u64::try_from(limit).unwrap_or(u64::MAX);
+        let mut offset = 0;
+        let mut options = if self.utf { 0 } else { ffi::NO_UTF_CHECK };
+        // With a limit of 0 PHP drops the first match's error with its match.
+        let mut found = if left == 0 { None } else { search.find(offset, options)? };
+        while let Some(offsets) = found
+            && left > 0
+        {
+            left -= 1;
+            visit(offsets);
+            let &[from, to, ..] = offsets else {
+                break;
+            };
+            offset = to;
+            options = ffi::NO_UTF_CHECK;
             if to == from {
+                if left == 0 {
+                    break;
+                }
                 // As Perl's /g does: a match of nothing is tried again at the same place for a longer one, and then
                 // from the next character.
-                found = find(offset, ffi::NO_UTF_CHECK | ffi::NOTEMPTY_ATSTART | ffi::ANCHORED)?;
+                found = search.find(offset, options | ffi::NOTEMPTY_ATSTART | ffi::ANCHORED)?;
                 if found.is_some() {
                     continue;
                 }
@@ -370,11 +413,13 @@ impl Regex {
                     offset += 1;
                 }
             }
-            found = find(offset, ffi::NO_UTF_CHECK)?;
+            if left == 0 {
+                break;
+            }
+            found = search.find(offset, options)?;
         }
-        pieces.push(&subject[piece_start..]);
 
-        Ok(pieces)
+        Ok(())
     }
 
     /// Reads the match that pcre2_match, which answered `count`, left in `data`.
@@ -426,6 +471,111 @@ impl Regex {
 
         Ok(Some(Matches { groups, mark }))
     }
+}
+
+/// The match data of one search through `subject`.
+struct Search<'search> {
+    regex: &'search Regex,
+    context: *mut ffi::MatchContext,
+    data: *mut ffi::MatchData,
+    subject: &'search [u8],
+}
+
+impl Search<'_> {
+    /// Matches from `offset`, and answers the two ends of the match and of each group up to the last that matched.
+    fn find(&mut self, offset: usize, options: u32) -> Result<Option<&[usize]>, PregError> {
+        let start = if self.subject.is_empty() { c"".as_ptr().cast() } else { self.subject.as_ptr() };
+        // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
+        let count = unsafe {
+            ffi::pcre2_match_8(
+                self.regex.code.as_ptr(),
+                start,
+                self.subject.len(),
+                offset,
+                options,
+                self.data,
+                self.context,
+            )
+        };
+        if count == ffi::ERROR_NOMATCH {
+            return Ok(None);
+        }
+        if count < 0 {
+            return Err(match_error(count));
+        }
+        let count = if count == 0 { self.regex.groups } else { count as usize };
+        // SAFETY: a match filled `data`.
+        let ovector = unsafe { ffi::pcre2_get_ovector_pointer_8(self.data) };
+        // SAFETY: the ovector holds `2 * groups` offsets, `count` is at most `groups`, and the next match, which takes
+        // `self` again, is the next to write them.
+        let offsets = unsafe { std::slice::from_raw_parts(ovector, 2 * count) };
+        // \K inside a lookaround can end a match before it starts.
+        if let [start, end, ..] = offsets
+            && end < start
+        {
+            return Err(PregError::Internal);
+        }
+
+        Ok(Some(offsets))
+    }
+}
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `data` is freed once, here, and nothing borrows it any more.
+        unsafe { ffi::pcre2_match_data_free_8(self.data) }
+    }
+}
+
+/// Writes `replacement` to `out`, with each group it names as the match at `offsets` in `subject` holds it.
+fn expand(replacement: &[u8], subject: &[u8], offsets: &[usize], out: &mut Vec<u8>) {
+    let mut at = 0;
+    let mut last = 0;
+    while at < replacement.len() {
+        let byte = replacement[at];
+        if byte == b'\\' || byte == b'$' {
+            // A backslash before one of the two writes it as itself.
+            if last == b'\\' {
+                out.pop();
+                out.push(byte);
+                at += 1;
+                last = 0;
+                continue;
+            }
+            if let Some((group, size)) = backreference(&replacement[at..]) {
+                // A group that didn't match holds PCRE2_UNSET, which no range of the subject reaches.
+                if let Some(&[start, end]) = offsets.get(2 * group..2 * group + 2) {
+                    out.extend_from_slice(subject.get(start..end).unwrap_or_default());
+                }
+                at += size;
+                continue;
+            }
+        }
+        out.push(byte);
+        last = byte;
+        at += 1;
+    }
+}
+
+/// preg_get_backref: the group `text` names at its start, and the bytes that name it.
+fn backreference(text: &[u8]) -> Option<(usize, usize)> {
+    let braced = text.starts_with(b"${");
+    let mut at = if braced { 2 } else { 1 };
+    let digit = |at: usize| text.get(at).filter(|byte| byte.is_ascii_digit()).map(|byte| usize::from(byte - b'0'));
+    let mut group = digit(at)?;
+    at += 1;
+    if let Some(second) = digit(at) {
+        group = group * 10 + second;
+        at += 1;
+    }
+    if braced {
+        if text.get(at) != Some(&b'}') {
+            return None;
+        }
+        at += 1;
+    }
+
+    Some((group, at))
 }
 
 /// What `preg_last_error()` answers for pcre2_match's error `count`.

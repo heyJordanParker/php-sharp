@@ -44,6 +44,11 @@ fn hostname_takes_labels_that_start_and_end_with_a_letter_or_a_digit() {
 }
 
 #[test]
+fn hostname_reads_a_high_byte_as_the_c_library_does() {
+    assert_eq!(hostname(b"a\xC3.com"), cfg!(target_vendor = "apple"));
+}
+
+#[test]
 fn email_takes_the_addresses_php_takes() {
     for valid in ["jo@example.com", "\"ab\"@example.com", "a.b+c@sub.example.org", "a@[192.0.2.1]"] {
         assert!(email(valid.as_bytes()), "{valid}");
