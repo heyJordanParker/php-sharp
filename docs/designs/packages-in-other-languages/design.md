@@ -50,7 +50,7 @@ geo = { path = "packages/geo" }            # C or C++ sources, a crate or a Go m
 
 `sharp add package` writes the line, with `--crate`, `--go` or `--conda`.
 
-**C and C++ come from conda-forge,** pixi's registry, built for macOS and Linux. `libpq` brings OpenSSL, and `re2` brings abseil, so the app names one package. Both ran on 12-23.
+**C and C++ come from conda-forge,** pixi's registry, built for macOS and Linux. `libpq` brings OpenSSL, and `re2` brings abseil, so the app names one package. Both ran.
 
 **The app imports it by its key, and names stay as the package spells them,** but a namespace starts with a capital.
 
@@ -212,4 +212,4 @@ Before the push to `master`, on the `sharp` its CI run built, with no Rust, Go o
 ## Revisions
 
 - 1, 2: C libraries needed written notes.
-- 3: C needs nothing written and comes from conda-forge, in place of `lib` and `system`. Objects move between threads. The load test is in.
+- 3 to 5: C needs nothing written and comes from conda-forge. Objects move between threads. The load test is in.
