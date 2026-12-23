@@ -1961,8 +1961,7 @@ jobs:
             mago's workspace tests, slice 1 of 2
             mago's workspace tests, slice 2 of 2
             the PHP# suite
-            the code examples, slice 1 of 2
-            the code examples, slice 2 of 2
+            the code examples
         run: |
           status=0
           sharp/bin/test --no-build --mago --census --spec --differential --projects || status=$?
