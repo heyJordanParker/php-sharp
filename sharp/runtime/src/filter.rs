@@ -1,8 +1,5 @@
 //! ext/filter/logical_filters.c: what `filter_var` answers for each filter the standard library passes it.
 
-use std::net::Ipv4Addr;
-use std::str::FromStr;
-
 use crate::ctype::alnum;
 use crate::email::is_email;
 use crate::pcre::preg_test;
@@ -33,9 +30,7 @@ pub fn boolean(text: &[u8]) -> Option<bool> {
 /// Whether `filter_var` with `FILTER_VALIDATE_IP` answers `text`.
 #[must_use]
 pub fn ip(text: &[u8]) -> bool {
-    let canonical = std::str::from_utf8(text).is_ok_and(|text| Ipv4Addr::from_str(text).is_ok());
-
-    canonical || ipv6(text)
+    ipv4(text) || ipv6(text)
 }
 
 pub(crate) fn ipv4(text: &[u8]) -> bool {
