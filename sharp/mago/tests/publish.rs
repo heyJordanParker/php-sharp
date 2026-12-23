@@ -126,6 +126,45 @@ fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
     assert!(fixtures.is_file(), "{}", printed(&output));
 }
 
+/// A path folder inside the project is installed as a link to it, so an edit there runs without another restore, and
+/// one outside the project is copied.
+#[test]
+fn a_path_folder_inside_the_project_is_used_where_it_is() {
+    let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let libexec = install.path().join("libexec/sharp");
+    std::fs::create_dir_all(install.path().join("bin")).unwrap();
+    std::fs::create_dir_all(&libexec).unwrap();
+    let sharp = install.path().join("bin/sharp");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), &sharp).unwrap();
+    common::script(&libexec.join("php-http"), "echo '{\"php\":\"8.4.0\"}'\n");
+    std::fs::write(libexec.join("composer.phar"), "").unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("shop");
+    write(directory.path(), "shared/composer.json", "{\"name\": \"acme/shared\", \"version\": \"1.0.0\"}\n");
+    write(&root, "database/composer.json", "{\"name\": \"acme/database\", \"version\": \"1.0.0\"}\n");
+    write(
+        &root,
+        "sharp.toml",
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[dependencies]\n\
+         \"acme/database\" = { path = \"database\" }\n\"acme/shared\" = { path = \"../shared\" }\n",
+    );
+
+    let restored = process::output(
+        Command::new(&sharp)
+            .args(["--no-version-check", "--colors", "never", "restore"])
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(&root),
+    )
+    .unwrap();
+    assert!(restored.status.success(), "{}", printed(&restored));
+
+    write(&root, "database/Seeder.php", "<?php\n");
+    write(directory.path(), "shared/Later.php", "<?php\n");
+    assert!(root.join("vendor/acme/database/Seeder.php").is_file());
+    assert!(!root.join("vendor/acme/shared/Later.php").exists());
+}
+
 /// A new console project lists no package, so it has no sharp.lock to install from.
 #[test]
 fn a_project_with_a_dependencies_table_and_no_lock_publishes() {
