@@ -316,7 +316,11 @@ fn init_moves_a_composer_json_project_to_a_sharp_toml() {
         "autoload": {"psr-4": {"Acme\\Shop\\": "app/", "Database\\": "database/"}, "classmap": ["bootstrap/"]},
         "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
     );
-    write("composer.lock", r#"{"packages": [{"name": "psr/log", "version": "3.0.1"}], "packages-dev": []}"#);
+    write(
+        "composer.lock",
+        r#"{"packages": [{"name": "psr/log", "version": "3.0.1"},
+        {"name": "heyjordanparker/php-sharp-composer", "version": "0.1.0"}], "packages-dev": []}"#,
+    );
     write("database/Seeder.php", "<?php\nnamespace Database;\nclass Seeder {}\n");
     write("bootstrap/app.php", "<?php\nreturn 1;\n");
     write("vendor/psr/log/composer.json", "{}");
@@ -333,6 +337,7 @@ fn init_moves_a_composer_json_project_to_a_sharp_toml() {
     assert!(sharp_toml.contains("\"psr/log\" = \"^3.0\""), "{sharp_toml}");
     assert!(read("database/composer.json").contains("acme/shop-database"));
     assert!(read("sharp.lock").contains("3.0.1"));
+    assert!(sharp_toml.contains("requires-sharp = "), "{sharp_toml}");
     for gone in ["composer.json", "composer.lock", "vendor"] {
         assert!(!root.join(gone).exists(), "{gone}");
     }
