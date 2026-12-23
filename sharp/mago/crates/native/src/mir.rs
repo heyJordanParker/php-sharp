@@ -19,6 +19,8 @@ pub struct ClassId(pub usize);
 pub struct Class {
     pub name: Vec<u8>,
     pub fields: Vec<Type>,
+    /// The function each interface method's slot runs on its objects, or none where it implements no such method.
+    pub methods: Vec<Option<FunctionId>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,9 @@ pub enum Expression {
     Field(Box<Expression>, ClassId, usize),
     /// Sets the field, and gives the new value.
     SetField(Box<Expression>, ClassId, usize, Box<Expression>),
+    /// Calls the function the slot holds for the class of the object, the first argument, which gives a value of the
+    /// type, or none.
+    Invoke(usize, Option<Type>, Vec<Expression>),
     /// An operator on two values of the type it names.
     Binary(Binary, Type, Box<Expression>, Box<Expression>),
     /// `&&`, which reads its right side only when its left one is true.
