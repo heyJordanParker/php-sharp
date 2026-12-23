@@ -71,13 +71,15 @@ requires-sharp = "0.24.130"
 | `type: library` | `library = true` |
 | `require`, `require-dev`, `ext-*` | `[dependencies]`, `[feature.test.dependencies]`, locked at `composer.lock`'s versions |
 | `repositories` | `channels`, or the entry's `git`, `path` or `url` |
-| PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with their namespace and the host's `file`, as `sharp format` does today |
+| PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with the host's `file`, as `sharp format` does today. Their namespace follows the folder, in every file that names it: `Database.Factories` becomes `App.Database.Factories`. For one Laravel finds by name, it prints what to write |
 | `autoload` entries inside `app/` or `tests/` | nothing: the build maps each class there, PHP# or plain PHP, by its declared name, whatever its folder's letter case |
 | `autoload` and `classmap` entries whose folder is gone or holds no class | nothing, and it names them |
 | any other top folder's `autoload`, `classmap`, `files` and excludes | one package: a `composer.json` in that folder with those entries, and a `path` entry |
 | the pin in `composer.lock` | `requires-sharp`, at the release that runs `init` |
 | `exclude-from-classmap` | `exclude`, at the path its folder moved to |
 | `php`, `config`, the plugin | nothing |
+
+**A use from the project's plain PHP counts,** as section 5 of the spec says, in any folder but `vendor/`, `exclude` and the test folders. So `bootstrap/providers.php` keeps the provider it names in use.
 
 **It names every other key it leaves out,** as `scripts`, and what to write instead.
 
@@ -179,3 +181,4 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 - 3: a project's folder is used where it is, and the production shape moves.
 - 4: excludes follow a moved folder, and the class map holds plain PHP.
 - 5: task 2 waits for no production project.
+- 6: a moved file's namespace follows its folder, and `bootstrap/` counts as a use.
