@@ -137,6 +137,7 @@ struct Runtime<'context> {
     adds: [FunctionValue<'context>; 3],
     sets: [FunctionValue<'context>; 3],
     undefined_key: FunctionValue<'context>,
+    record: FunctionValue<'context>,
 }
 
 fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
@@ -166,6 +167,11 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         sets,
         lists,
         adds,
+        record: module.add_function(
+            "sharp_record",
+            nothing.fn_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false),
+            None,
+        ),
         undefined_key: module.add_function("sharp_text_undefined_key", pointer.fn_type(&[integer.into()], false), None),
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
@@ -696,6 +702,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(false);
             }
             Statement::Try { body, catches, finally } => return self.attempt(body, catches, finally),
+            Statement::Record { line, value, shape } => {
+                let line = self.value(line)?;
+                let value = self.value(value)?;
+                let slot = self.array(value.get_type(), &[value])?;
+                let [shape, length] = self.text(shape);
+                self.builder.build_call(self.runtime.record, &[line.into(), slot.into(), shape, length], "")?;
+                self.release(value)?;
+            }
             Statement::Append(place, value) => self.append(place, value)?,
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
