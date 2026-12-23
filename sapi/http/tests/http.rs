@@ -2845,6 +2845,121 @@ fn an_mcp_server_lists_and_calls_its_tools_and_refuses_bad_arguments() {
     assert!(refused.body.contains(r#""error":{"code":-32602,"message":"Invalid params""#), "{}", refused.body);
 }
 
+/// Tools of each kind: named, `async`, refusing, throwing, holding itself, and inherited from a base class.
+const MCP_SHOP_TOOLS: &str = r#"namespace App;
+
+import Sharp.Net.McpTool;
+
+public class Tools : LibraryTools
+{
+    [McpTool("Reads one swipe.", name: "swipe.get")]
+    public Swipe swipe(Ask ask) => new Swipe(ask.id);
+
+    [McpTool("Reads a block.")]
+    public async Result<Block, Missing> block(Ask ask)
+    {
+        if (ask.id < 0) {
+            return Result.Err(new Missing("no block"));
+        }
+
+        return Result.Ok(new Block(ask.id, [new Block(ask.id + 1, [])]));
+    }
+
+    [McpTool("Fails.", name: "swipe.fail")]
+    public int fail(Ask ask) => throw new InvalidOperationException("secret detail");
+}
+"#;
+
+const MCP_LIBRARY_TOOLS: &str = r#"namespace App;
+
+import Sharp.Net.McpTool;
+
+public class LibraryTools
+{
+    [McpTool("Says the shelf.")]
+    public string shelf(Ask ask) => "A1";
+}
+"#;
+
+const MCP_ASK: &str = "namespace App;\n\ninternal struct Ask\n{\n    public Ask(internal int id { get; }) {}\n}\n";
+
+const MCP_SWIPE: &str = "namespace App;\n\ninternal struct Swipe\n{\n    public Swipe(internal int id { get; }) {}\n}\n";
+
+const MCP_BLOCK: &str = r#"namespace App;
+
+internal struct Block
+{
+    public Block(internal int id { get; }, internal List<Block> blocks { get; }) {}
+}
+"#;
+
+const MCP_MISSING: &str = r#"namespace App;
+
+internal class Missing : Error
+{
+    public Missing(public string message { get; }) {}
+}
+"#;
+
+#[test]
+fn an_mcp_server_answers_each_kind_of_tool() {
+    let project = Project::new(
+        "mcp-shop",
+        &[
+            ("app/Web.sharp", MCP_WEB),
+            ("app/McpRoute.sharp", MCP_ROUTE),
+            ("app/Tools.sharp", MCP_SHOP_TOOLS),
+            ("app/LibraryTools.sharp", MCP_LIBRARY_TOOLS),
+            ("app/Ask.sharp", MCP_ASK),
+            ("app/Swipe.sharp", MCP_SWIPE),
+            ("app/Block.sharp", MCP_BLOCK),
+            ("app/Missing.sharp", MCP_MISSING),
+            ("app/Module.sharp", MCP_MODULE),
+        ],
+    );
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let send = |body: &str| server.post("/mcp", "application/json", body.as_bytes());
+    let call = |name: &str, id: i32| {
+        send(&format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{{"id":{id}}}}}}}"#
+        ))
+        .body
+    };
+    let answered = |result: &str| format!(r#"{{"jsonrpc":"2.0","id":1,"result":{result}}}"#);
+
+    let listed = send(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let stderr = || server.stderr.lock().expect("the stderr buffer").clone();
+    assert_eq!(listed.status, 200, "{}", stderr());
+    let input = r#""inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}"#;
+    let swipe = r#""outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}"#;
+    let block = r##""outputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"id":{"type":"integer"},"blocks":{"type":"array","items":{"$ref":"#"}}},"required":["id","blocks"]}"##;
+    assert_eq!(
+        listed.body,
+        answered(&format!(
+            r#"{{"tools":[{{"name":"shelf","description":"Says the shelf.",{input}}},{{"name":"swipe.get","description":"Reads one swipe.",{input},{swipe}}},{{"name":"block","description":"Reads a block.",{input},{block}}},{{"name":"swipe.fail","description":"Fails.",{input}}}]}}"#
+        ))
+    );
+    assert_eq!(call("shelf", 1), answered(r#"{"content":[{"type":"text","text":"A1"}],"isError":false}"#));
+    assert_eq!(
+        call("swipe.get", 7),
+        answered(r#"{"content":[{"type":"text","text":"{\"id\":7}"}],"isError":false,"structuredContent":{"id":7}}"#),
+        "{}",
+        stderr()
+    );
+    assert_eq!(
+        call("block", 1),
+        answered(
+            r#"{"content":[{"type":"text","text":"{\"id\":1,\"blocks\":[{\"id\":2,\"blocks\":[]}]}"}],"isError":false,"structuredContent":{"id":1,"blocks":[{"id":2,"blocks":[]}]}}"#
+        )
+    );
+    assert_eq!(call("block", -1), answered(r#"{"content":[{"type":"text","text":"no block"}],"isError":true}"#));
+    assert_eq!(
+        call("swipe.fail", 1),
+        answered(r#"{"content":[{"type":"text","text":"An error occurred invoking 'swipe.fail'."}],"isError":true}"#)
+    );
+    assert!(stderr().contains("secret detail"), "{}", stderr());
+}
+
 /// A front controller whose `/orders` group's filter writes the endpoint it reads after `next` returns as a header, and
 /// whose route's handler writes the endpoint it reads.
 const ENDPOINT_WEB: &str = r#"namespace App;

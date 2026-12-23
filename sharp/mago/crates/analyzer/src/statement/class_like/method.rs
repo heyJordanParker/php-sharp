@@ -12,6 +12,7 @@ use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 
 use mago_codex::metadata::attribute::AttributeMetadata;
@@ -393,7 +394,7 @@ fn analyze_method<'ctx, 'ast, 'arena>(
 
     let condition = method.condition.map(|condition| condition.expression);
     if context.dialect.is_sharp() {
-        check_mcp_tool(context, method_metadata, method.name_span);
+        check_mcp_tool(context, class_like_metadata, method_metadata, method.name_span);
         check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, IMPORT, "Import");
         check_interop_name(context, artifacts, class_like_metadata.name, method_metadata, EXPORT, "Export");
     }
@@ -942,19 +943,87 @@ fn check_interop_name(
 }
 
 /// Spec section 29: an MCP tool takes its arguments as one struct, whose JSON Schema `tools/list` gives and whose
-/// `parse` reads a `tools/call`'s arguments, so a method marked `[McpTool]` that takes anything else is refused.
-fn check_mcp_tool(context: &mut Context<'_, '_>, method: &FunctionLikeMetadata, name_span: Span) {
-    if !method.attributes.iter().any(|attribute| attribute.name.as_bytes() == b"Sharp\\Net\\McpTool") {
-        return;
-    }
+/// `parse` reads a `tools/call`'s arguments, so a method marked `[McpTool]` that takes anything else is refused, as is
+/// a name MCP doesn't allow and a name another tool of the class has.
+fn check_mcp_tool(
+    context: &mut Context<'_, '_>,
+    class: &ClassLikeMetadata,
+    method: &FunctionLikeMetadata,
+    name_span: Span,
+) {
     let codebase = context.codebase;
-    let takes_one_struct = matches!(method.parameters.as_slice(), [parameter] if parameter
-        .type_metadata
-        .as_ref()
-        .and_then(|metadata| metadata.type_union.get_single_named_object())
-        .and_then(|named| codebase.get_class_like(named.name))
-        .is_some_and(|class| class.flags.is_struct()));
-    if takes_one_struct {
+    let Some(tool) = codebase.mcp_tool_name(method) else {
+        return;
+    };
+    let short = |name: &[u8]| {
+        let name = mago_bytes::BytesDisplay(name).to_string();
+
+        name.rsplit('\\').next().unwrap_or_default().to_owned()
+    };
+    let written = format!("{}.{}", short(class.original_name.as_bytes()), short(method.original_name.as_bytes()));
+
+    let allowed = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.');
+    if tool.is_empty() || tool.len() > 128 || !tool.iter().all(allowed) {
+        context.collector.report_with_code(
+            IssueCode::InvalidAttributeTarget,
+            Issue::error(format!(
+                "`{written}` names its tool `{}`. A tool's name has 1 to 128 of the characters A-Z, a-z, 0-9, `_`, \
+                 `-` and `.`.",
+                mago_bytes::BytesDisplay(tool)
+            ))
+            .with_annotation(Annotation::primary(name_span).with_message("Declared here.")),
+        );
+    }
+
+    // Each pair is reported once: at the class's own method, the one declared later of two of its own.
+    let other = class.declaring_method_ids.values().find_map(|id| {
+        let other = codebase.get_method(id.get_class_name(), id.get_method_name())?;
+        let inherited = !id.get_class_name().as_bytes().eq_ignore_ascii_case(class.name.as_bytes());
+        let first = other.original_name != method.original_name
+            && (inherited || other.span.start.offset < method.span.start.offset)
+            && codebase.mcp_tool_name(other) == Some(tool);
+        let holder = codebase.get_class_like(id.get_class_name())?;
+
+        first.then(|| format!("{}.{}", short(holder.original_name.as_bytes()), short(other.original_name.as_bytes())))
+    });
+    if let Some(other) = other {
+        context.collector.report_with_code(
+            IssueCode::InvalidAttributeTarget,
+            Issue::error(format!(
+                "`{other}` and `{written}` are both the tool `{}`. Give one another name.",
+                mago_bytes::BytesDisplay(tool)
+            ))
+            .with_annotation(Annotation::primary(name_span).with_message("Declared here.")),
+        );
+    }
+
+    let argument = match method.parameters.as_slice() {
+        [parameter] => parameter
+            .type_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.type_union.get_single_named_object())
+            .and_then(|named| codebase.get_class_like(named.name))
+            .filter(|class| class.flags.is_struct()),
+        _ => None,
+    };
+    if let Some(argument) = argument {
+        if let Some(backing) = &argument.struct_backing_type {
+            let writes = match backing {
+                TAtomic::Scalar(TScalar::String(_)) => "a string",
+                TAtomic::Scalar(TScalar::Bool(_)) => "a boolean",
+                _ => "a number",
+            };
+            let argument = short(argument.original_name.as_bytes());
+            context.collector.report_with_code(
+                IssueCode::InvalidAttributeTarget,
+                Issue::error(format!(
+                    "`{written}` takes `{argument}`, which JSON writes as {writes}, and an MCP call sends an object. \
+                     Take a struct with a `{argument}` field."
+                ))
+                .with_annotation(Annotation::primary(name_span).with_message("Declared here.")),
+            );
+        }
+
         return;
     }
     context.collector.report_with_code(

@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 4930c35afbb9873d7a4167a54127e38f75218ca2 */
+ * Stub hash: e71684a688c934d8117364523d5c6095aef4c357 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -227,6 +227,8 @@ ZEND_END_ARG_INFO()
 
 #define arginfo_Sharp_Internal_enumBackingType arginfo_Sharp_Internal_genericDefinition
 
+#define arginfo_Sharp_Internal_backingType arginfo_Sharp_Internal_genericDefinition
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_makeGenericType, 0, 2, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, type, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, arguments, IS_ARRAY, 0)
@@ -371,10 +373,14 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_mcpTools, 0, 1, I
 	ZEND_ARG_TYPE_INFO(0, tools, IS_OBJECT, 0)
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_callTool, 0, 3, IS_MIXED, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_callTool, 0, 3, Generator, 0)
 	ZEND_ARG_TYPE_INFO(0, tools, IS_OBJECT, 0)
 	ZEND_ARG_TYPE_INFO(0, name, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, argument, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_reportException, 0, 1, IS_VOID, 0)
+	ZEND_ARG_OBJ_INFO(0, thrown, Throwable, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_endpoint, 0, 2, IS_VOID, 0)
@@ -774,6 +780,7 @@ ZEND_FUNCTION(Sharp_Internal_baseType);
 ZEND_FUNCTION(Sharp_Internal_interfaces);
 ZEND_FUNCTION(Sharp_Internal_classFacts);
 ZEND_FUNCTION(Sharp_Internal_enumBackingType);
+ZEND_FUNCTION(Sharp_Internal_backingType);
 ZEND_FUNCTION(Sharp_Internal_makeGenericType);
 ZEND_FUNCTION(Sharp_Internal_makeGenericMethod);
 ZEND_FUNCTION(Sharp_Internal_isAssignable);
@@ -805,6 +812,7 @@ ZEND_FUNCTION(Sharp_Internal_openScopeWith);
 ZEND_FUNCTION(Sharp_Internal_closeScope);
 ZEND_FUNCTION(Sharp_Internal_mcpTools);
 ZEND_FUNCTION(Sharp_Internal_callTool);
+ZEND_FUNCTION(Sharp_Internal_reportException);
 ZEND_FUNCTION(Sharp_Internal_endpoint);
 ZEND_FUNCTION(Sharp_Internal_openGroup);
 ZEND_FUNCTION(Sharp_Internal_closeGroup);
@@ -942,6 +950,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "interfaces"), zif_Sharp_Internal_interfaces, arginfo_Sharp_Internal_interfaces, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "classFacts"), zif_Sharp_Internal_classFacts, arginfo_Sharp_Internal_classFacts, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "enumBackingType"), zif_Sharp_Internal_enumBackingType, arginfo_Sharp_Internal_enumBackingType, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "backingType"), zif_Sharp_Internal_backingType, arginfo_Sharp_Internal_backingType, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "makeGenericType"), zif_Sharp_Internal_makeGenericType, arginfo_Sharp_Internal_makeGenericType, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "makeGenericMethod"), zif_Sharp_Internal_makeGenericMethod, arginfo_Sharp_Internal_makeGenericMethod, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "isAssignable"), zif_Sharp_Internal_isAssignable, arginfo_Sharp_Internal_isAssignable, 0, NULL, NULL)
@@ -973,6 +982,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeScope"), zif_Sharp_Internal_closeScope, arginfo_Sharp_Internal_closeScope, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "mcpTools"), zif_Sharp_Internal_mcpTools, arginfo_Sharp_Internal_mcpTools, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "callTool"), zif_Sharp_Internal_callTool, arginfo_Sharp_Internal_callTool, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "reportException"), zif_Sharp_Internal_reportException, arginfo_Sharp_Internal_reportException, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "endpoint"), zif_Sharp_Internal_endpoint, arginfo_Sharp_Internal_endpoint, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "openGroup"), zif_Sharp_Internal_openGroup, arginfo_Sharp_Internal_openGroup, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "closeGroup"), zif_Sharp_Internal_closeGroup, arginfo_Sharp_Internal_closeGroup, 0, NULL, NULL)
