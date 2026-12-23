@@ -136,6 +136,12 @@ pub enum Statement {
     Throw(Expression),
     /// Gives the exception, an object of a class that extends one, its message.
     Message(Expression, Expression),
+    /// Writes the value an example claims at the line, which the shape describes, as sharp/runtime's `record` reads it.
+    Record {
+        line: Expression,
+        value: Expression,
+        shape: Vec<u8>,
+    },
     /// Adds the value at the end of the list the place holds.
     Append(Place, Expression),
     /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
