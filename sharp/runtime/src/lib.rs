@@ -20,6 +20,7 @@ pub mod number;
 pub mod pack;
 pub mod pcre;
 pub mod random;
+pub mod record;
 pub mod string;
 pub mod throw;
 pub mod url;

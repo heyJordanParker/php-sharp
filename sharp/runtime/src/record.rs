@@ -1,0 +1,163 @@
+//! What `sharp/bin/spec` reads from a program it compiles to check: each value an example claims, as PHP writes it.
+
+use std::io::Write;
+use std::mem::ManuallyDrop;
+
+use crate::console;
+use crate::number::float_text;
+use crate::value::List;
+use crate::value::Reference;
+use crate::value::Text;
+
+/// Writes the value of an example's line to standard output, as a record: a NUL, the line, the value's PHP type, the
+/// length of what follows and a NUL, then a `string`'s bytes, or what PHP's `var_export` writes for any other value.
+///
+/// # Safety
+///
+/// `value` points at a value of the `shape` as compiled code holds it, and `shape` at `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_record(line: i64, value: *const u8, shape: *const u8, length: usize) {
+    // SAFETY: the caller's contract above.
+    let shape = unsafe { std::slice::from_raw_parts(shape, length) };
+    let mut payload = Vec::new();
+    // SAFETY: the caller's contract above.
+    let kind = unsafe {
+        match string(value, shape) {
+            Some(text) => {
+                payload.extend_from_slice(&text);
+                "string"
+            }
+            None => export(value, shape, 0, &mut payload),
+        }
+    };
+    let mut record = format!("\0{line} {kind} {}\0", payload.len()).into_bytes();
+    record.append(&mut payload);
+    console::write(|output| output.write_all(&record));
+}
+
+/// The `string` the value is, when it is one that is not null.
+///
+/// # Safety
+///
+/// As `sharp_record`.
+unsafe fn string(value: *const u8, shape: &[u8]) -> Option<ManuallyDrop<Text>> {
+    let shape = shape.strip_prefix(b"?").unwrap_or(shape);
+    if shape != b"s" {
+        return None;
+    }
+
+    // SAFETY: a `string?` is one pointer, null for none.
+    unsafe { value.cast::<Option<ManuallyDrop<Text>>>().read() }
+}
+
+/// Writes what `var_export` writes for the value of the shape, `indent` deep in arrays, and gives its PHP type.
+///
+/// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `L` then the elements' shape, or `?` then the shape of the `T`.
+///
+/// # Safety
+///
+/// As `sharp_record`.
+unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8>) -> &'static str {
+    let null = |out: &mut Vec<u8>| {
+        out.extend_from_slice(b"NULL");
+        "NULL"
+    };
+    match shape {
+        [b'n', ..] => null(out),
+        // A `T?` that is not counted holds the value, then whether it is there.
+        [b'?', held @ (b'i' | b'f' | b'b')] => {
+            let there = if *held == b'b' { 1 } else { 8 };
+            // SAFETY: the flag follows the value.
+            match unsafe { value.add(there).read() } {
+                0 => null(out),
+                // SAFETY: the value starts the `T?`.
+                _ => unsafe { export(value, std::slice::from_ref(held), indent, out) },
+            }
+        }
+        // SAFETY: a counted `T?` is the pointer a `T` is, null for none.
+        [b'?', held @ ..] => match unsafe { value.cast::<usize>().read() } {
+            0 => null(out),
+            // SAFETY: the caller's contract.
+            _ => unsafe { export(value, held, indent, out) },
+        },
+        [b'i', ..] => {
+            // SAFETY: an `int` is an `i64`.
+            out.extend_from_slice(unsafe { value.cast::<i64>().read() }.to_string().as_bytes());
+            "integer"
+        }
+        [b'f', ..] => {
+            // SAFETY: a `float` is an `f64`.
+            let mut text = float_text(unsafe { value.cast::<f64>().read() }, None);
+            if text.iter().all(|byte| byte.is_ascii_digit() || *byte == b'-') {
+                text.extend_from_slice(b".0");
+            }
+            out.append(&mut text);
+            "double"
+        }
+        [b'b', ..] => {
+            // SAFETY: a `bool` is one byte.
+            let held = unsafe { value.read() } != 0;
+            out.extend_from_slice(if held { b"true" } else { b"false" });
+            "boolean"
+        }
+        [b's', ..] => {
+            // SAFETY: a `string` is a `Text`.
+            let text = unsafe { value.cast::<ManuallyDrop<Text>>().read() };
+            out.push(b'\'');
+            for &byte in text.iter() {
+                match byte {
+                    b'\'' | b'\\' => out.extend_from_slice(&[b'\\', byte]),
+                    0 => out.extend_from_slice(b"' . \"\\0\" . '"),
+                    byte => out.push(byte),
+                }
+            }
+            out.push(b'\'');
+            "string"
+        }
+        [b'L', element @ ..] => {
+            out.extend_from_slice(b"array (\n");
+            // SAFETY: a `List` holds each element as its shape says.
+            let (start, count, size) = unsafe { elements(value, element) };
+            for index in 0..count {
+                out.resize(out.len() + indent + 2, b' ');
+                out.extend_from_slice(format!("{index} => ").as_bytes());
+                if element.first() == Some(&b'L') {
+                    out.push(b'\n');
+                    out.resize(out.len() + indent + 2, b' ');
+                }
+                // SAFETY: the index is one the list has.
+                unsafe { export(start.add(index * size), element, indent + 2, out) };
+                out.extend_from_slice(b",\n");
+            }
+            out.resize(out.len() + indent, b' ');
+            out.push(b')');
+            "array"
+        }
+        _ => null(out),
+    }
+}
+
+/// Where the list at `value` holds its elements, how many it has, and the bytes each takes.
+///
+/// # Safety
+///
+/// `value` points at a `List` of elements of the shape.
+unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, usize, usize) {
+    // SAFETY: the caller's contract above.
+    unsafe {
+        match element.first() {
+            Some(b'b') => {
+                let list = value.cast::<ManuallyDrop<List<bool>>>().read();
+                (list.as_ptr().cast(), list.len(), 1)
+            }
+            Some(b'i' | b'f') => {
+                let list = value.cast::<ManuallyDrop<List<i64>>>().read();
+                (list.as_ptr().cast(), list.len(), 8)
+            }
+            _ => {
+                let list = value.cast::<ManuallyDrop<List<Reference>>>().read();
+                (list.as_ptr().cast(), list.len(), 8)
+            }
+        }
+    }
+}
