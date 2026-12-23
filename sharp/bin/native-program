@@ -296,4 +296,4 @@ fi
 echo "The native program's numbers, control flow and methods ran as expected."
 
 cd "$root"
-"${MAGO_ENGINE:-$build-engine/install}/bin/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES"
