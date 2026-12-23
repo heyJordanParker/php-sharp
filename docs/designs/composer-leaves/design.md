@@ -71,7 +71,7 @@ requires-sharp = "0.24.130"
 | `type: library` | `library = true` |
 | `require`, `require-dev`, `ext-*` | `[dependencies]`, `[feature.test.dependencies]`, locked at `composer.lock`'s versions |
 | `repositories` | `channels`, or the entry's `git`, `path` or `url` |
-| PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with the host's `file`, as `sharp format` does today. Their namespace follows the folder, in every file that names it: `Database.Factories` becomes `App.Database.Factories`. For one Laravel finds by name, it prints what to write |
+| PHP# files outside `app/` and `tests/`, an extension host's too | into `app/`, with their namespace and the host's `file`, as `sharp format` does today |
 | `autoload` entries inside `app/` or `tests/` | nothing: the build maps each class there, PHP# or plain PHP, by its declared name, whatever its folder's letter case |
 | `autoload` and `classmap` entries whose folder is gone or holds no class | nothing, and it names them |
 | any other top folder's `autoload`, `classmap`, `files` and excludes | one package: a `composer.json` in that folder with those entries, and a `path` entry |
@@ -174,3 +174,5 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 - 4: excludes follow a moved folder, and the class map holds plain PHP.
 - 5: task 2 waits for no production project.
 - 6: a moved file's namespace follows its folder, and `bootstrap/` counts as a use.
+- 7: the list of old test runs goes.
+- 8: revision 6's namespace rule goes, since no project has PHP# files in `database/`.
