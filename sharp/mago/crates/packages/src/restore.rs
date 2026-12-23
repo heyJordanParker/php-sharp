@@ -1,5 +1,7 @@
 //! `sharp restore`: brings `sharp.lock` up to what the project asks for, and `vendor/` up to `sharp.lock`.
 
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -26,6 +28,7 @@ use crate::source::held;
 use crate::vendor::Fetched;
 use crate::vendor::Root;
 use crate::vendor::write;
+use crate::version::Version;
 
 /// The file beside `sharp.toml` that holds what is installed.
 pub const LOCK: &str = "sharp.lock";
@@ -142,6 +145,8 @@ pub struct Project<'project> {
     /// What it asks for. Its `fixed` and `locked` are filled here.
     pub request: Request,
     pub sources: Vec<Source>,
+    /// The names of the sources that are projects of its workspace, which `vendor/` holds as copies.
+    pub neighbors: Vec<String>,
     pub update: Update,
     /// Whether to leave out the packages only a feature lists, as `sharp publish` does.
     pub production: bool,
@@ -166,23 +171,32 @@ impl Project<'_> {
             Err(error) => return Err(RestoreError::File { path, cause: error }),
         };
 
-        let (lock, locked) = match (before, mode) {
-            (None, Mode::Locked | Mode::Frozen) => return Err(RestoreError::Missing),
-            (Some(lock), Mode::Frozen) => (lock, None),
-            (Some(lock), _) if self.update == Update::Nothing && self.answers(&lock) => (lock, None),
-            (Some(_), Mode::Locked) => return Err(RestoreError::Behind),
-            (before, Mode::Update) => {
-                let lock = self.resolve(before.as_ref(), store, &channels()?)?;
-                let text = lock.text().map_err(RestoreError::Lock)?;
-                fs::write(&path, text).map_err(|cause| RestoreError::File { path, cause })?;
-                let count = lock.packages.len();
+        let (lock, changed) = match self.kept(mode, before.as_ref())? {
+            Some(lock) => (lock, false),
+            None => (self.resolve(before.as_ref(), &[], store, &channels()?)?, true),
+        };
+        let locked = if changed {
+            let text = lock.text().map_err(RestoreError::Lock)?;
+            fs::write(&path, text).map_err(|cause| RestoreError::File { path, cause })?;
 
-                (lock, Some(count))
-            }
+            Some(lock.packages.len())
+        } else {
+            None
         };
         let installed = self.install(&lock, store)?;
 
         Ok(Restored { locked, installed })
+    }
+
+    /// The lock `before` when this restore installs it as it is, or `None` when it must resolve.
+    fn kept(&self, mode: Mode, before: Option<&Lock>) -> Result<Option<Lock>, RestoreError> {
+        match (before, mode) {
+            (None, Mode::Locked | Mode::Frozen) => Err(RestoreError::Missing),
+            (Some(lock), Mode::Frozen) => Ok(Some(lock.clone())),
+            (Some(lock), _) if self.update == Update::Nothing && self.answers(lock) => Ok(Some(lock.clone())),
+            (_, Mode::Locked) => Err(RestoreError::Behind),
+            (_, Mode::Update) => Ok(None),
+        }
     }
 
     /// Whether the lock still answers the project.
@@ -191,11 +205,20 @@ impl Project<'_> {
             lock.packages.iter().any(|package| package.name == source.name && source.is_at(&package.url))
         });
 
-        sources_hold && lock.satisfies(&self.request)
+        // A neighbor is read as it is now, so a change to what it asks for is a lock that no longer answers.
+        let mut request = self.request.clone();
+        for source in self.sources.iter().filter(|source| self.neighbors.contains(&source.name)) {
+            let Ok(release) = held(&self.folder.join(&source.address), &source.name, &source.address, None) else {
+                return false;
+            };
+            request.fixed.push((source.name.clone(), release));
+        }
+
+        sources_hold && lock.satisfies(&request)
     }
 
-    /// Picks the versions, keeping each of `before` that still fits, and fetches the ones it has no hash of.
-    fn resolve(&self, before: Option<&Lock>, store: &Store, channels: &[Channel]) -> Result<Lock, RestoreError> {
+    /// The request with each source's one release, and the hash of each source the cache now holds.
+    fn asked(&self, before: Option<&Lock>, store: &Store) -> Result<(Request, HashMap<String, String>), RestoreError> {
         let entry = |name: &str| before.and_then(|lock| lock.packages.iter().find(|package| package.name == name));
 
         let mut request = self.request.clone();
@@ -219,6 +242,26 @@ impl Project<'_> {
                 held(&added.folder, &source.name, &added.url, added.named.as_deref())?
             };
             request.fixed.push((source.name.clone(), release));
+        }
+
+        Ok((request, hashes))
+    }
+
+    /// Picks the versions, keeping each of `before` that still fits, then each of `preferred`, and fetches the ones it
+    /// has no hash of.
+    fn resolve(
+        &self,
+        before: Option<&Lock>,
+        preferred: &[(String, Version)],
+        store: &Store,
+        channels: &[Channel],
+    ) -> Result<Lock, RestoreError> {
+        let entry = |name: &str| before.and_then(|lock| lock.packages.iter().find(|package| package.name == name));
+        let (mut request, hashes) = self.asked(before, store)?;
+        for (name, version) in preferred {
+            if !request.locked.iter().any(|(locked, _)| locked == name) {
+                request.locked.push((name.clone(), version.clone()));
+            }
         }
 
         let chosen = solve(&request, channels)?;
@@ -257,6 +300,9 @@ impl Project<'_> {
                 .map(|package| {
                     let source = self.sources.iter().find(|source| source.name == package.name);
                     match source.and_then(|source| source.folder) {
+                        Some(_) if self.neighbors.contains(&package.name) => {
+                            Ok((self.folder.join(&package.url), false))
+                        }
                         Some(editable) => Ok((self.folder.join(&package.url), editable)),
                         // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
                         None if package.h1.is_empty() => Ok((self.folder.join(&package.url), false)),
@@ -269,11 +315,192 @@ impl Project<'_> {
             .iter()
             .copied()
             .zip(&folders)
-            .map(|(package, (files, editable))| Fetched { package, files, editable: *editable })
+            .map(|(package, (files, editable))| {
+                let mirrored = self.neighbors.contains(&package.name);
+
+                Fetched { package, files, editable: *editable, mirrored }
+            })
             .collect();
 
         write(self.folder, &self.root, &fetched, self.production)?;
 
         Ok(fetched.len())
     }
+}
+
+/// A project of a workspace being restored.
+pub struct Member<'project> {
+    /// Its folder from the root's, which names its environment in the lock.
+    pub path: String,
+    pub project: Project<'project>,
+    /// Whether its `vendor/` is written by this restore.
+    pub installs: bool,
+}
+
+/// What a restore of a workspace did.
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorkspaceRestored {
+    /// How many packages a `sharp.lock` written by this restore holds.
+    pub locked: Option<usize>,
+    /// How many projects the lock covers.
+    pub projects: usize,
+    /// How many packages each project's `vendor/` holds, by its path.
+    pub installed: Vec<(String, usize)>,
+    /// The projects whose own `sharp.lock` joined the root's.
+    pub joined: Vec<String>,
+    /// Each version a project had and lost: its path, the package, the old version and the new.
+    pub moved: Vec<(String, String, String, String)>,
+    /// Each package held at two versions or more, with the first project that has each.
+    pub differ: Vec<(String, Vec<(String, String)>)>,
+}
+
+/// Restores every project of the workspace whose root is `root` into its one lock.
+///
+/// Each keeps the versions it had that still fit, and a package new to it takes the version another project has. An
+/// update of everything looks for one version of each package for all of them first.
+///
+/// # Errors
+///
+/// As [`Project::restore`].
+pub fn restore_workspace(
+    root: &Path,
+    members: &[Member<'_>],
+    mode: Mode,
+    store: &Store,
+    channels: impl FnOnce() -> Result<Vec<Channel>, SourceError>,
+) -> Result<WorkspaceRestored, RestoreError> {
+    let read = |path: PathBuf| match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(Lock::parse(&text).map_err(RestoreError::Lock)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(RestoreError::File { path, cause: error }),
+    };
+    let path = root.join(LOCK);
+    let whole = read(path.clone())?;
+
+    // A project's own lock wins over its part of the root's, so what an app runs doesn't move when it joins.
+    let mut joined = Vec::new();
+    let mut before = Vec::new();
+    for member in members {
+        let own = read(member.project.folder.join(LOCK))?;
+        if own.is_some() && mode == Mode::Update {
+            joined.push(member.path.clone());
+        }
+        before.push(own.or_else(|| whole.as_ref().and_then(|whole| whole.environment(&member.path))));
+    }
+
+    // Under `--locked` and `--frozen` a restore reads the projects it installs alone.
+    let mut locks: Vec<Option<Lock>> = Vec::new();
+    for (member, before) in members.iter().zip(&before) {
+        let reads = mode == Mode::Update || member.installs;
+        locks.push(if reads { member.project.kept(mode, before.as_ref())? } else { before.clone() });
+    }
+
+    if locks.iter().any(Option::is_none) {
+        let channels = channels()?;
+        let opened = OnceCell::new();
+        let channels = opened.get_or_init(|| channels);
+        let mut preferred: Vec<(String, Version)> = locks.iter().flatten().flat_map(Lock::versions).collect::<Vec<_>>();
+        if members.iter().all(|member| member.project.update == Update::Everything)
+            && let Some(together) = together(members, store, channels)?
+        {
+            preferred = together;
+        }
+        for ((member, before), lock) in members.iter().zip(&before).zip(&mut locks) {
+            if lock.is_none() {
+                let resolved = member.project.resolve(before.as_ref(), &preferred, store, channels)?;
+                preferred.extend(resolved.versions());
+                *lock = Some(resolved);
+            }
+        }
+    }
+
+    let locks: Vec<Lock> = locks.into_iter().flatten().collect();
+    let by_path: BTreeMap<String, Lock> =
+        members.iter().map(|member| member.path.clone()).zip(locks.iter().cloned()).collect();
+    let new = Lock::joined(&by_path);
+    let locked = if mode == Mode::Update && (whole.as_ref() != Some(&new) || !joined.is_empty()) {
+        let text = new.text().map_err(RestoreError::Lock)?;
+        fs::write(&path, text).map_err(|cause| RestoreError::File { path, cause })?;
+
+        Some(new.packages.len())
+    } else {
+        None
+    };
+    for member in members.iter().filter(|member| joined.contains(&member.path)) {
+        let own = member.project.folder.join(LOCK);
+        fs::remove_file(&own).map_err(|cause| RestoreError::File { path: own, cause })?;
+    }
+
+    let mut installed = Vec::new();
+    for (member, lock) in members.iter().zip(&locks).filter(|(member, _)| member.installs) {
+        installed.push((member.path.clone(), member.project.install(lock, store)?));
+    }
+
+    let projects = members.len();
+    let (moved, differ) = (moved(members, &before, &locks), differ(&by_path));
+
+    Ok(WorkspaceRestored { locked, projects, installed, joined, moved, differ })
+}
+
+/// One version of each package for every project, or `None` when no one version fits them all.
+fn together(
+    members: &[Member<'_>],
+    store: &Store,
+    channels: &[Channel],
+) -> Result<Option<Vec<(String, Version)>>, RestoreError> {
+    let mut all: Option<Request> = None;
+    for member in members {
+        let (request, _) = member.project.asked(None, store)?;
+        match &mut all {
+            None => all = Some(request),
+            Some(all) => {
+                all.requires.extend(request.requires);
+                for fixed in request.fixed {
+                    if !all.fixed.iter().any(|(name, _)| *name == fixed.0) {
+                        all.fixed.push(fixed);
+                    }
+                }
+            }
+        }
+    }
+    let Some(all) = all else {
+        return Ok(None);
+    };
+
+    match solve(&all, channels) {
+        Ok(chosen) => Ok(Some(chosen.into_iter().map(|one| (one.name, one.release.version)).collect())),
+        Err(SolveError::NoFit { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn moved(members: &[Member<'_>], before: &[Option<Lock>], after: &[Lock]) -> Vec<(String, String, String, String)> {
+    let mut moved = Vec::new();
+    for ((member, before), after) in members.iter().zip(before).zip(after) {
+        if member.project.update != Update::Nothing {
+            continue;
+        }
+        for old in before.iter().flat_map(|lock| &lock.packages) {
+            let new = after.packages.iter().find(|package| package.name == old.name);
+            if let Some(new) = new.filter(|new| new.version != old.version) {
+                moved.push((member.path.clone(), old.name.clone(), old.version.clone(), new.version.clone()));
+            }
+        }
+    }
+
+    moved
+}
+
+fn differ(locks: &BTreeMap<String, Lock>) -> Vec<(String, Vec<(String, String)>)> {
+    let mut versions: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for (path, lock) in locks {
+        for package in &lock.packages {
+            let held = versions.entry(&package.name).or_default();
+            if !held.iter().any(|(version, _)| *version == package.version) {
+                held.push((package.version.clone(), path.clone()));
+            }
+        }
+    }
+
+    versions.into_iter().filter(|(_, held)| held.len() > 1).map(|(name, held)| (name.to_owned(), held)).collect()
 }

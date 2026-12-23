@@ -101,6 +101,8 @@ pub mod process;
 pub mod project;
 #[cfg(feature = "watcher")]
 pub mod watcher;
+#[cfg(feature = "loader")]
+pub mod workspace;
 
 mod operation;
 

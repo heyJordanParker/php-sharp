@@ -138,6 +138,7 @@ use crate::commands::analyze::server_settings;
 use crate::commands::args::reporting::default_reporting_format;
 use crate::commands::extension_list;
 use crate::commands::outcome::CommandOutcome;
+use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
 use crate::config::Configuration;
@@ -3477,9 +3478,7 @@ fn compiled_unless_overtaken(
                     refused_php_files += 1;
                 }
                 if let Some(package) = package_of(&file.name) {
-                    packaged_refusals.push(format!(
-                            "{name} comes from the Composer package {package}. Update the package, or report the error to its maintainers."
-                        ));
+                    packaged_refusals.push(packaged_refusal(&root, &name, &package));
                 }
             }
         }
@@ -4287,6 +4286,9 @@ impl Record {
             }
         }
         inputs.push(stamp(b"vendor/composer/installed.json")?);
+        for file in mago_database::workspace::files_read(root) {
+            inputs.push(stamp(source_name(root, &file).as_bytes())?);
+        }
         if let Some(autoloader) = autoloader {
             let composer = autoloader.vendor().join("composer");
             for map in MAPS {
@@ -5358,6 +5360,22 @@ fn delete_all_but(
 /// Whether `file` is a file of a Composer package, under `vendor/`.
 pub(crate) fn is_package_file(file: &File) -> bool {
     package_of(&file.name).is_some()
+}
+
+/// What to do about an error in the file `name` of the installed package `package` of the project at `root`.
+fn packaged_refusal(root: &Path, name: &str, package: &str) -> String {
+    let file = root.join(name);
+    for (neighbor, copy) in packages::neighbors(root).unwrap_or_default() {
+        if let Ok(inside) = file.strip_prefix(&copy) {
+            let own = mago_database::workspace::relative(root, &neighbor.join(inside));
+
+            return format!("{name} is a copy of {own}. Fix it there.");
+        }
+    }
+
+    format!(
+        "{name} comes from the Composer package {package}. Update the package, or report the error to its maintainers."
+    )
 }
 
 /// The Composer package of the file named `name`, as `vendor/package`, or none outside `vendor/`.

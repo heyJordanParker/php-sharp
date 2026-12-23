@@ -100,6 +100,18 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     let arguments = SharpArguments::parse();
     let clap_duration = clap_start.elapsed();
 
+    // A command of a project runs from any folder inside it, and at a workspace's root on every member.
+    let folder = commands::members::project_folder(arguments.workspace.as_deref());
+    match commands::members::at_the_root(&arguments.command, &folder) {
+        Ok(Some(code)) => return Ok(code),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("error: {message}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+
     if let Some(result) = arguments.command.execute_without_a_project(arguments.workspace.as_deref()) {
         return result;
     }
@@ -125,9 +137,21 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         allow_unsupported_php_version,
         no_version_check,
         no_extensions,
-        command,
+        mut command,
         ..
     } = arguments;
+
+    // Run from a folder inside the project, the paths the command line names still start at the current folder.
+    let workspace = match workspace {
+        None if std::env::current_dir().is_ok_and(|current| current != folder) => {
+            for path in commands::members::paths_named(&mut command) {
+                *path = std::path::absolute(&*path).unwrap_or_else(|_| path.clone());
+            }
+
+            Some(folder)
+        }
+        named => named,
+    };
 
     // `sharp format` moves a project's `mago.toml` into its `composer.json` once, before it reads the settings.
     if let SharpCommand::Format(_) = &command {
@@ -170,6 +194,12 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
     {
         eprintln!("{refusal}");
+
+        return Ok(ExitCode::FAILURE);
+    }
+
+    if let Err(message) = commands::packages::refresh_neighbors(&workspace) {
+        eprintln!("error: {message}");
 
         return Ok(ExitCode::FAILURE);
     }

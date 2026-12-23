@@ -25,6 +25,7 @@ pub mod lint;
 pub mod list;
 pub mod list_files;
 pub mod machine;
+pub mod members;
 pub mod r#move;
 mod outcome;
 pub mod outline;

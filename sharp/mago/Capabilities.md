@@ -27,6 +27,13 @@
 - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
 - A PHP# developer can see why a package is installed.
 - A PHP# developer can keep a registry's login outside the project.
+- A PHP# developer can keep several projects in one repository under one sharp.lock.
+- A PHP# developer can build, test, format and restore all of them at once.
+- A PHP# developer can use one project of a workspace from another.
+- A PHP# developer can write a library, whose public classes need no user in its own project.
+- A PHP# developer can install a library that has only a sharp.toml from a folder, git or an archive.
+- A PHP# developer can run every command from any folder inside a project.
+- A PHP# developer can split sharp.toml across several files.
 
 ## Build
 - A PHP# developer can check a project.
