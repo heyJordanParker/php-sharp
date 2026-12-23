@@ -5,9 +5,7 @@ import { fromBuilder } from '../rulebook-lib/lanes.ts'
 import { program } from '../rulebook-lib/taskpolicy.ts'
 
 // The main checkout runs every loop hook and stays on master (loop.md section 1 step 7), and a builder works in its own
-// worktree (/implement). On 12-14 at 16:28Z the speed builder ran `git checkout blocking/2686`, `git reset` and
-// `git checkout issue/2686` in the main checkout, and the hooks ran a 15:36Z branch's code until the orchestrator
-// switched it back. A worktree's `.git` is a file, and only the main checkout's is a folder.
+// worktree (/implement). A branch checked out there runs its hooks in every session. A worktree's `.git` is a file, and only the main checkout's is a folder.
 const MOVES = new Set(['checkout', 'switch', 'reset', 'restore', 'rebase', 'merge', 'pull', 'stash', 'cherry-pick', 'revert', 'commit', 'am'])
 
 function subcommand(args: readonly string[], folder: string): { verb?: string; folder: string } {

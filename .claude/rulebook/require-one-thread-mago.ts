@@ -1,11 +1,8 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { runs } from '../rulebook-lib/taskpolicy.ts'
 
-// On 11-24 the machine's load average reached 164 to 208 on 12 cores while lanes ran several full-thread compiles at
-// once, each starting a law checker of 24 threads, and the release's Mac job took 62 minutes over a 10-minute engine
-// build. A lane runs a mago copy named for its build, such as mago-v055, as often as one named mago. One worker thread
-// gives counts no interleaving changes and holds one core. Cargo names the mago crate's test binary mago-<16 hex digits>,
-// which runs libtest, takes --test-threads and no --threads (12-05, #1800 part 2).
+// A lane runs a mago copy named for its build, such as mago-v055, as often as one named mago. Cargo names the mago crate's
+// test binary mago-<16 hex digits>, which runs libtest, takes --test-threads and no --threads.
 const MAGO = /(^|\/)mago(-[\w.-]+)?$/
 const TEST_BINARY = /(^|\/)mago-[0-9a-f]{16}$/
 const ASKS = new Set(['--version', '--help', '-h', '-V'])
