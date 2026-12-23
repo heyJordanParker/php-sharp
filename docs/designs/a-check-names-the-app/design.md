@@ -13,6 +13,8 @@ Measured on 12-23 with 0.24.152 on an app of 1,504 files, 4 cores of the test ho
 | has no check | 0.45 s | 0.17 s | none |
 | has one check that names one class | 1.12 s | 0.27 s | 115 MB |
 
+Starting a check on its own files costs 0.05 s of a first build and 0.01 s of a save, measured on a project of 6 files. So this app would take about 0.50 s and 0.18 s.
+
 Source: PHP#'s daily review of 12-23, problem 1 of `th_yzqutgla65ta`. The checks themselves are the language owner's request of 12-17:
 
 > but 3rd party code might want to add MORE chekcs on top. where do they add & how? like mago can have checks
@@ -103,7 +105,8 @@ As today.
 ```text title="sharp build"
 app/Checks/PriceRule.sharp:14:21: error[check-runs-the-app]: This check runs `Prices.round`. A check
 reads the app and never runs it.
- = Help: Name it, as in `nameof(Prices.round)`, or write what the check has to run in `app/Checks/`.
+ = Help: Name it, as in `nameof(Prices.round)`, or move it to a package
+   that the app and the check both use.
 ```
 
 | In a check | After |
@@ -113,7 +116,7 @@ reads the app and never runs it.
 | an attribute's argument compared with `Audience.Owner` | `isCase(typeof(Audience), nameof(Audience.Owner))` |
 | `Prices.round(3)`, `new Prices()`, `extends Orders`, `typeof(Orders).fields()` | compile error |
 
-No class of the app moves. A helper of the app that a check runs is written once more beside the check.
+No class of the app moves for a check that names it. A rule that the app and a check both have to run goes into a package in the project's own folder, listed with `path` in `sharp.toml`. Both then run the one copy. On 12-23, with 0.24.152, an app and its check both ran `Prices.round` from `packages/pricing/`.
 
 ## Architecture
 
@@ -126,12 +129,14 @@ No class of the app moves. A helper of the app that a check runs is written once
 ```text title="sharp build with a check, after"
 sharp build
 ├── read and analyze the app
-├── compile the check's own folder        <- the only files the second folder holds
+├── compile the check's own folder        <- and the PHP# packages it uses, into the second folder
 ├── start the check                       <- beside the next step, as today
 └── compile the app into .sharp/          <- once
 ```
 
 Today's build already lowers the check's files from the one analysis, ahead of the rest, and that path stays. These go from `compile.rs`, 526 lines: `hosts_reach`, `Restored` and `RestoredNames`, which walk from file to file, and `compile_into`, `write_hosts_folder` and `write_hosts`, which compile the whole app again.
+
+A PHP# package has no compiled files of its own, so the second folder also holds each package the check's files import, whole, with the packages those list. That is read from the package lists, with no walk through files.
 
 The second folder stays in sharp's cache with its lock. A check starts before the build has accepted the app, so it can't read `.sharp/`.
 
@@ -141,10 +146,10 @@ The new error is one rule in the analyzer. On a file of a host's folder it repor
 
 ## Verification
 
-1. On the app of 1,504 files with one check, the second folder holds the check's files alone. Fails today.
+1. On the app of 1,504 files with one check, the second folder holds the check's files alone, and with a package both use, that package's files too. Fails today.
 2. The same app, 5 saves and 5 first builds alternated with 0.24.152: a save takes at most 0.03 s longer than with no check.
 3. Rename `Orders.total`, then `Audience.Owner`, and leave the check: each build stops at the check's line.
-4. One test per row of the table above.
+4. One test per row of the table above, and one of a package that the app and the check both run.
 5. A check whose named class has a type error starts, and reports.
 6. `isCase` on the case, another case, a case of another enum, and a boolean: true, then false three times.
 7. On the frozen project, once its checks run no code of the app: the same errors as 0.24.152, line for line.
@@ -159,3 +164,5 @@ The new error is one rule in the analyzer. On a file of a host's folder it repor
 1. First version.
 2. What a check does with a class value it passes on, and with an enum case.
 3. An enum stays in the app, and `isCase` and `nameof` name its case. The Precedent is Roslyn. The repairs that end are counted.
+4. Wording.
+5. A rule that both the app and a check run goes into a package, tried on 0.24.152. What a build takes after.
