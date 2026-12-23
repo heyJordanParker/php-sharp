@@ -1,4 +1,4 @@
-//! ext/pcre/php_pcre.c's `preg_match`, on PCRE2.
+//! ext/pcre/php_pcre.c's `preg_match` and `preg_split`, on PCRE2.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -52,9 +52,24 @@ pub fn preg_match<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Option<Matches<'subject>>, PregError> {
-    let regex = cached(pattern, warn)?;
+    let regex = cached("preg_match", pattern, warn)?;
 
     MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
+}
+
+/// PHP's `preg_split` of `subject` at each match of `pattern`, with no limit and no flags.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_split<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    warn: &mut Warn<'_>,
+) -> Result<Vec<&'subject [u8]>, PregError> {
+    let regex = cached("preg_split", pattern, warn)?;
+
+    MATCHER.with(|matcher| regex.split(matcher, subject))
 }
 
 /// PHP's `PCRE_CACHE_SIZE`.
@@ -72,11 +87,14 @@ struct Cache {
     oldest: VecDeque<Rc<[u8]>>,
 }
 
-fn cached(pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
+/// The compiled `pattern`, whose warnings name `function`, the PHP function that reads it.
+fn cached(function: &str, pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
     if let Some(regex) = CACHE.with_borrow(|cache| cache.compiled.get(pattern).cloned()) {
         return Ok(regex);
     }
-    let regex = Rc::new(Regex::compile(pattern, warn).ok_or(PregError::Internal)?);
+    let regex = Rc::new(
+        Regex::compile(pattern, &mut |warning| warn(&format!("{function}(): {warning}"))).ok_or(PregError::Internal)?,
+    );
     CACHE.with_borrow_mut(|cache| {
         if cache.compiled.len() == CACHE_SIZE {
             for oldest in cache.oldest.drain(..CACHE_SIZE / 8) {
@@ -101,12 +119,12 @@ struct Parsed<'subject> {
 fn parse<'subject>(pattern: &'subject [u8], warn: &mut Warn<'_>) -> Option<Parsed<'subject>> {
     let mut at = pattern.iter().position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r')).unwrap_or(pattern.len());
     let Some(&start) = pattern.get(at) else {
-        warn("preg_match(): Empty regular expression");
+        warn("Empty regular expression");
         return None;
     };
     at += 1;
     if start.is_ascii_alphanumeric() || start == b'\\' || start == 0 {
-        warn("preg_match(): Delimiter must not be alphanumeric, backslash, or NUL byte");
+        warn("Delimiter must not be alphanumeric, backslash, or NUL byte");
         return None;
     }
     let end = match start {
@@ -134,7 +152,7 @@ fn parse<'subject>(pattern: &'subject [u8], warn: &mut Warn<'_>) -> Option<Parse
     }
     if at >= pattern.len() {
         let matching = if start == end { "" } else { "matching " };
-        warn(&format!("preg_match(): No ending {matching}delimiter '{}' found", char::from(end)));
+        warn(&format!("No ending {matching}delimiter '{}' found", char::from(end)));
         return None;
     }
     let mut parsed = Parsed { source: &pattern[from..at], options: 0, extra_options: 0 };
@@ -156,11 +174,11 @@ fn parse<'subject>(pattern: &'subject [u8], warn: &mut Warn<'_>) -> Option<Parse
             }
             b'S' | b'X' | b' ' | b'\n' | b'\r' => 0,
             0 => {
-                warn("preg_match(): NUL byte is not a valid modifier");
+                warn("NUL byte is not a valid modifier");
                 return None;
             }
             other => {
-                warn(&format!("preg_match(): Unknown modifier '{}'", char::from(other)));
+                warn(&format!("Unknown modifier '{}'", char::from(other)));
                 return None;
             }
         };
@@ -213,7 +231,7 @@ impl Regex {
             } else {
                 error_message(error)
             };
-            warn(&format!("preg_match(): Compilation failed: {message} at offset {offset}"));
+            warn(&format!("Compilation failed: {message} at offset {offset}"));
             return None;
         };
         let mut regex = Self { code, utf: parsed.options & ffi::UTF != 0, groups: 0, names: Vec::new() };
@@ -222,7 +240,7 @@ impl Regex {
             && regex.number(ffi::INFO_HASBACKSLASHC) != 0
             && regex.number(ffi::INFO_ALLOPTIONS) & ffi::UTF != 0
         {
-            warn("preg_match(): Compilation failed: using \\C is incompatible with UTF-8 mode");
+            warn("Compilation failed: using \\C is incompatible with UTF-8 mode");
             return None;
         }
         // A pattern the JIT can't compile runs in PCRE2's interpreter.
@@ -290,6 +308,75 @@ impl Regex {
         found
     }
 
+    /// php_pcre_split_impl: the pieces of `subject` between the matches.
+    fn split<'subject>(&self, matcher: &Matcher, subject: &'subject [u8]) -> Result<Vec<&'subject [u8]>, PregError> {
+        // SAFETY: the data is made for this pattern, and freed below.
+        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
+        let start = if subject.is_empty() { c"".as_ptr().cast() } else { subject.as_ptr() };
+        // Matches the subject from `offset`, and answers the match's two ends.
+        let find = |offset: usize, options: u32| {
+            // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
+            let count = unsafe {
+                ffi::pcre2_match_8(self.code.as_ptr(), start, subject.len(), offset, options, data, matcher.context)
+            };
+            if count == ffi::ERROR_NOMATCH {
+                return Ok(None);
+            }
+            if count < 0 {
+                return Err(match_error(count));
+            }
+            // SAFETY: a match filled `data`.
+            let ovector = unsafe { ffi::pcre2_get_ovector_pointer_8(data) };
+            // SAFETY: the ovector's first two offsets are the whole match's ends.
+            let ends = unsafe { std::slice::from_raw_parts(ovector, 2) };
+            // \K inside a lookaround can end a match before it starts.
+            if ends[1] < ends[0] {
+                return Err(PregError::Internal);
+            }
+
+            Ok(Some((ends[0], ends[1])))
+        };
+        let pieces = self.pieces(subject, find);
+        // SAFETY: the pieces borrow nothing of `data`, which is freed once, here.
+        unsafe { ffi::pcre2_match_data_free_8(data) };
+
+        pieces
+    }
+
+    fn pieces<'subject>(
+        &self,
+        subject: &'subject [u8],
+        find: impl Fn(usize, u32) -> Result<Option<(usize, usize)>, PregError>,
+    ) -> Result<Vec<&'subject [u8]>, PregError> {
+        let mut pieces = Vec::new();
+        let mut piece_start = 0;
+        let mut found = find(0, if self.utf { 0 } else { ffi::NO_UTF_CHECK })?;
+        while let Some((from, to)) = found {
+            pieces.push(&subject[piece_start..from]);
+            piece_start = to;
+            let mut offset = to;
+            if to == from {
+                // As Perl's /g does: a match of nothing is tried again at the same place for a longer one, and then
+                // from the next character.
+                found = find(offset, ffi::NO_UTF_CHECK | ffi::NOTEMPTY_ATSTART | ffi::ANCHORED)?;
+                if found.is_some() {
+                    continue;
+                }
+                if offset >= subject.len() {
+                    break;
+                }
+                offset += 1;
+                while self.utf && subject.get(offset).is_some_and(|byte| byte & 0xC0 == 0x80) {
+                    offset += 1;
+                }
+            }
+            found = find(offset, ffi::NO_UTF_CHECK)?;
+        }
+        pieces.push(&subject[piece_start..]);
+
+        Ok(pieces)
+    }
+
     /// Reads the match that pcre2_match, which answered `count`, left in `data`.
     ///
     /// # Safety
@@ -302,16 +389,11 @@ impl Regex {
         subject: &'subject [u8],
         warn: &mut Warn<'_>,
     ) -> Result<Option<Matches<'subject>>, PregError> {
+        if count == ffi::ERROR_NOMATCH {
+            return Ok(None);
+        }
         if count < 0 {
-            return match count {
-                ffi::ERROR_NOMATCH => Ok(None),
-                ffi::ERROR_MATCHLIMIT => Err(PregError::BacktrackLimit),
-                ffi::ERROR_DEPTHLIMIT => Err(PregError::RecursionLimit),
-                ffi::ERROR_BADUTFOFFSET => Err(PregError::BadUtf8Offset),
-                ffi::ERROR_JIT_STACKLIMIT => Err(PregError::JitStackLimit),
-                ffi::ERROR_UTF8_ERR21..=ffi::ERROR_UTF8_ERR1 => Err(PregError::BadUtf8),
-                _ => Err(PregError::Internal),
-            };
+            return Err(match_error(count));
         }
         let count = if count == 0 { self.groups } else { count as usize };
         // SAFETY: the caller passes the match's data.
@@ -343,6 +425,18 @@ impl Regex {
         let mark = (!mark.is_null()).then(|| unsafe { CStr::from_ptr(mark.cast()) }.to_bytes().to_vec());
 
         Ok(Some(Matches { groups, mark }))
+    }
+}
+
+/// What `preg_last_error()` answers for pcre2_match's error `count`.
+fn match_error(count: c_int) -> PregError {
+    match count {
+        ffi::ERROR_MATCHLIMIT => PregError::BacktrackLimit,
+        ffi::ERROR_DEPTHLIMIT => PregError::RecursionLimit,
+        ffi::ERROR_BADUTFOFFSET => PregError::BadUtf8Offset,
+        ffi::ERROR_JIT_STACKLIMIT => PregError::JitStackLimit,
+        ffi::ERROR_UTF8_ERR21..=ffi::ERROR_UTF8_ERR1 => PregError::BadUtf8,
+        _ => PregError::Internal,
     }
 }
 
@@ -388,7 +482,7 @@ impl Drop for Matcher {
     }
 }
 
-/// The parts of pcre2.h, for 8-bit code units, that `preg_match` uses.
+/// The parts of pcre2.h, for 8-bit code units, that this file uses.
 mod ffi {
     use std::ffi::c_int;
     use std::ffi::c_void;
@@ -402,6 +496,7 @@ mod ffi {
 
     pub const ANCHORED: u32 = 0x8000_0000;
     pub const NO_UTF_CHECK: u32 = 0x4000_0000;
+    pub const NOTEMPTY_ATSTART: u32 = 0x0000_0008;
     pub const CASELESS: u32 = 0x0000_0008;
     pub const DOLLAR_ENDONLY: u32 = 0x0000_0010;
     pub const DOTALL: u32 = 0x0000_0020;
