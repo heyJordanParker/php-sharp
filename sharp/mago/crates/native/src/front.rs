@@ -736,6 +736,9 @@ impl<'program> Front<'program, '_> {
         if found.is_bool() {
             return Some(Concrete::Value(Type::Bool));
         }
+        if found.is_string() {
+            return Some(Concrete::Value(Type::Text));
+        }
         if let Some(object) = found.get_single_named_object() {
             let types = object
                 .type_parameters
@@ -988,6 +991,7 @@ impl<'program> Front<'program, '_> {
             Hint::Integer(_) => Written::Value(Type::Int),
             Hint::Float(_) => Written::Value(Type::Float),
             Hint::Bool(_) => Written::Value(Type::Bool),
+            Hint::String(_) => Written::Value(Type::Text),
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
@@ -1009,7 +1013,7 @@ impl<'program> Front<'program, '_> {
 
                 Written::Class(self.checked.names().get(&generic.name).to_ascii_lowercase(), arguments)
             }
-            _ => return self.refuse(hint, "A type other than `int`, `float`, `bool` and a class"),
+            _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
         })
     }
 
@@ -1206,7 +1210,7 @@ impl<'program> Front<'program, '_> {
     fn type_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Result<Type, Unsupported> {
         match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
-            None => self.refuse(expression, "A value that is no `int`, `float`, `bool` or object"),
+            None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
         }
     }
 
@@ -1501,7 +1505,7 @@ impl<'program> Front<'program, '_> {
         })
     }
 
-    /// The parts of a `string` that is written out: literals, and `int`s an interpolation writes.
+    /// The parts of a `string` that is written out, which builds no `string` for a literal or an interpolation.
     fn text(
         &self,
         body: &mut Body<'_>,
@@ -1526,16 +1530,46 @@ impl<'program> Front<'program, '_> {
                         StringPart::Expression(value) => value,
                         StringPart::BracedExpression(braced) => braced.expression,
                     };
-                    if self.type_of(body, value)? != Type::Int {
-                        return self.refuse(value, "An interpolated value other than an `int`");
-                    }
-                    parts.push(mir::Part::Int(self.expression(body, value)?));
+                    parts.push(match self.type_of(body, value)? {
+                        Type::Int => mir::Part::Int(self.expression(body, value)?),
+                        Type::Text => mir::Part::Value(self.expression(body, value)?),
+                        Type::Bool => {
+                            let written = |text: &[u8]| Box::new(mir::Expression::Text(text.to_vec()));
+                            let held = Box::new(self.expression(body, value)?);
+                            mir::Part::Value(mir::Expression::Conditional(held, written(b"true"), written(b"false")))
+                        }
+                        Type::Float | Type::Object => {
+                            return self.refuse(value, "An interpolated value other than an `int`, `bool` or `string`");
+                        }
+                    });
                 }
             }
-            _ => return self.refuse(expression, "A string that is no literal or interpolation"),
+            _ => {
+                if self.type_of(body, expression)? != Type::Text {
+                    return self.refuse(expression, "A `writeLine` of other than a `string`");
+                }
+                parts.push(mir::Part::Value(self.expression(body, expression)?));
+            }
         }
 
         Ok(())
+    }
+
+    /// The `string` the parts write one after another.
+    fn joined(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        let mut parts = Vec::new();
+        self.text(body, expression, &mut parts)?;
+
+        Ok(mir::Expression::Join(
+            parts
+                .into_iter()
+                .map(|part| match part {
+                    mir::Part::Text(text) => mir::Expression::Text(text),
+                    mir::Part::Int(value) => mir::Expression::IntToText(Box::new(value)),
+                    mir::Part::Value(value) => value,
+                })
+                .collect(),
+        ))
     }
 
     /// `expression` written where `kind` is expected, which turns an `int` into a `float`.
@@ -1569,6 +1603,11 @@ impl<'program> Front<'program, '_> {
     fn unsited(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         Ok(match expression {
             Expression::Parenthesized(parenthesized) => self.expression(body, parenthesized.expression)?,
+            Expression::Literal(Literal::String(text)) => match text.value {
+                Some(value) => mir::Expression::Text(value.to_vec()),
+                None => return self.refuse(expression, "A string with no value"),
+            },
+            Expression::CompositeString(CompositeString::Interpolated(_)) => self.joined(body, expression)?,
             Expression::Literal(Literal::True(_)) => mir::Expression::Bool(true),
             Expression::Literal(Literal::False(_)) => mir::Expression::Bool(false),
             Expression::Literal(Literal::Integer(integer)) => {
@@ -1795,7 +1834,7 @@ impl<'program> Front<'program, '_> {
         let one = match kind {
             Type::Int => mir::Expression::Int(1),
             Type::Float => mir::Expression::Float(1.0),
-            Type::Bool | Type::Object => return self.refuse(target, "A step of other than a number"),
+            Type::Bool | Type::Object | Type::Text => return self.refuse(target, "A step of other than a number"),
         };
 
         Ok(write(written, mir::Expression::Binary(operator, kind, Box::new(read), Box::new(one))))
@@ -1837,11 +1876,15 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::Greater
                     | mir::Binary::GreaterOrEqual
             ),
-            Type::Bool => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
+            Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
+            // `+` joins two `string`s.
+            Type::Text => matches!(operator, mir::Binary::Add | mir::Binary::Equal | mir::Binary::NotEqual),
         };
         if !compiled {
             return self.refuse(expression, "This operator on these values");
+        }
+        if kind == Type::Text && operator == mir::Binary::Add {
+            return Ok(mir::Expression::Join(vec![lhs, rhs]));
         }
 
         Ok(mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)))
