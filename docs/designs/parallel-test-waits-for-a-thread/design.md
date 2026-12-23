@@ -71,7 +71,7 @@ function onThreads(int $count, Closure $run): array
 Each check that says where an item ran will use it, and starts at the size it has today:
 
 - **`parallel_map.phpt`:** the first list.
-- **`parallel_values.phpt`:** each `same` line, whose items come from a function of the count.
+- **`parallel_values.phpt`:** each `same` line but `generator`, whose items come from a function of the count. A generator can't be copied, so the caller always runs that list and its line keeps `threads one`.
 - **`parallel_statics.phpt`:** both lists. Each try makes its own `Plan` objects. A second try finds the initial value of `Rates` already run by the caller, so only a run on time checks that a thread asks for it.
 
 `parallel_limits.phpt` expects the caller to run the last item, which a late thread can't change.
@@ -100,3 +100,5 @@ The four checks above hold before the push to `master`.
 ## Revisions
 
 1. First version.
+2. Each run's own numbers for the helper.
+3. The `generator` line keeps its fixed list, from Jarvis's review.
