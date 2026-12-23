@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """After an edit, names each build or test run on the edited file's tree that started before it.
 
-Such a run builds the tree as it was, so its result covers none of the edit: on 11-25 a builder applied a ruling while
-its test run went on, then reported that run's pass as if it checked the ruling. sharp/bin/record runs every build,
-test and measurement, so each one is a `record` process whose command names its tree's root.
+Such a run builds the tree as it was, so its result covers none of the edit. sharp/bin/record runs every build, test
+and measurement, so each one is a `record` process whose command names its tree's root.
 """
 import json
 import os
