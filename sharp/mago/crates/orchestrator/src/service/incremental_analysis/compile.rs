@@ -723,6 +723,13 @@ fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
 }
 
 impl CompiledFiles {
+    /// Whether the compile that wrote these refused the file `name`, so its folder holds no compiled file of it until it
+    /// or something it uses changes.
+    #[must_use]
+    pub fn refuses(&self, name: &[u8]) -> bool {
+        self.refused.contains_key(name)
+    }
+
     /// The bytes [`Self::decode`] reads back: `checker`, the build ID of the checker that compiled the files, the hash of
     /// the `configuration` they were compiled with, then the files.
     ///
