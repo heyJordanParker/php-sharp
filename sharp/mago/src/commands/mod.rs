@@ -21,6 +21,7 @@ pub mod fix;
 pub mod format;
 pub mod generate_key;
 pub mod guard;
+pub mod init;
 pub mod lint;
 pub mod list;
 pub mod list_files;
