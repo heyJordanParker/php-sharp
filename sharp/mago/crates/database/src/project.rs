@@ -32,7 +32,7 @@ const CONTAINER_KEYS: [&str; 9] =
     ["base-image", "env", "labels", "platforms", "ports", "registry", "repository", "tags", "user"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
-const WORKSPACE_KEYS: [&str; 4] = ["name", "version", "namespace", "exclude"];
+const WORKSPACE_KEYS: [&str; 5] = ["name", "version", "namespace", "exclude", "requires-sharp"];
 
 /// The keys of a `composer.json` that `sharp.toml` replaced, so a `composer.json` beside it holds none.
 const REPLACED_KEYS: [&str; 6] = ["name", "version", "type", "autoload", "autoload-dev", "extra"];
@@ -89,6 +89,26 @@ pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
 
     tasks(&table)
+}
+
+/// The PHP# release or range of releases `sharp.toml`'s `[workspace] requires-sharp` in `directory` asks for, or none
+/// when there is no `sharp.toml` or it asks for none.
+///
+/// # Errors
+///
+/// When `sharp.toml` can't be read or parsed, or `requires-sharp` is no string.
+pub fn read_requires_sharp(directory: &Path) -> Result<Option<String>, String> {
+    let text = match std::fs::read_to_string(directory.join(FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Failed to read {FILE}: {error}")),
+    };
+    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+
+    match table.get("workspace").and_then(toml::Value::as_table) {
+        Some(workspace) => workspace_string(workspace, "requires-sharp"),
+        None => Ok(None),
+    }
 }
 
 /// The tables of `sharp.toml` that list packages and say how they are picked.
