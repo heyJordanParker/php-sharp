@@ -68,7 +68,7 @@ fn a_recursive_function_writes_its_value_and_main_gives_the_exit_code() -> Resul
     let line = vec![Part::Text(b"fib(20) is ".to_vec()), Part::Int(Expression::Call(FunctionId(1), vec![int(20)]))];
     let main = main_of(vec![Statement::WriteLine(line), Statement::Return(Some(int(3)))], Vec::new());
 
-    let output = run(&Program { functions: vec![main, fib], main: FunctionId(0) })?;
+    let output = run(&Program { classes: Vec::new(), functions: vec![main, fib], main: FunctionId(0) })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "fib(20) is 6765\n");
     assert_eq!(output.status.code(), Some(3));
@@ -87,7 +87,7 @@ fn an_int_past_its_range_throws_and_ends_the_program() -> Result<(), Box<dyn std
         vec![Type::Int],
     );
 
-    let output = run(&Program { functions: vec![main], main: FunctionId(0) })?;
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
 
     assert_eq!(
         String::from_utf8(output.stderr)?,
