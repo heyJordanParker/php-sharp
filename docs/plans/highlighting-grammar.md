@@ -121,11 +121,11 @@ Rejected:
 
 ## Done when
 
-On the published release:
+Before the push to `master`, on the files its CI run built:
 
-1. Shiki, given the release's `sharp.tmLanguage.json`, colors a file with a law, a template string and a comment. The page is posted.
+1. Shiki, given the built `sharp.tmLanguage.json`, colors a file with a law, a template string and a comment. The page is posted.
 2. VS Code, started with the two-file extension above, colors the same words. The window is posted.
 3. `check.mjs` passes on every spec example.
 4. `sharp debug cst --tokens` prints each word of a `.sharp` file with what it is, and `--json` gives its text.
-5. `releases/latest/download/sharp.tmLanguage.json` answers with the grammar.
+5. The release's list of assets names `sharp.tmLanguage.json`.
 6. A `feat:` commit with its changelog.

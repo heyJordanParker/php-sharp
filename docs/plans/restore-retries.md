@@ -60,6 +60,6 @@ Rejected: a setting for the number of tries. Nobody asked for one, and pixi's de
 
 ## Done when
 
-1. On the published release, `sharp restore` of a new web project installs its packages through a proxy that drops the first connection to each address, and exits 0.
+1. Before the push to `master`, on the `sharp` its CI run built, `sharp restore` of a new web project installs its packages through a proxy that drops the first connection to each address, and exits 0.
 2. With no network, it exits 1 within 10 seconds and names an address it can't reach.
 3. A `fix:` commit with its changelog.

@@ -58,7 +58,7 @@ Rejected: the enum's name beside the list, `expected App.HeadingLevel (h1 or h2)
 
 ## Done when
 
-On the published release:
+Before the push to `master`, on the `sharp` its CI run built:
 1. Each row of the table prints its text through `Json.parse`. The first row does through `Query.parse`, a struct's `parse` and `typeof(T).parse` too.
 2. A value of the enum's name handed from plain PHP still reads `expected App.HeadingLevel, got string 'h1'`.
 3. A `fix:` commit with its changelog.
