@@ -1,0 +1,165 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+ * Times each of PHP's functions that sharp-runtime replaces, on the inputs sharp/runtime/benches times, and prints for
+ * each the function, the input's size, the CPU nanoseconds of one call, the least of five rounds of 20 ms, and the
+ * CRC-32 of what it answers.
+ */
+
+function cpu(): int
+{
+    $time = getrusage();
+
+    return ($time['ru_utime.tv_sec'] + $time['ru_stime.tv_sec']) * 1_000_000_000
+        + ($time['ru_utime.tv_usec'] + $time['ru_stime.tv_usec']) * 1_000;
+}
+
+// Each case is compiled into its own loop, so the loop calls the function itself, with no closure around each call.
+function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null): void
+{
+    $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
+    $value = eval("extract(\$given); return $code;");
+    $calls = 1;
+    $best = INF;
+    for ($round = 0; $round < 6;) {
+        $start = cpu();
+        $rounds($calls, $given);
+        $spent = cpu() - $start;
+        if ($round === 0 && $spent < 20_000_000) {
+            $calls *= 2;
+            continue;
+        }
+        if ($round > 0) {
+            $best = min($best, $spent / $calls);
+        }
+        $round++;
+    }
+    printf("%s\t%s\t%.2f\t%s\n", $name, $size, $best, $shown === null ? '-' : crc32($shown($value)));
+}
+
+$same = static fn (mixed $value): string => (string) $value;
+$flag = static fn (mixed $value): string => $value ? '1' : '0';
+$joined = static fn (array $parts): string => implode("\0", $parts);
+
+$short = 'Hello, PHP# world!';
+$long = str_repeat($short, 227) . ' END42';
+$spaced = str_repeat(' ', 512) . $long . str_repeat(' ', 512);
+$commas = str_repeat('abcdefgh,', 1000);
+$digits = str_repeat('1234567890', 10);
+$label = str_repeat('a', 60);
+$domain = str_repeat('b', 60);
+$numbers = array_map(static fn (int $n): int => ($n * 7919) % 10_007, range(0, 9999));
+
+foreach (['short' => $short, 'long' => $long] as $size => $data) {
+    $given = ['data' => $data, 'encoded' => base64_encode($data), 'raw' => rawurlencode($data),
+        'length' => strlen($data) - 8];
+    run('base64_encode', $size, 'base64_encode($data)', $given, $same);
+    run('base64_decode', $size, 'base64_decode($encoded)', $given, $same);
+    run('hash', $size, "hash('sha256', \$data, true)", $given, $same);
+    run('hash_equals', $size, 'hash_equals($data, $data)', $given, $flag);
+    run('strlen', $size, 'strlen($data)', $given, $same);
+    run('substr', $size, 'substr($data, 7, $length)', $given, $same);
+    run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);
+    run('str_ends_with', $size, "str_ends_with(\$data, 'world!')", $given, $flag);
+    run('ord', $size, 'ord($data[0])', $given, $same);
+    run('bin2hex', $size, 'bin2hex($data)', $given, $same);
+    run('strtolower', $size, 'strtolower($data)', $given, $same);
+    run('str_replace', $size, "str_replace(['o'], ['00'], \$data)", $given, $same);
+    run('strtr', $size, "strtr(\$data, 'lo', '01')", $given, $same);
+    run('addcslashes', $size, "addcslashes(\$data, 'a..z')", $given, $same);
+    run('crc32', $size, 'crc32($data)', $given, $same);
+    run('rawurlencode', $size, 'rawurlencode($data)', $given, $same);
+    run('rawurldecode', $size, 'rawurldecode($raw)', $given, $same);
+    run('preg_split', $size, "preg_split('/,\\s*/', \$data)", $given, $joined);
+    run('preg_replace', $size, "preg_replace('/o/', '0', \$data)", $given, $same);
+    run('preg_match', $size, "preg_match('/(w\\w+)!/', \$data)", $given, $flag);
+}
+
+foreach (['short' => [$short, 'world'], 'long' => [$long, 'END']] as $size => [$data, $needle]) {
+    $given = ['data' => $data, 'needle' => $needle, 'first' => $needle[0]];
+    run('strpos', $size, 'strpos($data, $needle)', $given, $same);
+    run('str_contains', $size, 'str_contains($data, $needle)', $given, $flag);
+    run('strpbrk', $size, 'strpbrk($data, $first)', $given, $same);
+}
+foreach (['short' => [$short, 'o'], 'long' => [$long, 'Hello, PHP# world!Hello']] as $size => [$data, $needle]) {
+    run('strrpos', $size, 'strrpos($data, $needle)', ['data' => $data, 'needle' => $needle], $same);
+}
+foreach (['short' => "  $short  ", 'long' => $spaced] as $size => $data) {
+    run('trim', $size, 'trim($data)', ['data' => $data], $same);
+    run('rtrim', $size, 'rtrim($data)', ['data' => $data], $same);
+}
+foreach (['short' => ['a', 'b', 'c'], 'long' => array_fill(0, 1000, 'abcdefgh')] as $size => $list) {
+    run('implode', $size, "implode(',', \$list)", ['list' => $list], $same);
+}
+foreach (['short' => 'a,b,c', 'long' => $commas] as $size => $data) {
+    run('explode', $size, "explode(',', \$data)", ['data' => $data], $joined);
+}
+foreach (['short' => 65, 'long' => 1089] as $size => $value) {
+    run('chr', $size, 'chr($value % 256)', ['value' => $value], $same);
+}
+foreach (['short' => ['1.50', '2.25'], 'long' => ["$digits.50", "$digits.25"]] as $size => [$one, $two]) {
+    run('bccomp', $size, 'bccomp($one, $two, 2)', ['one' => $one, 'two' => $two], $same);
+}
+foreach (['short', 'long'] as $size) {
+    run('time', $size, 'time()');
+    run('hrtime', $size, 'hrtime(true)');
+    run('getcwd', $size, 'getcwd()');
+}
+foreach (['short' => '/etc/hosts', 'long' => '/tmp/' . str_repeat('a', 200)] as $size => $path) {
+    // PHP keeps the last file's status, which sharp-runtime does not, so each call starts without it.
+    run('is_file', $size, 'clearstatcache() ?? is_file($path)', ['path' => $path], $flag);
+}
+foreach (['short' => 'yes', 'long' => $long] as $size => $value) {
+    run('filter_bool', $size, 'filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE)', ['value' => $value],
+        static fn (?bool $answer): string => $answer === null ? 'null' : ($answer ? '1' : '0'));
+}
+foreach (['short' => '192.168.1.1', 'long' => '2001:0db8:85a3:0000:0000:8a2e:0370:7334'] as $size => $value) {
+    run('filter_ip', $size, 'filter_var($value, FILTER_VALIDATE_IP)', ['value' => $value], $flag);
+    run('inet_pton', $size, 'inet_pton($value)', ['value' => $value], $same);
+}
+foreach (['short' => 'example.com', 'long' => "$label.$label.$label.$label.com"] as $size => $value) {
+    run('filter_domain', $size, 'filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)', ['value' => $value], $flag);
+}
+foreach (['short' => 'a@example.com', 'long' => "$label@$domain.$domain.com"] as $size => $value) {
+    run('filter_email', $size, 'filter_var($value, FILTER_VALIDATE_EMAIL)', ['value' => $value], $flag);
+}
+$url = 'http://user:pw@example.com:8080/' . str_repeat('path/', 100) . '?q=' . str_repeat('v', 1500) . '#f';
+foreach (['short' => 'http://example.com/p?q=1#f', 'long' => $url] as $size => $value) {
+    run('filter_url', $size, 'filter_var($value, FILTER_VALIDATE_URL)', ['value' => $value], $flag);
+    run('parse_url', $size, 'parse_url($value)', ['value' => $value], static fn (array $parts): string
+        => implode("\0", [$parts['host'], $parts['path'], $parts['query'], $parts['fragment']]));
+}
+$formats = ['short' => ['%d items in %s', [3, 'a cart']], 'long' => [str_repeat('%d,', 50), range(0, 49)]];
+foreach ($formats as $size => [$format, $arguments]) {
+    run('sprintf', $size, 'sprintf($format, ...$arguments)', ['format' => $format, 'arguments' => $arguments], $same);
+}
+foreach (['short' => -5, 'long' => -5.5] as $size => $value) {
+    run('abs', $size, 'abs($value)', ['value' => $value], $same);
+}
+foreach (['short' => 3.7, 'long' => -1e15 + 0.5] as $size => $value) {
+    run('floor', $size, 'floor($value)', ['value' => $value], static fn (float $answer): string => sprintf('%.1f', $answer));
+    run('is_finite', $size, 'is_finite($value)', ['value' => $value], $flag);
+}
+foreach (['short' => [3, 1, 2], 'long' => $numbers] as $size => $list) {
+    run('max', $size, 'max($list)', ['list' => $list], $same);
+    run('min', $size, 'min($list)', ['list' => $list], $same);
+}
+foreach (['short' => 42, 'long' => 1 / 3] as $size => $value) {
+    run('strval', $size, 'strval($value)', ['value' => $value], $same);
+}
+foreach (['short' => '12.5', 'long' => $digits] as $size => $value) {
+    run('is_numeric', $size, 'is_numeric($value)', ['value' => $value], $flag);
+}
+foreach (['short' => '42', 'long' => '   -123456789012345 apples and pears'] as $size => $value) {
+    run('intval', $size, 'intval($value, 10)', ['value' => $value], $same);
+}
+foreach (['short' => ['N', [1]], 'long' => ['N100', range(0, 99)]] as $size => [$format, $list]) {
+    $given = ['format' => $format, 'list' => $list, 'packed' => pack($format, ...$list)];
+    run('pack', $size, 'pack($format, ...$list)', $given, $same);
+    run('unpack', $size, 'unpack($format, $packed)', $given, $joined);
+}
+foreach (['short' => 16, 'long' => 4096] as $size => $length) {
+    run('random_bytes', $size, 'random_bytes($length)', ['length' => $length]);
+}
