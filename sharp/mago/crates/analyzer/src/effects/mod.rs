@@ -82,6 +82,12 @@ pub(crate) enum Changed {
     /// What a lambda holds that was declared outside it, at the offset of its declaration. It stays one through the
     /// lambdas around it, and ends at the method that declares it.
     Captured(u32),
+    /// The result of the PHP# call at this offset, which is `Shared` when a body the call runs returns an object a
+    /// static holds, and otherwise new: what the call is given has roots of its own. The solve resolves it.
+    Result(u32),
+    /// What is read out of the result of the call at this offset, which is `Shared` when a body the call runs returns
+    /// an object a static holds, or a new one that holds such an object.
+    Inside(u32),
 }
 
 impl Changed {
@@ -234,6 +240,8 @@ pub(crate) struct Call {
     pub(crate) callee: Body,
     pub(crate) span: Span,
     pub(crate) receiver: Roots,
+    /// The roots of what the receiver holds that are not its own, as a new object holds what it was given.
+    pub(crate) held: Roots,
     /// The roots of each argument, by the callee's parameter index.
     pub(crate) arguments: Vec<Roots>,
     /// The call's type arguments, by the callee's own type parameter index, as a read of attributes or a parse through
@@ -445,6 +453,9 @@ pub struct EffectSummary {
     /// method, which each call gives.
     pub(crate) builds: Vec<(Built, Span, Word)>,
     pub(crate) calls: Vec<Call>,
+    /// The roots of the values the body returns, and of what those values hold.
+    pub(crate) returns: Roots,
+    pub(crate) returns_inside: Roots,
     /// Each change, with the write and the place written as the source writes it.
     pub(crate) changes: Vec<(Changed, Span, Word)>,
     pub(crate) function_values: Vec<FunctionValue>,
@@ -915,6 +926,60 @@ impl Effects {
         let successors: Vec<Vec<usize>> =
             targets.iter().map(|calls| calls.iter().flatten().copied().collect()).collect();
 
+        // The bodies that return an object a static holds, or a new one that holds such an object, directly or
+        // through a call, and each body's results of calls that are one.
+        let mut returns_shared = vec![false; summaries.len()];
+        let mut returns_shared_inside = vec![false; summaries.len()];
+        let mut shared_results: Vec<HashSet<Changed>> = vec![HashSet::default(); summaries.len()];
+        loop {
+            let mut grew = false;
+            for (position, summary) in summaries.iter().enumerate() {
+                for (call, call_targets) in summary.calls.iter().zip(&targets[position]) {
+                    let offset = call.span.start.offset;
+                    if call_targets.iter().any(|&target| returns_shared[target]) {
+                        grew |= shared_results[position].insert(Changed::Result(offset));
+                        grew |= shared_results[position].insert(Changed::Inside(offset));
+                    }
+                    if call_targets.iter().any(|&target| returns_shared_inside[target]) {
+                        grew |= shared_results[position].insert(Changed::Inside(offset));
+                    }
+                }
+
+                let is_shared = |root: &Changed| resolved(*root, &shared_results[position]) == Some(Changed::Shared);
+                if !returns_shared[position] && summary.returns.iter().any(is_shared) {
+                    returns_shared[position] = true;
+                    grew = true;
+                }
+                if !returns_shared_inside[position] && summary.returns_inside.iter().any(is_shared) {
+                    returns_shared_inside[position] = true;
+                    grew = true;
+                }
+            }
+
+            if !grew {
+                break;
+            }
+        }
+        let calls: Vec<Vec<Call>> = summaries
+            .iter()
+            .zip(&shared_results)
+            .map(|(summary, shared)| {
+                let resolve =
+                    |roots: &Roots| -> Roots { roots.iter().filter_map(|root| resolved(*root, shared)).collect() };
+                summary
+                    .calls
+                    .iter()
+                    .map(|call| Call {
+                        receiver: resolve(&call.receiver),
+                        held: resolve(&call.held),
+                        arguments: call.arguments.iter().map(resolve).collect(),
+                        type_arguments: call.type_arguments.clone(),
+                        ..*call
+                    })
+                    .collect()
+            })
+            .collect();
+
         // Building an object of a class PHP# declares, with every parent, has no effect, spec section 29: a call of its
         // constructor, a named constructor, a declared `parse`, one of their defaults or an initial value brings in
         // the changes it makes but no effect, which the check refuses in the body itself.
@@ -930,12 +995,13 @@ impl Effects {
         // an object is built, so a write of `this` there or in a method it calls on `this` adds no observer, and a
         // call on `this` brings in the callee's quiet items, while any other call brings in its full ones.
         let fixpoint = |full: Option<&[Vec<(Item, Origin)>]>| {
-            let mut solved: Vec<Vec<(Item, Origin)>> = summaries.iter().copied().map(own_items).collect();
+            let mut solved: Vec<Vec<(Item, Origin)>> =
+                summaries.iter().zip(&shared_results).map(|(summary, shared)| own_items(summary, shared)).collect();
             for part in strongly_connected_parts(&successors) {
                 loop {
                     let mut grew = false;
                     for &body in &part {
-                        for (call, call_targets) in summaries[body].calls.iter().zip(&targets[body]) {
+                        for (call, call_targets) in calls[body].iter().zip(&targets[body]) {
                             let on_this = call.receiver.contains(&Changed::This);
                             if full.is_some()
                                 && on_this
@@ -1575,8 +1641,16 @@ fn undeclared(summaries: &[&EffectSummary]) -> Vec<(Span, (Word, Word), usize)> 
     undeclared
 }
 
+/// `root` with the result of a call resolved: `Shared` when `shared` holds it, and `None` when it is new.
+fn resolved(root: Changed, shared: &HashSet<Changed>) -> Option<Changed> {
+    match root {
+        Changed::Result(_) | Changed::Inside(_) => shared.contains(&root).then_some(Changed::Shared),
+        root => Some(root),
+    }
+}
+
 /// A body's own effects and changes, in source order, an effect before a change at the same place.
-fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
+fn own_items(summary: &EffectSummary, shared: &HashSet<Changed>) -> Vec<(Item, Origin)> {
     let mut items: Vec<(Item, Origin)> = Vec::new();
     let effects = summary.effects.iter().map(|(effect, span, cause)| (Item::Effect(*effect), *span, *cause));
     let attribute_reads =
@@ -1588,18 +1662,24 @@ fn own_items(summary: &EffectSummary) -> Vec<(Item, Origin)> {
         };
         (item, *span, (empty_word(), *member))
     });
-    let changes =
-        summary.changes.iter().map(|(changed, span, place)| (Item::Changed(*changed), *span, (empty_word(), *place)));
-    let opaque =
-        summary.opaque_calls.iter().map(|(root, span, callee, place)| (Item::Opaque(*root, *place), *span, *callee));
+    let changes = summary.changes.iter().filter_map(|(changed, span, place)| {
+        Some((Item::Changed(resolved(*changed, shared)?), *span, (empty_word(), *place)))
+    });
+    // A call of plain PHP with a result nothing shares changes nothing shared.
+    let opaque = summary.opaque_calls.iter().filter_map(|(root, span, callee, place)| {
+        let root = match root {
+            Some(root) => Some(resolved(*root, shared)?),
+            None => None,
+        };
+        Some((Item::Opaque(root, *place), *span, *callee))
+    });
     let uncopied = summary
         .uncopied_reads
         .iter()
         .map(|(root, span, place, class)| (Item::Uncopied(*root, *place, *class), *span, (empty_word(), *place)));
-    let abstracts = summary
-        .abstract_calls
-        .iter()
-        .map(|(root, span, callee, called)| (Item::Abstract(*root, *called), *span, *callee));
+    let abstracts = summary.abstract_calls.iter().map(|(root, span, callee, called)| {
+        (Item::Abstract(root.and_then(|root| resolved(root, shared)), *called), *span, *callee)
+    });
     for (item, span, cause) in
         effects.chain(attribute_reads).chain(builds).chain(changes).chain(opaque).chain(abstracts).chain(uncopied)
     {
@@ -1620,7 +1700,9 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
     let roots: Vec<Changed> = match item {
         Item::Effect(_) | Item::AttributesOf(_) | Item::Builds(..) | Item::Unbuildable(..) => Vec::new(),
         Item::Changed(Changed::This) => call.receiver.iter().copied().collect(),
-        Item::Changed(Changed::HeldByThis) => call.receiver.iter().map(|root| root.held()).collect(),
+        Item::Changed(Changed::HeldByThis) => {
+            call.receiver.iter().map(|root| root.held()).chain(call.held.iter().copied()).collect()
+        }
         Item::Changed(Changed::Parameter(index)) => {
             call.arguments.get(index as usize).map(|roots| roots.iter().copied().collect()).unwrap_or_default()
         }
@@ -1628,7 +1710,7 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
         Item::Changed(Changed::Captured(declaration)) if matches!(call.callee, Body::Lambda(_)) => {
             vec![Changed::Captured(declaration)]
         }
-        Item::Changed(Changed::Captured(_)) => Vec::new(),
+        Item::Changed(Changed::Captured(_) | Changed::Result(_) | Changed::Inside(_)) => Vec::new(),
         Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => Vec::new(),
     };
 

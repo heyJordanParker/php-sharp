@@ -29516,7 +29516,7 @@ fn parallel_issues(source: &'static str, more: &[(&'static str, &'static str)]) 
         ("src/App/Size.sharp", "namespace App;\n\npublic class Size\n{\n    public int width { get; set; } = 0;\n}\n"),
         (
             "src/App/Image.sharp",
-            "namespace App;\n\nimport Lib.Canvas;\n\npublic class Image\n{\n    public int width { get; set; } = 0;\n\n    public Size size { get; } = new Size();\n\n    public Canvas picture { get; } = new Canvas();\n\n    public void resize(int width)\n    {\n        this.width = width;\n    }\n\n    public void grow()\n    {\n        this.resize(this.width * 2);\n    }\n}\n",
+            "namespace App;\n\nimport Lib.Canvas;\n\npublic class Image\n{\n    public int width { get; set; } = 0;\n\n    public Size size { get; } = new Size();\n\n    public Canvas picture { get; } = new Canvas();\n\n    public void resize(int width)\n    {\n        this.width = width;\n    }\n\n    public void grow()\n    {\n        this.resize(this.width * 2);\n    }\n\n    public Size sizing() => this.size;\n\n    public string markup() => \"<p></p>\";\n}\n",
         ),
         ("src/App/Report.sharp", source),
     ];
@@ -29836,11 +29836,96 @@ fn parallel_allows_changing_an_object_the_lambda_made() {
 }
 
 #[test]
+fn parallel_allows_reading_an_element_of_a_page_parsed_from_the_item() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<string> run(ParallelList<string> pages) => pages.map(html => HTMLDocument.createFromString(html).querySelector(\"p\")?.textContent ?? \"\");\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn parallel_allows_parsing_a_page_inside_the_lambda() {
     assert_eq!(
         parallel_issues(
             report!(
                 "    public List<int> run(ParallelList<Image> images) => images.map((image) => { let page = HTMLDocument.createFromString(\"<p></p>\"); let count = page.childElementCount; return 1; });\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+const SHARED_SIZES: [(&str, &str); 2] = [
+    (
+        "src/App/Holder.sharp",
+        "namespace App;\n\npublic class Holder\n{\n    public Holder(Size size)\n    {\n        this.size = size;\n    }\n\n    public Size size { get; set; }\n}\n",
+    ),
+    (
+        "src/App/Sizes.sharp",
+        "namespace App;\n\npublic class Sizes\n{\n    private static Size shared = new Size();\n\n    private static Holder holder = new Holder(new Size());\n\n    public static Size current() => Sizes.shared;\n\n    public static Size indirect() => Sizes.current();\n\n    public static Size held() => Sizes.holder.size;\n\n    public static Holder wrapped() => new Holder(Sizes.shared);\n\n    public static Size made()\n    {\n        let size = new Size();\n\n        return size;\n    }\n}\n",
+    ),
+];
+
+/// The code of each issue of a `map` whose lambda runs `body` on an item.
+fn shared_size_codes(body: &str) -> Vec<String> {
+    let source =
+        report!("    public List<int> run(ParallelList<Image> images) => images.map((image) => { BODY return 1; });\n")
+            .replace("BODY", body);
+
+    parallel_issues(source.leak(), &SHARED_SIZES)
+        .into_iter()
+        .map(|issue| issue.split(':').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_object_a_method_returns_from_a_static() {
+    assert_eq!(shared_size_codes("Sizes.current().width = 2;"), ["parallel-shared-write"]);
+}
+
+#[test]
+fn parallel_refuses_a_write_to_a_static_object_a_second_method_returns() {
+    assert_eq!(shared_size_codes("Sizes.indirect().width = 2;"), ["parallel-shared-write"]);
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_object_a_method_reads_from_a_static_object() {
+    assert_eq!(shared_size_codes("Sizes.held().width = 2;"), ["parallel-shared-write"]);
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_object_a_method_reads_from_the_item() {
+    assert_eq!(shared_size_codes("image.sizing().width = 2;"), ["parallel-shared-write"]);
+}
+
+#[test]
+fn parallel_refuses_a_write_to_a_shared_object_through_a_new_one_that_holds_it() {
+    assert_eq!(shared_size_codes("new Holder(Sizes.current()).size.width = 2;"), ["parallel-shared-write"]);
+    assert_eq!(shared_size_codes("Sizes.wrapped().size.width = 2;"), ["parallel-shared-write"]);
+    assert_eq!(
+        shared_size_codes("let holder = new Holder(image.size); holder.size.width = 2;"),
+        ["parallel-shared-write"]
+    );
+}
+
+#[test]
+fn parallel_allows_a_write_to_a_new_object_a_method_returns() {
+    assert_eq!(shared_size_codes("Sizes.made().width = 2;"), Vec::<String>::new());
+    assert_eq!(shared_size_codes("Sizes.wrapped().size = new Size();"), Vec::<String>::new());
+}
+
+#[test]
+fn parallel_allows_a_method_on_a_page_parsed_from_an_item() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<string> run(ParallelList<Image> images) => images.map(image => HTMLDocument.createFromString(image.markup()).querySelector(\"p\")?.textContent ?? \"\");\n"
             ),
             &[]
         ),

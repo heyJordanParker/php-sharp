@@ -57,6 +57,7 @@ use mago_syntax::cst::LocalTarget;
 use mago_syntax::cst::NullSafePropertyAccess;
 use mago_syntax::cst::PatternMatch;
 use mago_syntax::cst::PropertyAccess;
+use mago_syntax::cst::Return;
 use mago_syntax::cst::TypePattern;
 use mago_syntax::cst::UnaryPostfix;
 use mago_syntax::cst::UnaryPrefix;
@@ -184,6 +185,7 @@ pub(crate) fn record_behaviors(
                 callee: Body::Method(*behavior, word(accessor)),
                 span: *span,
                 receiver: Roots::from([Changed::This]),
+                held: Roots::new(),
                 arguments: vec![Roots::from([value])],
                 type_arguments: Vec::new(),
             })
@@ -195,6 +197,8 @@ pub(crate) fn record_behaviors(
             attribute_reads: Vec::new(),
             builds: Vec::new(),
             calls,
+            returns: Roots::new(),
+            returns_inside: Roots::new(),
             changes: Vec::new(),
             function_values: Vec::new(),
             opaque_calls: Vec::new(),
@@ -228,6 +232,8 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         attribute_reads: Vec::new(),
         builds: Vec::new(),
         calls: Vec::new(),
+        returns: Roots::new(),
+        returns_inside: Roots::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
         opaque_calls: Vec::new(),
@@ -254,6 +260,7 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
                 callee,
                 span,
                 receiver: Roots::new(),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -476,6 +483,8 @@ fn summarize<'ast, 'arena>(
         attribute_reads: Vec::new(),
         builds: Vec::new(),
         calls: Vec::new(),
+        returns: Roots::new(),
+        returns_inside: Roots::new(),
         changes: Vec::new(),
         function_values: Vec::new(),
         opaque_calls: Vec::new(),
@@ -520,6 +529,7 @@ fn summarize<'ast, 'arena>(
         parameters,
         effect_taking_parameters,
         locals: HashMap::default(),
+        inside: HashMap::default(),
         lambdas,
         captures_outside,
         subjects: Vec::new(),
@@ -554,7 +564,11 @@ fn summarize<'ast, 'arena>(
                     SummaryWalker.walk_statement(statement, &mut recorder);
                 }
             }
-            FunctionLikeBody::Expression(expression) | FunctionLikeBody::ExpressionStatement(expression) => {
+            FunctionLikeBody::Expression(expression) => {
+                SummaryWalker.walk_expression(expression, &mut recorder);
+                recorder.returns(expression);
+            }
+            FunctionLikeBody::ExpressionStatement(expression) => {
                 SummaryWalker.walk_expression(expression, &mut recorder);
             }
             // A law's effects are those of its condition, its claim and every statement of its body.
@@ -600,6 +614,8 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     effect_taking_parameters: Vec<Span>,
     /// The roots of each local and lambda parameter, by where it is declared.
     locals: HashMap<Span, Roots>,
+    /// The roots of what each local holds that are not its own.
+    inside: HashMap<Span, Roots>,
     /// The lambda literal each local holds, by where the local is declared: `None` once the local is assigned any other
     /// value, so a call through it has its declared type's effects.
     lambdas: HashMap<Span, Option<&'ast Expression<'arena>>>,
@@ -645,15 +661,14 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 if StaticProperty::from_property_access(access, self.context.resolved_names).is_some() {
                     Roots::from([Changed::Shared])
                 } else {
-                    self.read_roots(expression, self.roots(access.object))
+                    self.read_from(expression, access.object)
                 }
             }
-            Expression::Access(Access::NullSafeProperty(access)) => {
-                self.read_roots(expression, self.roots(access.object))
-            }
+            Expression::Access(Access::NullSafeProperty(access)) => self.read_from(expression, access.object),
             Expression::Access(Access::StaticProperty(_)) => Roots::from([Changed::Shared]),
-            Expression::ArrayAccess(access) => self.read_roots(expression, self.roots(access.array)),
-            // A call's result has the roots of what the call is given.
+            Expression::ArrayAccess(access) => self.read_from(expression, access.array),
+            // A call's result has the roots of each object the call is given, since it may be one of them, and is
+            // `Shared` when the PHP# body it runs returns one a static holds. A scalar it is given holds no object.
             Expression::Call(call) => {
                 let (receiver, arguments) = match call {
                     CallExpression::Function(call) => (None, &call.argument_list),
@@ -664,9 +679,14 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 };
 
                 let mut roots = receiver.map(|receiver| self.roots(receiver)).unwrap_or_default();
+                roots.extend(receiver.map(|receiver| self.contents(receiver)).unwrap_or_default());
                 for argument in &arguments.arguments {
-                    roots.extend(self.roots(argument.value()));
+                    if !self.is_scalar(argument.value()) {
+                        roots.extend(self.roots(argument.value()));
+                        roots.extend(self.contents(argument.value()));
+                    }
                 }
+                roots.insert(Changed::Result(expression.span().start.offset));
 
                 roots
             }
@@ -721,6 +741,80 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         roots
     }
 
+    /// The roots of a value read from `object`: those of the place it is read from, and, for an object, those of what
+    /// `object` holds that are not its own.
+    fn read_from(&self, read: &Expression<'arena>, object: &Expression<'arena>) -> Roots {
+        let place = self.roots(object);
+        let mut roots = self.read_roots(read, place);
+        if !self.is_scalar(read) {
+            roots.extend(self.contents(object));
+        }
+
+        roots
+    }
+
+    /// The roots of what `expression` holds that are not its own: a new object is new, and what it is given stays what
+    /// it was.
+    fn contents(&self, expression: &Expression<'arena>) -> Roots {
+        match expression {
+            Expression::Parenthesized(parenthesized) => self.contents(parenthesized.expression),
+            Expression::ConstantAccess(name) => match self.context.resolved_names.binding(&name.name) {
+                Some(Binding::Local(local)) => self.inside.get(&local.declaration).cloned().unwrap_or_default(),
+                _ => Roots::new(),
+            },
+            Expression::Instantiation(instantiation) => {
+                let mut roots = Roots::new();
+                for argument in instantiation.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                    if !self.is_scalar(argument.value()) {
+                        roots.extend(self.roots(argument.value()));
+                        roots.extend(self.contents(argument.value()));
+                    }
+                }
+
+                roots
+            }
+            Expression::Access(Access::Property(access)) => self.contents(access.object),
+            Expression::Access(Access::NullSafeProperty(access)) => self.contents(access.object),
+            Expression::ArrayAccess(access) => self.contents(access.array),
+            Expression::Call(_) => Roots::from([Changed::Inside(expression.span().start.offset)]),
+            Expression::Assignment(assignment) => self.contents(assignment.rhs),
+            Expression::Binary(binary) => {
+                let mut roots = self.contents(binary.lhs);
+                roots.extend(self.contents(binary.rhs));
+                roots
+            }
+            Expression::Conditional(conditional) => {
+                let mut roots = self.contents(conditional.then.unwrap_or(conditional.condition));
+                roots.extend(self.contents(conditional.r#else));
+                roots
+            }
+            Expression::Match(r#match) => r#match.arms.iter().flat_map(|arm| self.contents(arm.expression())).collect(),
+            Expression::As(r#as) => self.contents(r#as.value),
+            _ => Roots::new(),
+        }
+    }
+
+    fn returns(&mut self, value: &Expression<'arena>) {
+        let roots = self.stored_roots(value);
+        self.summary.returns.extend(roots);
+        let held = self.contents(value);
+        self.summary.returns_inside.extend(held);
+    }
+
+    fn hold(&mut self, declaration: Span, roots: Roots) {
+        let known = self.inside.entry(declaration).or_default();
+        let before = known.len();
+        known.extend(roots);
+        self.grew |= known.len() != before;
+    }
+
+    fn is_scalar(&self, value: &Expression<'arena>) -> bool {
+        self.artifacts.get_expression_type(value).is_some_and(|value_type| {
+            !value_type.types.is_empty()
+                && value_type.types.iter().all(|atomic| atomic.is_some_scalar() || atomic.is_null())
+        })
+    }
+
     /// The roots a value has once stored in a local. A collection, string or scalar is copied into the local, which
     /// owns the copy (spec section 13), so it is fresh.
     fn stored_roots(&self, value: &Expression<'arena>) -> Roots {
@@ -762,6 +856,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
         let roots = self.stored_roots(value);
         self.bind(declaration, roots);
+        let held = self.contents(value);
+        self.hold(declaration, held);
     }
 
     fn change(&mut self, mut roots: Roots, span: Span, place: &Expression<'arena>) {
@@ -835,6 +931,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                             callee,
                             span,
                             receiver: receiver.clone(),
+                            held: Roots::new(),
                             arguments: arguments.clone(),
                             type_arguments: Vec::new(),
                         });
@@ -938,6 +1035,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee,
                 span,
                 receiver: receiver.clone(),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -976,6 +1074,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     callee,
                     span,
                     receiver: Roots::new(),
+                    held: Roots::new(),
                     arguments: Vec::new(),
                     type_arguments: Vec::new(),
                 });
@@ -1000,6 +1099,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee,
                 span,
                 receiver: Roots::from([Changed::This]),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -1267,6 +1367,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee: Body::Method(class, read),
                 span,
                 receiver: Roots::new(),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -1352,6 +1453,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee,
                 span,
                 receiver: Roots::new(),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -1465,6 +1567,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee,
                 span,
                 receiver: Roots::new(),
+                held: Roots::new(),
                 arguments,
                 type_arguments: Vec::new(),
             });
@@ -1516,6 +1619,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     callee: Body::Method(declaring, codebase.method_key(declaring, id.get_method_name())),
                     span,
                     receiver: roots.get(1).cloned().unwrap_or_default(),
+                    held: Roots::new(),
                     arguments: vec![Roots::new()],
                     type_arguments: Vec::new(),
                 });
@@ -1545,6 +1649,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
 
         let cause = self.member_cause(declaring_class, method_name, Some(class));
         let receiver_roots = receiver.map(|receiver| self.roots(receiver)).unwrap_or_default();
+        let held = receiver.map(|receiver| self.contents(receiver)).unwrap_or_default();
         // An extension's member takes its receiver as its first parameter, as its method value does, and the call's
         // arguments fill the parameters after it.
         let (parameters, extension) = match metadata.parameters.split_first() {
@@ -1598,6 +1703,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee: Body::Method(declaring_class, method),
                 span,
                 receiver: receiver_roots,
+                held,
                 arguments: roots,
                 type_arguments: self.type_arguments(span),
             });
@@ -1671,6 +1777,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                     callee,
                     span,
                     receiver: Roots::new(),
+                    held: Roots::new(),
                     arguments: Vec::new(),
                     type_arguments: Vec::new(),
                 });
@@ -1917,6 +2024,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee,
                 span,
                 receiver: Roots::new(),
+                held: Roots::new(),
                 arguments: roots,
                 type_arguments: Vec::new(),
             });
@@ -2070,6 +2178,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 callee: Body::Method(declaring_class, codebase.method_key(declaring_class, dispose)),
                 span,
                 receiver: receiver.clone(),
+                held: Roots::new(),
                 arguments: Vec::new(),
                 type_arguments: Vec::new(),
             });
@@ -2159,6 +2268,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         callee,
                         span,
                         receiver: Roots::new(),
+                        held: Roots::new(),
                         arguments,
                         type_arguments: Vec::new(),
                     });
@@ -2169,6 +2279,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         callee,
                         span,
                         receiver: receiver.clone(),
+                        held: Roots::new(),
                         arguments,
                         type_arguments: Vec::new(),
                     });
@@ -2393,6 +2504,15 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena>> for Summ
         recorder: &mut Recorder<'_, '_, 'ast, 'arena>,
     ) {
         recorder.instantiate(instantiation);
+    }
+
+    fn walk_in_return(&self, r#return: &'ast Return<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
+        // A return in a lambda walked inside this body is the lambda's.
+        if recorder.inlining.is_empty()
+            && let Some(value) = r#return.value
+        {
+            recorder.returns(value);
+        }
     }
 
     fn walk_in_emit(&self, emit: &'ast Emit<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
