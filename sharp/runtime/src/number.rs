@@ -2,7 +2,6 @@
 
 use std::io::Write;
 
-use memchr::memchr;
 
 use crate::Scalar;
 use crate::Warn;
@@ -90,21 +89,19 @@ fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     };
     debug_assert!(fits.is_ok(), "a float takes 24 bytes at most");
     let length = 32 - rest.len();
-    let written = &written[..length];
-    let e = memchr(b'e', written).unwrap_or(length);
-    let mut digits = [0; 32];
-    let mut count = 0;
-    for &byte in &written[..e] {
-        if byte != b'.' {
-            digits[count] = byte;
-            count += 1;
-        }
+    // An exponent takes five bytes at most, so its `e` is found from the end.
+    let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
+    // The first digit moves over the `.`, so the digits lie together.
+    let start = usize::from(written[1] == b'.');
+    if start == 1 {
+        written[1] = written[0];
     }
-    while count > 1 && digits[count - 1] == b'0' {
-        count -= 1;
+    let mut end = e;
+    while end > start + 1 && written[end - 1] == b'0' {
+        end -= 1;
     }
-    let digits = &digits[..count];
-    let exponent = written[e..].iter().skip(1).filter(|byte| byte.is_ascii_digit());
+    let (digits, count) = (&written[start..end], end - start);
+    let exponent = written[e..length].iter().skip(1).filter(|byte| byte.is_ascii_digit());
     let exponent = exponent.fold(0, |exponent, digit| exponent * 10 + i32::from(digit - b'0'));
     let exponent = if written.get(e + 1) == Some(&b'-') { -exponent } else { exponent };
     // Where the decimal point is, counted from the first digit.
@@ -225,7 +222,8 @@ fn numeric_prefix(text: &[u8]) -> Option<(&str, bool)> {
             float = true;
         }
     }
-    let number = std::str::from_utf8(&number[..sign.len() + end]).ok()?;
+    // SAFETY: each byte counted is a sign, a digit, a `.` or an `e`, all ASCII, so they are UTF-8.
+    let number = unsafe { std::str::from_utf8_unchecked(&number[..sign.len() + end]) };
 
     Some((number, float))
 }
