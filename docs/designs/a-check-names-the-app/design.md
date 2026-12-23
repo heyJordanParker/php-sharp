@@ -44,7 +44,7 @@ Since 12-14, 23 of PHP#'s 231 fixes and speedups are on the checks' start and co
   - A PHP# developer can inspect the configured extensions.
 ```
 
-Both hold today, except for the enum case, and were never written down. One thing goes, which no line named: a check can no longer run code of the app.
+Both hold today, and were never written down. One thing goes, which no line named: a check can no longer run code of the app.
 
 ### Precedent
 
