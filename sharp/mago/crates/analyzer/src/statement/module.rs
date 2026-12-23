@@ -197,7 +197,10 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
                         &empty
                     }
                 };
-                let mut scope = mago_codex::context::ScopeContext::new(origin);
+                // The expression's references are its own, for the walk of what a test reaches, and the file's too.
+                let lambda_origin = ReferenceOrigin::Symbol((empty_word(), *name));
+                let outer = std::mem::take(&mut artifacts.symbol_references);
+                let mut scope = mago_codex::context::ScopeContext::new(lambda_origin);
                 scope.set_function_like(Some(lambda));
                 scope.set_static(true);
                 let mut block_context = BlockContext::new(scope, context.settings.register_super_globals);
@@ -212,6 +215,11 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
                     body,
                     None,
                 )?;
+                let made = std::mem::replace(&mut artifacts.symbol_references, outer);
+                made.for_each_reference(|_, target, _| {
+                    artifacts.symbol_references.add_reference(origin, target, false)
+                });
+                artifacts.symbol_references.extend(made);
                 effects::summary::record(
                     context,
                     artifacts,
@@ -499,6 +507,64 @@ struct Built<'ctx> {
     /// The class, or `None` for a binding expression.
     class: Option<&'ctx ClassLikeMetadata>,
     served: Vec<Node<'ctx>>,
+}
+
+/// What the container builds to fill a class's main constructor, for the walk of what a test reaches.
+pub(crate) enum Dependency {
+    /// A class a binding builds, by its name.
+    Class(Word),
+    /// A binding's expression, by the name of the lambda it is scanned as.
+    Expression(Word),
+}
+
+/// The services the tests of one file get: its test module's, or else the base modules'.
+pub(crate) struct TestServices<'ctx>(Services<'ctx>);
+
+impl<'ctx> TestServices<'ctx> {
+    pub(crate) fn new(codebase: &'ctx CodebaseMetadata, file: Option<FileId>) -> Self {
+        let overrides = codebase
+            .modules
+            .iter()
+            .filter(|module| module.kind == ModuleKind::Test && Some(module.span.file_id) == file)
+            .collect();
+
+        Self(Services::reading(codebase, overrides))
+    }
+
+    /// Everything the container builds to fill the main constructor of `class`.
+    pub(crate) fn dependencies(&self, class: &ClassLikeMetadata) -> Vec<Dependency> {
+        let services = &self.0;
+        let Some(constructor) = services.codebase.get_declaring_method(class.name, word("__construct")) else {
+            return Vec::new();
+        };
+        let namespace = namespace_of(class.name);
+        let mut pending: Vec<Node<'ctx>> = constructor
+            .parameters
+            .iter()
+            .filter_map(parameter_service)
+            .filter_map(|service| {
+                let id = service_id(service, services.codebase);
+
+                services.binding_for(&namespace, id, Some(class.original_name))
+            })
+            .collect();
+        let mut seen: HashSet<*const BindingMetadata> = HashSet::default();
+        let mut found = Vec::new();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(std::ptr::from_ref(node.1)) {
+                continue;
+            }
+            if let BindingValueMetadata::Expression(lambda) = &node.1.value {
+                found.push(Dependency::Expression(*lambda));
+            }
+            for built in services.built_by(node).iter() {
+                found.extend(built.class.map(|class| Dependency::Class(class.name)));
+                pending.extend(&built.served);
+            }
+        }
+
+        found
+    }
 }
 
 /// The modules one set of services reads: every folder's base module, and the modules whose bindings win over them,
