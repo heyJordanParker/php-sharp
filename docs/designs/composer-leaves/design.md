@@ -160,14 +160,6 @@ A package's own `composer.json` is still read, since Packagist's packages descri
 | A project not moved, after task 2 | `restore` and `build` | the error above |
 | Our CI, after task 2 | a full run | green, with no `composer` command |
 
-**What I ran on 0.24.125, by hand:**
-
-- A new Laravel app with `database/` copied builds, except for one wrong password error, #th_67bggubtxeu5.
-- With `database/` used where it is, PHP finds an edited factory and a new seeder with no build.
-- `sharp format` moves a host from `tools/mago` to `app/Mago`, with its namespace and `file`.
-- The build maps `Tests.Lib.Money` to `tests/lib/Money.sharp`. A plain PHP class beside it loads once the map names it.
-- `exclude` keeps a broken sample in `app/Mago/fixtures` out of the build.
-
 ## Done when
 
 1. `sharp init && sharp restore && sharp build` passes with no edit by hand on a new Laravel app and on the production shape, and `php artisan` runs the app's own command.
