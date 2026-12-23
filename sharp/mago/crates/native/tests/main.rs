@@ -7,22 +7,21 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::Output;
 
 use mago_database::process;
 use mago_native::link::System;
-use mago_native::mir::Call;
+use mago_native::mir::Binary;
+use mago_native::mir::Expression;
 use mago_native::mir::Function;
 use mago_native::mir::FunctionId;
+use mago_native::mir::Local;
+use mago_native::mir::Part;
 use mago_native::mir::Program;
 use mago_native::mir::Statement;
+use mago_native::mir::Type;
 
-#[test]
-fn a_program_writes_its_line_and_exits_with_the_code_its_main_returns() -> Result<(), Box<dyn std::error::Error>> {
-    let main = Function {
-        name: b"App\\Commands::main".to_vec(),
-        body: vec![Statement::Call(Call::WriteLine(b"Hello from cli.".to_vec())), Statement::Return(3)],
-    };
-    let program = Program { functions: vec![main], main: FunctionId(0) };
+fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let runtime = PathBuf::from(std::env::var("SHARP_RUNTIME_ARCHIVE")?);
     let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
     let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
@@ -30,12 +29,71 @@ fn a_program_writes_its_line_and_exits_with_the_code_its_main_returns() -> Resul
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
 
-    mago_native::llvm::write_object(&program, &object)?;
+    mago_native::llvm::write_object(program, &object)?;
     mago_native::link::link(&object, &runtime, &system, &executable)?;
-    let output = process::output(&mut Command::new(&executable))?;
 
-    assert_eq!(String::from_utf8(output.stdout)?, "Hello from cli.\n");
+    Ok(process::output(&mut Command::new(&executable))?)
+}
+
+fn int(value: i64) -> Expression {
+    Expression::Int(value)
+}
+
+fn binary(operator: Binary, lhs: Expression, rhs: Expression) -> Expression {
+    Expression::Binary(operator, Type::Int, Box::new(lhs), Box::new(rhs))
+}
+
+fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
+    Function { name: b"App\\Commands::main".to_vec(), parameters: 0, locals, returns: Some(Type::Int), body }
+}
+
+#[test]
+fn a_recursive_function_writes_its_value_and_main_gives_the_exit_code() -> Result<(), Box<dyn std::error::Error>> {
+    let n = || Expression::Local(Local(0));
+    let smaller = |by| Expression::Call(FunctionId(1), vec![binary(Binary::Subtract, n(), int(by))]);
+    let fib = Function {
+        name: b"App\\Commands::fib".to_vec(),
+        parameters: 1,
+        locals: vec![Type::Int],
+        returns: Some(Type::Int),
+        body: vec![
+            Statement::If {
+                condition: binary(Binary::Less, n(), int(2)),
+                then: vec![Statement::Return(Some(n()))],
+                otherwise: Vec::new(),
+            },
+            Statement::Return(Some(binary(Binary::Add, smaller(1), smaller(2)))),
+        ],
+    };
+    let line = vec![Part::Text(b"fib(20) is ".to_vec()), Part::Int(Expression::Call(FunctionId(1), vec![int(20)]))];
+    let main = main_of(vec![Statement::WriteLine(line), Statement::Return(Some(int(3)))], Vec::new());
+
+    let output = run(&Program { functions: vec![main, fib], main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "fib(20) is 6765\n");
     assert_eq!(output.status.code(), Some(3));
+
+    Ok(())
+}
+
+#[test]
+fn an_int_past_its_range_throws_and_ends_the_program() -> Result<(), Box<dyn std::error::Error>> {
+    let largest = Local(0);
+    let main = main_of(
+        vec![
+            Statement::Set(largest, int(i64::MAX)),
+            Statement::Return(Some(binary(Binary::Add, Expression::Local(largest), int(1)))),
+        ],
+        vec![Type::Int],
+    );
+
+    let output = run(&Program { functions: vec![main], main: FunctionId(0) })?;
+
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "Uncaught OverflowException: the result is outside the range of `int`\n"
+    );
+    assert_eq!(output.status.code(), Some(255));
 
     Ok(())
 }
