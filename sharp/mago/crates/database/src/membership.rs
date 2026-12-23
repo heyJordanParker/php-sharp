@@ -176,10 +176,17 @@ impl WorkspaceMatcher {
     #[must_use]
     pub fn classify(&self, file: &Path, folders: &CanonicalFolders) -> Option<FileType> {
         let canonical = folders.real_path(file);
+        let roots = |path: &Path| {
+            let of = |bases| max_specificity(bases, path);
 
-        let host = max_specificity(&self.host_bases, &canonical);
-        let include = max_specificity(&self.include_bases, &canonical);
-        let patch = max_specificity(&self.patch_bases, &canonical);
+            (of(&self.host_bases), of(&self.include_bases), of(&self.patch_bases))
+        };
+        let (mut host, mut include, mut patch) = roots(&canonical);
+        // A file reached through a link lies under the roots of the path it was reached by, as a walk that follows
+        // links lists it: a package `vendor/` links to its own folder.
+        if host.is_none() && include.is_none() && patch.is_none() {
+            (host, include, patch) = roots(file);
+        }
         if host.is_none() && include.is_none() && patch.is_none() {
             return None;
         }
@@ -284,6 +291,21 @@ mod tests {
 
     fn matcher(configuration: &DatabaseConfiguration<'_>) -> WorkspaceMatcher {
         WorkspaceMatcher::from_configuration(configuration).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_under_a_link_in_an_include_is_tracked_as_vendored() {
+        let dir = TempDir::new().unwrap();
+        touch(&dir, "database/Factory.php");
+        std::fs::create_dir_all(dir.path().join("vendor/acme")).unwrap();
+        std::os::unix::fs::symlink("../../database", dir.path().join("vendor/acme/database")).unwrap();
+        let configuration = config(&dir, &["app"], &["vendor"], Vec::new());
+        let workspace = dir.path().canonicalize().unwrap();
+
+        let linked = workspace.join("vendor/acme/database/Factory.php");
+
+        assert_eq!(matcher(&configuration).classify(&linked, &CanonicalFolders::default()), Some(FileType::Vendored));
     }
 
     #[test]
