@@ -40,7 +40,7 @@ use crate::utils::create_orchestrator;
 )]
 pub struct EffectsCommand {
     /// The report the engine wrote under `sharp.effect_report`.
-    report: PathBuf,
+    pub(crate) report: PathBuf,
 }
 
 /// What a test run's calls of one plain PHP method ran: how many calls, and how many times they ran each built-in,

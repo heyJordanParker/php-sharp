@@ -48,7 +48,7 @@ fn restore(project: &Path, lock: &str) {
         .packages
         .iter()
         .zip(&folders)
-        .map(|(package, files)| Fetched { package, files, editable: false })
+        .map(|(package, files)| Fetched { package, files, editable: false, mirrored: false })
         .collect();
     let autoload = json!({"psr-4": {"App\\": "app/"}, "files": ["boot.php"], "classmap": ["database/"]});
 

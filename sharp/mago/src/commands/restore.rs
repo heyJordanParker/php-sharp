@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use mago_database::project::read_packages;
+use mago_database::workspace::Scope;
 use mago_packages::restore::Mode;
 
 use crate::commands::packages;
@@ -119,6 +120,14 @@ impl RestoreCommand {
             (_, true) => Mode::Frozen,
             _ => Mode::Update,
         };
+        match mago_database::workspace::find(workspace) {
+            Ok(Some(Scope::Root(found))) => return packages::exit(packages::restore_members(&found, None, mode)),
+            Ok(Some(Scope::Member(found, index))) => {
+                return packages::exit(packages::restore_members(&found, Some(index), mode));
+            }
+            Ok(_) => {}
+            Err(message) => return packages::exit(Err(message)),
+        }
         let restored = match read_packages(workspace) {
             Ok(Some(listed)) => packages::restore(workspace, &listed, mode),
             Ok(None) => match Install::find() {
