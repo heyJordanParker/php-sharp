@@ -13,8 +13,8 @@ export default defineRule({
     return {
       Command(command) {
         const words = [command.program, ...command.args].join(' ')
-        // A frozen copy is the consumer's code too, so it is only copied or deleted: on 12-11 an `ls -d` of a new copy,
-        // which tracer turned into a listing with the nearest docs file, printed the consumer's Claude.md.
+        // A frozen copy is the consumer's code too, so it is only copied or deleted. Even an `ls` can
+        // print one of its docs files, through tracer.
         if (words.includes(FROZEN)) {
           if (command.program !== 'rsync' && command.program !== 'rm') context.report({ node: command })
           return

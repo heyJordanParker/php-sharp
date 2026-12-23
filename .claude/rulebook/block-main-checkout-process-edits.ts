@@ -4,10 +4,8 @@ import { defineRule, type Shell } from '@cmodjs/rulebook'
 import { MAIN_CHECKOUT } from '../rulebook-lib/private.ts'
 
 // Every session's hooks, loop part and Skills load from the main checkout's .claude, so a process file there changes
-// every lane the moment it is written. On 12-16 at 14:20Z the orchestrator rewrote intake_gate.py in place with a
-// python script, the gate crashed on every Bash call of every lane until 14:22Z and again from 14:23Z, and the laws
-// lane stopped building concurrency slice 2 to report it. A worktree's files change only its own tree until the pull
-// request merges and the main checkout fast-forwards, as a GitHub Actions workflow runs only from the ref it is on.
+// every lane the moment it is written. A worktree's files change only its own tree until the pull request merges and the
+// main checkout fast-forwards, as a GitHub Actions workflow runs only from the ref it is on.
 const PROCESS = /^(\.claude\/(hooks|loop|skills|agents|rulebook|rulebook-lib)\/|\.claude\/settings\.json$|rulebook\.config\.ts$)/
 const PATHS = /[~\w./-]*(\.claude\/[\w./-]+|rulebook\.config\.ts)/g
 const SCRIPT_WRITES = /\.write\(|write_text\(|open\([^)]*['"][wa]\+?['"]/
