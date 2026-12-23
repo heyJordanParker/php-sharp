@@ -50,7 +50,7 @@ geo = { path = "packages/geo" }            # C or C++ sources, a crate or a Go m
 
 `sharp add package` writes the line, with `--crate`, `--go` or `--conda`.
 
-**C and C++ come from conda-forge,** the registry pixi reads, built for macOS and Linux. `libpq` brings OpenSSL, and `re2` brings abseil, so the app names one package. Both ran on 12-23.
+**C and C++ come from conda-forge,** pixi's registry, built for macOS and Linux. `libpq` brings OpenSSL, and `re2` brings abseil, so the app names one package. Both ran on 12-23.
 
 **The app imports it by its key, and names stay as the package spells them,** but a namespace starts with a capital.
 
@@ -68,7 +68,7 @@ public async void main()
 }
 ```
 
-`TcpListener` is `tokio`'s, so the app names `tokio`, as a Rust app does. Without it the error says "`TcpListener` comes from tokio. Run sharp add package --crate tokio".
+`TcpListener` is `tokio`'s, so the app names it, as a Rust app does. Without it the error says "`TcpListener` comes from tokio. Run sharp add package --crate tokio".
 
 **No syntax is added:**
 
@@ -96,7 +96,7 @@ public async void main()
 | `const char *` | `string` |
 | `const` pointer to a number or a pointer | `List` |
 | the same with no `const` | a value given, or left out, and handed back beside the result |
-| pointer to a struct | a class, which the library's own function closes |
+| pointer to a struct | a class, closed by the library's own function |
 | a struct's pointer to several values | a `List` as long as its memory block |
 | `void *` | `null`, `Bytes` or a C object |
 
@@ -177,11 +177,11 @@ package ─▶ rustdoc │ Clang │ go/types ─▶ importer ─▶ declaration
 
 **Async.** Rust futures run on one tokio runtime in the glue. A Rust framework polls a PHP# handler on its own threads, and PHP#'s I/O wakes it there.
 
-**Failures.** A panic or a C++ exception becomes a PHP# exception, and the other way in a callback. C can't carry one, so there it ends the program with exit 101, as a Go panic on the package's own goroutine does.
+**Failures.** A panic or a C++ exception becomes a PHP# exception and, in a callback, the reverse. C can't carry one, so there it ends the program with exit 101, as a Go panic on the package's own goroutine does.
 
 **Linux.** An app with a conda-forge library links glibc in place of musl, and its libraries go in `lib/` beside its file. On musl, `sharp`'s start code passes a Go archive the program's arguments, without which it crashes.
 
-**Rejected:** notes for a C library, which are boilerplate. C in a sandbox, which slows it.
+**Rejected:** notes for a C library, which are boilerplate. C in a slower sandbox.
 
 **Tasks,** each complete, after #th_u5zk27mnsqzl: C with conda-forge, Rust after #th_wiuvoywillt3, Go, then C++.
 
