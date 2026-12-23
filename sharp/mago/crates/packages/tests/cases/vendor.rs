@@ -145,7 +145,8 @@ fn a_package_the_lock_drops_leaves_vendor() {
 #[test]
 fn an_install_of_laravel_clears_the_package_caches_of_the_one_before() {
     let project = cache("vendor-laravel");
-    let caches = ["bootstrap/cache/packages.php", "bootstrap/cache/services.php"].map(|file| project.join(file));
+    let caches = ["bootstrap/cache/config.php", "bootstrap/cache/packages.php", "bootstrap/cache/services.php"]
+        .map(|file| project.join(file));
     fs::create_dir_all(project.join("bootstrap/cache")).unwrap();
     for cache in &caches {
         fs::write(cache, "<?php return [];\n").unwrap();
