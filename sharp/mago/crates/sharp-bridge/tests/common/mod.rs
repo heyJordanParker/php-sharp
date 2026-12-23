@@ -22,10 +22,14 @@ use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::settings::Settings;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
+use mago_codex::populator::populate_codebase_targeted;
+use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
+use mago_codex::symbol::SymbolIdentifier;
 use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_hash::HashSet;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
@@ -46,6 +50,8 @@ use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file;
 use mago_syntax::parser::parse_file_with_dialect;
 use mago_syntax::settings::ParserSettings;
+use mago_word::WordSet;
+use mago_word::empty_word;
 
 #[path = "../../../../tests/support/sharp_files.rs"]
 pub mod sharp_files;
@@ -314,6 +320,24 @@ static LIBRARY_FILES: LazyLock<Vec<LibraryFile>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The prelude with every standard library file, filled in once per test process, and the names it declares.
+static FILLED_LIBRARY: LazyLock<(CodebaseMetadata, SymbolReferences, WordSet)> = LazyLock::new(|| {
+    let Prelude { mut metadata, mut symbol_references, .. } = PRELUDE.clone();
+    for held in LIBRARY_FILES.iter() {
+        metadata.extend(held.scan.clone());
+    }
+    populate_on_prelude(&mut metadata, &mut symbol_references);
+    let names = metadata
+        .class_likes
+        .keys()
+        .chain(metadata.constants.keys())
+        .copied()
+        .chain(metadata.function_likes.keys().filter(|(class, _)| class.is_empty()).map(|(_, name)| *name))
+        .collect();
+
+    (metadata, symbol_references, names)
+});
+
 /// What names resolve against beyond each file's own, found from the first scan of every file, as `mago compile` finds
 /// them: each class-like that wins over a default class-like in its namespace, each member that changes its receiver,
 /// and each namespace an `extern` line gives.
@@ -344,7 +368,6 @@ fn checked_file_with_effects<R>(
     forms: &InlineForms,
     then: impl FnOnce(&CheckedProgram<'_>, &CodebaseMetadata, &Effects) -> R,
 ) -> Result<R, Vec<String>> {
-    let Prelude { mut metadata, mut symbol_references, .. } = PRELUDE.clone();
     let settings = Settings::default();
     let arena = LocalArena::new();
     // A standard library file checked as `file`, or given in `library`, is not its own library.
@@ -387,9 +410,20 @@ fn checked_file_with_effects<R>(
         .collect();
     let (namespace_classes, changing_members, extern_namespaces) =
         resolution(held.iter().map(|held| &held.first).chain(&scanned));
-    for held in held {
-        metadata.extend(held.scan.clone());
-    }
+    // A case that holds every standard library file starts from the filled copy of them, and fills only its own files.
+    let filled = (held.len() == LIBRARY_FILES.len()).then(|| &*FILLED_LIBRARY);
+    let (mut metadata, mut symbol_references) = match filled {
+        Some((metadata, symbol_references, _)) => (metadata.clone(), symbol_references.clone()),
+        None => {
+            let Prelude { mut metadata, symbol_references, .. } = PRELUDE.clone();
+            for held in held {
+                metadata.extend(held.scan.clone());
+            }
+
+            (metadata, symbol_references)
+        }
+    };
+    let mut scans = Vec::new();
     for (given_file, given_program) in &given {
         let names = NameResolver::new(&arena).resolve_in(
             given_program,
@@ -397,15 +431,41 @@ fn checked_file_with_effects<R>(
             &changing_members,
             &extern_namespaces,
         );
-        metadata.extend(scan_program(&arena, given_file, given_program, &names, settings.version));
+        scans.push(scan_program(&arena, given_file, given_program, &names, settings.version));
     }
 
     let names =
         NameResolver::new(&arena).resolve_in(program, &namespace_classes, &changing_members, &extern_namespaces);
     let semantic_issues = SemanticsChecker::new(PHPVersion::ENGINE).check(file, program, &names);
 
-    metadata.extend(scan_program(&arena, file, program, &names, settings.version));
-    populate_on_prelude(&mut metadata, &mut symbol_references);
+    scans.push(scan_program(&arena, file, program, &names, settings.version));
+    let dirty: HashSet<SymbolIdentifier> = scans
+        .iter()
+        .flat_map(|scan| {
+            let class_likes = scan.class_likes.keys().chain(scan.constants.keys()).map(|name| (*name, empty_word()));
+            let function_likes = scan
+                .function_likes
+                .keys()
+                .map(|&(class, name)| if class.is_empty() { (name, empty_word()) } else { (class, name) });
+
+            class_likes.chain(function_likes).collect::<Vec<_>>()
+        })
+        .collect();
+    for scan in scans {
+        metadata.extend(scan);
+    }
+    match filled {
+        Some((_, _, safe)) => {
+            let mut safe = safe.clone();
+            for (name, member) in &dirty {
+                if member.is_empty() {
+                    safe.remove(name);
+                }
+            }
+            populate_codebase_targeted(&mut metadata, &mut symbol_references, safe, HashSet::default(), dirty);
+        }
+        None => populate_on_prelude(&mut metadata, &mut symbol_references),
+    }
     let mut result = AnalysisResult::new(symbol_references);
     let artifacts = Analyzer::new(&arena, file, &names, &metadata, &PLUGIN_REGISTRY, settings)
         .analyze_with_artifacts(program, &mut result)
