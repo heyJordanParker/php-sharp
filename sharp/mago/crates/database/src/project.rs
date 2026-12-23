@@ -17,6 +17,12 @@ use serde_json::Value;
 
 use crate::workspace;
 
+mod init;
+
+pub use init::Locked;
+pub use init::Moved;
+pub use init::init;
+
 /// The file that holds a PHP# project's settings.
 pub const FILE: &str = "sharp.toml";
 
@@ -35,9 +41,6 @@ const CONTAINER_KEYS: [&str; 9] =
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
 const WORKSPACE_KEYS: [&str; 7] = ["name", "version", "namespace", "exclude", "library", "root", "requires-sharp"];
-
-/// The keys of a `composer.json` that `sharp.toml` replaced, so a `composer.json` beside it holds none.
-const REPLACED_KEYS: [&str; 6] = ["name", "version", "type", "autoload", "autoload-dev", "extra"];
 
 #[derive(Debug, Default)]
 pub struct Task {
@@ -731,85 +734,6 @@ fn task_arguments(name: &str, value: Option<&toml::Value>) -> Result<Vec<TaskArg
     Ok(arguments)
 }
 
-/// The `sharp.toml` text and the `composer.json` value that replace the manifest `composer` of a project not yet moved.
-///
-/// `[workspace]` takes the name, the namespace of `app/` and `exclude`, `[server]` and
-/// `[extension-hosts.<name>]` take `extra.sharp`, and `composer.json` keeps each key `sharp.toml` didn't replace. The
-/// moved project's manifest is the one `composer` made.
-///
-/// # Errors
-///
-/// When `composer` holds what a `sharp.toml` has no table for: a `classmap`, `files` or PSR-4 folder other than `app/`
-/// and `tests/`, or no `name` or `autoload` of `app/`.
-pub fn init(composer: &Value) -> Result<(String, Value), String> {
-    let Some(composer) = composer.as_object() else {
-        return Err("composer.json is a JSON object.".to_owned());
-    };
-    let name = composer
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "composer.json has no `name`. A project needs one to move.".to_owned())?;
-    let autoload = composer.get("autoload").and_then(Value::as_object);
-    if let Some(autoload) = autoload
-        && let Some(key) = autoload.keys().find(|key| !["psr-4", "exclude-from-classmap"].contains(&key.as_str()))
-    {
-        return Err(format!("composer.json's autoload `{key}` has no place in {FILE}. Sources are in app/."));
-    }
-    let psr4 = autoload.and_then(|autoload| autoload.get("psr-4")).and_then(Value::as_object);
-    let namespace = match psr4.map(|psr4| psr4.iter().collect::<Vec<_>>()).as_deref() {
-        Some([(prefix, folder)]) if folder.as_str().is_some_and(|folder| folder.trim_end_matches('/') == "app") => {
-            prefix.trim_end_matches('\\').replace('\\', ".")
-        }
-        _ => return Err("composer.json's autoload psr-4 must hold one namespace, for app/, to move.".to_owned()),
-    };
-    if let Some(dev) = composer.get("autoload-dev") {
-        let tests = dev.get("psr-4").and_then(Value::as_object);
-        let only_tests = dev.as_object().is_some_and(|dev| dev.len() == 1)
-            && tests.is_some_and(|tests| {
-                tests.len() == 1
-                    && tests.iter().all(|(prefix, folder)| {
-                        prefix == "Tests\\"
-                            && folder.as_str().is_some_and(|folder| folder.trim_end_matches('/') == "tests")
-                    })
-            });
-        if !only_tests {
-            return Err(
-                "composer.json's autoload-dev must hold only the namespace `Tests` for tests/ to move.".to_owned()
-            );
-        }
-    }
-
-    let mut workspace = toml::Table::new();
-    workspace.insert("name".to_owned(), toml::Value::String(name.to_owned()));
-    if let Some(version) = composer.get("version").and_then(Value::as_str) {
-        workspace.insert("version".to_owned(), toml::Value::String(version.to_owned()));
-    }
-    workspace.insert("namespace".to_owned(), toml::Value::String(namespace));
-    if let Some(exclude) = autoload.and_then(|autoload| autoload.get("exclude-from-classmap")) {
-        workspace.insert("exclude".to_owned(), toml::Value::try_from(exclude).map_err(|error| error.to_string())?);
-    }
-    let mut table = toml::Table::new();
-    table.insert("workspace".to_owned(), toml::Value::Table(workspace));
-    for key in ["server", "extension-hosts"] {
-        if let Some(value) = composer.get("extra").and_then(|extra| extra.pointer(&format!("/sharp/{key}"))) {
-            table.insert(
-                key.to_owned(),
-                toml::Value::try_from(value)
-                    .map_err(|error| format!("composer.json's `{key}` has no TOML form: {error}"))?,
-            );
-        }
-    }
-    let text = toml::to_string(&table).map_err(|error| error.to_string())?;
-
-    let kept: Map<String, Value> = composer
-        .iter()
-        .filter(|(key, _)| !REPLACED_KEYS.contains(&key.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-
-    Ok((text, Value::Object(kept)))
-}
-
 /// Adds `composer.json`'s `extra`, `value`, to `manifest`'s, whose `sharp` key `sharp.toml`'s tables write.
 fn extra(manifest: &mut Map<String, Value>, value: &Value) -> Result<(), String> {
     let Some(written) = value.as_object() else {
@@ -945,20 +869,47 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_project_has_the_manifest_it_had() {
-        let composer: Value = serde_json::from_str(
-            r#"{"name": "acme/shop", "type": "project", "require": {"a/b": "1"},
-            "autoload": {"psr-4": {"Acme\\Shop\\": "app/"}, "exclude-from-classmap": ["app/Generated/"]},
-            "autoload-dev": {"psr-4": {"Tests\\": "tests/"}},
-            "extra": {"sharp": {"server": {"listen": "0.0.0.0:80"}, "extension-hosts": {"php": {"enabled": false}}}}}"#,
-        )
-        .unwrap();
+    fn a_composer_project_moves_its_packages_folders_and_settings() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["database/seeders", "bootstrap"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let composer = serde_json::json!({
+            "name": "acme/shop", "type": "project", "scripts": {},
+            "require": {"php": "^8.4", "ext-redis": "*", "laravel/framework": "^13.0",
+                "heyjordanparker/php-sharp-composer": "0.1.0"},
+            "require-dev": {"phpunit/phpunit": "^12.0"},
+            "autoload": {"psr-4": {"App\\": "app/", "Database\\Seeders\\": "database/seeders/",
+                "Database\\Factories\\": "database/factories/"}, "classmap": ["bootstrap/"],
+                "exclude-from-classmap": ["app/Generated/"]},
+            "autoload-dev": {"psr-4": {"Tests\\Lib\\": "tests/lib/"}},
+            "extra": {"laravel": {"dont-discover": []}, "sharp": {"server": {"listen": "0.0.0.0:80"}}}
+        });
+        let lock = serde_json::json!({"packages": [{"name": "laravel/framework", "version": "v13.1.0"}]});
+        let holds_class = |path: &std::path::Path| !path.ends_with("bootstrap");
 
-        let (text, kept) = init(&composer).unwrap();
-        let moved = manifest(&text, Some(&kept)).unwrap();
+        let moved = init(root.path(), &composer, Some(&lock), "0.24.1", &holds_class).unwrap();
 
-        assert_eq!(moved, composer);
-        init(&serde_json::json!({"name": "a/b", "autoload": {"classmap": ["x"]}})).unwrap_err();
+        let table: toml::Table = moved.sharp_toml.parse().unwrap();
+        assert_eq!(table["workspace"]["requires-sharp"].as_str(), Some("0.24.1"));
+        assert_eq!(table["workspace"]["exclude"][0].as_str(), Some("app/Generated"));
+        assert_eq!(table["server"]["listen"].as_str(), Some("0.0.0.0:80"));
+        assert_eq!(table["dependencies"]["ext-redis"].as_str(), Some("*"));
+        assert_eq!(table["dependencies"]["acme/shop-database"]["path"].as_str(), Some("database"));
+        assert_eq!(table["feature"]["test"]["dependencies"]["phpunit/phpunit"].as_str(), Some("^12.0"));
+        assert!(table["dependencies"].get("php").is_none());
+        assert_eq!(moved.packages, 3);
+        assert_eq!(moved.folders.len(), 1);
+        assert_eq!(moved.folders[0].1["autoload"]["psr-4"]["Database\\Seeders\\"], "seeders/");
+        assert_eq!(moved.locked[0].version, "v13.1.0");
+        let kept = moved.composer_json.unwrap();
+        assert_eq!(kept["autoload"]["psr-4"], serde_json::json!({"App\\": "app/"}));
+        assert!(kept["extra"].get("sharp").is_none());
+        let left_out = moved.left_out.join("\n");
+        assert!(left_out.contains("`database/factories` is left out: it is gone"), "{left_out}");
+        assert!(left_out.contains("`bootstrap` is left out: it holds no class"), "{left_out}");
+        assert!(left_out.contains("`scripts`"), "{left_out}");
+        manifest(&moved.sharp_toml, Some(&kept)).unwrap();
     }
 
     #[test]
