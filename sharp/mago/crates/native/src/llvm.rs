@@ -21,6 +21,7 @@ use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
 use inkwell::targets::TargetTriple;
 use inkwell::types::BasicMetadataTypeEnum;
+use inkwell::types::BasicType;
 use inkwell::types::BasicTypeEnum;
 use inkwell::types::FunctionType;
 use inkwell::types::StructType;
@@ -36,10 +37,12 @@ use crate::mir::Binary;
 use crate::mir::Catch;
 use crate::mir::Class;
 use crate::mir::ClassId;
+use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Part;
+use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Site;
 use crate::mir::Statement;
@@ -104,7 +107,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object | Type::Text => context.ptr_type(AddressSpace::default()).into(),
+        Type::Object | Type::Text | Type::List(_) => context.ptr_type(AddressSpace::default()).into(),
     }
 }
 
@@ -121,6 +124,11 @@ struct Runtime<'context> {
     join: FunctionValue<'context>,
     int_to_text: FunctionValue<'context>,
     text_equals: FunctionValue<'context>,
+    /// By [`Element`]: what builds a list, and what adds to one.
+    lists: [FunctionValue<'context>; 3],
+    adds: [FunctionValue<'context>; 3],
+    sets: [FunctionValue<'context>; 3],
+    undefined_key: FunctionValue<'context>,
 }
 
 fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
@@ -128,7 +136,29 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
     let text = [pointer.into(), integer.into()];
+    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references"]
+        .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
+    let adds = [
+        ("sharp_list_add_word", integer.into()),
+        ("sharp_list_add_byte", context.bool_type().into()),
+        ("sharp_list_add_reference", pointer.into()),
+    ]
+    .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
+        module.add_function(name, nothing.fn_type(&[pointer.into(), value], false), None)
+    });
+    let sets = [
+        ("sharp_list_set_word", integer.into()),
+        ("sharp_list_set_byte", context.bool_type().into()),
+        ("sharp_list_set_reference", pointer.into()),
+    ]
+    .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
+        module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
+    });
     let runtime = Runtime {
+        sets,
+        lists,
+        adds,
+        undefined_key: module.add_function("sharp_text_undefined_key", pointer.fn_type(&[integer.into()], false), None),
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
@@ -658,6 +688,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(false);
             }
             Statement::Try { body, catches, finally } => return self.attempt(body, catches, finally),
+            Statement::Append(place, value) => self.append(place, value)?,
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
                 let mark = self.kept.len();
@@ -931,12 +962,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
     }
 
-    fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
+    /// A new list of the values, which the runtime copies from an array.
+    fn list(&mut self, element: Element, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
         let mark = self.kept.len();
-        let values = self.values(parts)?;
+        let values = self.values(values)?;
         self.kept.truncate(mark);
-        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a string has too many parts"))?;
+        let slot = match element {
+            Element::Word => self.context.i64_type().into(),
+            Element::Byte => self.context.bool_type().into(),
+            Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
+        };
+        let array = self.array(slot, &values)?;
+        let count = self.context.i64_type().const_int(values.len() as u64, false);
+
+        // The list becomes the holder of each value.
+        self.called(self.runtime.lists[element as usize], &[array.into(), count.into()])
+    }
+
+    /// The values, one after another, each in a slot of the type.
+    fn array(
+        &self,
+        slot: BasicTypeEnum<'context>,
+        values: &[BasicValueEnum<'context>],
+    ) -> Result<PointerValue<'context>, Failure> {
+        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a value has too many parts"))?;
         // The array stands in the first block, so a loop takes no more stack on each turn.
         let first = self.function.get_first_basic_block().ok_or(Failure::new("a function has no block"))?;
         let builder = self.context.create_builder();
@@ -944,14 +993,154 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Some(instruction) => builder.position_before(&instruction),
             None => builder.position_at_end(first),
         }
-        let array = builder.build_alloca(pointer.array_type(count), "parts")?;
+        let array = builder.build_alloca(slot.array_type(count), "parts")?;
         for (index, value) in values.iter().enumerate() {
             let position = self.context.i64_type().const_int(index as u64, false);
-            // SAFETY: the array holds an entry for each value.
-            let entry = unsafe { self.builder.build_gep(pointer, array, &[position], "")? };
+            // SAFETY: the array holds a slot for each value.
+            let entry = unsafe { self.builder.build_gep(slot, array, &[position], "")? };
             self.builder.build_store(entry, *value)?;
         }
-        let count = self.context.i64_type().const_int(u64::from(count), false);
+
+        Ok(array)
+    }
+
+    /// The first element's address and the number of elements of the list `object`.
+    fn elements(
+        &self,
+        object: PointerValue<'context>,
+    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let header = [integer.into(), pointer.into(), pointer.into(), integer.into()];
+        let layout = self.context.struct_type(&header, false);
+        let start = self.builder.build_struct_gep(layout, object, 2, "")?;
+        let start = self.builder.build_load(pointer, start, "")?.into_pointer_value();
+        let length = self.builder.build_struct_gep(layout, object, 3, "")?;
+        let length = self.builder.build_load(integer, length, "")?.into_int_value();
+
+        Ok((start, length))
+    }
+
+    fn index(
+        &mut self,
+        list: &'body Expression,
+        index: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let list = self.value(list)?;
+        let mark = self.kept.len();
+        self.keep(list);
+        let index = self.value(index)?.into_int_value();
+        let (start, length) = self.elements(list.into_pointer_value())?;
+        self.within(index, length)?;
+        self.kept.truncate(mark);
+        let held = value_type(self.context, kind);
+        // SAFETY: the index is one the list has.
+        let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
+        let value = self.builder.build_load(held, slot, "")?;
+        self.retain(value)?;
+        self.release(list)?;
+
+        Ok(value)
+    }
+
+    /// Goes on for an index a list of the length has, and throws for any other.
+    fn within(&self, index: IntValue<'context>, length: IntValue<'context>) -> Result<(), Failure> {
+        // A negative index is past every length, unsigned.
+        let missing = self.builder.build_int_compare(IntPredicate::UGE, index, length, "")?;
+        let (fails, goes_on) = (self.block("fails"), self.block("goes_on"));
+        self.builder.build_conditional_branch(missing, fails, goes_on)?;
+        self.builder.position_at_end(fails);
+        let message = self.called(self.runtime.undefined_key, &[index.into()])?.into_pointer_value();
+        let exception = self.thrown(Exception::ArgumentOutOfRange, message)?;
+        self.raise(exception)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// The slot that holds the list of the place, and the object the slot is in.
+    fn place(
+        &mut self,
+        place: &'body Place,
+    ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
+        Ok(match place {
+            Place::Local(local) => (None, self.locals[local.0]),
+            Place::Field(object, class, index) => {
+                let (object, slot, _) = self.field(object, *class, *index)?;
+                (Some(object), slot)
+            }
+        })
+    }
+
+    /// The runtime's form of a value a list takes: how the list holds it, and a `float` as its bits.
+    fn element(&self, value: BasicValueEnum<'context>) -> Result<(Element, BasicValueEnum<'context>), Failure> {
+        Ok(match value {
+            BasicValueEnum::PointerValue(_) => (Element::Counted, value),
+            BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => (Element::Byte, value),
+            BasicValueEnum::FloatValue(number) => {
+                (Element::Word, self.builder.build_bit_cast(number, self.context.i64_type(), "")?)
+            }
+            _ => (Element::Word, value),
+        })
+    }
+
+    fn set_element(
+        &mut self,
+        place: &'body Place,
+        index: &'body Expression,
+        value: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let index = self.value(index)?.into_int_value();
+        let value = self.value(value)?;
+        self.keep(value);
+        // The value may have grown the list, so the slot is read after it.
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let list = self.builder.build_load(pointer, slot, "")?.into_pointer_value();
+        let (_, length) = self.elements(list)?;
+        self.within(index, length)?;
+        self.kept.truncate(mark);
+        // The list holds the value, and so does what reads the assignment.
+        self.retain(value)?;
+        let (element, held) = self.element(value)?;
+        self.builder.build_call(self.runtime.sets[element as usize], &[slot.into(), index.into(), held.into()], "")?;
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(value)
+    }
+
+    fn append(&mut self, place: &'body Place, value: &'body Expression) -> Result<(), Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        // The value is worked out first, so the list copies itself when the value holds it.
+        let value = self.value(value)?;
+        self.kept.truncate(mark);
+        let (element, value) = self.element(value)?;
+        self.builder.build_call(self.runtime.adds[element as usize], &[slot.into(), value.into()], "")?;
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(())
+    }
+
+    fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mark = self.kept.len();
+        let values = self.values(parts)?;
+        self.kept.truncate(mark);
+        let array = self.array(pointer.into(), &values)?;
+        let count = self.context.i64_type().const_int(values.len() as u64, false);
         let joined = self.called(self.runtime.join, &[array.into(), count.into()])?;
         for value in values {
             self.release(value)?;
@@ -1086,6 +1275,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
             Expression::Text(text) => self.literal(text).into(),
             Expression::Join(parts) => self.join(parts)?,
+            Expression::List(element, values) => self.list(*element, values)?,
+            Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
+            Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
+            Expression::Count(list) => {
+                let list = self.value(list)?;
+                let (_, length) = self.elements(list.into_pointer_value())?;
+                self.release(list)?;
+                length.into()
+            }
             Expression::IntToText(value) => {
                 let value = self.value(value)?;
                 self.called(self.runtime.int_to_text, &[value.into()])?
@@ -1188,6 +1386,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
+                    Type::List(_) => return Err(Failure::new("an operator on two lists")),
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
             }

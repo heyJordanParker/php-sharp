@@ -54,13 +54,36 @@ pub enum Type {
     Object,
     /// A counted reference to a `string`, as sharp/runtime holds it.
     Text,
+    /// A counted reference to a `List`, as sharp/runtime holds it.
+    List(Element),
+}
+
+/// How a `List` holds each element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Element {
+    /// An `int`, or the bits of a `float`, in 8 bytes.
+    Word,
+    /// A `bool`, in one byte.
+    Byte,
+    /// A counted reference.
+    Counted,
 }
 
 impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text)
+        matches!(self, Type::Object | Type::Text | Type::List(_))
+    }
+
+    /// How a `List` of the type holds each element.
+    #[must_use]
+    pub const fn element(self) -> Element {
+        match self {
+            Type::Int | Type::Float => Element::Word,
+            Type::Bool => Element::Byte,
+            Type::Object | Type::Text | Type::List(_) => Element::Counted,
+        }
     }
 }
 
@@ -90,15 +113,25 @@ pub enum Statement {
     Return(Option<Expression>),
     /// Throws the exception the expression gives.
     Throw(Expression),
-    /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
-    /// statement is left.
     /// Gives the exception, an object of a class that extends one, its message.
     Message(Expression, Expression),
+    /// Adds the value at the end of the list the place holds.
+    Append(Place, Expression),
+    /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
+    /// statement is left.
     Try {
         body: Vec<Statement>,
         catches: Vec<Catch>,
         finally: Vec<Statement>,
     },
+}
+
+/// Where a `List` that grows is held.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    Local(Local),
+    /// The field of an object of the class, by its index.
+    Field(Expression, ClassId, usize),
 }
 
 /// One `catch` of a `try`.
@@ -220,6 +253,15 @@ pub enum Expression {
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.
     ExceptionMessage(Box<Expression>),
+    /// A new `List` of the values, each held as the element says.
+    List(Element, Vec<Expression>),
+    /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
+    Index(Box<Expression>, Box<Expression>, Type),
+    /// Replaces the element of the list the place holds at the index, and gives the new value. Throws for an index the
+    /// list does not have.
+    SetElement(Box<Place>, Box<Expression>, Box<Expression>),
+    /// How many elements the list has.
+    Count(Box<Expression>),
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
     IntToFloat(Box<Expression>),
