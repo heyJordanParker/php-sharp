@@ -86,6 +86,7 @@ The walk starts at the test method and its class's constructor. It grows until n
 - **A service** the container builds reaches the binding a test of that file gets: its test module's, or else the base module's. The class it builds counts as created.
 - **`TestServer<Web>`** reaches `Web`'s constructor and `main`, with the services `Web` takes. The routes `main` maps are references in its body, so their handlers are reached too.
 - **`emit`** reaches every listener of that event, and the services each listener's class takes.
+- **An object made from data,** by `Json`, `DbContext`, a route or the `parse` of a `[Tag]` family, counts as created for the type the call names and for every case or variant that type can hold.
 - **A lambda** is part of the body that made it.
 
 So a test that hands a `FakeConsole` to `Commands` never reaches `SystemConsole`, because nothing it runs creates one.
@@ -104,7 +105,7 @@ An `extern` line of a project that says `uses any` always counts as a real effec
 - The definition hash of each declaration the walk reaches, and which listeners and bindings it found. Moving a method within its file changes none.
 - sharp's version, sharp.toml, sharp.lock and composer.lock. A change to one of them runs every test, so an updated package runs every test.
 - **Plain PHP in the project, or in a package linked to a folder.** The compiler doesn't follow it, so a test that calls any covers all of those files.
-- **A class picked at run time through `type`.** A test that reads one covers every file of the project.
+- **A type named in the code is no special case.** `typeof(TRoute)` in a page names its class where the page is written, so the walk follows it as any reference. Only a class value the code can't name, such as one read from a list of the project's classes, covers every file.
 
 ### When a test always runs
 
@@ -132,7 +133,7 @@ Each is a test in `sharp/mago/tests`, on a project it writes. The first two are 
 3. An edit to each of these runs the test that depends on it: a method three calls away, a base class, an implementation the test module binds, a constant, an enum case, a module binding, a new listener, a view, the test's own body, sharp.toml, composer.lock, and a plain PHP class.
 4. A failed test runs again with no edit, and is skipped after it passed.
 
-**A skipped test that would have failed is a defect, so the builder looks for one.** On a generated project with 1,000 classes, whose tests use all of the above, make 200 random edits, one at a time. Every test that `sharp test --all` then fails must be one `sharp test` ran.
+**A skipped test that would have failed is a defect, so the builder looks for one.** On a generated project with 1,000 classes, whose tests use all of the above, objects made from data included, make 200 random edits, one at a time. Every test that `sharp test --all` then fails must be one `sharp test` ran.
 
 ## Done when
 
@@ -146,3 +147,4 @@ Each is a test in `sharp/mago/tests`, on a project it writes. The first two are 
 
 1. First version.
 2. A call reaches only classes the test's code creates, and the walk goes through `TestServer` and events, so tests of an app are skipped too. composer.lock and linked packages are covered. `--filter` runs each match, as today. It says who has the Problem.
+3. Objects made from data count as created, and a type named in the code is followed as any reference.
