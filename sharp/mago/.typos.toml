@@ -42,3 +42,5 @@ extend-ignore-re = [
 
 [type.rust.extend-identifiers]
 "thr" = "thr"
+# LLVM's name for the ordered less-than comparison of two floats.
+"OLT" = "OLT"
