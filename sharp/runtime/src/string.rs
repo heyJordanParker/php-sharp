@@ -141,6 +141,107 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
     Ok(pieces)
 }
 
+/// PHP's `chr`: the byte of `value`, which wraps around outside 0 to 255, with a warning.
+#[must_use]
+pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
+    if !(0..=255).contains(&value) {
+        warn(
+            "chr(): Providing a value not in-between 0 and 255 is deprecated, this is because a byte value must be in \
+             the [0, 255] interval. The value used will be constrained using % 256",
+        );
+    }
+
+    (value & 0xFF) as u8
+}
+
+/// PHP's `strtolower`, which lowers ASCII letters.
+#[must_use]
+pub fn strtolower(text: &[u8]) -> Vec<u8> {
+    text.to_ascii_lowercase()
+}
+
+/// PHP's `strpbrk`: `text` from the first byte that is one of `characters`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for no characters.
+pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'text [u8]>, ValueError> {
+    if characters.is_empty() {
+        return Err(ValueError("strpbrk(): Argument #2 ($characters) must be a non-empty string"));
+    }
+
+    Ok(text.iter().position(|byte| characters.contains(byte)).map(|at| &text[at..]))
+}
+
+/// PHP's `strrpos` with no offset: where `needle` last starts in `text`.
+#[must_use]
+pub fn strrpos(text: &[u8], needle: &[u8]) -> Option<i64> {
+    memmem::rfind(text, needle).map(|at| at as i64)
+}
+
+/// PHP's `str_replace`: each text of `search` in turn gives way to its text in `replace`, or to nothing where
+/// `replace` is shorter.
+#[must_use]
+pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
+    let mut text = subject.to_vec();
+    for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
+        let replacement = replace.get(at).copied().unwrap_or_default();
+        let mut replaced = Vec::with_capacity(text.len());
+        let mut start = 0;
+        for found in memmem::find_iter(&text, needle) {
+            replaced.extend_from_slice(&text[start..found]);
+            replaced.extend_from_slice(replacement);
+            start = found + needle.len();
+        }
+        replaced.extend_from_slice(&text[start..]);
+        text = replaced;
+    }
+
+    text
+}
+
+/// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
+#[must_use]
+pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
+    for (&from, &to) in from.iter().zip(to) {
+        table[usize::from(from)] = to;
+    }
+
+    text.iter().map(|&byte| table[usize::from(byte)]).collect()
+}
+
+/// PHP's `addcslashes`: a backslash before each byte of `characters`, which [`rtrim`] reads the same way. A byte that
+/// does not print is written as C writes it.
+#[must_use]
+pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mask = mask(characters, warn);
+    let mut escaped = Vec::with_capacity(text.len());
+    for &byte in text {
+        if !mask[usize::from(byte)] {
+            escaped.push(byte);
+            continue;
+        }
+        escaped.push(b'\\');
+        match byte {
+            b'\n' => escaped.push(b'n'),
+            b'\t' => escaped.push(b't'),
+            b'\r' => escaped.push(b'r'),
+            0x07 => escaped.push(b'a'),
+            0x0B => escaped.push(b'v'),
+            0x08 => escaped.push(b'b'),
+            0x0C => escaped.push(b'f'),
+            32..=126 => escaped.push(byte),
+            _ => escaped.extend([b'0' + (byte >> 6), b'0' + ((byte >> 3) & 7), b'0' + (byte & 7)]),
+        }
+    }
+
+    escaped
+}
+
 /// The bytes a `trim` takes away, as php_charmask reads them.
 fn mask(characters: &[u8], warn: &mut Warn<'_>) -> [bool; 256] {
     let mut mask = [false; 256];

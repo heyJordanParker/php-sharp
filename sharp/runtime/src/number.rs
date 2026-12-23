@@ -1,4 +1,4 @@
-//! ext/standard/type.c's `intval`, on a string, and `strval`, with the casts of zend_operators.c they run.
+//! ext/standard/type.c's `intval`, on a string, `is_numeric` and `strval`, with the casts of zend_operators.c they run.
 
 use crate::Scalar;
 use crate::Warn;
@@ -106,6 +106,12 @@ fn float_text(value: f64, precision: Option<usize>) -> String {
             format!("{sign}{whole}.{fraction}")
         }
     }
+}
+
+/// PHP's `is_numeric` of a string: a decimal number, with whitespace before or after it.
+#[must_use]
+pub fn is_numeric(text: &[u8]) -> bool {
+    numeric_prefix(text).is_some_and(|(number, _)| skip_whitespace(&skip_whitespace(text)[number.len()..]).is_empty())
 }
 
 /// PHP's `intval` of a string.
