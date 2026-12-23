@@ -877,12 +877,14 @@ mod tests {
         let composer = serde_json::json!({
             "name": "acme/shop", "type": "project", "scripts": {},
             "require": {"php": "^8.4", "ext-redis": "*", "laravel/framework": "^13.0",
-                "heyjordanparker/php-sharp-composer": "0.1.0"},
+                "heyjordanparker/php-sharp-composer": "0.1.0", "acme/paid": "^3.2.0"},
             "require-dev": {"phpunit/phpunit": "^12.0"},
             "autoload": {"psr-4": {"App\\": "app/", "Database\\Seeders\\": "database/seeders/",
                 "Database\\Factories\\": "database/factories/"}, "classmap": ["bootstrap/"],
                 "exclude-from-classmap": ["app/Generated/"]},
             "autoload-dev": {"psr-4": {"Tests\\Lib\\": "tests/lib/"}},
+            "repositories": [{"type": "package", "package": {"name": "acme/paid", "version": "3.2.0",
+                "dist": {"type": "zip", "url": "https://example.com/paid.zip"}}}],
             "extra": {"laravel": {"dont-discover": []}, "sharp": {"server": {"listen": "0.0.0.0:80"}}}
         });
         let lock = serde_json::json!({"packages": [{"name": "laravel/framework", "version": "v13.1.0"}]});
@@ -898,7 +900,8 @@ mod tests {
         assert_eq!(table["dependencies"]["acme/shop-database"]["path"].as_str(), Some("database"));
         assert_eq!(table["feature"]["test"]["dependencies"]["phpunit/phpunit"].as_str(), Some("^12.0"));
         assert!(table["dependencies"].get("php").is_none());
-        assert_eq!(moved.packages, 3);
+        assert_eq!(moved.packages, 4);
+        assert_eq!(table["dependencies"]["acme/paid"]["url"].as_str(), Some("https://example.com/paid.zip"));
         assert_eq!(moved.folders.len(), 1);
         assert_eq!(moved.folders[0].1["autoload"]["psr-4"]["Database\\Seeders\\"], "seeders/");
         assert_eq!(moved.locked[0].version, "v13.1.0");
