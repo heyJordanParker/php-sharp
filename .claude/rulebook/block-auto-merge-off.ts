@@ -1,8 +1,6 @@
 import { defineRule } from '@cmodjs/rulebook'
 
-// GitHub turns auto-merge off when a pull request closes, so a reopen turns it on again in the same command: on 12-15 at
-// 09:25Z #2830 was closed and reopened to start its missing run, and sat without auto-merge until 09:30Z (retro 10:51Z,
-// finding 3).
+// GitHub turns auto-merge off when a pull request closes, so a reopen turns it on again in the same command.
 export default defineRule({
   description: "Don't turn off a pull request's auto-merge.",
   message:

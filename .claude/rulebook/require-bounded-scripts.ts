@@ -1,10 +1,8 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { started } from '../rulebook-lib/taskpolicy.ts'
 
-// Every verification loop ends within 5 minutes, since an agent can't debug a longer one (loop.md section 2). On 12-01 the
-// lanes ran scripts that chained several capped steps for 20 to 74 minutes, about 180 lane-minutes in four hours, and
-// one 74-minute script's RAM result came back unusable (retro 18:4xZ). A script is one run, so it runs under `timeout`
-// of at most 300 seconds, and a longer job is split into several commands that each end in a check.
+// Every verification loop ends within 5 minutes, since an agent can't debug a longer one (loop.md section 2). A script is
+// one run, also when it chains several capped steps.
 const LIMIT = 300
 
 const seconds = (value: string): number | undefined => {
@@ -35,11 +33,7 @@ export default defineRule({
     const commands: { bounded: boolean; runner?: number }[] = []
     return {
       Command(command) {
-        // A command ssh runs on the test host is one string the parser never splits, so a `timeout` over the limit inside
-        // it passed: the CI lane's four release builds ran as `timeout 1500 bash -c "… build.sh …"` (12-03 22:3xZ).
-        // A script it starts with no timeout passed the same way: the engine lane's `zsh rounds.sh` ran past 5 minutes on
-        // the test host (12-03 23:4xZ). A python script did too: the speed lane's `p16-callers2.py` ran at full CPU for 34
-        // and 66 minutes (retro 12-09 18:4xZ, finding 2).
+        // A command ssh runs on the test host is one string the parser never splits, so it is read as text.
         if (name(command.program) === 'ssh') {
           const remote = command.argv.join(' ')
           const limits = [...remote.matchAll(/\btimeout\s+(?:-[sk]\s+\S+\s+)*(\d+(?:\.\d+)?[smh]?)\b/g)]

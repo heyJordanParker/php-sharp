@@ -1,9 +1,8 @@
 import { defineRule } from '@cmodjs/rulebook'
 import { fromBuilder } from '../rulebook-lib/lanes.ts'
 
-// /implement, "Where you work": a builder deletes only through the Trash, so a wrong path costs a restore, never the work. On
-// 11-30 the engine builder removed a merged worktree with `rm -r`, which the global delete rule allows inside
-// ~/Developer, the folder every lane's worktrees live in.
+// /implement, "Where you work": a builder deletes only through the Trash, so a wrong path costs a restore, never the work.
+// The global delete rule allows `rm` inside ~/Developer, the folder every lane's worktrees live in.
 export default defineRule({
   description: "Don't delete with rm as a PHP# builder.",
   message: 'Move it to the Trash with `trash <path>`, as /implement says under "Where you work".',
