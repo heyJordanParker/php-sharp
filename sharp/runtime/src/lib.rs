@@ -21,6 +21,7 @@ pub mod pack;
 pub mod pcre;
 pub mod random;
 pub mod string;
+pub mod throw;
 pub mod url;
 
 #[global_allocator]
