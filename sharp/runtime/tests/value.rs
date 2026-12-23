@@ -59,3 +59,15 @@ fn a_closure_runs_its_function_with_what_it_captured() {
     assert!(!Closure::new(longer_than, 4usize).call(text.clone()));
     assert_eq!(text.holders(), 1);
 }
+
+#[test]
+fn a_list_that_others_hold_is_copied_before_it_grows() {
+    let mut list = List::new(vec![Text::new(b"a".to_vec())]);
+    let held = list.clone();
+
+    list.add(Text::new(b"b".to_vec()));
+    list.add(Text::new(b"c".to_vec()));
+
+    assert_eq!((list.len(), held.len()), (3, 1));
+    assert_eq!((list.holders(), held.holders(), held[0].holders()), (1, 1, 2));
+}

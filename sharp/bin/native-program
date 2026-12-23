@@ -142,6 +142,7 @@ public class Commands
         this.console.writeLine(`caught ${caught}, rethrown ${this.guarded()}`);
         this.console.writeLine(`declined ${this.charge(7)}`);
         this.spell();
+        this.collect();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -188,6 +189,45 @@ public class Commands
         string copy = `Order${123}`;
         this.console.writeLine(`${label.text} ${label.text == copy} ${word != label.text}`);
         this.console.writeLine("é" + `${label.text + "."}`);
+    }
+
+    private void collect()
+    {
+        List<int> sizes = [3, 5];
+        List<int> held = sizes;
+        held.add(8);
+        this.console.writeLine(`sizes ${sizes.count()} ${held.count()} ${held[2]}`);
+        int total = 0;
+        for (const size of held) {
+            held.add(size);
+            total += size;
+        }
+        this.console.writeLine(`total ${total} of ${held.count()}`);
+        Label label = new Label("bag");
+        label.put("a");
+        label.put(label.text);
+        for (const put of label.words) {
+            this.console.writeLine(put);
+        }
+        List<bool> flags = [true];
+        flags.add(false);
+        if (flags[0] && !flags[1]) {
+            this.console.writeLine(`flags ${flags.count()}`);
+        }
+        List<float> prices = [1.5];
+        prices.add(2.5);
+        if (prices[0] + prices[1] == 4.0) {
+            this.console.writeLine("prices 4");
+        }
+        List<List<string>> rows = [];
+        rows.add(label.words);
+        label.put("later");
+        this.console.writeLine(`${rows[0][1]} ${rows[0].count()} ${label.words.count()}`);
+        try {
+            this.console.writeLine(`${sizes[5]}`);
+        } catch (ArgumentOutOfRangeException missing) {
+            this.console.writeLine(missing.getMessage());
+        }
     }
 
     private int guarded()
@@ -240,7 +280,14 @@ namespace App;
 
 internal class Label
 {
+    internal List<string> words { get; set; } = [];
+
     internal Label(internal string text { get; set; }) {}
+
+    internal void put(string word)
+    {
+        this.words.add(word);
+    }
 
     internal void add(int number)
     {
@@ -401,6 +448,14 @@ declined 3 6
 Order123!
 Order123 true true
 éOrder123.
+sizes 2 3 8
+total 16 of 6
+a
+bag
+flags 2
+prices 4
+bag 2 3
+Undefined array key 5
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero

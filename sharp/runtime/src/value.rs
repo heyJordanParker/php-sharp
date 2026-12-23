@@ -192,6 +192,31 @@ pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Text>, right: ManuallyDro
     **left == **right
 }
 
+/// What a `List` object holds, the parts of a `Vec`, which compiled code reads its elements and its length from.
+#[repr(C)]
+struct Elements<T> {
+    start: NonNull<T>,
+    length: usize,
+    capacity: usize,
+}
+
+impl<T> Elements<T> {
+    fn new(elements: Vec<T>) -> Self {
+        let mut elements = ManuallyDrop::new(elements);
+        // SAFETY: a `Vec`'s pointer is never null.
+        let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
+
+        Self { start, length: elements.len(), capacity: elements.capacity() }
+    }
+}
+
+impl<T> Drop for Elements<T> {
+    fn drop(&mut self) {
+        // SAFETY: the parts are those `new` took from a `Vec`, or that a push left in one.
+        drop(unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) });
+    }
+}
+
 /// A `List<T>`. A function takes it for the one `T` the compiler knows, so no element is tested while it runs.
 #[repr(transparent)]
 #[derive(Debug)]
@@ -200,13 +225,29 @@ pub struct List<T>(Reference, PhantomData<T>);
 impl<T: 'static> List<T> {
     #[must_use]
     pub fn new(elements: Vec<T>) -> Self {
-        Self(Reference::new(elements), PhantomData)
+        Self(Reference::new(Elements::new(elements)), PhantomData)
     }
 
     /// How many hold the list.
     #[must_use]
     pub fn holders(&self) -> i64 {
         self.0.holders()
+    }
+
+    /// Adds `element` at the end. A list with other holders becomes a copy first, which they don't see change.
+    pub fn add(&mut self, element: T)
+    where
+        T: Clone,
+    {
+        if self.holders() > 1 {
+            *self = Self::new(self.to_vec());
+        }
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
+        let elements = unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body };
+        // SAFETY: the parts are a `Vec`'s, and go back into the object once it holds the element.
+        let mut held = unsafe { Vec::from_raw_parts(elements.start.as_ptr(), elements.length, elements.capacity) };
+        held.push(element);
+        std::mem::forget(std::mem::replace(elements, Elements::new(held)));
     }
 }
 
@@ -220,11 +261,68 @@ impl<T: 'static> Deref for List<T> {
     type Target = [T];
 
     fn deref(&self) -> &[T] {
-        // SAFETY: a `List<T>` refers to an object whose body is a `Vec<T>`.
-        let elements: &Vec<T> = unsafe { self.0.body() };
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        let elements: &Elements<T> = unsafe { self.0.body() };
 
-        elements
+        // SAFETY: `start` points at `length` elements, which change only while one holder writes them.
+        unsafe { std::slice::from_raw_parts(elements.start.as_ptr(), elements.length) }
     }
+}
+
+/// The `List` of the `count` values at `values`, each an `int` or the bits of a `float`.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_words(values: *const i64, count: usize) -> List<i64> {
+    // SAFETY: the caller's contract above.
+    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+}
+
+/// The `List<bool>` of the `count` values at `values`.
+///
+/// # Safety
+///
+/// `values` points at `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_bytes(values: *const bool, count: usize) -> List<bool> {
+    // SAFETY: the caller's contract above.
+    List::new(unsafe { std::slice::from_raw_parts(values, count) }.to_vec())
+}
+
+/// The `List` of the `count` objects at `values`, whose holder it becomes.
+///
+/// # Safety
+///
+/// `values` points at `count` references, which the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: usize) -> List<Reference> {
+    // SAFETY: the caller's contract above, so each is read once and dropped by the list alone.
+    List::new((0..count).map(|index| unsafe { values.add(index).read() }).collect())
+}
+
+/// Adds an `int`, or the bits of a `float`, to the list the slot holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_add_word(list: &mut List<i64>, value: i64) {
+    list.add(value);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_add_byte(list: &mut List<bool>, value: bool) {
+    list.add(value);
+}
+
+/// Adds an object to the list the slot holds, which becomes its holder.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_add_reference(list: &mut List<Reference>, value: Reference) {
+    list.add(value);
+}
+
+/// The message of a read of a `List` at an index it does not have.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
+    Text::new(format!("Undefined array key {index}").into_bytes())
 }
 
 /// The function a closure runs, which takes the closure, as a method takes its object, then the argument.
