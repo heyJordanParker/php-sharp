@@ -129,7 +129,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         free: module.add_function("free", nothing.fn_type(&[pointer.into()], false), None),
     };
     let counting = Counting::new(context, module, runtime)?;
-    let classes = program
+    let mut classes = program
         .classes
         .iter()
         .map(|class| counting.class(&String::from_utf8_lossy(&class.name), &class.fields))
@@ -149,6 +149,22 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             module.add_function(&name, signature, Some(Linkage::Internal))
         })
         .collect();
+    // A class's table holds the function that frees an object, then the method of each interface slot.
+    for (class, layout) in program.classes.iter().zip(&mut classes) {
+        let mut entries = vec![layout.drop.as_global_value().as_pointer_value()];
+        for method in &class.methods {
+            entries.push(method.map_or_else(
+                || pointer.const_null(),
+                |method| functions[method.0].as_global_value().as_pointer_value(),
+            ));
+        }
+        let table = pointer.const_array(&entries);
+        let global = module.add_global(table.get_type(), None, "table");
+        global.set_initializer(&table);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        layout.table = global.as_pointer_value();
+    }
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
             context,
@@ -180,7 +196,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
     Ok(())
 }
 
-/// An object starts with its count and the function that frees it, then holds one slot for each field.
+/// An object starts with its count and its class's table, whose first function frees it, then holds one slot for each field.
 const HEADER: u32 = 2;
 
 /// A class's objects.
@@ -188,6 +204,7 @@ struct Layout<'context> {
     object: StructType<'context>,
     fields: Vec<Type>,
     drop: FunctionValue<'context>,
+    table: PointerValue<'context>,
 }
 
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
@@ -230,7 +247,8 @@ impl<'context, 'module> Counting<'context, 'module> {
                 builder.build_conditional_branch(last, dies, done)?;
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
-                let drop = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                let drop = builder.build_load(pointer, table, "")?.into_pointer_value();
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
             }
             builder.build_unconditional_branch(done)?;
@@ -263,7 +281,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.build_call(self.free, &[held.into()], "")?;
         builder.build_return(None)?;
 
-        Ok(Layout { object, fields: fields.to_vec(), drop })
+        Ok(Layout { object, fields: fields.to_vec(), drop, table: pointer.const_null() })
     }
 }
 
@@ -490,6 +508,7 @@ impl<'context> Writer<'context, '_> {
                 self.builder.build_store(self.locals[local.0], value)?;
                 held
             }
+            Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
             Expression::Field(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
@@ -623,7 +642,7 @@ impl<'context> Writer<'context, '_> {
         let integer = self.context.i64_type();
         let layout = &self.classes[class.0];
         let size = layout.object.size_of().ok_or(Failure::new("a class has no size"))?;
-        let drop = layout.drop.as_global_value().as_pointer_value();
+        let table = layout.table;
         let header = layout.object;
         let object = self
             .builder
@@ -635,7 +654,7 @@ impl<'context> Writer<'context, '_> {
         self.throw_if(missing, MEMORY)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let slot = self.builder.build_struct_gep(header, object, 1, "")?;
-        self.builder.build_store(slot, drop)?;
+        self.builder.build_store(slot, table)?;
         // The constructor holds the object too, and releases it when it returns.
         self.retain(object.into())?;
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
@@ -645,6 +664,35 @@ impl<'context> Writer<'context, '_> {
         self.builder.build_call(self.functions[constructor], &values, "")?;
 
         Ok(object.into())
+    }
+
+    fn invoke(
+        &mut self,
+        slot: usize,
+        returns: Option<Type>,
+        arguments: &[Expression],
+    ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let values = arguments.iter().map(|argument| self.value(argument)).collect::<Result<Vec<_>, _>>()?;
+        let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
+        let header = self.context.struct_type(&[self.context.i64_type().into(), pointer.into()], false);
+        let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
+        let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+        // The table's first entry frees an object, so the slots start after it.
+        let position = self.context.i64_type().const_int(slot as u64 + 1, false);
+        // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
+        let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
+        let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
+        let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+            values.iter().map(|value| value.get_type().into()).collect();
+        let signature = match returns {
+            Some(kind) => value_type(self.context, kind).fn_type(&parameters, false),
+            None => self.context.void_type().fn_type(&parameters, false),
+        };
+        let values: Vec<BasicMetadataValueEnum<'context>> = values.iter().map(|value| (*value).into()).collect();
+        let call = self.builder.build_indirect_call(signature, method, &values, "")?;
+
+        Ok(call.try_as_basic_value().basic())
     }
 
     /// The object, the slot of its field, and the field's type.
