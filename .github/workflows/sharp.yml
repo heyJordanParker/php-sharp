@@ -896,6 +896,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
       # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
       SHARP_IMAGE: test
     steps:
