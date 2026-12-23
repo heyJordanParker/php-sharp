@@ -76,9 +76,9 @@ if $bless && { ((${#tests[@]} == 0)) || $mago || $upstream || $examples; }; then
   usage
 fi
 named=("${tests[@]}")
-# A run of every test is five parts, each of which a run of its own runs alone, on the same units: sharp's
+# A run of every test is four parts, each of which a run of its own runs alone, on the same units: sharp's
 # workspace tests in part_slices slices, the PHP# suite with its checks and the proof of sharp convert, and the code
-# examples in part_slices slices. On the Mac each ran within 5 minutes when #816 replayed
+# examples. On the Mac each ran within 5 minutes when #816 replayed
 # the pools of four runs: 199 to 240 s for a slice of the workspace tests, 182 to 250 s for the suite, and 155 to 212 s
 # for a slice of the examples.
 part_slices=2
@@ -1232,69 +1232,32 @@ if [[ ! -x $sharp_executable ]]; then
   exit 1
 fi
 
-# sharp/bin/spec's examples, one for each id its markers name, as its blocks() reads them, run in slices of 10, each on
-# one slot: sharp/bin/spec runs as many compiles at once as sharp/bin/jobs prints, which CARGO_BUILD_JOBS=1 makes 1.
-# Each example is its own sharp build of 7.8 s on the Mac, run 45389050052, so slices of 100 ran 694 to 766 s each
-# and the Mac's test step ended minutes after every other unit had (#784). A slice weighs the seconds
-# sharp/baseline/seconds lists under its `sharp/bin/spec --shard <i>/<n>`, from that run's record of each example, or,
-# once an added example changes the slices, 8 s for each example it holds. The first slice also compares the list's
-# entries that name no example.
-spec_batch=10
+# sharp/bin/spec's examples, one for each id its markers name, as its blocks() reads them. One run of it compiles the
+# harness once and checks every example on as many compiles at once as sharp/bin/jobs prints, so its unit runs alone.
 # The count is a bare number: macOS wc pads it with spaces, which POSIX allows, and a padded weight made run_pool read
 # the self-test's unit number as empty, so the self-test never ran and unit 1 ran twice at once (#1080).
 count_examples() {
   echo $(($(grep -h '^<!-- example ' "$@" | sed 's/^<!-- example \([a-z0-9-]*\).*/\1/' | LC_ALL=C sort -u | wc -l)))
 }
-# Adds the self-test of sharp/bin/spec and the slices of the examples, in part_slices parts, or the n of
-# --examples --shard <i>/<n>, which adds only its i-th. Each, heaviest first, goes to the part that weighs least so far,
-# so every run computes the same parts, and a part adds the units a run of it alone adds.
+# Adds the self-test of sharp/bin/spec and the run of the examples. --examples --shard <i>/<n> checks every n-th
+# example from the i-th, and its first shard runs the self-test.
 add_examples() {
-  local held slices slice count=$part_slices part lightest weight item self_test items=() loads=() owner=()
+  local slice=()
   if $examples && [[ -n $shard ]]; then
-    count=$shard_count
+    slice=(--shard "$shard")
   fi
-  self_test="$(count_examples "$root/sharp/spec-self-test.md")"
-  held=$(count_examples "$root/README.md" "$root/docs/spec.md" "$root"/docs/decisions/*.md)
-  slices=$(((held + spec_batch - 1) / spec_batch))
-  read_seconds
-  items=("$((self_test)) 0")
-  for ((slice = 1; slice <= slices; slice++)); do
-    items+=("${seconds["sharp/bin/spec --shard $slice/$slices"]:-$((((held - slice) / slices + 1) * 8))} $slice")
-  done
-  for ((part = 1; part <= count; part++)); do
-    loads[part]=0
-  done
-  while read -r weight item; do
-    lightest=1
-    for ((part = 2; part <= count; part++)); do
-      if ((loads[part] < loads[lightest])); then
-        lightest=$part
-      fi
-    done
-    loads[lightest]=$((loads[lightest] + weight))
-    owner[item]=$lightest
-  done < <(printf '%s\n' "${items[@]}" | LC_ALL=C sort -k1,1nr -k2,2n)
-  for ((part = 1; part <= count; part++)); do
-    if $examples && [[ -n $shard ]] && ((part != shard_index)); then
-      continue
-    fi
-    adding_part "the code examples, slice $part of $count" --examples --shard "$part/$count"
-    if ((owner[0] == part)); then
-      add_unit "$self_test" \
-        "every rule of sharp/bin/spec, on the examples of sharp/spec-self-test.md" "the self-test of sharp/bin/spec" \
-        "$root" env CARGO_BUILD_JOBS=1 "$php" sharp/bin/spec --self-test
-      ready_unit "$unit"
-    fi
-    for ((slice = 1; slice <= slices; slice++)); do
-      if ((owner[slice] == part)); then
-        add_unit "${items[slice]% *}" \
-          "slice $slice of $slices of the code examples in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec" \
-          "slice $slice of $slices of the code examples of docs/spec.md, README.md and docs/decisions/" "$root" \
-          env CARGO_BUILD_JOBS=1 "$php" sharp/bin/spec --shard "$slice/$slices"
-        ready_unit "$unit"
-      fi
-    done
-  done
+  adding_part "the code examples" --examples "${slice[@]}"
+  if ((${#slice[@]} == 0 || shard_index == 1)); then
+    add_unit "$(count_examples "$root/sharp/spec-self-test.md")" \
+      "every rule of sharp/bin/spec, on the examples of sharp/spec-self-test.md" "the self-test of sharp/bin/spec" \
+      "$root" env CARGO_BUILD_JOBS=1 "$php" sharp/bin/spec --self-test
+    ready_unit "$unit"
+  fi
+  add_unit "$(count_examples "$root/README.md" "$root/docs/spec.md" "$root"/docs/decisions/*.md)" \
+    "the code examples in docs/spec.md, README.md and docs/decisions/, compared with sharp/baseline/spec" \
+    "the code examples of docs/spec.md, README.md and docs/decisions/" "$root" "$php" sharp/bin/spec "${slice[@]}"
+  hold_keys "$unit" all
+  ready_unit "$unit"
 }
 
 # The code examples alone need neither the PHP# suite's Composer packages nor its compiled fixtures.
