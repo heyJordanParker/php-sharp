@@ -78,8 +78,10 @@ pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), 
 ///
 /// As [`restore`].
 pub fn neighbors(folder: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let Some(Scope::Member(found, index)) = mago_database::workspace::find(folder)? else {
-        return Ok(Vec::new());
+    let (found, index) = match mago_database::workspace::find(folder)? {
+        Some(Scope::Member(found, index)) => (found, index),
+        Some(Scope::Alone(project)) => return outside_folders(&project),
+        _ => return Ok(Vec::new()),
     };
     let Some(member) = found.members.get(index) else {
         return Ok(Vec::new());
@@ -89,9 +91,33 @@ pub fn neighbors(folder: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     Ok(taken
         .sources
         .into_iter()
-        .filter(|source| taken.neighbors.contains(&source.name))
-        .map(|source| {
-            (normalized(&member.folder.join(&source.address)), member.folder.join("vendor").join(&source.name))
+        .filter_map(|source| {
+            let from = normalized(&member.folder.join(&source.address));
+            let copied = taken.neighbors.contains(&source.name)
+                || (source.folder == Some(false) && !from.starts_with(normalized(&member.folder)) && from.is_dir());
+
+            copied.then(|| (from, member.folder.join("vendor").join(&source.name)))
+        })
+        .collect())
+}
+
+/// The `path` folders outside the project in `project` that `vendor/` holds a copy of, each with its copy.
+fn outside_folders(project: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let Some(packages) = mago_database::project::read_packages(project)? else {
+        return Ok(Vec::new());
+    };
+
+    Ok(packages
+        .dependencies
+        .iter()
+        .filter_map(|dependency| match &dependency.from {
+            Origin::Folder { path, editable: false } => {
+                let from = normalized(&project.join(path));
+                let outside = !from.starts_with(normalized(project)) && from.is_dir();
+
+                outside.then(|| (from, project.join("vendor").join(&dependency.name)))
+            }
+            _ => None,
         })
         .collect())
 }
