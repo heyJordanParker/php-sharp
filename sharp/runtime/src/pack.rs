@@ -41,6 +41,7 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
     let mut out = Vec::new();
     let mut values = values.iter();
     for (code, count) in entries(format) {
+        out.reserve(count.unwrap_or(values.len()).min(values.len()) * 8);
         let few = ValueError(match code {
             b'C' => "Type C: too few arguments",
             b'N' => "Type N: too few arguments",
@@ -49,15 +50,17 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
             b'e' => "Type e: too few arguments",
             _ => return Err(ValueError("pack(): only the C, N, J, P and e codes are built")),
         });
-        for _ in 0..count.unwrap_or(values.len()) {
-            let value = *values.next().ok_or(ValueError(few.0))?;
-            match code {
-                b'C' => out.push(value.to_int(warn) as u8),
-                b'N' => out.extend_from_slice(&(value.to_int(warn) as u32).to_be_bytes()),
-                b'J' => out.extend_from_slice(&value.to_int(warn).to_be_bytes()),
-                b'P' => out.extend_from_slice(&value.to_int(warn).to_le_bytes()),
-                _ => out.extend_from_slice(&value.to_float().to_le_bytes()),
-            }
+        let count = count.unwrap_or(values.len());
+        let Some((taken, after)) = values.as_slice().split_at_checked(count) else {
+            return Err(few);
+        };
+        values = after.iter();
+        match code {
+            b'C' => out.extend(taken.iter().map(|value| value.to_int(warn) as u8)),
+            b'N' => append(&mut out, taken, |value| (value.to_int(warn) as u32).to_be_bytes()),
+            b'J' => append(&mut out, taken, |value| value.to_int(warn).to_be_bytes()),
+            b'P' => append(&mut out, taken, |value| value.to_int(warn).to_le_bytes()),
+            _ => append(&mut out, taken, |value| value.to_float().to_le_bytes()),
         }
     }
     if values.len() > 0 {
@@ -65,6 +68,14 @@ pub fn pack(format: &[u8], values: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result
     }
 
     Ok(out)
+}
+
+fn append<const SIZE: usize>(
+    out: &mut Vec<u8>,
+    values: &[Scalar<'_>],
+    mut bytes: impl FnMut(Scalar<'_>) -> [u8; SIZE],
+) {
+    out.extend(values.iter().flat_map(|&value| bytes(value)));
 }
 
 /// PHP's `unpack` of `data` from `offset` with one code, as its array's keys and values, or `None` where PHP returns
@@ -95,26 +106,28 @@ pub fn unpack(
     if entries.next().is_some() {
         return Err(ValueError("unpack(): only a format of one code is built"));
     }
-    let mut values = Vec::new();
-    while count.is_none_or(|count| values.len() < count) {
-        let Some((bytes, after)) = rest.split_at_checked(size) else {
-            if count.is_none() {
-                break;
-            }
-            let were = if rest.len() == 1 { "was" } else { "were" };
-            warn(&format!(
-                "unpack(): Type {}: not enough input values, need {size} values but only {} {were} provided",
-                char::from(code),
-                rest.len()
-            ));
-            return Ok(None);
-        };
-        rest = after;
-        let mut wide = [0; 8];
-        wide[8 - size..].copy_from_slice(bytes);
-        let value = if code == b'P' { i64::from_le_bytes(wide) } else { i64::from_be_bytes(wide) };
-        values.push((values.len() + 1, value));
+    let held = rest.len() / size;
+    let count = count.unwrap_or(held);
+    if count > held {
+        let left = rest.len() % size;
+        let were = if left == 1 { "was" } else { "were" };
+        warn(&format!(
+            "unpack(): Type {}: not enough input values, need {size} values but only {left} {were} provided",
+            char::from(code),
+        ));
+        return Ok(None);
     }
+    rest = &rest[..count * size];
 
-    Ok(Some(values))
+    Ok(Some(match code {
+        b'C' => keyed(rest, |[byte]| i64::from(byte)),
+        b'N' => keyed(rest, |bytes| i64::from(u32::from_be_bytes(bytes))),
+        b'J' => keyed(rest, i64::from_be_bytes),
+        _ => keyed(rest, i64::from_le_bytes),
+    }))
+}
+
+/// Each value `data` holds, under its key, which counts from 1.
+fn keyed<const SIZE: usize>(data: &[u8], value: impl Fn([u8; SIZE]) -> i64) -> Vec<(usize, i64)> {
+    data.as_chunks::<SIZE>().0.iter().enumerate().map(|(at, &bytes)| (at + 1, value(bytes))).collect()
 }

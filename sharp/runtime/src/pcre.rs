@@ -10,6 +10,8 @@ use std::ptr::null;
 use std::ptr::null_mut;
 use std::rc::Rc;
 
+use foldhash::fast::RandomState;
+
 use crate::Warn;
 use crate::ctype::is_alnum;
 use crate::ctype::is_space;
@@ -59,6 +61,15 @@ pub fn preg_match<'subject>(
     MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
 }
 
+/// Whether `pattern`, which compiles without a warning, matches `subject`, with no list of what it matched.
+pub(crate) fn preg_test(pattern: &[u8], subject: &[u8]) -> bool {
+    let Ok(regex) = cached("preg_match", pattern, &mut |_| {}) else {
+        return false;
+    };
+
+    MATCHER.with(|matcher| regex.search(matcher, subject).find(0, regex.options()).is_ok_and(|found| found.is_some()))
+}
+
 /// PHP's `preg_split` of `subject` at each match of `pattern`, with no limit and no flags.
 ///
 /// # Errors
@@ -104,7 +115,7 @@ thread_local! {
 
 #[derive(Default)]
 struct Cache {
-    compiled: HashMap<Rc<[u8]>, Rc<Regex>>,
+    compiled: HashMap<Rc<[u8]>, Rc<Regex>, RandomState>,
     /// The patterns in the order they were compiled, so a full cache drops the oldest eighth, as PHP's does.
     oldest: VecDeque<Rc<[u8]>>,
 }
@@ -313,21 +324,29 @@ impl Regex {
         subject: &'subject [u8],
         warn: &mut Warn<'_>,
     ) -> Result<Option<Matches<'subject>>, PregError> {
-        // SAFETY: the data is made for this pattern, and freed below.
-        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
-        let options = if self.utf { 0 } else { ffi::NO_UTF_CHECK };
-        // The JIT reads the aligned block around the subject's first byte, so an empty subject, whose slice may point
-        // nowhere, is given a byte.
-        let start = if subject.is_empty() { c"".as_ptr().cast() } else { subject.as_ptr() };
-        // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
-        let count =
-            unsafe { ffi::pcre2_match_8(self.code.as_ptr(), start, subject.len(), 0, options, data, matcher.context) };
-        // SAFETY: the match above filled `data` from `subject`.
-        let found = unsafe { self.found(data, count, subject, warn) };
-        // SAFETY: `found` borrows nothing of `data`, which is freed once, here.
-        unsafe { ffi::pcre2_match_data_free_8(data) };
+        let search = self.search(matcher, subject);
+        // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
+        let count = unsafe { search.run(0, self.options()) };
+        // SAFETY: the match above filled the data from `subject`.
+        unsafe { self.found(search.data, count, subject, warn) }
+    }
 
-        found
+    /// The options of a search's first match, which checks a UTF subject.
+    fn options(&self) -> u32 {
+        if self.utf { 0 } else { ffi::NO_UTF_CHECK }
+    }
+
+    /// A search of `subject`, in the thread's match data where it holds every group.
+    fn search<'search>(&'search self, matcher: &Matcher, subject: &'search [u8]) -> Search<'search> {
+        let owned = self.groups > MATCHER_GROUPS;
+        let data = if owned {
+            // SAFETY: the data is made for this pattern, and freed when the search drops.
+            unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) }
+        } else {
+            matcher.data
+        };
+
+        Search { regex: self, context: matcher.context, data, owned, subject }
     }
 
     /// php_pcre_split_impl: the pieces of `subject` between the matches.
@@ -377,12 +396,10 @@ impl Regex {
         limit: i64,
         mut visit: impl FnMut(&[usize]),
     ) -> Result<(), PregError> {
-        // SAFETY: the data is made for this pattern, and freed when `search` drops.
-        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
-        let mut search = Search { regex: self, context: matcher.context, data, subject };
+        let mut search = self.search(matcher, subject);
         let mut left = u64::try_from(limit).unwrap_or(u64::MAX);
         let mut offset = 0;
-        let mut options = if self.utf { 0 } else { ffi::NO_UTF_CHECK };
+        let mut options = self.options();
         // With a limit of 0 PHP drops the first match's error with its match.
         let mut found = if left == 0 { None } else { search.find(offset, options)? };
         while let Some(offsets) = found
@@ -478,15 +495,24 @@ struct Search<'search> {
     regex: &'search Regex,
     context: *mut ffi::MatchContext,
     data: *mut ffi::MatchData,
+    /// Whether `data` is this search's own, and not the thread's.
+    owned: bool,
     subject: &'search [u8],
 }
 
 impl Search<'_> {
-    /// Matches from `offset`, and answers the two ends of the match and of each group up to the last that matched.
-    fn find(&mut self, offset: usize, options: u32) -> Result<Option<&[usize]>, PregError> {
+    /// pcre2_match from `offset`, which fills `data` and answers its count.
+    ///
+    /// # Safety
+    ///
+    /// `data` holds every group of the pattern.
+    unsafe fn run(&self, offset: usize, options: u32) -> c_int {
+        // The JIT reads the aligned block around the subject's first byte, so an empty subject, whose slice may point
+        // nowhere, is given a byte.
         let start = if self.subject.is_empty() { c"".as_ptr().cast() } else { self.subject.as_ptr() };
+
         // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
-        let count = unsafe {
+        unsafe {
             ffi::pcre2_match_8(
                 self.regex.code.as_ptr(),
                 start,
@@ -496,7 +522,13 @@ impl Search<'_> {
                 self.data,
                 self.context,
             )
-        };
+        }
+    }
+
+    /// Matches from `offset`, and answers the two ends of the match and of each group up to the last that matched.
+    fn find(&mut self, offset: usize, options: u32) -> Result<Option<&[usize]>, PregError> {
+        // SAFETY: `data` holds every group of this pattern.
+        let count = unsafe { self.run(offset, options) };
         if count == ffi::ERROR_NOMATCH {
             return Ok(None);
         }
@@ -522,8 +554,10 @@ impl Search<'_> {
 
 impl Drop for Search<'_> {
     fn drop(&mut self) {
-        // SAFETY: `data` is freed once, here, and nothing borrows it any more.
-        unsafe { ffi::pcre2_match_data_free_8(self.data) }
+        if self.owned {
+            // SAFETY: the search's own data is freed once, here, and nothing borrows it any more.
+            unsafe { ffi::pcre2_match_data_free_8(self.data) }
+        }
     }
 }
 
@@ -599,7 +633,11 @@ fn error_message(error: c_int) -> String {
 }
 
 /// A thread's match limits and JIT stack, at PHP's defaults.
+/// The groups the thread's match data holds, as PHP's `PCRE_MATCH_SIZE` keeps one for a pattern of as many.
+const MATCHER_GROUPS: usize = 32;
+
 struct Matcher {
+    data: *mut ffi::MatchData,
     context: *mut ffi::MatchContext,
     stack: *mut ffi::JitStack,
 }
@@ -619,12 +657,17 @@ impl Matcher {
         // SAFETY: the context only points to the stack, and both live until the thread ends.
         unsafe { ffi::pcre2_jit_stack_assign_8(context, None, stack.cast()) };
 
-        Self { context, stack }
+        // SAFETY: a null general context takes the default allocator.
+        let data = unsafe { ffi::pcre2_match_data_create_8(MATCHER_GROUPS as u32, null_mut()) };
+
+        Self { data, context, stack }
     }
 }
 
 impl Drop for Matcher {
     fn drop(&mut self) {
+        // SAFETY: the data came from PCRE2 and is freed once, here.
+        unsafe { ffi::pcre2_match_data_free_8(self.data) };
         // SAFETY: the context came from PCRE2 and is freed once, here.
         unsafe { ffi::pcre2_match_context_free_8(self.context) };
         // SAFETY: as the context.
@@ -691,6 +734,7 @@ mod ffi {
         pub fn pcre2_jit_compile_8(code: *mut Code, options: u32) -> c_int;
         pub fn pcre2_pattern_info_8(code: *const Code, what: u32, value: *mut c_void) -> c_int;
         pub fn pcre2_match_data_create_from_pattern_8(code: *const Code, general: *mut c_void) -> *mut MatchData;
+        pub fn pcre2_match_data_create_8(ovecsize: u32, general: *mut c_void) -> *mut MatchData;
         pub fn pcre2_match_data_free_8(data: *mut MatchData);
         pub fn pcre2_get_ovector_pointer_8(data: *mut MatchData) -> *mut usize;
         pub fn pcre2_get_mark_8(data: *mut MatchData) -> *const u8;

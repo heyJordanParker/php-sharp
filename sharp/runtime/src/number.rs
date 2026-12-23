@@ -15,7 +15,7 @@ impl Scalar<'_> {
         match self {
             Scalar::Null | Scalar::Bool(false) => Vec::new(),
             Scalar::Bool(true) => b"1".to_vec(),
-            Scalar::Int(value) => value.to_string().into_bytes(),
+            Scalar::Int(value) => itoa::Buffer::new().format(value).as_bytes().to_vec(),
             Scalar::Float(value) => {
                 if value.is_nan() {
                     warn("unexpected NAN value was coerced to string");

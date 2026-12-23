@@ -1,9 +1,10 @@
 //! ext/standard's `inet_pton`, on C's.
 
-use std::ffi::CString;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
+
+use memchr::memchr;
 
 use crate::ValueError;
 
@@ -18,9 +19,9 @@ unsafe extern "C" {
 ///
 /// Returns PHP's `ValueError` for a text holding a NUL byte.
 pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
-    let Ok(address) = CString::new(text) else {
+    if memchr(0, text).is_some() {
         return Err(ValueError("inet_pton(): Argument #1 ($ip) must not contain any null bytes"));
-    };
+    }
     let (family, size) = if text.contains(&b':') {
         (libc::AF_INET6, 16)
     } else if text.contains(&b'.') {
@@ -28,9 +29,19 @@ pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
     } else {
         return Ok(None);
     };
+    // An address is shorter than this, and a longer text, which C may still read, is copied to the heap.
+    let mut short = [0u8; 64];
+    let long;
+    let address = if let Some(end) = short.get_mut(..=text.len()) {
+        end[..text.len()].copy_from_slice(text);
+        short.as_ptr()
+    } else {
+        long = [text, b"\0"].concat();
+        long.as_ptr()
+    };
     let mut bytes = [0u8; 16];
     // SAFETY: `address` ends in NUL, and `bytes` holds the longest address.
-    let read = unsafe { c_inet_pton(family, address.as_ptr(), bytes.as_mut_ptr().cast()) };
+    let read = unsafe { c_inet_pton(family, address.cast(), bytes.as_mut_ptr().cast()) };
 
     Ok((read > 0).then(|| bytes[..size].to_vec()))
 }
