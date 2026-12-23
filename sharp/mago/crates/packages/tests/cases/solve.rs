@@ -369,6 +369,12 @@ fn what_was_left_out_is_named_with_the_setting_that_holds_it_back() {
          it.\n  3.0.0 fits, and needs php >=9.0. This sharp runs packages for php 8.5.\n  \
          3.0.0-beta.2 fits, and is a prerelease. prerelease-mode in sharp.toml is \"disallow\"."
     );
+
+    // The version a project installs today, which `sharp init` keeps, is taken though it has a vulnerability.
+    request.held = vec![("acme/forms".to_owned(), Version::parse("v3.0.1").unwrap())];
+    request.locked = request.held.clone();
+
+    assert_eq!(solve(&request, &channels).unwrap()[0].release.written, "3.0.1");
 }
 
 #[test]

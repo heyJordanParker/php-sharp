@@ -231,6 +231,13 @@ impl Project<'_> {
             Update::Only(updated) => !updated.contains(name),
             Update::Everything => false,
         });
+        // `sharp init` writes a lock of versions and no addresses: the ones the project installs today.
+        request.held = request
+            .locked
+            .iter()
+            .filter(|(name, _)| entry(name).is_some_and(|package| package.url.is_empty()))
+            .cloned()
+            .collect();
         let mut hashes = HashMap::default();
         for source in &self.sources {
             let release = if source.folder.is_some() {

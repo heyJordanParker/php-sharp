@@ -134,14 +134,36 @@ pub fn init(
             (Some("composer"), Some(url)) => channels.push(toml::Value::String(url.to_owned())),
             (Some("vcs" | "git" | "github" | "gitlab"), Some(url)) => repositories.push(Repository::Git(url)),
             (Some("path"), Some(url)) => repositories.push(Repository::Folder(url)),
+            // A `package` repository defines packages of its own, each with the archive it is fetched from.
+            (Some("package"), _) => {
+                let defined = match repository.get("package") {
+                    Some(Value::Array(list)) => list.iter().collect(),
+                    Some(one) => vec![one],
+                    None => Vec::new(),
+                };
+                for package in defined {
+                    let Some(name) = package.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    match package.pointer("/dist/url").and_then(Value::as_str) {
+                        Some(url) => repositories.push(Repository::Archive(name, url)),
+                        None => left_out.push(format!(
+                            "composer.json's `package` repository of {name} has no `dist.url`. Give its entry in \
+                             {FILE} a `git`, `path` or `url`."
+                        )),
+                    }
+                }
+            }
             _ if repository.get("packagist.org") == Some(&Value::Bool(false))
                 || repository.get("packagist") == Some(&Value::Bool(false)) =>
             {
                 packagist = false;
             }
+            // Its address may hold a password, so only its type is printed.
             _ => left_out.push(format!(
-                "composer.json's repository {repository} has no place in {FILE}. List each of its packages with its \
-                 `git`, `path` or `url`."
+                "composer.json's `{}` repository has no place in {FILE}. List each of its packages with its `git`, \
+                 `path` or `url`.",
+                kind.unwrap_or("unnamed")
             )),
         }
     }
@@ -402,6 +424,8 @@ fn one_or_all(mut paths: Vec<String>) -> Value {
 enum Repository<'composer> {
     Git(&'composer str),
     Folder(&'composer str),
+    /// The archive a `package` repository defines the package of this name by.
+    Archive(&'composer str, &'composer str),
 }
 
 /// The `[dependencies]` value of `package`, asked for in `range`: its range for a registry's, and its source for a
@@ -432,6 +456,11 @@ fn entry(
                     };
 
                     return inline([("git", format!("git+{url}")), at]);
+                }
+            }
+            Repository::Archive(name, url) => {
+                if *name == package {
+                    return inline([("url", text("/dist/url").unwrap_or(url).to_owned())]);
                 }
             }
             Repository::Folder(url) => {
