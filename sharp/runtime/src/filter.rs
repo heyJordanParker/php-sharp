@@ -1,7 +1,7 @@
 //! ext/filter/logical_filters.c: what `filter_var` answers for each filter the standard library passes it.
 
 use crate::ctype::is_alnum;
-use crate::pcre::preg_match;
+use crate::pcre::preg_test;
 use crate::url::parse_url;
 
 /// `filter_var` with `FILTER_VALIDATE_BOOLEAN` and `FILTER_NULL_ON_FAILURE`.
@@ -10,11 +10,18 @@ pub fn boolean(text: &[u8]) -> Option<bool> {
     let spaces = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\x0B' | b'\n');
     let start = text.iter().position(|byte| !spaces(byte)).unwrap_or(text.len());
     let end = text.iter().rposition(|byte| !spaces(byte)).map_or(start, |last| last + 1);
-    let text = text[start..end].to_ascii_lowercase();
-
-    match text.as_slice() {
-        b"1" | b"true" | b"on" | b"yes" => Some(true),
-        b"" | b"0" | b"false" | b"off" | b"no" => Some(false),
+    let text = &text[start..end];
+    let is = |word: &[u8]| text.eq_ignore_ascii_case(word);
+    match text.len() {
+        0 => Some(false),
+        1 if is(b"1") => Some(true),
+        1 if is(b"0") => Some(false),
+        2 if is(b"on") => Some(true),
+        2 if is(b"no") => Some(false),
+        3 if is(b"yes") => Some(true),
+        3 if is(b"off") => Some(false),
+        4 if is(b"true") => Some(true),
+        5 if is(b"false") => Some(false),
         _ => None,
     }
 }
@@ -26,17 +33,30 @@ pub fn ip(text: &[u8]) -> bool {
 }
 
 fn ipv4(text: &[u8]) -> bool {
-    let mut numbers = 0;
-    let mut valid = |number: &[u8]| {
-        numbers += 1;
-        // A leading 0 would write an octal number, which no address holds.
-        matches!(number.len(), 1..=3)
-            && number.iter().all(u8::is_ascii_digit)
-            && (number.len() == 1 || number[0] != b'0')
-            && number.iter().fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0')) <= 255
-    };
+    let (mut dots, mut digits, mut value) = (0, 0, 0u32);
+    for &byte in text {
+        match byte {
+            b'0'..=b'9' => {
+                // A leading 0 would write an octal number, which no address holds.
+                if digits > 0 && value == 0 {
+                    return false;
+                }
+                value = value * 10 + u32::from(byte - b'0');
+                digits += 1;
+                if value > 255 {
+                    return false;
+                }
+            }
+            b'.' if digits > 0 => {
+                dots += 1;
+                digits = 0;
+                value = 0;
+            }
+            _ => return false,
+        }
+    }
 
-    text.split(|&byte| byte == b'.').all(&mut valid) && numbers == 4
+    dots == 3 && digits > 0
 }
 
 /// _php_filter_validate_ipv6.
@@ -92,25 +112,24 @@ fn ipv6(text: &[u8]) -> bool {
 /// Whether `filter_var` with `FILTER_VALIDATE_DOMAIN` and `FILTER_FLAG_HOSTNAME` answers `name`.
 #[must_use]
 pub fn hostname(name: &[u8]) -> bool {
-    let byte = |at: usize| name.get(at).copied().unwrap_or(0);
     // A trailing dot is not read.
     let end = if name.ends_with(b".") { name.len() - 1 } else { name.len() };
-    if end > 253 || !is_alnum(byte(0)) {
+    if end > 253 {
         return false;
     }
-    let mut label = 1u8;
-    for at in 0..end {
-        if byte(at) == b'.' {
-            // A label starts and ends with a letter or a digit.
-            if byte(at + 1) == b'.' || !is_alnum(byte(at - 1)) || !is_alnum(byte(at + 1)) {
-                return false;
-            }
-            label = 1;
-        } else {
-            if label > 63 || ((byte(at) != b'-' || byte(at + 1) == 0) && !is_alnum(byte(at))) {
-                return false;
-            }
-            label += 1;
+    // A label starts and ends with a letter or a digit, but for a `-` before the trailing dot.
+    let mut labels = name[..end].split(|&byte| byte == b'.').peekable();
+    while let Some(label) = labels.next() {
+        let (Some(&first), Some(&last)) = (label.first(), label.last()) else {
+            return false;
+        };
+        let dotted = last == b'-' && end < name.len() && labels.peek().is_none();
+        if label.len() > 63
+            || !is_alnum(first)
+            || !(is_alnum(last) || dotted)
+            || !label.iter().all(|&byte| is_alnum(byte) || byte == b'-')
+        {
+            return false;
         }
     }
 
@@ -124,14 +143,15 @@ const EMAIL: &[u8] = br"/^(?!(?:(?:\x22?\x5C[\x00-\x7E]\x22?)|(?:\x22?[^\x5C\x22
 /// Whether `filter_var` with `FILTER_VALIDATE_EMAIL` answers `address`.
 #[must_use]
 pub fn email(address: &[u8]) -> bool {
-    address.len() <= 320 && matches!(preg_match(EMAIL, address, &mut |_| {}), Ok(Some(_)))
+    address.len() <= 320 && preg_test(EMAIL, address)
 }
 
 /// Whether `filter_var` with `FILTER_VALIDATE_URL` answers `url`.
 #[must_use]
 pub fn url(url: &[u8]) -> bool {
     // The filter first drops every byte a URL can't hold, and answers only a URL that lost none.
-    if !url.iter().all(u8::is_ascii_graphic) {
+    // Folded without an early end, so it runs in SIMD.
+    if url.iter().fold(false, |lost, byte| lost | !byte.is_ascii_graphic()) {
         return false;
     }
     let Some(parts) = parse_url(url) else {

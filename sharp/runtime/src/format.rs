@@ -1,5 +1,9 @@
 //! ext/standard/formatted_print.c's `sprintf`, with the conversions the standard library passes: `%s`, `%d` and `%%`.
 
+use std::borrow::Cow;
+
+use memchr::memchr;
+
 use crate::Scalar;
 use crate::ValueError;
 use crate::Warn;
@@ -10,10 +14,10 @@ use crate::Warn;
 ///
 /// Returns PHP's `ValueError` for a format PHP refuses, and one of its own for a conversion that isn't built.
 pub fn sprintf(format: &[u8], arguments: &[Scalar<'_>], warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(format.len() + 16 * arguments.len());
     let mut arguments = arguments.iter();
     let mut rest = format;
-    while let Some(at) = rest.iter().position(|&byte| byte == b'%') {
+    while let Some(at) = memchr(b'%', rest) {
         out.extend_from_slice(&rest[..at]);
         rest = &rest[at + 1..];
         if let Some(after) = rest.strip_prefix(b"%") {
@@ -50,7 +54,10 @@ pub fn sprintf(format: &[u8], arguments: &[Scalar<'_>], warn: &mut Warn<'_>) -> 
         let argument = *arguments.next().ok_or(ValueError("sprintf(): too few arguments"))?;
         match conversion {
             b's' => {
-                let text = argument.to_text(warn);
+                let text = match argument {
+                    Scalar::String(text) => Cow::Borrowed(text),
+                    other => Cow::Owned(other.to_text(warn)),
+                };
                 let kept = field.precision.map_or(text.len(), |precision| precision.min(text.len()));
                 field.pad(&mut out, &text[..kept], false);
             }
@@ -60,8 +67,10 @@ pub fn sprintf(format: &[u8], arguments: &[Scalar<'_>], warn: &mut Warn<'_>) -> 
                 if field.left && field.padding == b'0' {
                     field.padding = b' ';
                 }
-                let text = if value >= 0 && sign { format!("+{value}") } else { value.to_string() };
-                field.pad(&mut out, text.as_bytes(), value < 0 || sign);
+                let mut digits = itoa::Buffer::new();
+                let digits = digits.format(value).as_bytes();
+                let text = if value >= 0 && sign { Cow::Owned([b"+", digits].concat()) } else { Cow::Borrowed(digits) };
+                field.pad(&mut out, &text, value < 0 || sign);
             }
             _ => return Err(ValueError("sprintf(): only the %s, %d and %% conversions are built")),
         }

@@ -1,6 +1,11 @@
 //! Times the Rust twin of each of PHP's functions: the same work with the standard library, or with the crate a Rust
 //! developer would use.
 
+// A benchmark stops at the first input that fails.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+// Its inputs are literal arithmetic.
+#![allow(clippy::big_endian_bytes, clippy::float_arithmetic, clippy::modulo_arithmetic, clippy::trivial_regex)]
+
 use std::fmt::Write;
 use std::hint::black_box;
 use std::net::IpAddr;
@@ -177,7 +182,7 @@ fn main() {
     let o_regex = regex::bytes::Regex::new("o").expect("the pattern compiles");
     let word_regex = regex::bytes::Regex::new(r"(?-u)(w\w+)!").expect("the pattern compiles");
 
-    for (size, data) in [("short", SHORT), ("long", &long[..])] {
+    for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
         let string = std::str::from_utf8(data).expect("the input is ASCII");
         let encoded = STANDARD.encode(data);
         let raw = percent_encode(data, RAW).to_string();
@@ -210,12 +215,7 @@ fn main() {
         answered!("preg_split", size, |v| joined(&v), pcre2_split(&commas_at, black_box(data)));
         answered!("preg_split~regex", size, |v| joined(&v), commas_regex.split(black_box(data)).collect::<Vec<_>>());
         answered!("preg_replace", size, |v| v, pcre2_replace(&o, b"0", black_box(data)));
-        answered!(
-            "preg_replace~regex",
-            size,
-            |v| v.into_owned(),
-            o_regex.replace_all(black_box(data), &b"0"[..])
-        );
+        answered!("preg_replace~regex", size, |v| v.into_owned(), o_regex.replace_all(black_box(data), &b"0"[..]));
         answered!(
             "preg_match",
             size,
@@ -225,14 +225,9 @@ fn main() {
         answered!("preg_match~regex", size, |v| flag(v.is_some()).to_vec(), word_regex.captures(black_box(data)));
     }
 
-    for (size, data, needle) in [("short", SHORT, &b"world"[..]), ("long", &long[..], &b"END"[..])] {
+    for (size, data, needle) in [("short", SHORT, &b"world"[..]), ("long", long.as_slice(), &b"END"[..])] {
         answered!("strpos", size, |v| text(v.unwrap()), memchr::memmem::find(black_box(data), needle));
-        answered!(
-            "str_contains",
-            size,
-            |v| flag(v).to_vec(),
-            memchr::memmem::find(black_box(data), needle).is_some()
-        );
+        answered!("str_contains", size, |v| flag(v).to_vec(), memchr::memmem::find(black_box(data), needle).is_some());
         answered!(
             "strpbrk",
             size,
@@ -240,20 +235,22 @@ fn main() {
             memchr::memchr(needle[0], black_box(data)).map(|at| &data[at..])
         );
     }
-    for (size, data, needle) in [("short", SHORT, &b"o"[..]), ("long", &long[..], &b"Hello, PHP# world!Hello"[..])] {
+    for (size, data, needle) in
+        [("short", SHORT, &b"o"[..]), ("long", long.as_slice(), &b"Hello, PHP# world!Hello"[..])]
+    {
         answered!("strrpos", size, |v| text(v.unwrap()), memchr::memmem::rfind(black_box(data), needle));
     }
-    for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", &spaced[..])] {
+    for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", spaced.as_slice())] {
         answered!("trim", size, |v| v.to_vec(), trim(black_box(data)));
         answered!("rtrim", size, |v| v.to_vec(), rtrim(black_box(data)));
     }
-    for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", &pieces[..])] {
+    for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", pieces.as_slice())] {
         answered!("implode", size, |v| v, black_box(list).join(&b','));
     }
     for (size, data) in [("short", "a,b,c"), ("long", commas.as_str())] {
         answered!("explode", size, |v| joined(&v), black_box(data).split(',').collect::<Vec<_>>());
     }
-    for (size, value) in [("short", 65_i64), ("long", 1089)] {
+    for (size, value) in [("short", 65i64), ("long", 1089)] {
         answered!("chr", size, |v| vec![v], black_box(value).rem_euclid(256) as u8);
     }
     for (size, one, two) in [("short", "1.50", "2.25"), ("long", first.as_str(), second.as_str())] {
@@ -268,7 +265,7 @@ fn main() {
     for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
         answered!("is_file", size, |v| flag(v).to_vec(), Path::new(black_box(path)).is_file());
     }
-    for (size, value) in [("short", &b"yes"[..]), ("long", &long[..])] {
+    for (size, value) in [("short", &b"yes"[..]), ("long", long.as_slice())] {
         answered!("filter_bool", size, |v| v.map_or(&b"null"[..], flag).to_vec(), boolean(black_box(value)));
     }
     for (size, value) in [("short", "192.168.1.1"), ("long", "2001:0db8:85a3:0000:0000:8a2e:0370:7334")] {
@@ -301,12 +298,7 @@ fn main() {
             Url::parse(black_box(value))
         );
     }
-    answered!(
-        "sprintf",
-        "short",
-        |v| v.into_bytes(),
-        format!("{} items in {}", black_box(3_i64), black_box("a cart"))
-    );
+    answered!("sprintf", "short", |v| v.into_bytes(), format!("{} items in {}", black_box(3i64), black_box("a cart")));
     answered!("sprintf", "long", |v| v.into_bytes(), {
         let mut out = String::new();
         for value in black_box(&arguments) {
@@ -314,25 +306,25 @@ fn main() {
         }
         out
     });
-    answered!("abs", "short", |v| text(v), black_box(-5_i64).abs());
-    answered!("abs", "long", |v| text(v), black_box(-5.5_f64).abs());
-    for (size, value) in [("short", 3.7_f64), ("long", -1e15 + 0.5)] {
+    answered!("abs", "short", |v| text(v), black_box(-5i64).abs());
+    answered!("abs", "long", |v| text(v), black_box(-5.5f64).abs());
+    for (size, value) in [("short", 3.7f64), ("long", -1e15 + 0.5)] {
         answered!("floor", size, |v| format!("{v:.1}").into_bytes(), black_box(value).floor());
         answered!("is_finite", size, |v| flag(v).to_vec(), black_box(value).is_finite());
     }
-    for (size, list) in [("short", &[3_i64, 1, 2][..]), ("long", &numbers[..])] {
+    for (size, list) in [("short", &[3i64, 1, 2][..]), ("long", numbers.as_slice())] {
         answered!("max", size, |v| text(v.unwrap()), black_box(list).iter().max().copied());
         answered!("min", size, |v| text(v.unwrap()), black_box(list).iter().min().copied());
     }
-    answered!("strval", "short", |v| v.into_bytes(), black_box(42_i64).to_string());
-    answered!("strval", "long", |v| v.into_bytes(), black_box(1.0_f64 / 3.0).to_string());
+    answered!("strval", "short", |v| v.into_bytes(), black_box(42i64).to_string());
+    answered!("strval", "long", |v| v.into_bytes(), black_box(1.0f64 / 3.0).to_string());
     for (size, value) in [("short", "12.5"), ("long", digits.as_str())] {
         answered!("is_numeric", size, |v| flag(v).to_vec(), black_box(value).trim_start().parse::<f64>().is_ok());
     }
     for (size, value) in [("short", "42"), ("long", "   -123456789012345 apples and pears")] {
         answered!("intval", size, |v| text(v), intval(black_box(value)));
     }
-    for (size, list) in [("short", &values[1..2]), ("long", &values[..])] {
+    for (size, list) in [("short", &values[1..2]), ("long", values.as_slice())] {
         let packed: Vec<u8> = list.iter().flat_map(|value| value.to_be_bytes()).collect();
         answered!(
             "pack",

@@ -32,7 +32,10 @@ path = "benches/theirs.rs"
 harness = false
 
 [dependencies]
+base64-simd = "0.8"
 crc32fast = "1.5"
+foldhash = { workspace = true }
+itoa = { workspace = true }
 libc = { workspace = true }
 memchr = { workspace = true }
 sha2 = { workspace = true }

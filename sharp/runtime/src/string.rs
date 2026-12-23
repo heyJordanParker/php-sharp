@@ -1,18 +1,28 @@
 //! ext/standard/string.c and crc32.c.
 
+use std::borrow::Cow;
+
+use memchr::memchr;
+use memchr::memchr_iter;
+use memchr::memchr2;
+use memchr::memchr3;
 use memchr::memmem;
+use memchr::memrchr;
+use memchr::memrchr_iter;
 
 use crate::ValueError;
 use crate::Warn;
 
 /// PHP's `strlen`.
 #[must_use]
+#[inline]
 pub fn strlen(text: &[u8]) -> i64 {
     text.len() as i64
 }
 
 /// PHP's `substr`: a negative `from` or `length` counts from the end, and a range outside the text is cut to it.
 #[must_use]
+#[inline]
 pub fn substr(text: &[u8], from: i64, length: Option<i64>) -> &[u8] {
     let size = text.len() as u64;
     let start = if from < 0 {
@@ -44,17 +54,39 @@ pub fn strpos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, Va
         return Err(ValueError("strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"));
     }
 
-    Ok(memmem::find(&text[from as usize..], needle).map(|at| from + at as i64))
+    Ok(find(&text[from as usize..], needle).map(|at| from + at as i64))
 }
 
 /// PHP's `str_contains`.
 #[must_use]
 pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
-    memmem::find(text, needle).is_some()
+    find(text, needle).is_some()
+}
+
+/// How many places that start as `needle` does a search tries before it takes a linear one.
+const TRIES: usize = 64;
+
+/// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
+fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
+    let [first, .., last] = *needle else {
+        return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
+    };
+    let starts = text.len().checked_sub(needle.len())? + 1;
+    for (tried, at) in memchr_iter(first, &text[..starts]).enumerate() {
+        if text[at + needle.len() - 1] == last && &text[at..at + needle.len()] == needle {
+            return Some(at);
+        }
+        if tried == TRIES {
+            return memmem::find(&text[at..], needle).map(|found| at + found);
+        }
+    }
+
+    None
 }
 
 /// PHP's `str_starts_with`.
 #[must_use]
+#[inline]
 pub fn str_starts_with(text: &[u8], prefix: &[u8]) -> bool {
     text.starts_with(prefix)
 }
@@ -63,33 +95,51 @@ pub fn str_starts_with(text: &[u8], prefix: &[u8]) -> bool {
 /// is `None`. `characters` reads `a..z` as a range.
 #[must_use]
 pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
-    let mask = match characters {
-        Some(characters) => mask(characters, warn),
-        None => mask(b" \n\r\t\x0B\0", warn),
-    };
-    let end = text.iter().rposition(|&byte| !mask[byte as usize]).map_or(0, |last| last + 1);
-
-    &text[..end]
+    match characters {
+        None => cut_end(text, is_space),
+        Some(characters) => {
+            let mask = mask(characters, warn);
+            cut_end(text, |byte| mask[usize::from(byte)])
+        }
+    }
 }
 
 /// PHP's `trim`: `text` without the bytes of `characters` at its two ends, as [`rtrim`] reads them.
 #[must_use]
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
-    let mask = mask(characters.unwrap_or(b" \n\r\t\x0B\0"), warn);
-    let start = text.iter().position(|&byte| !mask[byte as usize]).unwrap_or(text.len());
-    let end = text.iter().rposition(|&byte| !mask[byte as usize]).map_or(start, |last| last + 1);
+    match characters {
+        None => cut_start(cut_end(text, is_space), is_space),
+        Some(characters) => {
+            let mask = mask(characters, warn);
+            let taken = |byte: u8| mask[usize::from(byte)];
+            cut_start(cut_end(text, taken), taken)
+        }
+    }
+}
 
-    &text[start..end]
+/// What `trim` takes away when it is given no characters.
+fn is_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0)
+}
+
+fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
+    &text[text.iter().position(|&byte| !taken(byte)).unwrap_or(text.len())..]
+}
+
+fn cut_end(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
+    &text[..text.iter().rposition(|&byte| !taken(byte)).map_or(0, |last| last + 1)]
 }
 
 /// PHP's `str_ends_with`.
 #[must_use]
+#[inline]
 pub fn str_ends_with(text: &[u8], suffix: &[u8]) -> bool {
     text.ends_with(suffix)
 }
 
 /// PHP's `ord`: the first byte, or 0 for an empty text.
 #[must_use]
+#[inline]
 pub fn ord(text: &[u8]) -> i64 {
     i64::from(text.first().copied().unwrap_or(0))
 }
@@ -105,7 +155,19 @@ pub fn bin2hex(data: &[u8]) -> Vec<u8> {
 /// PHP's `implode` of strings.
 #[must_use]
 pub fn implode(separator: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
-    pieces.join(separator)
+    let separators = pieces.len().saturating_sub(1) * separator.len();
+    let mut joined = Vec::with_capacity(pieces.iter().map(|piece| piece.len()).sum::<usize>() + separators);
+    for (at, piece) in pieces.iter().enumerate() {
+        if at > 0 {
+            match *separator {
+                [byte] => joined.push(byte),
+                _ => joined.extend_from_slice(separator),
+            }
+        }
+        joined.extend_from_slice(piece);
+    }
+
+    joined
 }
 
 /// PHP's `explode`: `text` cut at each `separator`. A positive `limit` is the most pieces there are, the last holding
@@ -156,6 +218,7 @@ pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
 
 /// PHP's `strtolower`, which lowers ASCII letters.
 #[must_use]
+#[inline]
 pub fn strtolower(text: &[u8]) -> Vec<u8> {
     text.to_ascii_lowercase()
 }
@@ -170,34 +233,88 @@ pub fn strpbrk<'text>(text: &'text [u8], characters: &[u8]) -> Result<Option<&'t
         return Err(ValueError("strpbrk(): Argument #2 ($characters) must be a non-empty string"));
     }
 
-    Ok(text.iter().position(|byte| characters.contains(byte)).map(|at| &text[at..]))
+    let at = match *characters {
+        [one] => memchr(one, text),
+        [one, two] => memchr2(one, two, text),
+        [one, two, three] => memchr3(one, two, three, text),
+        _ => {
+            let mut wanted = [false; 256];
+            for &character in characters {
+                wanted[usize::from(character)] = true;
+            }
+            text.iter().position(|&byte| wanted[usize::from(byte)])
+        }
+    };
+
+    Ok(at.map(|at| &text[at..]))
 }
 
 /// PHP's `strrpos` with no offset: where `needle` last starts in `text`.
 #[must_use]
 pub fn strrpos(text: &[u8], needle: &[u8]) -> Option<i64> {
-    memmem::rfind(text, needle).map(|at| at as i64)
+    let found = match *needle {
+        [] => Some(text.len()),
+        [byte] => memrchr(byte, text),
+        [first, ..] => rfind(text, needle, first),
+    };
+
+    found.map(|at| at as i64)
+}
+
+fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
+    let starts = text.len().checked_sub(needle.len())? + 1;
+    for (tried, at) in memrchr_iter(first, &text[..starts]).enumerate() {
+        if &text[at..at + needle.len()] == needle {
+            return Some(at);
+        }
+        if tried == TRIES {
+            return memmem::rfind(&text[..at + needle.len() - 1], needle);
+        }
+    }
+
+    None
 }
 
 /// PHP's `str_replace`: each text of `search` in turn gives way to its text in `replace`, or to nothing where
 /// `replace` is shorter.
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
-    let mut text = subject.to_vec();
+    let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
-        let mut replaced = Vec::with_capacity(text.len());
-        let mut start = 0;
-        for found in memmem::find_iter(&text, needle) {
-            replaced.extend_from_slice(&text[start..found]);
-            replaced.extend_from_slice(replacement);
-            start = found + needle.len();
+        let replaced = match **needle {
+            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement),
+            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement),
+        };
+        if let Some(replaced) = replaced {
+            text = Cow::Owned(replaced);
         }
-        replaced.extend_from_slice(&text[start..]);
-        text = replaced;
     }
 
-    text
+    text.into_owned()
+}
+
+/// `text` with `replacement` for the `length` bytes at each place of `found`, or `None` where there is none.
+fn replaced(
+    text: &[u8],
+    found: impl Iterator<Item = usize> + Clone,
+    length: usize,
+    replacement: &[u8],
+) -> Option<Vec<u8>> {
+    let count = found.clone().count();
+    if count == 0 {
+        return None;
+    }
+    let mut replaced = Vec::with_capacity(text.len() - count * length + count * replacement.len());
+    let mut start = 0;
+    for at in found {
+        replaced.extend_from_slice(&text[start..at]);
+        replaced.extend_from_slice(replacement);
+        start = at + length;
+    }
+    replaced.extend_from_slice(&text[start..]);
+
+    Some(replaced)
 }
 
 /// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
@@ -219,10 +336,14 @@ pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u
         return Vec::new();
     }
     let mask = mask(characters, warn);
-    let mut escaped = Vec::with_capacity(text.len());
+    let mut escaped = Vec::with_capacity(text.len() * 2);
     for &byte in text {
         if !mask[usize::from(byte)] {
             escaped.push(byte);
+            continue;
+        }
+        if (32..=126).contains(&byte) {
+            escaped.extend_from_slice(&[b'\\', byte]);
             continue;
         }
         escaped.push(b'\\');
@@ -234,7 +355,6 @@ pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u
             0x0B => escaped.push(b'v'),
             0x08 => escaped.push(b'b'),
             0x0C => escaped.push(b'f'),
-            32..=126 => escaped.push(byte),
             _ => escaped.extend([b'0' + (byte >> 6), b'0' + ((byte >> 3) & 7), b'0' + (byte & 7)]),
         }
     }

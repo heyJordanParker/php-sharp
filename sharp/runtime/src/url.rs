@@ -1,5 +1,7 @@
 //! ext/standard/url.c: `parse_url`, `rawurlencode` and `rawurldecode`.
 
+use memchr::memchr;
+
 use crate::ctype::is_alpha;
 use crate::ctype::is_cntrl;
 
@@ -145,11 +147,11 @@ fn authority(url: &[u8], mut start: usize, parts: &mut Url) -> Option<usize> {
 /// Reads the path, query and fragment.
 fn rest(mut text: &[u8], parts: &mut Url) {
     let whole = text.len();
-    if let Some(at) = text.iter().position(|&byte| byte == b'#') {
+    if let Some(at) = memchr(b'#', text) {
         parts.fragment = part(&text[at + 1..]);
         text = &text[..at];
     }
-    if let Some(at) = text.iter().position(|&byte| byte == b'?') {
+    if let Some(at) = memchr(b'?', text) {
         parts.query = part(&text[at + 1..]);
         text = &text[..at];
     }
@@ -159,7 +161,12 @@ fn rest(mut text: &[u8], parts: &mut Url) {
 }
 
 fn part(text: &[u8]) -> Option<Vec<u8>> {
-    Some(text.iter().map(|&byte| if is_cntrl(byte) { b'_' } else { byte }).collect())
+    let mut part = text.to_vec();
+    for byte in &mut part {
+        *byte = if is_cntrl(*byte) { b'_' } else { *byte };
+    }
+
+    Some(part)
 }
 
 /// The port C's `strtol` reads at the start of `text`, when it reads one.
@@ -179,19 +186,36 @@ fn read_port(text: &[u8]) -> Option<u16> {
     if negative && value != 0 { None } else { u16::try_from(value).ok() }
 }
 
+/// The bytes RFC 3986 leaves as they are.
+const UNRESERVED: [bool; 256] = {
+    let mut unreserved = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        unreserved[byte] = (byte as u8).is_ascii_alphanumeric() || matches!(byte as u8, b'-' | b'.' | b'_' | b'~');
+        byte += 1;
+    }
+
+    unreserved
+};
+
 /// PHP's `rawurlencode`, of RFC 3986.
 #[must_use]
 pub fn rawurlencode(text: &[u8]) -> Vec<u8> {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
-    let mut encoded = Vec::with_capacity(text.len());
+    let mut encoded = vec![0; text.len() * 3];
+    let mut end = 0;
     for &byte in text {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            encoded.push(byte);
+        if UNRESERVED[usize::from(byte)] {
+            encoded[end] = byte;
+            end += 1;
         } else {
-            encoded.extend([b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]]);
+            let escaped = [b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
+            encoded[end..end + 3].copy_from_slice(&escaped);
+            end += 3;
         }
     }
+    encoded.truncate(end);
 
     encoded
 }

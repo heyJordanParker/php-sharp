@@ -1,3 +1,6 @@
+// A benchmark prints its times, which are floats.
+#![allow(clippy::float_arithmetic, clippy::print_stdout)]
+
 use std::hint::black_box;
 
 /// The CPU time this process has used, in nanoseconds.
@@ -11,7 +14,7 @@ fn cpu() -> u64 {
 
 /// Prints the case's CPU time per call, the least of five rounds of 20 ms, and the CRC-32 of what it answers.
 pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnMut() -> T) {
-    let mut calls = 1_u64;
+    let mut calls = 1u64;
     let mut best = f64::MAX;
     let mut round = 0;
     while round < 6 {
@@ -42,7 +45,10 @@ pub fn long() -> Vec<u8> {
     long
 }
 
-pub fn joined<T: AsRef<[u8]>>(parts: &[T]) -> Vec<u8> {
+pub fn joined<T>(parts: &[T]) -> Vec<u8>
+where
+    T: AsRef<[u8]>,
+{
     parts.iter().map(|part| part.as_ref().to_vec()).collect::<Vec<_>>().join(&0)
 }
 

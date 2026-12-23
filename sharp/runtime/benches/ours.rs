@@ -1,5 +1,10 @@
 //! Times each of PHP's functions as sharp-runtime answers it.
 
+// A benchmark stops at the first input that fails.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+// Its inputs are literal arithmetic.
+#![allow(clippy::float_arithmetic, clippy::modulo_arithmetic)]
+
 use std::hint::black_box;
 
 use sharp_runtime::Scalar;
@@ -58,7 +63,7 @@ fn main() {
     let pieces: Vec<&[u8]> = vec![b"abcdefgh"; 1000];
     let mut warn = |_: &str| {};
 
-    for (size, data) in [("short", SHORT), ("long", &long[..])] {
+    for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
         let encoded = base64::base64_encode(data);
         let raw = url::rawurlencode(data);
         let length = Some(data.len() as i64 - 8);
@@ -79,30 +84,42 @@ fn main() {
         answered!("crc32", size, |v| text(v), string::crc32(black_box(data)));
         answered!("rawurlencode", size, |v| v, url::rawurlencode(black_box(data)));
         answered!("rawurldecode", size, |v| v, url::rawurldecode(black_box(&raw)));
-        answered!("preg_split", size, |v| joined(&v.unwrap()), pcre::preg_split(br"/,\s*/", black_box(data), &mut |_| {}));
-        answered!("preg_replace", size, |v| v.unwrap().0, pcre::preg_replace(b"/o/", b"0", black_box(data), -1, &mut |_| {}));
+        answered!(
+            "preg_split",
+            size,
+            |v| joined(&v.unwrap()),
+            pcre::preg_split(br"/,\s*/", black_box(data), &mut |_| {})
+        );
+        answered!(
+            "preg_replace",
+            size,
+            |v| v.unwrap().0,
+            pcre::preg_replace(b"/o/", b"0", black_box(data), -1, &mut |_| {})
+        );
         let matched = pcre::preg_match(br"/(w\w+)!/", data, &mut warn).is_ok_and(|found| found.is_some());
         case("preg_match", size, Some(flag(matched)), || {
             pcre::preg_match(br"/(w\w+)!/", black_box(data), &mut |_| {}).is_ok_and(|found| found.is_some())
         });
     }
 
-    for (size, data, needle) in [("short", SHORT, &b"world"[..]), ("long", &long[..], &b"END"[..])] {
+    for (size, data, needle) in [("short", SHORT, &b"world"[..]), ("long", long.as_slice(), &b"END"[..])] {
         answered!("strpos", size, |v| text(v.unwrap().unwrap()), string::strpos(black_box(data), needle, 0));
         answered!("str_contains", size, |v| flag(v).to_vec(), string::str_contains(black_box(data), needle));
         answered!("strpbrk", size, |v| v.unwrap().unwrap().to_vec(), string::strpbrk(black_box(data), &needle[..1]));
     }
-    for (size, data, needle) in [("short", SHORT, &b"o"[..]), ("long", &long[..], &b"Hello, PHP# world!Hello"[..])] {
+    for (size, data, needle) in
+        [("short", SHORT, &b"o"[..]), ("long", long.as_slice(), &b"Hello, PHP# world!Hello"[..])]
+    {
         answered!("strrpos", size, |v| text(v.unwrap()), string::strrpos(black_box(data), needle));
     }
-    for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", &spaced[..])] {
+    for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", spaced.as_slice())] {
         answered!("trim", size, |v| v.to_vec(), string::trim(black_box(data), None, &mut |_| {}));
         answered!("rtrim", size, |v| v.to_vec(), string::rtrim(black_box(data), None, &mut |_| {}));
     }
-    for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", &pieces[..])] {
+    for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", pieces.as_slice())] {
         answered!("implode", size, |v| v, string::implode(b",", black_box(list)));
     }
-    for (size, data) in [("short", &b"a,b,c"[..]), ("long", &commas[..])] {
+    for (size, data) in [("short", &b"a,b,c"[..]), ("long", commas.as_slice())] {
         answered!("explode", size, |v| joined(&v.unwrap()), string::explode(b",", black_box(data), i64::MAX));
     }
     for (size, value) in [("short", 65), ("long", 1089)] {
@@ -119,7 +136,7 @@ fn main() {
     for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
         answered!("is_file", size, |v| flag(v).to_vec(), file::is_file(black_box(path.as_bytes())));
     }
-    for (size, value) in [("short", &b"yes"[..]), ("long", &long[..])] {
+    for (size, value) in [("short", &b"yes"[..]), ("long", long.as_slice())] {
         answered!("filter_bool", size, |v| v.map_or(&b"null"[..], flag).to_vec(), filter::boolean(black_box(value)));
     }
     for (size, value) in [("short", "192.168.1.1"), ("long", "2001:0db8:85a3:0000:0000:8a2e:0370:7334")] {
@@ -146,7 +163,7 @@ fn main() {
     }
     for (size, format, arguments) in [
         ("short", "%d items in %s", &[Scalar::Int(3), Scalar::String(b"a cart")][..]),
-        ("long", format_long.as_str(), &arguments_long[..]),
+        ("long", format_long.as_str(), arguments_long.as_slice()),
     ] {
         answered!(
             "sprintf",
@@ -162,7 +179,7 @@ fn main() {
         answered!("floor", size, |v| format!("{v:.1}").into_bytes(), math::floor(black_box(value)));
         answered!("is_finite", size, |v| flag(v).to_vec(), math::is_finite(black_box(value)));
     }
-    for (size, list) in [("short", &[3_i64, 1, 2][..]), ("long", &numbers[..])] {
+    for (size, list) in [("short", &[3i64, 1, 2][..]), ("long", numbers.as_slice())] {
         answered!("max", size, |v| text(v.unwrap()), math::max(black_box(list)));
         answered!("min", size, |v| text(v.unwrap()), math::min(black_box(list)));
     }
@@ -175,7 +192,7 @@ fn main() {
     for (size, value) in [("short", "42"), ("long", "   -123456789012345 apples and pears")] {
         answered!("intval", size, |v| text(v), number::intval(black_box(value.as_bytes()), 10));
     }
-    for (size, format, list) in [("short", "N", &values[1..2]), ("long", "N100", &values[..])] {
+    for (size, format, list) in [("short", "N", &values[1..2]), ("long", "N100", values.as_slice())] {
         let packed = pack::pack(format.as_bytes(), list, &mut warn).unwrap();
         answered!("pack", size, |v| v.unwrap(), pack::pack(format.as_bytes(), black_box(list), &mut |_| {}));
         answered!(
