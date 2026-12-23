@@ -1,0 +1,470 @@
+//! ext/pcre/php_pcre.c's `preg_match`, on PCRE2.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::ffi::CStr;
+use std::ffi::c_int;
+use std::ptr::NonNull;
+use std::ptr::null;
+use std::ptr::null_mut;
+use std::rc::Rc;
+
+use crate::Warn;
+
+/// What `preg_last_error()` answers after a `preg_match` that returned false.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PregError {
+    Internal = 1,
+    BacktrackLimit = 2,
+    RecursionLimit = 3,
+    BadUtf8 = 4,
+    BadUtf8Offset = 5,
+    JitStackLimit = 6,
+}
+
+/// What a match fills PHP's `$matches` with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Matches<'subject> {
+    /// The whole match, then each group up to the last one that matched, in order.
+    pub groups: Vec<Group<'subject>>,
+    /// The name of the last `(*MARK)` passed, which `$matches["MARK"]` holds.
+    pub mark: Option<Vec<u8>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Group<'subject> {
+    /// The group's name, under which `$matches` holds it too, before its number. Where two groups share a name, an
+    /// unmatched one leaves the name's earlier value.
+    pub name: Option<Rc<[u8]>>,
+    /// `None` for a group that didn't match, which `$matches` holds as an empty string.
+    pub value: Option<&'subject [u8]>,
+}
+
+/// PHP's `preg_match` of `pattern`, delimiters and modifiers among it, against `subject`: the first match, or `None`.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false: a pattern that doesn't compile, which also warns, a subject that isn't
+/// UTF-8 under the `u` modifier, or a match over PHP's limits.
+pub fn preg_match<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    warn: &mut Warn<'_>,
+) -> Result<Option<Matches<'subject>>, PregError> {
+    let regex = cached(pattern, warn)?;
+
+    MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
+}
+
+/// PHP's `PCRE_CACHE_SIZE`.
+const CACHE_SIZE: usize = 4096;
+
+thread_local! {
+    static CACHE: RefCell<Cache> = RefCell::default();
+    static MATCHER: Matcher = Matcher::new();
+}
+
+#[derive(Default)]
+struct Cache {
+    compiled: HashMap<Rc<[u8]>, Rc<Regex>>,
+    /// The patterns in the order they were compiled, so a full cache drops the oldest eighth, as PHP's does.
+    oldest: VecDeque<Rc<[u8]>>,
+}
+
+fn cached(pattern: &[u8], warn: &mut Warn<'_>) -> Result<Rc<Regex>, PregError> {
+    if let Some(regex) = CACHE.with_borrow(|cache| cache.compiled.get(pattern).cloned()) {
+        return Ok(regex);
+    }
+    let regex = Rc::new(Regex::compile(pattern, warn).ok_or(PregError::Internal)?);
+    CACHE.with_borrow_mut(|cache| {
+        if cache.compiled.len() == CACHE_SIZE {
+            for oldest in cache.oldest.drain(..CACHE_SIZE / 8) {
+                cache.compiled.remove(&oldest);
+            }
+        }
+        let key: Rc<[u8]> = pattern.into();
+        cache.oldest.push_back(Rc::clone(&key));
+        cache.compiled.insert(key, Rc::clone(&regex));
+    });
+
+    Ok(regex)
+}
+
+/// The pattern between `pattern`'s delimiters, and the options its modifiers set.
+struct Parsed<'subject> {
+    source: &'subject [u8],
+    options: u32,
+    extra_options: u32,
+}
+
+fn parse<'subject>(pattern: &'subject [u8], warn: &mut Warn<'_>) -> Option<Parsed<'subject>> {
+    let mut at = pattern.iter().position(|byte| !matches!(byte, b' ' | b'\t'..=b'\r')).unwrap_or(pattern.len());
+    let Some(&start) = pattern.get(at) else {
+        warn("preg_match(): Empty regular expression");
+        return None;
+    };
+    at += 1;
+    if start.is_ascii_alphanumeric() || start == b'\\' || start == 0 {
+        warn("preg_match(): Delimiter must not be alphanumeric, backslash, or NUL byte");
+        return None;
+    }
+    let end = match start {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        b'<' => b'>',
+        other => other,
+    };
+    let from = at;
+    let mut depth = 1;
+    while at < pattern.len() {
+        let byte = pattern[at];
+        if byte == b'\\' && at + 1 < pattern.len() {
+            at += 1;
+        } else if byte == end {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        } else if byte == start {
+            depth += 1;
+        }
+        at += 1;
+    }
+    if at >= pattern.len() {
+        let matching = if start == end { "" } else { "matching " };
+        warn(&format!("preg_match(): No ending {matching}delimiter '{}' found", char::from(end)));
+        return None;
+    }
+    let mut parsed = Parsed { source: &pattern[from..at], options: 0, extra_options: 0 };
+    for &modifier in &pattern[at + 1..] {
+        parsed.options |= match modifier {
+            b'i' => ffi::CASELESS,
+            b'm' => ffi::MULTILINE,
+            b'n' => ffi::NO_AUTO_CAPTURE,
+            b's' => ffi::DOTALL,
+            b'x' => ffi::EXTENDED,
+            b'A' => ffi::ANCHORED,
+            b'D' => ffi::DOLLAR_ENDONLY,
+            b'U' => ffi::UNGREEDY,
+            b'u' => ffi::UTF | ffi::UCP | ffi::NEVER_BACKSLASH_C,
+            b'J' => ffi::DUPNAMES,
+            b'r' => {
+                parsed.extra_options |= ffi::EXTRA_CASELESS_RESTRICT;
+                0
+            }
+            b'S' | b'X' | b' ' | b'\n' | b'\r' => 0,
+            0 => {
+                warn("preg_match(): NUL byte is not a valid modifier");
+                return None;
+            }
+            other => {
+                warn(&format!("preg_match(): Unknown modifier '{}'", char::from(other)));
+                return None;
+            }
+        };
+    }
+
+    Some(parsed)
+}
+
+struct Regex {
+    code: NonNull<ffi::Code>,
+    utf: bool,
+    /// The number of groups, the whole match among them.
+    groups: usize,
+    /// Each group's name by its number, or empty when the pattern names none.
+    names: Vec<Option<Rc<[u8]>>>,
+}
+
+impl Drop for Regex {
+    fn drop(&mut self) {
+        // SAFETY: `code` came from pcre2_compile and is freed once, here.
+        unsafe { ffi::pcre2_code_free_8(self.code.as_ptr()) }
+    }
+}
+
+impl Regex {
+    fn compile(pattern: &[u8], warn: &mut Warn<'_>) -> Option<Self> {
+        let parsed = parse(pattern, warn)?;
+        let mut error: c_int = 0;
+        let mut offset: usize = 0;
+        // SAFETY: a null general context takes the default allocator.
+        let context = unsafe { ffi::pcre2_compile_context_create_8(null_mut()) };
+        // SAFETY: `context` is the one made above.
+        unsafe { ffi::pcre2_set_compile_extra_options_8(context, parsed.extra_options) };
+        // SAFETY: `source` is read for its length, and the two out-pointers are this function's.
+        let code = unsafe {
+            ffi::pcre2_compile_8(
+                parsed.source.as_ptr(),
+                parsed.source.len(),
+                parsed.options,
+                &raw mut error,
+                &raw mut offset,
+                context,
+            )
+        };
+        // SAFETY: only that compile used `context`.
+        unsafe { ffi::pcre2_compile_context_free_8(context) };
+        let Some(code) = NonNull::new(code) else {
+            let message = if error == ffi::ERROR_BACKSLASH_C_CALLER_DISABLED {
+                "using \\C is incompatible with the 'u' modifier".to_owned()
+            } else {
+                error_message(error)
+            };
+            warn(&format!("preg_match(): Compilation failed: {message} at offset {offset}"));
+            return None;
+        };
+        let mut regex = Self { code, utf: parsed.options & ffi::UTF != 0, groups: 0, names: Vec::new() };
+        // A pattern can turn UTF on itself, with (*UTF), where \C would cut a character.
+        if !regex.utf
+            && regex.number(ffi::INFO_HASBACKSLASHC) != 0
+            && regex.number(ffi::INFO_ALLOPTIONS) & ffi::UTF != 0
+        {
+            warn("preg_match(): Compilation failed: using \\C is incompatible with UTF-8 mode");
+            return None;
+        }
+        // A pattern the JIT can't compile runs in PCRE2's interpreter.
+        // SAFETY: `code` is a compiled pattern.
+        unsafe { ffi::pcre2_jit_compile_8(code.as_ptr(), ffi::JIT_COMPLETE) };
+        regex.groups = regex.number(ffi::INFO_CAPTURECOUNT) as usize + 1;
+        regex.names = regex.names();
+
+        Some(regex)
+    }
+
+    fn number(&self, what: u32) -> u32 {
+        let mut value: u32 = 0;
+        // SAFETY: each `what` this is called with answers a uint32_t.
+        unsafe { ffi::pcre2_pattern_info_8(self.code.as_ptr(), what, (&raw mut value).cast()) };
+
+        value
+    }
+
+    fn names(&self) -> Vec<Option<Rc<[u8]>>> {
+        let count = self.number(ffi::INFO_NAMECOUNT) as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        let size = self.number(ffi::INFO_NAMEENTRYSIZE) as usize;
+        let mut table: *const u8 = null();
+        // SAFETY: the name table's answer is a pointer.
+        unsafe { ffi::pcre2_pattern_info_8(self.code.as_ptr(), ffi::INFO_NAMETABLE, (&raw mut table).cast()) };
+        // SAFETY: the name table holds `count` entries of `size` bytes, each a group's number in two bytes, high first,
+        // then its name, ending in NUL, and it lives as long as the pattern.
+        let entries = unsafe { std::slice::from_raw_parts(table, count * size) };
+        let mut names = vec![None; self.groups];
+        for entry in entries.chunks_exact(size) {
+            if let [high, low, name @ ..] = entry
+                && let Ok(name) = CStr::from_bytes_until_nul(name)
+                && let Some(slot) = names.get_mut((usize::from(*high) << 8) | usize::from(*low))
+            {
+                *slot = Some(name.to_bytes().into());
+            }
+        }
+
+        names
+    }
+
+    fn matches<'subject>(
+        &self,
+        matcher: &Matcher,
+        subject: &'subject [u8],
+        warn: &mut Warn<'_>,
+    ) -> Result<Option<Matches<'subject>>, PregError> {
+        // SAFETY: the data is made for this pattern, and freed below.
+        let data = unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) };
+        let options = if self.utf { 0 } else { ffi::NO_UTF_CHECK };
+        // The JIT reads the aligned block around the subject's first byte, so an empty subject, whose slice may point
+        // nowhere, is given a byte.
+        let start = if subject.is_empty() { c"".as_ptr().cast() } else { subject.as_ptr() };
+        // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
+        let count =
+            unsafe { ffi::pcre2_match_8(self.code.as_ptr(), start, subject.len(), 0, options, data, matcher.context) };
+        // SAFETY: the match above filled `data` from `subject`.
+        let found = unsafe { self.found(data, count, subject, warn) };
+        // SAFETY: `found` borrows nothing of `data`, which is freed once, here.
+        unsafe { ffi::pcre2_match_data_free_8(data) };
+
+        found
+    }
+
+    /// Reads the match that pcre2_match, which answered `count`, left in `data`.
+    ///
+    /// # Safety
+    ///
+    /// `data` is match data made for this pattern and used for a match against `subject`.
+    unsafe fn found<'subject>(
+        &self,
+        data: *mut ffi::MatchData,
+        count: c_int,
+        subject: &'subject [u8],
+        warn: &mut Warn<'_>,
+    ) -> Result<Option<Matches<'subject>>, PregError> {
+        if count < 0 {
+            return match count {
+                ffi::ERROR_NOMATCH => Ok(None),
+                ffi::ERROR_MATCHLIMIT => Err(PregError::BacktrackLimit),
+                ffi::ERROR_DEPTHLIMIT => Err(PregError::RecursionLimit),
+                ffi::ERROR_BADUTFOFFSET => Err(PregError::BadUtf8Offset),
+                ffi::ERROR_JIT_STACKLIMIT => Err(PregError::JitStackLimit),
+                ffi::ERROR_UTF8_ERR21..=ffi::ERROR_UTF8_ERR1 => Err(PregError::BadUtf8),
+                _ => Err(PregError::Internal),
+            };
+        }
+        let count = if count == 0 { self.groups } else { count as usize };
+        // SAFETY: the caller passes the match's data.
+        let ovector = unsafe { ffi::pcre2_get_ovector_pointer_8(data) };
+        // SAFETY: the ovector holds `2 * groups` offsets, and `count` is at most `groups`.
+        let offsets = unsafe { std::slice::from_raw_parts(ovector, 2 * count) };
+        // \K inside a lookaround can end a match before it starts.
+        if let [start, end, ..] = offsets
+            && end < start
+        {
+            warn("preg_match(): Get subpatterns list failed");
+            return Err(PregError::Internal);
+        }
+        let groups = offsets
+            .chunks_exact(2)
+            .enumerate()
+            .map(|(number, pair)| Group {
+                name: self.names.get(number).cloned().flatten(),
+                // A group that didn't match holds PCRE2_UNSET, which no range of the subject reaches.
+                value: match pair {
+                    &[start, end] => subject.get(start..end),
+                    _ => None,
+                },
+            })
+            .collect();
+        // SAFETY: the caller passes the match's data.
+        let mark = unsafe { ffi::pcre2_get_mark_8(data) };
+        // SAFETY: a mark, when there is one, ends in NUL and lives as long as the match data.
+        let mark = (!mark.is_null()).then(|| unsafe { CStr::from_ptr(mark.cast()) }.to_bytes().to_vec());
+
+        Ok(Some(Matches { groups, mark }))
+    }
+}
+
+fn error_message(error: c_int) -> String {
+    let mut message = [0u8; 128];
+    // SAFETY: the buffer's length goes with it, and PCRE2 ends the message in NUL within it.
+    unsafe { ffi::pcre2_get_error_message_8(error, message.as_mut_ptr(), message.len()) };
+
+    CStr::from_bytes_until_nul(&message).map(|message| message.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A thread's match limits and JIT stack, at PHP's defaults.
+struct Matcher {
+    context: *mut ffi::MatchContext,
+    stack: *mut ffi::JitStack,
+}
+
+impl Matcher {
+    fn new() -> Self {
+        // SAFETY: a null general context takes the default allocator.
+        let context = unsafe { ffi::pcre2_match_context_create_8(null_mut()) };
+        // PHP's `pcre.backtrack_limit` and `pcre.recursion_limit`.
+        // SAFETY: `context` is the one made above.
+        unsafe { ffi::pcre2_set_match_limit_8(context, 1_000_000) };
+        // SAFETY: as above.
+        unsafe { ffi::pcre2_set_depth_limit_8(context, 100_000) };
+        // PHP's `PCRE_JIT_STACK_MIN_SIZE` and `PCRE_JIT_STACK_MAX_SIZE`.
+        // SAFETY: a null general context takes the default allocator.
+        let stack = unsafe { ffi::pcre2_jit_stack_create_8(32 * 1024, 192 * 1024, null_mut()) };
+        // SAFETY: the context only points to the stack, and both live until the thread ends.
+        unsafe { ffi::pcre2_jit_stack_assign_8(context, None, stack.cast()) };
+
+        Self { context, stack }
+    }
+}
+
+impl Drop for Matcher {
+    fn drop(&mut self) {
+        // SAFETY: the context came from PCRE2 and is freed once, here.
+        unsafe { ffi::pcre2_match_context_free_8(self.context) };
+        // SAFETY: as the context.
+        unsafe { ffi::pcre2_jit_stack_free_8(self.stack) };
+    }
+}
+
+/// The parts of pcre2.h, for 8-bit code units, that `preg_match` uses.
+mod ffi {
+    use std::ffi::c_int;
+    use std::ffi::c_void;
+
+    pub enum Code {}
+    pub enum CompileContext {}
+    pub enum MatchContext {}
+    pub enum MatchData {}
+    pub enum JitStack {}
+    pub type JitCallback = unsafe extern "C" fn(*mut c_void) -> *mut JitStack;
+
+    pub const ANCHORED: u32 = 0x8000_0000;
+    pub const NO_UTF_CHECK: u32 = 0x4000_0000;
+    pub const CASELESS: u32 = 0x0000_0008;
+    pub const DOLLAR_ENDONLY: u32 = 0x0000_0010;
+    pub const DOTALL: u32 = 0x0000_0020;
+    pub const DUPNAMES: u32 = 0x0000_0040;
+    pub const EXTENDED: u32 = 0x0000_0080;
+    pub const MULTILINE: u32 = 0x0000_0400;
+    pub const NO_AUTO_CAPTURE: u32 = 0x0000_2000;
+    pub const UCP: u32 = 0x0002_0000;
+    pub const UNGREEDY: u32 = 0x0004_0000;
+    pub const UTF: u32 = 0x0008_0000;
+    pub const NEVER_BACKSLASH_C: u32 = 0x0010_0000;
+    pub const EXTRA_CASELESS_RESTRICT: u32 = 0x0000_0080;
+    pub const JIT_COMPLETE: u32 = 0x0000_0001;
+    pub const ERROR_NOMATCH: c_int = -1;
+    pub const ERROR_UTF8_ERR1: c_int = -3;
+    pub const ERROR_UTF8_ERR21: c_int = -23;
+    pub const ERROR_BADUTFOFFSET: c_int = -36;
+    pub const ERROR_JIT_STACKLIMIT: c_int = -46;
+    pub const ERROR_MATCHLIMIT: c_int = -47;
+    pub const ERROR_DEPTHLIMIT: c_int = -53;
+    pub const ERROR_BACKSLASH_C_CALLER_DISABLED: c_int = 183;
+    pub const INFO_ALLOPTIONS: u32 = 0;
+    pub const INFO_CAPTURECOUNT: u32 = 4;
+    pub const INFO_NAMECOUNT: u32 = 17;
+    pub const INFO_NAMEENTRYSIZE: u32 = 18;
+    pub const INFO_NAMETABLE: u32 = 19;
+    pub const INFO_HASBACKSLASHC: u32 = 23;
+
+    unsafe extern "C" {
+        pub fn pcre2_compile_context_create_8(general: *mut c_void) -> *mut CompileContext;
+        pub fn pcre2_compile_context_free_8(context: *mut CompileContext);
+        pub fn pcre2_set_compile_extra_options_8(context: *mut CompileContext, options: u32) -> c_int;
+        pub fn pcre2_compile_8(
+            pattern: *const u8,
+            length: usize,
+            options: u32,
+            error: *mut c_int,
+            offset: *mut usize,
+            context: *mut CompileContext,
+        ) -> *mut Code;
+        pub fn pcre2_code_free_8(code: *mut Code);
+        pub fn pcre2_jit_compile_8(code: *mut Code, options: u32) -> c_int;
+        pub fn pcre2_pattern_info_8(code: *const Code, what: u32, value: *mut c_void) -> c_int;
+        pub fn pcre2_match_data_create_from_pattern_8(code: *const Code, general: *mut c_void) -> *mut MatchData;
+        pub fn pcre2_match_data_free_8(data: *mut MatchData);
+        pub fn pcre2_get_ovector_pointer_8(data: *mut MatchData) -> *mut usize;
+        pub fn pcre2_get_mark_8(data: *mut MatchData) -> *const u8;
+        pub fn pcre2_match_context_create_8(general: *mut c_void) -> *mut MatchContext;
+        pub fn pcre2_match_context_free_8(context: *mut MatchContext);
+        pub fn pcre2_set_match_limit_8(context: *mut MatchContext, limit: u32) -> c_int;
+        pub fn pcre2_set_depth_limit_8(context: *mut MatchContext, limit: u32) -> c_int;
+        pub fn pcre2_jit_stack_create_8(start: usize, max: usize, general: *mut c_void) -> *mut JitStack;
+        pub fn pcre2_jit_stack_assign_8(context: *mut MatchContext, callback: Option<JitCallback>, data: *mut c_void);
+        pub fn pcre2_jit_stack_free_8(stack: *mut JitStack);
+        pub fn pcre2_match_8(
+            code: *const Code,
+            subject: *const u8,
+            length: usize,
+            start: usize,
+            options: u32,
+            data: *mut MatchData,
+            context: *mut MatchContext,
+        ) -> c_int;
+        pub fn pcre2_get_error_message_8(error: c_int, buffer: *mut u8, length: usize) -> c_int;
+    }
+}

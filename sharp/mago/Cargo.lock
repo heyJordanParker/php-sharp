@@ -4384,6 +4384,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharp-runtime"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "crc32fast",
+ "memchr",
+]
+
+[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

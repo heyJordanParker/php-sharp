@@ -1,0 +1,9 @@
+# sharp-runtime
+
+The library every native PHP# executable links. No PHP# program links it yet.
+
+## Public API
+- PHP's functions, each answering as it does on PHP's engine: `string`, `number` and `pcre`.
+
+## Depends on
+- PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.

@@ -1,0 +1,28 @@
+[package]
+name = "sharp-runtime"
+description = "The library every native PHP# executable links: its values, its server and PHP's functions."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# The crate sits beside sharp/mago, whose workspace builds and tests it.
+workspace = "../mago"
+# Every integration test is a module of tests/main.rs, so the crate links one test binary.
+autotests = false
+
+[lints]
+workspace = true
+
+[[test]]
+name = "sharp-runtime"
+path = "tests/main.rs"
+
+[dependencies]
+crc32fast = "1.5"
+memchr = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
