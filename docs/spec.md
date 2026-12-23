@@ -6538,7 +6538,7 @@ a ** b                       // int. Throws OverflowException at runtime when b 
 7 / 2.0        // 3.5
 ```
 
-- Division by zero throws `DivisionByZeroError`.
+- Division by zero throws `DivideByZeroException`.
 - `Int.MIN / -1` throws `OverflowException`, because the result overflows.
 - `/=` follows the same rules.
 - Like `+` (section 18), what `/` does is chosen from the operand types the checker sees.
@@ -6625,7 +6625,7 @@ Int.fromBytes("short".toBytes());                   // throws ArgumentException
 **`Decimal` is an exact decimal number, and `BigInteger` an integer of any size.** Both are structs in `Sharp`, so they need no import, and run on PHP's bcmath, which every engine builds:
 
 - `Decimal.parse(text)` reads digits with an optional sign and point, as `"-12.50"`, into a `Result`, and `Decimal.of(n)` takes an `int`. The digits after the point are its `scale`, so `"1.50"` has a scale of 2 and writes itself back as `"1.50"`.
-- `+`, `-` and `*` give the exact result: a sum's scale is the larger of both, and a product's their sum. There is no `/`, because an exact quotient can have no end. `divide(divisor, scale, mode)` gives the quotient with `scale` digits after the point, and `round(scale, mode)` rounds the number to `scale` digits, both by a `RoundingMode`, `HalfEven` by default, as banks round. The modes are `HalfEven`, `HalfUp`, `HalfDown`, `Up` and `Down`, away from 0 and toward it, and `Ceiling` and `Floor`. A divisor of 0 throws `DivisionByZeroError`.
+- `+`, `-` and `*` give the exact result: a sum's scale is the larger of both, and a product's their sum. There is no `/`, because an exact quotient can have no end. `divide(divisor, scale, mode)` gives the quotient with `scale` digits after the point, and `round(scale, mode)` rounds the number to `scale` digits, both by a `RoundingMode`, `HalfEven` by default, as banks round. The modes are `HalfEven`, `HalfUp`, `HalfDown`, `Up` and `Down`, away from 0 and toward it, and `Ceiling` and `Floor`. A divisor of 0 throws `DivideByZeroException`.
 - `==` and `<=>` compare the number, so `1.5 == 1.50` is true, and each keeps its scale.
 - `BigInteger.parse(text)`, which gives a `Result`, and `BigInteger.of(n)` make one, `+`, `-` and `*` never overflow, and `/` and `%` round toward 0, as an `int`'s do. `pow(n)` raises it, and a negative exponent throws `OverflowException`, as `**` on an `int` does. `toString(radix)` writes it in a base from 2 to 36, and `toIntOrNull()` gives it as an `int`, or null past `Int.MAX` and `Int.MIN`.
 
