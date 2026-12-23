@@ -9,8 +9,9 @@ Sees: `sharp new key` prints a new key, and exits 0.
 Goes to: stays.
 
 ## Move a composer.json project to sharp.toml
-Sees: `sharp init` prints "Moved composer.json's project settings to sharp.toml.", and exits 0.
-Goes to: the project with its sharp.toml.
+Sees: `sharp init` prints "Moved composer.json to sharp.toml: 28 packages, 1 folder.", then each thing it left out
+and what to write instead, and exits 0.
+Goes to: `sharp restore`.
 
 ## Install the packages
 Sees: `sharp restore` prints "Locked 2 packages in sharp.lock." when it writes the lock, then "Installed 2 packages.", and exits 0. `--locked` stops when the lock is missing or behind sharp.toml. A project with packages in composer.json prints Composer's progress.
