@@ -80,6 +80,6 @@ Rejected:
 
 ## Done when
 
-1. Those 40 pairs of builds all exit 0, on the published release.
+1. Before the push to `master`, on the `sharp` its CI run built, those 40 pairs of builds all exit 0.
 2. After each pair, `sharp run --no-build` prints the last saved value on both sides.
 3. A `fix:` commit with its changelog.

@@ -45,7 +45,7 @@ sharp/mago/crates/sharp-lean/lean
 - A second try with the whole library when a law isn't proven. A law that fails is the normal state while a developer writes it, and each such build would pay for both.
 - Reading the library ahead in the background, which costs builds with no law the same reads.
 
-**Done when**, on the published release:
+**Done when**, before the push to `master`, on the `sharp` its CI run built:
 1. The first build of the 8-law project after `sudo purge` takes at most 3.0 s and the next at most 1.2 s, median of 3 on the test host.
 2. All of the repository's law tests pass, with every printed line the same.
 3. A test refuses each: `sorry`, `native_decide`, an axiom cited directly, a library statement that rests on one, and an axiom of the generated file.

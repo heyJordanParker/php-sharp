@@ -13,6 +13,7 @@ export default defineConfig({
     'sharp/block-reading-the-consumer': 'error',
     'sharp/block-relative-newermt': 'error',
     'sharp/block-check-reruns': 'error',
+    'sharp/block-checks-after-release': 'error',
     'sharp/require-slow-run-watches': 'error',
     'sharp/block-lane-tree-copies': 'error',
     'sharp/block-php-reasons': 'error',

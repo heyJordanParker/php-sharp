@@ -40,7 +40,7 @@ IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
 Build it, and measure before and after on the thread's scenario in `benchmark/speed.php`'s counts the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
 
-When the after binary can't be built locally within 3 minutes, push it, and measure the released binaries of the release before it and the first release that carries it, from their release assets.
+When the after binary can't be built locally within 3 minutes, measure the one the `land/<thread id>` run built against the newest release, from the run's artifacts and the release's assets.
 
 A named measurement that can't be met is replaced by the nearest one that can, with its spread. The report names the master commit the before ran on, the land's base. An experiment record rides in the lane's next code change.
 Never: caching our own work, a skipped or reused check, a test off a platform, a swapped benchmark, a fallback attempt, or work moved to another machine.
@@ -65,7 +65,7 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there.
 4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`, and you wait for nobody before it.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, run `git push origin land/<thread id>:master`, then hand the thread over with /build's step 5. You wait for nobody's approval. When master moved first, repeat from step 3.
+6. Once that run passed and every Done when line is met on the `sharp` it built, run `git push origin land/<thread id>:master`, then hand the thread over with /build's step 5. You wait for nobody's approval. When master moved first, repeat from step 3.
 
 Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
 
