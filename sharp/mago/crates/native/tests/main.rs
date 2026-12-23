@@ -89,11 +89,8 @@ fn an_int_past_its_range_throws_and_ends_the_program() -> Result<(), Box<dyn std
 
     let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
 
-    assert_eq!(
-        String::from_utf8(output.stderr)?,
-        "Uncaught OverflowException: the result is outside the range of `int`\n"
-    );
-    assert_eq!(output.status.code(), Some(255));
+    assert_eq!(String::from_utf8(output.stderr)?, "error: OverflowException: Integer overflow\n  at :0\n");
+    assert_eq!(output.status.code(), Some(101));
 
     Ok(())
 }

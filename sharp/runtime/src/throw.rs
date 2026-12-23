@@ -1,13 +1,54 @@
-//! An exception a program throws. Nothing catches one yet, so it ends the process.
+//! How an exception no code catches ends the program.
 
-/// Ends the process with the exception `length` bytes at `message` name.
+/// An exception object, as compiled code lays it out.
+#[repr(C)]
+pub struct Exception {
+    count: i64,
+    table: *const u8,
+    kind: i64,
+    name: Text,
+    message: Text,
+    file: Text,
+    line: i64,
+}
+
+#[repr(C)]
+struct Text {
+    bytes: *const u8,
+    length: usize,
+}
+
+impl Text {
+    /// # Safety
+    ///
+    /// `bytes` points at `length` bytes that stay unchanged while the result is read.
+    unsafe fn read(&self) -> std::borrow::Cow<'_, str> {
+        // SAFETY: the caller's contract above.
+        String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(self.bytes, self.length) })
+    }
+}
+
+/// Reports `exception` as the one that left `main`, and ends the process.
 ///
 /// # Safety
 ///
-/// `message` points at `length` bytes that stay unchanged during the call.
+/// `exception` points at an exception object whose texts point at their bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_throw(message: *const u8, length: usize) -> ! {
+pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the caller's contract above.
-    let message = unsafe { std::slice::from_raw_parts(message, length) };
-    crate::console::end(&format!("Uncaught {}", String::from_utf8_lossy(message)));
+    let exception = unsafe { &*exception };
+    // SAFETY: the caller's contract above.
+    let name = unsafe { exception.name.read() };
+    // SAFETY: the caller's contract above.
+    let message = unsafe { exception.message.read() };
+    // SAFETY: the caller's contract above.
+    let file = unsafe { exception.file.read() };
+    let line = exception.line;
+    crate::console::end(&format!("error: {name}: {message}\n  at {file}:{line}"));
+}
+
+/// Ends the process when it has no memory left, which no code catches.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_out_of_memory() -> ! {
+    crate::console::end("error: the program is out of memory");
 }
