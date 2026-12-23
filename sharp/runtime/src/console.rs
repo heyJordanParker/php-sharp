@@ -29,7 +29,7 @@ pub extern "C" fn sharp_console_end_line() {
 
 fn write(written: impl FnOnce(&mut std::io::StdoutLock<'static>) -> std::io::Result<()>) {
     if written(&mut std::io::stdout().lock()).is_err() {
-        end("Sharp.IOException: Console.writeLine: standard output is closed");
+        end("error: IOException: Console.writeLine: standard output is closed");
     }
 }
 
@@ -38,5 +38,5 @@ pub(crate) fn end(message: &str) -> ! {
     // With standard error closed too, the exit code alone tells.
     let _ = writeln!(std::io::stderr(), "{message}");
     #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
-    std::process::exit(255);
+    std::process::exit(101);
 }
