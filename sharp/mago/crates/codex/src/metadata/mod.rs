@@ -346,6 +346,10 @@ pub struct CodebaseMetadata {
     /// through `global`, spec section 23.
     #[cfg_attr(feature = "serde", serde(default))]
     standard_library_files: StableSet<FileId>,
+    /// The project's plain PHP outside its sources, read for its uses alone: nothing loads a class it declares, so no
+    /// class is below another on its account.
+    #[cfg_attr(feature = "serde", serde(default))]
+    uses_only_files: StableSet<FileId>,
     /// The test files, those of a folder `composer.json` lists under `autoload-dev`, spec section 5: their imports are
     /// no edges of the namespace graph, a module's `imports` line doesn't limit them, and production code can't use a
     /// class one declares, spec sections 23 and 32.
@@ -502,6 +506,9 @@ impl CodebaseParts<'_> {
             if codebase.standard_library_files.contains(file) {
                 part.standard_library_files.insert(*file);
             }
+            if codebase.uses_only_files.contains(file) {
+                part.uses_only_files.insert(*file);
+            }
             if codebase.test_files.contains(file) {
                 part.test_files.insert(*file);
             }
@@ -557,6 +564,7 @@ impl CodebaseParts<'_> {
             patch_constants: _,
             file_names,
             standard_library_files,
+            uses_only_files,
             test_files,
             project_files,
             dev_packages,
@@ -581,6 +589,7 @@ impl CodebaseParts<'_> {
             safe_symbol_members: safe_symbol_members.clone(),
             extern_attribute_targets: extern_attribute_targets.clone(),
             standard_library_files: standard_library_files.iter().copied().filter(unowned).collect(),
+            uses_only_files: uses_only_files.iter().copied().filter(unowned).collect(),
             test_files: test_files.iter().copied().filter(unowned).collect(),
             project_files: project_files.iter().copied().filter(unowned).collect(),
             ..CodebaseMetadata::default()
@@ -1039,6 +1048,7 @@ impl CodebaseMetadata {
             let direct: Vec<Word> = self
                 .class_likes
                 .get(&name)
+                .filter(|class_like| !self.uses_only_files.contains(&class_like.span.file_id))
                 .map(|class_like| {
                     class_like.direct_parent_interfaces.iter().chain(&class_like.direct_parent_class).copied().collect()
                 })
@@ -1073,6 +1083,7 @@ impl CodebaseMetadata {
             let all: Vec<Word> = self
                 .class_likes
                 .get(&name)
+                .filter(|class_like| !self.uses_only_files.contains(&class_like.span.file_id))
                 .map(|class_like| {
                     class_like
                         .all_parent_interfaces
@@ -1700,6 +1711,11 @@ impl CodebaseMetadata {
         if file.is_project {
             self.project_files.insert(file.id);
         }
+    }
+
+    /// Reads the file `file_id` for its uses alone.
+    pub fn read_for_uses(&mut self, file_id: FileId) {
+        self.uses_only_files.insert(file_id);
     }
 
     /// Names the file `file_id` `name`, its path from the workspace, as a codebase another workspace scanned names it by
@@ -2922,6 +2938,7 @@ impl CodebaseMetadata {
         self.written_function_likes.extend(other.function_likes.keys().copied());
         self.file_names.extend(other.file_names);
         self.standard_library_files.extend(other.standard_library_files);
+        self.uses_only_files.extend(other.uses_only_files);
         let class_likes_changed = !other.class_likes.is_empty();
         for (k, mut v) in other.class_likes {
             match self.class_likes.entry(k) {
@@ -3122,6 +3139,7 @@ impl CodebaseMetadata {
             self.file_signatures.insert(*k, v.clone());
         }
         self.standard_library_files.extend(other.standard_library_files.iter().copied());
+        self.uses_only_files.extend(other.uses_only_files.iter().copied());
         self.test_files.extend(other.test_files.iter().copied());
         self.project_files.extend(other.project_files.iter().copied());
         self.dev_packages.extend(other.dev_packages.iter().map(|(file, packages)| (*file, packages.clone())));
@@ -3505,6 +3523,7 @@ impl CodebaseMetadata {
             self.file_signatures.remove(k);
             self.file_names.remove(k);
             self.standard_library_files.remove(k);
+            self.uses_only_files.remove(k);
             self.test_files.remove(k);
             self.project_files.remove(k);
             self.dev_packages.remove(k);
@@ -3746,6 +3765,7 @@ impl CodebaseMetadata {
                 patch_constants,
                 file_names,
                 standard_library_files,
+                uses_only_files,
                 test_files,
                 project_files,
                 dev_packages,
@@ -3773,6 +3793,7 @@ impl CodebaseMetadata {
             self.patch_constants.extend(patch_constants);
             self.file_names.extend(file_names);
             self.standard_library_files.extend(standard_library_files);
+            self.uses_only_files.extend(uses_only_files);
             self.test_files.extend(test_files);
             self.project_files.extend(project_files);
             self.dev_packages.extend(dev_packages);

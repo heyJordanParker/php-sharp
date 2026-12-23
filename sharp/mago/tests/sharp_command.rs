@@ -514,7 +514,24 @@ fn a_use_from_plain_php_outside_the_class_map_counts() {
     write("app/Carts.sharp", "namespace App;\n\npublic class Carts\n{\n    public int total() => 1;\n}\n");
     // Neither declares a class, and no setting of the project names either folder.
     write("bootstrap/providers.php", "<?php\n\nreturn [App\\Carts::class];\n");
-    write("routes/web.php", "<?php\n\n$total = (new App\\Carts())->total();\n$undefined = missing();\n");
+    write(
+        "routes/web.php",
+        "<?php\n\n$total = (new App\\Carts())->total();\n$undefined = missing();\n(new App\\Forms())->make(App\\Square::class);\n$element = App\\Element::class;\n",
+    );
+    write("app/Element.sharp", "namespace App;\n\npublic class Element\n{\n    public required Element() { }\n}\n");
+    write(
+        "app/Forms.sharp",
+        "namespace App;\n\npublic class Forms\n{\n    public Element make(Class<Element> type) => new (type)();\n}\n",
+    );
+    // An old copy nothing loads, so no class value holds it.
+    write(
+        "app/Square.sharp",
+        "namespace App;\n\npublic class Square : Element\n{\n    public required Square() : super() { }\n}\n",
+    );
+    write(
+        "docs/old.php",
+        "<?php\n\nnamespace App;\n\nclass Square extends Element {}\n\nfinal class Gone extends Element\n{\n    public function __construct() {}\n}\n",
+    );
 
     let output = run(directory.path(), "build", &[]);
     let written = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);
