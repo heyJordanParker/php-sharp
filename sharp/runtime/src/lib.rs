@@ -4,6 +4,7 @@
 //! A PHP string is bytes, so text goes in and out as `&[u8]`. A function PHP would warn from takes `warn`, which gets
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
+pub mod console;
 pub mod number;
 pub mod pcre;
 pub mod string;
