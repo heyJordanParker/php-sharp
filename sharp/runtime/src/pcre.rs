@@ -237,6 +237,8 @@ struct Regex {
     groups: usize,
     /// Each group's name by its number, or empty when the pattern names none.
     names: Vec<Option<Rc<[u8]>>>,
+    /// Whether the JIT compiled the pattern.
+    jit: bool,
 }
 
 impl Drop for Regex {
@@ -277,7 +279,7 @@ impl Regex {
             warn(&format!("Compilation failed: {message} at offset {offset}"));
             return None;
         };
-        let mut regex = Self { code, utf: parsed.options & ffi::UTF != 0, groups: 0, names: Vec::new() };
+        let mut regex = Self { code, utf: parsed.options & ffi::UTF != 0, groups: 0, names: Vec::new(), jit: false };
         // A pattern can turn UTF on itself, with (*UTF), where \C would cut a character.
         if !regex.utf
             && regex.number(ffi::INFO_HASBACKSLASHC) != 0
@@ -288,7 +290,7 @@ impl Regex {
         }
         // A pattern the JIT can't compile runs in PCRE2's interpreter.
         // SAFETY: `code` is a compiled pattern.
-        unsafe { ffi::pcre2_jit_compile_8(code.as_ptr(), ffi::JIT_COMPLETE) };
+        regex.jit = unsafe { ffi::pcre2_jit_compile_8(code.as_ptr(), ffi::JIT_COMPLETE) } == 0;
         regex.groups = regex.number(ffi::INFO_CAPTURECOUNT) as usize + 1;
         regex.names = regex.names();
 
@@ -521,17 +523,12 @@ impl Search<'_> {
         // nowhere, is given a byte.
         let start = if self.subject.is_empty() { c"".as_ptr().cast() } else { self.subject.as_ptr() };
 
+        // As PHP does, a match with no check left to make goes straight to the JIT's code.
+        let matching =
+            if self.regex.jit && options == ffi::NO_UTF_CHECK { ffi::pcre2_jit_match_8 } else { ffi::pcre2_match_8 };
         // SAFETY: `start` is `subject`, read for its length, and `data` and the context live through the call.
         unsafe {
-            ffi::pcre2_match_8(
-                self.regex.code.as_ptr(),
-                start,
-                self.subject.len(),
-                offset,
-                options,
-                self.data,
-                self.context,
-            )
+            matching(self.regex.code.as_ptr(), start, self.subject.len(), offset, options, self.data, self.context)
         }
     }
 
@@ -741,6 +738,15 @@ mod ffi {
             context: *mut CompileContext,
         ) -> *mut Code;
         pub fn pcre2_code_free_8(code: *mut Code);
+        pub fn pcre2_jit_match_8(
+            code: *const Code,
+            subject: *const u8,
+            length: usize,
+            start: usize,
+            options: u32,
+            data: *mut MatchData,
+            context: *mut MatchContext,
+        ) -> c_int;
         pub fn pcre2_jit_compile_8(code: *mut Code, options: u32) -> c_int;
         pub fn pcre2_pattern_info_8(code: *const Code, what: u32, value: *mut c_void) -> c_int;
         pub fn pcre2_match_data_create_from_pattern_8(code: *const Code, general: *mut c_void) -> *mut MatchData;

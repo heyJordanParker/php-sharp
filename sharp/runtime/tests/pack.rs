@@ -25,11 +25,11 @@ fn unpack_reads_each_code_from_an_offset() {
     let mut warnings = Vec::new();
     let mut warn = |warning: &str| warnings.push(warning.to_owned());
 
-    assert_eq!(unpack(b"N", &data, 0, &mut warn), Ok(Some(vec![(1, 258)])));
-    assert_eq!(unpack(b"N2", &data, 0, &mut warn), Ok(Some(vec![(1, 258), (2, 0xFFFF_FFFF)])));
-    assert_eq!(unpack(b"C*", &data, 7, &mut warn), Ok(Some(vec![(1, 255), (2, 9)])));
-    assert_eq!(unpack(b"J", &data, 0, &mut warn), Ok(Some(vec![(1, 0x0000_0102_FFFF_FFFF)])));
-    assert_eq!(unpack(b"P", &data[1..], 0, &mut warn), Ok(Some(vec![(1, 0x09FF_FFFF_FF02_0100)])));
+    assert_eq!(unpack(b"N", &data, 0, &mut warn), Ok(Some(vec![258])));
+    assert_eq!(unpack(b"N2", &data, 0, &mut warn), Ok(Some(vec![258, 0xFFFF_FFFF])));
+    assert_eq!(unpack(b"C*", &data, 7, &mut warn), Ok(Some(vec![255, 9])));
+    assert_eq!(unpack(b"J", &data, 0, &mut warn), Ok(Some(vec![0x0000_0102_FFFF_FFFF])));
+    assert_eq!(unpack(b"P", &data[1..], 0, &mut warn), Ok(Some(vec![0x09FF_FFFF_FF02_0100])));
     assert_eq!(unpack(b"N", &data, 8, &mut warn), Ok(None));
     assert_eq!(
         unpack(b"N", &data, 10, &mut warn),
