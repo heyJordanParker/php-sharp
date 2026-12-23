@@ -3,8 +3,8 @@
 //! The project's settings sit in `sharp.toml`, as a Rust project's sit in `Cargo.toml`: `[workspace]` names the project,
 //! its root namespace and what it leaves out, `[server]` holds php-http's settings, `[extension-hosts.<name>]` each
 //! extension host and `[tasks]` each task `sharp task` runs. Its sources are `app/` and its tests `tests/`, with no map. A `composer.json` beside it holds
-//! what Composer installs, as `require`, `require-dev`, `repositories` and `config`, and none of the keys `sharp.toml`
-//! replaced.
+//! what Composer installs, as `require`, `require-dev`, `repositories` and `config`, with the `autoload` and `extra`
+//! Laravel reads, and none of the other keys `sharp.toml` replaced.
 //!
 //! [`read_sharp_toml`] turns the two files into the manifest a Composer project writes, so the sites that read a
 //! project's autoload folders, name, type and `extra.sharp` read one loaded project and never the file itself.
@@ -512,7 +512,14 @@ fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, S
             if let Some(refusal) = composer_refusal(key) {
                 return Err(refusal);
             }
-            manifest.insert(key.clone(), value.clone());
+            match key.as_str() {
+                // Laravel reads these two from composer.json. The sources are app/ and tests/ whatever `autoload` says.
+                "autoload" => {}
+                "extra" => extra(&mut manifest, value)?,
+                _ => {
+                    manifest.insert(key.clone(), value.clone());
+                }
+            }
         }
     }
 
@@ -803,6 +810,24 @@ pub fn init(composer: &Value) -> Result<(String, Value), String> {
     Ok((text, Value::Object(kept)))
 }
 
+/// Adds `composer.json`'s `extra`, `value`, to `manifest`'s, whose `sharp` key `sharp.toml`'s tables write.
+fn extra(manifest: &mut Map<String, Value>, value: &Value) -> Result<(), String> {
+    let Some(written) = value.as_object() else {
+        return Err("composer.json's `extra` is a JSON object.".to_owned());
+    };
+    if written.contains_key("sharp") {
+        return Err(format!(
+            "composer.json's `extra.sharp` moved to {FILE}'s [server] and [extension-hosts.<name>] tables. Delete it."
+        ));
+    }
+    let held = manifest.entry("extra").or_insert_with(|| Value::Object(Map::new()));
+    if let Some(held) = held.as_object_mut() {
+        held.extend(written.clone());
+    }
+
+    Ok(())
+}
+
 /// The refusal of the `composer.json` key `key` beside a `sharp.toml`, naming the table that replaced it, or none when
 /// Composer installs from the key.
 fn composer_refusal(key: &str) -> Option<String> {
@@ -812,17 +837,9 @@ fn composer_refusal(key: &str) -> Option<String> {
         "type" => {
             format!("composer.json's `type` has no place beside {FILE}, since the project is a project. Delete it.")
         }
-        "autoload" => format!(
-            "composer.json's `autoload` moved to {FILE}'s [workspace] namespace, since the sources are in app/. Delete it."
-        ),
         "autoload-dev" => format!(
             "composer.json's `autoload-dev` has no place beside {FILE}, since tests/ is the test folder. Delete it."
         ),
-        "extra" => {
-            format!(
-                "composer.json's `extra` moved to {FILE}'s [server] and [extension-hosts.<name>] tables. Delete it."
-            )
-        }
         _ => return None,
     };
 
@@ -942,5 +959,21 @@ mod tests {
 
         assert_eq!(moved, composer);
         init(&serde_json::json!({"name": "a/b", "autoload": {"classmap": ["x"]}})).unwrap_err();
+    }
+
+    #[test]
+    fn a_composer_json_beside_sharp_toml_keeps_the_autoload_and_extra_laravel_reads() {
+        let text = "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n[server]\nlisten = \"0.0.0.0:80\"\n";
+        let composer = serde_json::json!({
+            "autoload": {"psr-4": {"App\\": "app/"}},
+            "extra": {"laravel": {"dont-discover": ["a/b"]}},
+        });
+
+        let moved = manifest(text, Some(&composer)).unwrap();
+
+        assert_eq!(moved["extra"]["laravel"]["dont-discover"][0], "a/b");
+        assert_eq!(moved["extra"]["sharp"]["server"]["listen"], "0.0.0.0:80");
+        let refused = manifest(text, Some(&serde_json::json!({"extra": {"sharp": {}}}))).unwrap_err();
+        assert!(refused.contains("extra.sharp"), "{refused}");
     }
 }
