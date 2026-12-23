@@ -1118,16 +1118,15 @@ enabled = false
         assert!(message.contains("workspace, server, extension-hosts"), "{message}");
     }
 
-    /// A `composer.json` beside a `sharp.toml` keeps what Composer installs, and refuses each key `sharp.toml` replaced,
-    /// naming the table that replaces it.
+    /// A `composer.json` beside a `sharp.toml` keeps what Composer installs and the `autoload` Laravel reads, and refuses
+    /// each other key `sharp.toml` replaced, naming the table that replaces it.
     #[test]
     fn a_composer_json_beside_a_sharp_toml_keeps_only_what_composer_installs() {
         let (_directory, directory) = folder();
         let toml = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Acme\"\n";
 
         let autoload = r#"{"autoload": {"psr-4": {"App\\": "app/"}}}"#;
-        let error = load_sharp_toml(&directory, toml, Some(autoload)).unwrap_err();
-        assert!(error.to_string().contains("[workspace]"), "{error}");
+        assert!(load_sharp_toml(&directory, toml, Some(autoload)).is_ok());
 
         let error = load_sharp_toml(&directory, toml, Some(r#"{"name": "acme/shop"}"#)).unwrap_err();
         assert!(error.to_string().contains("[workspace] name"), "{error}");
