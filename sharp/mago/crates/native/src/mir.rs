@@ -76,6 +76,69 @@ pub enum Statement {
     /// Goes on with the innermost loop's `step`.
     Continue,
     Return(Option<Expression>),
+    /// Throws the exception the expression gives.
+    Throw(Expression),
+    /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
+    /// statement is left.
+    Try {
+        body: Vec<Statement>,
+        catches: Vec<Catch>,
+        finally: Vec<Statement>,
+    },
+}
+
+/// One `catch` of a `try`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    /// The types it takes, subtypes written out. None of them takes every exception, as `Throwable` does.
+    pub types: Vec<Exception>,
+    /// The local that holds the exception, when the `catch` names one.
+    pub local: Option<Local>,
+    pub body: Vec<Statement>,
+}
+
+/// An exception type of `Sharp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exception {
+    Argument,
+    ArgumentOutOfRange,
+    InvalidOperation,
+    Format,
+    DivideByZero,
+    Overflow,
+    Io,
+}
+
+impl Exception {
+    pub const ALL: [Exception; 7] = [
+        Exception::Argument,
+        Exception::ArgumentOutOfRange,
+        Exception::InvalidOperation,
+        Exception::Format,
+        Exception::DivideByZero,
+        Exception::Overflow,
+        Exception::Io,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Exception::Argument => "ArgumentException",
+            Exception::ArgumentOutOfRange => "ArgumentOutOfRangeException",
+            Exception::InvalidOperation => "InvalidOperationException",
+            Exception::Format => "FormatException",
+            Exception::DivideByZero => "DivideByZeroException",
+            Exception::Overflow => "OverflowException",
+            Exception::Io => "IOException",
+        }
+    }
+}
+
+/// The source line an expression comes from, which an exception it makes reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub file: String,
+    pub line: u32,
 }
 
 /// One part of a line written to standard output.
@@ -119,6 +182,10 @@ pub enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
+    /// A new exception of the type, with its message.
+    Exception(Exception, Vec<u8>),
+    /// The expression, which the source writes at the site.
+    At(Site, Box<Expression>),
     IntToFloat(Box<Expression>),
     FloatToInt(Box<Expression>),
 }
