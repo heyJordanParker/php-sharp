@@ -5,13 +5,26 @@
 //! the warning's message, and a function PHP would throw from returns [`ValueError`].
 
 pub mod console;
+pub mod filter;
+pub mod format;
 pub mod number;
+pub mod pack;
 pub mod pcre;
 pub mod string;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ValueError(pub &'static str);
+
+/// A PHP value that is no array and no object, which a function takes of any type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scalar<'value> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(&'value [u8]),
+}
 
 /// Takes a warning PHP's function raises.
 pub type Warn<'sink> = dyn FnMut(&str) + 'sink;

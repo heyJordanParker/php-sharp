@@ -1,4 +1,6 @@
+use sharp_runtime::Scalar;
 use sharp_runtime::number::intval;
+use sharp_runtime::number::strval;
 
 #[test]
 fn intval_reads_the_leading_number_in_base_10() {
@@ -48,4 +50,36 @@ fn intval_reads_another_base_as_strtoll_does() {
     for (text, base, expected) in cases {
         assert_eq!(intval(text.as_bytes(), base), expected, "intval({text:?}, {base})");
     }
+}
+
+#[test]
+fn strval_writes_a_float_with_14_digits() {
+    let cases: [(Scalar<'_>, &str); 12] = [
+        (Scalar::Null, ""),
+        (Scalar::Bool(true), "1"),
+        (Scalar::Int(i64::MIN), "-9223372036854775808"),
+        (Scalar::Float(0.1 + 0.2), "0.3"),
+        (Scalar::Float(-0.0), "-0"),
+        (Scalar::Float(100.0), "100"),
+        (Scalar::Float(1e15), "1.0E+15"),
+        (Scalar::Float(1e14), "1.0E+14"),
+        (Scalar::Float(0.000_012_5), "1.25E-5"),
+        (Scalar::Float(0.000_5), "0.0005"),
+        (Scalar::Float(-1_234.567_890_123_456), "-1234.5678901235"),
+        (Scalar::Float(f64::NEG_INFINITY), "-INF"),
+    ];
+    for (value, expected) in cases {
+        let mut warnings = Vec::new();
+        let written = strval(value, &mut |warning| warnings.push(warning.to_owned()));
+        assert_eq!((written, warnings), (expected.as_bytes().to_vec(), Vec::new()), "strval({value:?})");
+    }
+}
+
+#[test]
+fn strval_warns_about_nan() {
+    let mut warnings = Vec::new();
+    let written = strval(Scalar::Float(f64::NAN), &mut |warning| warnings.push(warning.to_owned()));
+
+    assert_eq!(written, b"NAN");
+    assert_eq!(warnings, ["unexpected NAN value was coerced to string"]);
 }
