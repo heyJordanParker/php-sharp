@@ -13,9 +13,10 @@ I ran the released 0.24.139 with the function JIT on two cores. Each pool thread
 | Test | Threads on time | Each thread 400 ms late | One thread for the whole list |
 | --- | --- | --- | --- |
 | Today's, 2,000 items | passes | one thread, 3 of 3: fails | fails |
-| This design's | passes, with 2,000 items | passes 3 of 3, with 16,000 items | never ends, so the runner's time limit fails it |
+| This design's, from 2,000 items | passes at the first try | passes at the second try, in 1.0 s | never ends, so the runner's time limit fails it |
+| This design's, from 100 items | passes at the first try | passes at the sixth try, in 2.5 s | never ends, the same |
 
-This design's test also passed 100 of 100 with six busy loops on those two cores.
+This design's check also passed 100 of 100, from 500 items, with six busy loops on those two cores.
 
 ## Zend
 
