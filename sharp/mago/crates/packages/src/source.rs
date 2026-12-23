@@ -16,6 +16,7 @@ use chrono::DateTime;
 use chrono::Utc;
 use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
+use mago_database::loader::STANDARD_LIBRARY_PACKAGE;
 use serde_json::Map;
 use serde_json::Value;
 use ureq::Agent;
@@ -133,11 +134,18 @@ impl Release {
 /// When the folder's `composer.json` can't be read, names another package than `name`, or has a version that is none.
 pub fn held(folder: &Path, name: &str, url: &str, named: Option<&str>) -> Result<Release, SourceError> {
     let malformed = |cause: String| SourceError::Manifest { url: url.to_owned(), cause };
-    let mut fields: Map<String, Value> = match fs::read(folder.join("composer.json")) {
-        Ok(text) => serde_json::from_slice(&text).map_err(|error| malformed(error.to_string()))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
-        Err(error) => return Err(malformed(error.to_string())),
+    let mut fields: Map<String, Value> = match sharp_manifest(folder).map_err(malformed)? {
+        Some(manifest) => manifest,
+        None => match fs::read(folder.join("composer.json")) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|error| malformed(error.to_string()))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
+            Err(error) => return Err(malformed(error.to_string())),
+        },
     };
+    // A project of PHP# asks for the standard library of the `sharp` that builds it, which no registry hands out.
+    if let Some(require) = fields.get_mut("require").and_then(Value::as_object_mut) {
+        require.remove(STANDARD_LIBRARY_PACKAGE);
+    }
     if let Some(holds) = fields.get("name").and_then(Value::as_str).filter(|holds| *holds != name) {
         // A git package's address as `sharp.toml` writes it.
         let written = url.strip_prefix("git+").map_or(url, |url| url.split(['?', '#']).next().unwrap_or(url));
@@ -151,6 +159,32 @@ pub fn held(folder: &Path, name: &str, url: &str, named: Option<&str>) -> Result
     fields.insert("dist".to_owned(), serde_json::json!({ "url": url }));
 
     Release::new(fields).ok_or_else(|| malformed(format!("\"{written}\" is not a version")))
+}
+
+/// The manifest of the PHP# project in `folder`, as its `composer.json` would write it, or `None` when it holds no
+/// `sharp.toml`. It requires what `[dependencies]` lists, and the standard library, which marks its `.sharp` files as
+/// ones a build reads.
+pub(crate) fn sharp_manifest(folder: &Path) -> Result<Option<Map<String, Value>>, String> {
+    let Some(Value::Object(mut manifest)) = mago_database::project::read_sharp_toml(folder)? else {
+        return Ok(None);
+    };
+    if let Some(listed) = mago_database::project::read_packages(folder)? {
+        let mut require = Map::new();
+        for dependency in listed.dependencies.into_iter().filter(|dependency| dependency.feature.is_none()) {
+            let range = match dependency.from {
+                mago_database::project::From::Channel { range, .. } => range,
+                _ => "*".to_owned(),
+            };
+            require.insert(dependency.name, Value::from(range));
+        }
+        manifest.insert("require".to_owned(), Value::Object(require));
+    }
+    let require = manifest.entry("require").or_insert_with(|| Value::Object(Map::new()));
+    if let Some(require) = require.as_object_mut() {
+        require.insert(STANDARD_LIBRARY_PACKAGE.to_owned(), Value::from("*"));
+    }
+
+    Ok(Some(manifest))
 }
 
 /// A known vulnerability, and the versions it affects.

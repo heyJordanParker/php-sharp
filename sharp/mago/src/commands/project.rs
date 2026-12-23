@@ -75,7 +75,7 @@ impl NewProjectCommand {
             return ExitCode::FAILURE;
         }
 
-        match write_project(files, &root, &self.name) {
+        match write_project(files, &root, &self.name).and_then(|()| join_the_workspace(&root)) {
             Ok(()) => {
                 println!("Created {}.", self.name);
 
@@ -135,6 +135,24 @@ impl InitCommand {
             }
         }
     }
+}
+
+/// Writes `root` in the new project's `sharp.toml` when it is inside a workspace.
+fn join_the_workspace(project: &Path) -> std::io::Result<()> {
+    let project = std::path::absolute(project)?;
+    let workspace = project.ancestors().skip(1).find(|folder| {
+        mago_database::workspace::settings(folder).ok().flatten().is_some_and(|settings| {
+            settings.table.get("workspace").and_then(|workspace| workspace.get("members")).is_some()
+        })
+    });
+    let Some(workspace) = workspace else {
+        return Ok(());
+    };
+    let file = project.join(mago_database::project::FILE);
+    let root = mago_database::workspace::relative(&project, workspace);
+    let text = std::fs::read_to_string(&file)?;
+
+    std::fs::write(&file, text.replacen("[workspace]\n", &format!("[workspace]\nroot = \"{root}\"\n"), 1))
 }
 
 /// Whether `name` is a Composer package name's second half that is also a folder's name.

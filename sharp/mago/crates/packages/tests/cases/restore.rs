@@ -2,11 +2,13 @@ use std::fs;
 use std::path::Path;
 
 use mago_packages::install::Store;
+use mago_packages::restore::Member;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
 use mago_packages::restore::Restored;
 use mago_packages::restore::Source;
 use mago_packages::restore::Update;
+use mago_packages::restore::restore_workspace;
 use mago_packages::solve::Listed;
 use mago_packages::solve::Request;
 use mago_packages::vendor::Root;
@@ -31,6 +33,7 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
             ..Request::default()
         },
         sources: vec![Source { name: "acme/shared".to_owned(), address: format!("../{shared}"), folder: Some(false) }],
+        neighbors: Vec::new(),
         update: Update::Nothing,
         production: false,
     };
@@ -115,6 +118,7 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
                 ..Request::default()
             },
             sources: vec![source("shared"), source("fixtures")],
+            neighbors: Vec::new(),
             update: Update::Nothing,
             production,
         };
@@ -138,4 +142,56 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
     assert!(folder.join("vendor/acme/shared/composer.json").is_file());
     assert!(!folder.join("vendor/acme/fixtures").exists());
     assert_eq!(development(), (false, false));
+}
+
+#[test]
+fn a_workspace_has_one_lock_and_reads_each_neighbor_as_it_is_now() {
+    let root = cache("restore-workspace");
+    let (app, library) = (root.join("services/api"), root.join("services/billing"));
+    for folder in [&app, &library] {
+        fs::create_dir_all(folder.join("tests")).unwrap();
+    }
+    let holds = |version: &str| format!(r#"{{"name": "acme/billing", "version": "{version}"}}"#);
+    fs::write(library.join("composer.json"), holds("1.0.0")).unwrap();
+    let listed = || Listed { name: "acme/billing".to_owned(), range: "*".to_owned(), channel: None, feature: None };
+    let restore = |mode: Mode| {
+        let member = |path: &str, requires: Vec<Listed>| Member {
+            path: path.to_owned(),
+            installs: true,
+            project: Project {
+                folder: if requires.is_empty() { &library } else { &app },
+                root: Root { name: "acme/shop", version: "1.0.0", autoload: &serde_json::Value::Null },
+                sources: requires
+                    .iter()
+                    .map(|one| Source { name: one.name.clone(), address: "../billing".to_owned(), folder: Some(false) })
+                    .collect(),
+                neighbors: requires.iter().map(|one| one.name.clone()).collect(),
+                request: Request { project: path.to_owned(), requires, ..Request::default() },
+                update: Update::Nothing,
+                production: false,
+            },
+        };
+        let members = [member("services/api", vec![listed()]), member("services/billing", Vec::new())];
+
+        restore_workspace(&root, &members, mode, &Store::new(cache("restore-workspace-store")), || Ok(Vec::new()))
+            .map_err(|error| error.to_string())
+    };
+
+    let restored = restore(Mode::Update).unwrap();
+    assert_eq!((restored.locked, restored.projects), (Some(1), 2));
+    assert_eq!(restored.installed, [("services/api".to_owned(), 1), ("services/billing".to_owned(), 0)]);
+    assert!(app.join("vendor/acme/billing/composer.json").is_file());
+    assert!(!app.join("vendor/acme/billing/tests").exists());
+    assert!(!app.join("sharp.lock").exists());
+    assert_eq!(restore(Mode::Locked).unwrap().locked, None);
+
+    // A project's own lock joins the root's.
+    fs::copy(root.join("sharp.lock"), app.join("sharp.lock")).unwrap();
+    assert_eq!(restore(Mode::Update).unwrap().joined, ["services/api"]);
+    assert!(!app.join("sharp.lock").exists());
+
+    fs::write(library.join("composer.json"), holds("2.0.0")).unwrap();
+    assert_eq!(restore(Mode::Locked).unwrap().locked, None);
+    fs::write(library.join("composer.json"), r#"{"name": "acme/billing", "require": {"ext-nope": "*"}}"#).unwrap();
+    assert_eq!(restore(Mode::Locked).unwrap_err(), BEHIND);
 }

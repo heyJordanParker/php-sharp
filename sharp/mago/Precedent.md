@@ -1,6 +1,7 @@
 # sharp
 
 - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
+- Several projects under one lock: Cargo's virtual workspace. `members`, one lock at the root, a command at the root acts on every member, and one in a member acts on that member.
 - Migrations: Entity Framework Core. `migrations add` and `database update`.
 - Laws: Dafny. The verifier runs inside the compiler on every build.
 - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.

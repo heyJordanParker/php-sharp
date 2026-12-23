@@ -14,17 +14,26 @@ use mago_database::project::FILE;
 use mago_database::project::From as Origin;
 use mago_database::project::PackageDependency;
 use mago_database::project::Packages;
+use mago_database::project::listed_packages;
 use mago_database::project::read_packages;
 use mago_database::project::read_sharp_toml;
+use mago_database::workspace::Member;
+use mago_database::workspace::Scope;
+use mago_database::workspace::Workspace;
+use mago_database::workspace::normalized;
+use mago_database::workspace::relative;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
 use mago_packages::login::Logins;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
+use mago_packages::restore::RestoreError;
 use mago_packages::restore::Restored;
 use mago_packages::restore::Source;
 use mago_packages::restore::Update;
+use mago_packages::restore::WorkspaceRestored;
+use mago_packages::restore::restore_workspace;
 use mago_packages::solve::Channel;
 use mago_packages::solve::Cutoff;
 use mago_packages::solve::Listed;
@@ -36,6 +45,7 @@ use mago_packages::solve::solve;
 use mago_packages::source::PACKAGIST;
 use mago_packages::source::Registry;
 use mago_packages::vendor::Root;
+use mago_packages::vendor::mirror;
 use mago_packages::version::Version;
 use mago_packages::why::why;
 use serde_json::Map;
@@ -60,10 +70,73 @@ pub fn restore(workspace: &Path, packages: &Packages, mode: Mode) -> Result<(), 
     Ok(())
 }
 
+/// The folder of each neighbor the member in `folder` uses, and the copy of it in `vendor/`.
+///
+/// Empty for any other folder.
+///
+/// # Errors
+///
+/// As [`restore`].
+pub fn neighbors(folder: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let Some(Scope::Member(found, index)) = mago_database::workspace::find(folder)? else {
+        return Ok(Vec::new());
+    };
+    let Some(member) = found.members.get(index) else {
+        return Ok(Vec::new());
+    };
+    let taken = Taken::by(&found, index, &member_packages(&found, member)?)?;
+
+    Ok(taken
+        .sources
+        .into_iter()
+        .filter(|source| taken.neighbors.contains(&source.name))
+        .map(|source| {
+            (normalized(&member.folder.join(&source.address)), member.folder.join("vendor").join(&source.name))
+        })
+        .collect())
+}
+
+/// Brings the copy of each neighbor in `vendor/` up to date, so a build reads what the neighbor holds now.
+///
+/// # Errors
+///
+/// As [`restore`], and when a file can't be copied.
+pub fn refresh_neighbors(folder: &Path) -> Result<(), String> {
+    for (neighbor, copy) in neighbors(folder)? {
+        if copy.is_dir() {
+            mirror(&neighbor, &copy).map_err(|error| error.to_string())?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Restores every member of the workspace `found`, or the member at `index` and those it uses.
+///
+/// # Errors
+///
+/// As [`restore`].
+pub fn restore_members(found: &Workspace, index: Option<usize>, mode: Mode) -> Result<(), String> {
+    let restored = match index.and_then(|at| Some((at, found.members.get(at)?))) {
+        Some((at, member)) => {
+            let packages = member_packages(found, member)?;
+            restored_workspace(found, Some((at, &packages, Update::Nothing)), mode, &Update::Nothing, false)?
+        }
+        None => restored_workspace(found, None, mode, &Update::Nothing, false)?,
+    };
+    report(&Report::Many(restored));
+
+    Ok(())
+}
+
 /// Runs `ours` on a project whose packages `sharp.toml` lists, and Composer with `composers` on any other, and exits
 /// as whichever ran did.
 pub fn run(workspace: &Path, composers: &[&str], ours: impl FnOnce() -> Result<(), String>) -> ExitCode {
-    let done = match is_composers(workspace) {
+    let composers_own = scope(workspace).and_then(|scope| match scope {
+        Scope::Alone(_) => is_composers(workspace),
+        _ => Ok(false),
+    });
+    let done = match composers_own {
         Ok(true) => match Install::find() {
             Ok(install) => return install.composer(workspace, composers),
             Err(message) => Err(message),
@@ -109,8 +182,12 @@ pub fn bring_back_features(workspace: &Path) -> Result<(), String> {
 
 /// Installs `sharp.lock` as it is, when the project has one, with or without what only a feature lists.
 fn install_locked(workspace: &Path, production: bool) -> Result<(), String> {
-    match read_packages(workspace)? {
-        Some(listed) if workspace.join(LOCK).is_file() => {
+    let (listed, locked) = match scope(workspace)? {
+        Scope::Alone(_) => (read_packages(workspace)?, workspace.join(LOCK).is_file()),
+        Scope::Root(found) | Scope::Member(found, _) => (Some(listed(workspace)?), found.root.join(LOCK).is_file()),
+    };
+    match listed {
+        Some(listed) if locked => {
             restored(workspace, &listed, Mode::Frozen, Update::Nothing, production)?;
 
             Ok(())
@@ -126,6 +203,7 @@ fn install_locked(workspace: &Path, production: bool) -> Result<(), String> {
 ///
 /// With what `sharp` prints when the package can't be installed, which leaves `sharp.toml` as it was.
 pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
+    refuse_at_the_root(workspace)?;
     let mut listed = listed(workspace)?;
     listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
     listed.dependencies.push(PackageDependency {
@@ -138,14 +216,12 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
     let range = match range {
         Some(range) => range.to_owned(),
         None => {
-            let path = workspace.join(LOCK);
-            let text = std::fs::read_to_string(&path).map_err(|error| format!("sharp can't read {LOCK}: {error}."))?;
-            let lock = Lock::parse(&text)?;
+            let lock = lock(workspace)?;
             let locked = lock.packages.iter().find(|package| package.name == name);
             caret(&locked.ok_or_else(|| format!("{name} is no package to add."))?.version)
         }
     };
-    edit(workspace, |document| {
+    let file = edit(workspace, feature, |document| {
         let table = match feature {
             None => table(document.as_table_mut(), "dependencies")?,
             Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
@@ -154,7 +230,7 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
 
         Ok(())
     })?;
-    println!("Added {name} {range} to sharp.toml.");
+    println!("Added {name} {range} to {file}.");
     report(&restored);
 
     Ok(())
@@ -166,6 +242,7 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
 ///
 /// With what `sharp` prints when the file lists no such package, or the rest can't be installed.
 pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(), String> {
+    refuse_at_the_root(workspace)?;
     let mut listed = listed(workspace)?;
     let before = listed.dependencies.len();
     listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
@@ -173,7 +250,7 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
         return Err(format!("sharp.toml has no package \"{name}\"."));
     }
     let restored = restored(workspace, &listed, Mode::Update, Update::Nothing, false)?;
-    edit(workspace, |document| {
+    let file = edit(workspace, feature, |document| {
         let table = match feature {
             None => table(document.as_table_mut(), "dependencies")?,
             Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
@@ -182,7 +259,7 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
 
         Ok(())
     })?;
-    println!("Removed {name} from sharp.toml.");
+    println!("Removed {name} from {file}.");
     report(&restored);
 
     Ok(())
@@ -196,7 +273,13 @@ pub fn remove(workspace: &Path, name: &str, feature: Option<&str>) -> Result<(),
 pub fn update(workspace: &Path, name: Option<&str>) -> Result<(), String> {
     let listed = listed(workspace)?;
     let update = name.map_or(Update::Everything, |name| Update::Only(vec![name.to_owned()]));
-    report(&restored(workspace, &listed, Mode::Update, update, false)?);
+    match scope(workspace)? {
+        Scope::Alone(_) => report(&restored(workspace, &listed, Mode::Update, update, false)?),
+        // An update in a member is the whole lock's, as at the root.
+        Scope::Root(found) | Scope::Member(found, _) => {
+            report(&Report::Many(restored_workspace(&found, None, Mode::Update, &update, false)?));
+        }
+    }
 
     Ok(())
 }
@@ -207,11 +290,27 @@ pub fn update(workspace: &Path, name: Option<&str>) -> Result<(), String> {
 ///
 /// With what `sharp` prints when the project has no lock, or the lock no such package.
 pub fn why_installed(workspace: &Path, name: &str) -> Result<(), String> {
-    let listed = listed(workspace)?;
-    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
-    let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
-    let lines = why(project, &request(project, &listed, Vec::new())?.requires, &lock(workspace)?, name);
-    for line in lines.ok_or_else(|| format!("{LOCK} has no package \"{name}\"."))? {
+    // At the root, each member's chains, from its own part of the lock.
+    let folders: Vec<PathBuf> = match scope(workspace)? {
+        Scope::Root(found) => found.members.into_iter().map(|member| member.folder).collect(),
+        _ => vec![workspace.to_path_buf()],
+    };
+    let mut lines: Vec<String> = Vec::new();
+    for folder in &folders {
+        let listed = listed(folder)?;
+        let manifest = read_sharp_toml(folder)?.unwrap_or_default();
+        let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
+        let found = why(project, &request(project, &listed, Vec::new())?.requires, &lock(folder)?, name);
+        for line in found.into_iter().flatten() {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Err(format!("{LOCK} has no package \"{name}\"."));
+    }
+    for line in lines {
         println!("{line}");
     }
 
@@ -226,7 +325,7 @@ pub fn why_installed(workspace: &Path, name: &str) -> Result<(), String> {
 /// With what `sharp` prints when the project has no lock or a registry can't be read.
 pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), String> {
     const NONE: &str = "sharp.toml has no packages.";
-    if read_packages(workspace)?.is_some_and(|listed| listed.dependencies.is_empty()) {
+    if listed(workspace)?.dependencies.is_empty() {
         println!("{NONE}");
 
         return Ok(());
@@ -241,8 +340,8 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
     }
 
     let listed = listed(workspace)?;
-    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
-    let project = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
+    let project = project_name(workspace)?;
+    let project = project.as_str();
     let cache = cache()?;
     let channels = open(channels(&listed, DateTime::<Utc>::from(SystemTime::now()))?, &cache, &logins(project))
         .map_err(|error| error.to_string())?;
@@ -297,12 +396,18 @@ pub fn list(workspace: &Path, outdated: bool, vulnerable: bool) -> Result<(), St
 }
 
 fn lock(workspace: &Path) -> Result<Lock, String> {
-    match std::fs::read_to_string(workspace.join(LOCK)) {
-        Ok(text) => Lock::parse(&text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(format!("this project has no {LOCK}. Run `sharp restore`, and commit it."))
-        }
-        Err(error) => Err(format!("sharp can't read {LOCK}: {error}.")),
+    let (folder, member) = match scope(workspace)? {
+        Scope::Alone(_) => (workspace.to_path_buf(), None),
+        Scope::Root(found) => (found.root, None),
+        Scope::Member(found, index) => (found.root, found.members.into_iter().nth(index).map(|member| member.path)),
+    };
+    let path = folder.join(LOCK);
+    let text = std::fs::read_to_string(&path).map_err(|_| RestoreError::Missing.to_string())?;
+    let lock = Lock::parse(&text)?;
+
+    match member {
+        Some(path) => lock.environment(&path).ok_or_else(|| RestoreError::Behind.to_string()),
+        None => Ok(lock),
     }
 }
 
@@ -367,11 +472,69 @@ pub fn is_composers(workspace: &Path) -> Result<bool, String> {
 
 /// What `sharp.toml` says about packages, which for a file that says nothing is Packagist and no package.
 fn listed(workspace: &Path) -> Result<Packages, String> {
-    if let Some(listed) = read_packages(workspace)? {
-        return Ok(listed);
+    match scope(workspace)? {
+        Scope::Alone(_) => match read_packages(workspace)? {
+            Some(listed) => Ok(listed),
+            None => no_packages(),
+        },
+        Scope::Root(found) => {
+            let mut all = root_packages(&found)?;
+            for member in &found.members {
+                all.dependencies.extend(member_packages(&found, member)?.dependencies);
+            }
+
+            Ok(all)
+        }
+        Scope::Member(found, index) => {
+            member_packages(&found, found.members.get(index).ok_or_else(|| "no such member".to_owned())?)
+        }
+    }
+}
+
+fn no_packages() -> Result<Packages, String> {
+    mago_database::project::packages("[dependencies]\n")?.ok_or_else(|| "sharp.toml lists no package.".to_owned())
+}
+
+/// What the root's `sharp.toml` says about packages, for every member.
+fn root_packages(found: &Workspace) -> Result<Packages, String> {
+    match listed_packages(&found.settings.table)? {
+        Some(listed) => Ok(listed),
+        None => no_packages(),
+    }
+}
+
+/// The packages `member` lists, picked as the root says.
+fn member_packages(found: &Workspace, member: &Member) -> Result<Packages, String> {
+    let mut packages = root_packages(found)?;
+    packages.dependencies = listed_packages(&member.settings.table)?.map(|own| own.dependencies).unwrap_or_default();
+
+    Ok(packages)
+}
+
+/// Where the packages of the project at `folder` are locked.
+fn scope(folder: &Path) -> Result<Scope, String> {
+    Ok(mago_database::workspace::find(folder)?.unwrap_or_else(|| Scope::Alone(folder.to_path_buf())))
+}
+
+fn project_name(folder: &Path) -> Result<String, String> {
+    if let Scope::Root(found) = scope(folder)? {
+        let workspace = found.settings.table.get("workspace").and_then(|table| table.get("name"));
+
+        return Ok(workspace.and_then(|name| name.as_str()).unwrap_or_default().to_owned());
+    }
+    let manifest = read_sharp_toml(folder)?.unwrap_or_default();
+
+    Ok(manifest.get("name").and_then(Value::as_str).unwrap_or_default().to_owned())
+}
+
+fn refuse_at_the_root(folder: &Path) -> Result<(), String> {
+    if let Scope::Root(found) = scope(folder)? {
+        let members = found.members.iter().map(|member| member.path.as_str()).collect::<Vec<_>>().join(", ");
+
+        return Err(format!("the workspace's root holds no app. Run this in a member: {members}."));
     }
 
-    mago_database::project::packages("[dependencies]\n")?.ok_or_else(|| "sharp.toml lists no package.".to_owned())
+    Ok(())
 }
 
 /// The range that takes `version` and each later one that keeps what it has: `^3.8` of `v3.8.1`.
@@ -388,13 +551,39 @@ fn caret(version: &str) -> String {
 }
 
 /// Changes `sharp.toml`, keeping its comments and its layout.
-fn edit(workspace: &Path, change: impl FnOnce(&mut DocumentMut) -> Result<(), String>) -> Result<(), String> {
-    let path = workspace.join(FILE);
-    let text = std::fs::read_to_string(&path).map_err(|error| format!("sharp can't read {FILE}: {error}."))?;
-    let mut document: DocumentMut = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
-    change(&mut document)?;
+/// Changes the file that holds the project's dependencies table of `feature`, `sharp.toml` or one it includes, and
+/// gives that file's name.
+fn edit(
+    workspace: &Path,
+    feature: Option<&str>,
+    change: impl FnOnce(&mut DocumentMut) -> Result<(), String>,
+) -> Result<String, String> {
+    let read = |path: &Path| -> Result<DocumentMut, String> {
+        let name = relative(workspace, path);
+        let text = std::fs::read_to_string(path).map_err(|error| format!("sharp can't read {name}: {error}."))?;
 
-    std::fs::write(&path, document.to_string()).map_err(|error| format!("sharp can't write {FILE}: {error}."))
+        text.parse().map_err(|error| format!("Failed to parse {name}: {error}"))
+    };
+    let holds = |document: &DocumentMut| match feature {
+        None => document.get("dependencies").is_some(),
+        Some(feature) => document
+            .get("feature")
+            .and_then(|features| features.get(feature))
+            .is_some_and(|feature| feature.get("dependencies").is_some()),
+    };
+    let mut path = workspace.join(FILE);
+    for file in mago_database::workspace::settings(workspace)?.map(|settings| settings.files).unwrap_or_default() {
+        if holds(&read(&file)?) {
+            path = file;
+            break;
+        }
+    }
+    let mut document = read(&path)?;
+    change(&mut document)?;
+    let name = relative(workspace, &path);
+    std::fs::write(&path, document.to_string()).map_err(|error| format!("sharp can't write {name}: {error}."))?;
+
+    Ok(name)
 }
 
 /// The table `name` inside `parent`, made when it is not there.
@@ -410,12 +599,45 @@ fn table<'parent>(parent: &'parent mut Table, name: &str) -> Result<&'parent mut
     entry.as_table_mut().ok_or_else(|| format!("{FILE}'s {name} is a table."))
 }
 
-fn report(restored: &Restored) {
-    let counted = |count: usize| format!("{count} package{}", if count == 1 { "" } else { "s" });
-    if let Some(locked) = restored.locked {
-        println!("Locked {} in sharp.lock.", counted(locked));
+/// What a restore did, of one project or of a workspace.
+enum Report {
+    One(Restored),
+    Many(WorkspaceRestored),
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+fn report(report: &Report) {
+    let restored = match report {
+        Report::One(restored) => {
+            if let Some(locked) = restored.locked {
+                println!("Locked {} in sharp.lock.", counted(locked, "package"));
+            }
+            println!("Installed {}.", counted(restored.installed, "package"));
+
+            return;
+        }
+        Report::Many(restored) => restored,
+    };
+    for path in &restored.joined {
+        println!("{path}: its sharp.lock moved into the root's.");
     }
-    println!("Installed {}.", counted(restored.installed));
+    for (path, name, old, new) in &restored.moved {
+        println!("{path}: {name} moved from {old} to {new}.");
+    }
+    if let Some(locked) = restored.locked {
+        let projects = counted(restored.projects, "project");
+        println!("Locked {} in sharp.lock for {projects}.", counted(locked, "package"));
+    }
+    for (path, installed) in &restored.installed {
+        println!("{path}: installed {}.", counted(*installed, "package"));
+    }
+    for (name, held) in &restored.differ {
+        let held: Vec<String> = held.iter().map(|(version, path)| format!("{version} in {path}")).collect();
+        println!("note: {name} is {}.", held.join(" and "));
+    }
 }
 
 fn restored(
@@ -424,26 +646,25 @@ fn restored(
     mode: Mode,
     update: Update,
     production: bool,
-) -> Result<Restored, String> {
+) -> Result<Report, String> {
+    match scope(workspace)? {
+        Scope::Alone(_) => {}
+        Scope::Root(found) => {
+            return restored_workspace(&found, None, mode, &update, production).map(Report::Many);
+        }
+        Scope::Member(found, index) => {
+            let own = Some((index, packages, update));
+
+            return restored_workspace(&found, own, mode, &Update::Nothing, production).map(Report::Many);
+        }
+    }
     let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
     let name = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
     let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0+no-version-set");
     let autoload = autoload(&manifest);
     let cache = cache()?;
     let request = request(name, packages, platform(&cache)?)?;
-    let sources = packages
-        .dependencies
-        .iter()
-        .filter_map(|dependency| {
-            let (address, folder) = match &dependency.from {
-                Origin::Channel { .. } => return None,
-                Origin::Git(address) | Origin::Archive(address) => (address.clone(), None),
-                Origin::Folder { path, editable } => (path.clone(), Some(*editable)),
-            };
-
-            Some(Source { name: dependency.name.clone(), address, folder })
-        })
-        .collect();
+    let sources = packages.dependencies.iter().filter_map(source).collect();
     let channels = channels(packages, DateTime::<Utc>::from(SystemTime::now()))?;
     let logins = logins(name);
     let project = Project {
@@ -451,11 +672,161 @@ fn restored(
         root: Root { name, version, autoload: &autoload },
         request,
         sources,
+        neighbors: Vec::new(),
         update,
         production,
     };
     project
         .restore(mode, &Store::new(cache.join("files")).logged_in(logins.clone()), || open(channels, &cache, &logins))
+        .map(Report::One)
+        .map_err(|error| error.to_string())
+}
+
+/// The source of a package the project takes from git, a folder or an archive.
+fn source(dependency: &PackageDependency) -> Option<Source> {
+    let (address, folder) = match &dependency.from {
+        Origin::Channel { .. } => return None,
+        Origin::Git(address) | Origin::Archive(address) => (address.clone(), None),
+        Origin::Folder { path, editable } => (path.clone(), Some(*editable)),
+    };
+
+    Some(Source { name: dependency.name.clone(), address, folder })
+}
+
+/// What a member takes from git, folders and archives, its neighbors' own among them.
+#[derive(Default)]
+struct Taken {
+    sources: Vec<Source>,
+    /// The names of those that are members of the workspace.
+    neighbors: Vec<String>,
+    /// The indices of the members it uses.
+    used: Vec<usize>,
+    /// The members on the way to the one being read, which tells a circle.
+    chain: Vec<usize>,
+}
+
+impl Taken {
+    fn by(found: &Workspace, index: usize, own: &Packages) -> Result<Self, String> {
+        let mut taken = Self { chain: vec![index], ..Self::default() };
+        if let Some(member) = found.members.get(index) {
+            taken.read(found, &member.folder, &member.folder, own)?;
+        }
+
+        Ok(taken)
+    }
+
+    /// Adds what the project in `from` lists, read for the member in `app`.
+    fn read(&mut self, found: &Workspace, app: &Path, from: &Path, packages: &Packages) -> Result<(), String> {
+        let nested = from != app;
+        for dependency in &packages.dependencies {
+            // A neighbor's features are its own tests'.
+            if nested && dependency.feature.is_some() {
+                continue;
+            }
+            let Some(mut source) = source(dependency) else {
+                continue;
+            };
+            let at = source.folder.map(|_| normalized(&from.join(&source.address)));
+            let neighbor = at.as_ref().and_then(|at| found.members.iter().position(|member| member.folder == *at));
+            if let Some(at) = &at
+                && nested
+            {
+                source.address = relative(app, at);
+            }
+            if let Some(neighbor) = neighbor {
+                if let Some(start) = self.chain.iter().position(|step| *step == neighbor) {
+                    let circle: Vec<&str> = self
+                        .chain
+                        .iter()
+                        .skip(start)
+                        .chain([&neighbor])
+                        .filter_map(|step| found.members.get(*step).map(|member| member.path.as_str()))
+                        .collect();
+
+                    return Err(format!("members use each other in a circle: {}.", circle.join(", ")));
+                }
+                self.neighbors.push(source.name.clone());
+            }
+            if !self.sources.iter().any(|other| other.name == source.name) {
+                self.sources.push(source);
+            }
+            let Some((neighbor, member)) = neighbor.and_then(|at| Some((at, found.members.get(at)?))) else {
+                continue;
+            };
+            if !self.used.contains(&neighbor) {
+                self.used.push(neighbor);
+            }
+            self.chain.push(neighbor);
+            let own = member_packages(found, member)?;
+            self.read(found, app, &member.folder, &own)?;
+            self.chain.pop();
+        }
+
+        Ok(())
+    }
+}
+
+/// Restores the workspace `found`. `own` is the member the command runs in, with what it asks now and which of its
+/// versions to let go of, and `everyone` which the other members let go of.
+fn restored_workspace(
+    found: &Workspace,
+    own: Option<(usize, &Packages, Update)>,
+    mode: Mode,
+    everyone: &Update,
+    production: bool,
+) -> Result<WorkspaceRestored, String> {
+    let cache = cache()?;
+    let platform = platform(&cache)?;
+    let mut asked = root_packages(found)?;
+    let mut manifests = Vec::new();
+    let mut projects = Vec::new();
+    let mut installs: Vec<usize> = Vec::new();
+    for (index, member) in found.members.iter().enumerate() {
+        let (packages, update) = match &own {
+            Some((at, packages, update)) if *at == index => ((*packages).clone(), update.clone()),
+            _ => (member_packages(found, member)?, everyone.clone()),
+        };
+        let manifest = read_sharp_toml(&member.folder)?.unwrap_or_default();
+        let autoload = autoload(&manifest);
+        let Taken { sources, neighbors, used, .. } = Taken::by(found, index, &packages)?;
+        if own.as_ref().is_none_or(|(at, ..)| *at == index) {
+            installs.push(index);
+            installs.extend(used);
+        }
+        asked.dependencies.extend(packages.dependencies.iter().cloned());
+        manifests.push((manifest, autoload));
+        projects.push((packages, sources, neighbors, update));
+    }
+    let channels = channels(&asked, DateTime::<Utc>::from(SystemTime::now()))?;
+    let name = found.settings.table.get("workspace").and_then(|table| table.get("name"));
+    let logins = logins(name.and_then(|name| name.as_str()).unwrap_or_default());
+
+    let mut members = Vec::new();
+    for (index, ((member, (manifest, autoload)), (packages, sources, neighbors, update))) in
+        found.members.iter().zip(&manifests).zip(projects).enumerate()
+    {
+        let name = manifest.get("name").and_then(Value::as_str).unwrap_or_default();
+        let version = manifest.get("version").and_then(Value::as_str).unwrap_or("1.0.0+no-version-set");
+        members.push(mago_packages::restore::Member {
+            path: member.path.clone(),
+            installs: installs.contains(&index),
+            project: Project {
+                folder: &member.folder,
+                root: Root { name, version, autoload },
+                request: request(name, &packages, platform.clone())?,
+                sources,
+                neighbors,
+                update,
+                production,
+            },
+        });
+    }
+    for path in &found.skipped {
+        println!("{path}: its composer.json lists its packages, so sharp leaves it as it is.");
+    }
+
+    let store = Store::new(cache.join("files")).logged_in(logins.clone());
+    restore_workspace(&found.root, &members, mode, &store, || open(channels, &cache, &logins))
         .map_err(|error| error.to_string())
 }
 

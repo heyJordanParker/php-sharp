@@ -28,6 +28,7 @@ use mago_sharp_bridge::unit;
 
 use crate::commands::compile::read_by_the_last_build;
 use crate::commands::compile::whole_workspace;
+use crate::commands::packages;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::is_code_file;
@@ -90,7 +91,11 @@ pub(crate) struct Changes {
     root: PathBuf,
     also: Vec<PathBuf>,
     configuration: Configuration,
-    settings: [Option<Vec<u8>>; 2],
+    settings: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// The projects of the same workspace that this one builds with.
+    neighbors: Vec<PathBuf>,
+    /// The copies of them in `vendor/`, which each build writes, so a change to one starts none.
+    copies: Vec<PathBuf>,
     sources: WorkspaceMatcher,
     read: BTreeSet<PathBuf>,
     hosts_read: BTreeSet<PathBuf>,
@@ -111,7 +116,14 @@ impl Changes {
         let settings = settings(&root);
         let sources = sources(configuration, &root)?;
         let (sender, events) = mpsc::channel();
-        let project_watch = watch(&sender, &[(root.clone(), RecursiveMode::Recursive)])?;
+        let (neighbors, copies): (Vec<PathBuf>, Vec<PathBuf>) = packages::neighbors(&root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(neighbor, copy)| (real(&neighbor), real(&copy)))
+            .unzip();
+        let watched: Vec<(PathBuf, RecursiveMode)> =
+            std::iter::once(&root).chain(&neighbors).map(|folder| (folder.clone(), RecursiveMode::Recursive)).collect();
+        let project_watch = watch(&sender, &watched)?;
 
         for signal in [libc::SIGTERM, libc::SIGINT] {
             // SAFETY: `end` only calls async-signal-safe functions.
@@ -120,7 +132,9 @@ impl Changes {
 
         Ok(Self {
             also: also.iter().map(|folder| root.join(folder)).collect(),
-            read: SETTINGS.iter().map(|name| root.join(name)).collect(),
+            read: settings.iter().map(|(path, _)| path.clone()).collect(),
+            neighbors,
+            copies,
             hosts_read: BTreeSet::new(),
             hosts_code: Vec::new(),
             outside: BTreeSet::new(),
@@ -145,12 +159,12 @@ impl Changes {
         self.hosts_read = last.hosts.iter().map(|path| real(path)).collect();
         self.hosts_code = last.hosts_code.iter().map(|path| real(path)).collect();
         self.read = last.build.iter().map(|path| real(path)).chain(self.hosts_read.iter().cloned()).collect();
-        self.read.extend(SETTINGS.iter().map(|name| self.root.join(name)));
+        self.read.extend(self.settings.iter().map(|(path, _)| path.clone()));
 
         let folders: BTreeSet<PathBuf> = self
             .read
             .iter()
-            .filter(|path| !path.starts_with(&self.root))
+            .filter(|path| !std::iter::once(&self.root).chain(&self.neighbors).any(|folder| path.starts_with(folder)))
             .filter_map(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
             .map(Path::to_path_buf)
             .collect();
@@ -227,8 +241,15 @@ impl Changes {
             .iter()
             .find(|path| {
                 !path.starts_with(&compiled)
+                    && !self.copies.iter().any(|copy| path.starts_with(copy))
                     && (self.read.contains(*path)
                         || self.also.iter().any(|folder| path.starts_with(folder))
+                        || self.neighbors.iter().any(|neighbor| {
+                            path.strip_prefix(neighbor).is_ok_and(|inside| {
+                                !["vendor", ".sharp", "tests", ".git"].iter().any(|out| inside.starts_with(out))
+                                    && (is_code_file(inside) || inside.ends_with("sharp.toml"))
+                            })
+                        })
                         || self.hosts_code.iter().any(|code| path.starts_with(code) && is_code_file(path))
                         || (entries && path.parent().is_some_and(|folder| self.hosts_read.contains(folder)))
                         || self.sources.classify(path, &folders).is_some())
@@ -237,8 +258,17 @@ impl Changes {
     }
 }
 
-fn settings(root: &Path) -> [Option<Vec<u8>>; 2] {
-    SETTINGS.map(|name| std::fs::read(root.join(name)).ok())
+/// Each file that sets the project at `root`, with what it holds.
+fn settings(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut files: Vec<PathBuf> = SETTINGS.iter().map(|name| root.join(name)).collect();
+    for file in mago_database::workspace::files_read(root) {
+        let file = real(&file);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+
+    files.into_iter().map(|file| (file.clone(), std::fs::read(file).ok())).collect()
 }
 
 fn sources(configuration: &Configuration, root: &Path) -> Result<WorkspaceMatcher, Error> {

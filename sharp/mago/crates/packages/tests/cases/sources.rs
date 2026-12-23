@@ -114,7 +114,7 @@ fn an_editable_folder_is_linked_and_read_as_it_is() {
     for (editable, then) in [(true, "second"), (false, "first")] {
         let project = cache(if editable { "folder-linked" } else { "folder-copied" });
         fs::write(shared.join("src/Says.php"), "first").unwrap();
-        let fetched = [Fetched { package: &package, files: &shared, editable }];
+        let fetched = [Fetched { package: &package, files: &shared, editable, mirrored: false }];
         write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
         fs::write(shared.join("src/Says.php"), "second").unwrap();
@@ -131,7 +131,7 @@ fn installed_versions_gives_a_git_packages_commit() {
     let package = locked(&added.folder, &added.url, &added.h1, added.named.as_deref());
     let project = cache("git-reference-project");
 
-    let fetched = [Fetched { package: &package, files: &added.folder, editable: false }];
+    let fetched = [Fetched { package: &package, files: &added.folder, editable: false, mirrored: false }];
     write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
     let commit = added.url.rsplit_once('#').unwrap().1;
@@ -165,7 +165,7 @@ fn a_source_that_names_no_package_takes_its_key() {
         let package = locked(&folder, "../shared", "", None);
         let project = cache(&format!("{test}-project"));
 
-        let fetched = [Fetched { package: &package, files: &folder, editable: false }];
+        let fetched = [Fetched { package: &package, files: &folder, editable: false, mirrored: false }];
         write(&project, &Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) }, &fetched, false).unwrap();
 
         assert_eq!(package.name, "acme/fork");

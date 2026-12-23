@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use mago_allocator::LocalArena;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_syntax::cst::Node;
 use mago_syntax::parser::parse_file_content;
 use md5::Digest;
@@ -71,6 +72,8 @@ pub struct Fetched<'lock> {
     pub files: &'lock Path,
     /// Whether `vendor/` links to the folder, so an edit there is an edit of the installed package.
     pub editable: bool,
+    /// Whether the folder is a project of the same workspace, which `vendor/` holds as a copy kept up to date.
+    pub mirrored: bool,
 }
 
 /// One package as it is being installed.
@@ -146,7 +149,7 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>], producti
 
     let mut installed = Vec::new();
     for fetched in packages {
-        let Fetched { package, files, editable } = fetched;
+        let Fetched { package, files, editable, mirrored } = fetched;
         let manifest = manifest(package, files)?;
         let folder = vendor.join(&package.name);
         // A folder an earlier restore filled with these very files stays as it is.
@@ -155,7 +158,9 @@ pub fn write(project: &Path, root: &Root<'_>, packages: &[Fetched<'_>], producti
             && before
                 .get(&package.name)
                 .is_some_and(|(version, url)| *version == package.version && *url == package.url && folder.is_dir());
-        if !kept {
+        if *mirrored {
+            mirror(files, &folder)?;
+        } else if !kept {
             remove(&folder)?;
             if *editable {
                 point(files, &folder)?;
@@ -208,6 +213,9 @@ fn manifest(package: &Package, files: &Path) -> Result<Map<String, Value>, Insta
         url: package.url.clone(),
         cause: format!("its composer.json can't be read: {cause}"),
     };
+    if let Some(manifest) = crate::source::sharp_manifest(files).map_err(refused)? {
+        return Ok(manifest);
+    }
     match fs::read(files.join("composer.json")) {
         Ok(text) => serde_json::from_slice(&text).map_err(|error| refused(error.to_string())),
         // A source with no `composer.json` is the files alone.
@@ -262,6 +270,76 @@ fn remove(path: &Path) -> Result<(), InstallError> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(unwritten(path)(error)),
         _ => Ok(()),
     }
+}
+
+/// What the copy of a neighbor in `vendor/` leaves out.
+const LEFT_OUT: [&str; 4] = ["vendor", ".sharp", "tests", ".env"];
+
+/// Makes `to` the copy of the project in `from`.
+///
+/// Each file whose size or time changed is copied, and each one the project no longer has is deleted. A copied file is
+/// read-only, as a Go module's cache is, so no edit goes to it.
+///
+/// # Errors
+///
+/// When a file can't be read or written.
+pub fn mirror(from: &Path, to: &Path) -> Result<(), InstallError> {
+    if fs::symlink_metadata(to).is_ok_and(|found| !found.is_dir()) {
+        remove(to)?;
+    }
+    mirror_folder(from, to, true)
+}
+
+fn mirror_folder(from: &Path, to: &Path, top: bool) -> Result<(), InstallError> {
+    fs::create_dir_all(to).map_err(unwritten(to))?;
+    let mut held = HashSet::default();
+    for entry in fs::read_dir(from).map_err(unwritten(from))? {
+        let entry = entry.map_err(unwritten(from))?;
+        let name = entry.file_name();
+        if top && LEFT_OUT.iter().any(|left| name == *left) {
+            continue;
+        }
+        let (source, target) = (entry.path(), to.join(&name));
+        held.insert(name);
+        let kind = entry.file_type().map_err(unwritten(&source))?;
+        if kind.is_dir() {
+            if fs::symlink_metadata(&target).is_ok_and(|found| !found.is_dir()) {
+                remove(&target)?;
+            }
+            mirror_folder(&source, &target, false)?;
+            continue;
+        }
+
+        let found = fs::symlink_metadata(&source).map_err(unwritten(&source))?;
+        let written = found.modified().map_err(unwritten(&source))?;
+        let same = fs::symlink_metadata(&target).is_ok_and(|copy| {
+            copy.file_type() == found.file_type()
+                && copy.len() == found.len()
+                && copy.modified().is_ok_and(|copied| copied == written)
+        });
+        if same {
+            continue;
+        }
+        remove(&target)?;
+        if kind.is_symlink() {
+            link(&source, &target)?;
+            continue;
+        }
+        fs::copy(&source, &target).map_err(unwritten(&target))?;
+        let copy = fs::File::options().write(true).open(&target).map_err(unwritten(&target))?;
+        copy.set_modified(written).map_err(unwritten(&target))?;
+        let mut permissions = found.permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&target, permissions).map_err(unwritten(&target))?;
+    }
+    for entry in fs::read_dir(to).map_err(unwritten(to))? {
+        let entry = entry.map_err(unwritten(to))?;
+        if !held.contains(&entry.file_name()) {
+            remove(&entry.path())?;
+        }
+    }
+
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), InstallError> {
