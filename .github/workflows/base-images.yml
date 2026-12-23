@@ -57,6 +57,8 @@ jobs:
           - library/mysql:8.4
           - library/postgres:17-alpine
           - library/redis:7
+          # The PHP sharp.yml's SPEED times the library's functions against, which sharp/bin/library-speed pins.
+          - library/php:8.5-cli
     steps:
       # Each source serves Docker Hub's image under the same index digest, so the first that answers gives
       # the same copy. ECR Public answered "Data limit exceeded" to this job on 2026-10-16, five times in a
