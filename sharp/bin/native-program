@@ -39,7 +39,7 @@ export SHARP_SYSTEM_LIBRARIES
 # built before it could no longer load them.
 "$root/sharp/bin/build-mago" --bin --features mago/native
 "$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm
-sharp="$build/mago/debug/sharp"
+sharp="$build/mago-native/debug/sharp"
 
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
@@ -298,4 +298,4 @@ fi
 echo "The native program's numbers, control flow and methods ran as expected."
 
 cd "$root"
-"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES"
+"$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
