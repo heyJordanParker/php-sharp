@@ -114,7 +114,7 @@ This takes the save to about 1.0 s, not to 0.35 s. The other time is reading the
 
 ## Done when
 
-On the published release, median of 5 saves of a one-line edit, with the load beside it and 0.24.120 measured in the same session:
+Before the push to `master`, on the `sharp` its CI run built, median of 5 saves of a one-line edit, with the load beside it and 0.24.120 measured in the same session:
 
 1. On the frozen project, `sharp build` takes at least 0.9 s less than 0.24.120.
 2. On the generated project with 3,404 classes that builds clean, it takes at least 0.15 s less.
@@ -125,3 +125,4 @@ On the published release, median of 5 saves of a one-line edit, with the load be
 ## Revisions
 
 1. First version.
+2. Every check runs before the push to `master`, in place of on the published release.
