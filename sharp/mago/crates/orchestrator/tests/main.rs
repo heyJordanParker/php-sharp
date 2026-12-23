@@ -5,6 +5,7 @@ mod codex;
 mod compile;
 mod incremental_analysis;
 mod orchestrator;
+mod reach;
 
 /// The prelude a user's `mago` decodes, which mago-prelude encodes, so every test analyzes against it.
 #[allow(clippy::expect_used)]

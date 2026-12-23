@@ -24,6 +24,7 @@ pub mod issue;
 pub mod metadata;
 pub mod misc;
 pub mod populator;
+pub mod reach;
 pub mod reference;
 pub mod scanner;
 pub mod signature;
