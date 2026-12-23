@@ -349,8 +349,9 @@ impl Project<'_> {
         let mut hasher = Sha256::new();
         add(&mut hasher, line.as_bytes());
         add(&mut hasher, consts::VERSION.as_bytes());
-        for lock in ["composer.lock", "sharp.lock"] {
-            add(&mut hasher, &std::fs::read(self.root.join(lock)).unwrap_or_default());
+        let locks = ["composer.lock", "sharp.lock"].map(|lock| self.root.join(lock));
+        for read in locks.into_iter().chain(mago_database::workspace::files_read(self.root)) {
+            add(&mut hasher, &std::fs::read(read).unwrap_or_default());
         }
         for patterns in [&step.task.inputs, &step.task.outputs] {
             if patterns.is_empty() {

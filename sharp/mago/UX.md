@@ -16,6 +16,14 @@ Goes to: the project with its sharp.toml.
 Sees: `sharp restore` prints "Locked 2 packages in sharp.lock." when it writes the lock, then "Installed 2 packages.", and exits 0. `--locked` stops when the lock is missing or behind sharp.toml. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with its packages installed.
 
+## Install the packages of a workspace
+Sees: `sharp restore` at the root prints "Locked 14 packages in sharp.lock for 3 projects.", "services/api: installed 9 packages." for each project, and each package held at two versions, as "note: psr/log is 2.0.0 in services/billing and 3.0.2 in services/jobs.", and exits 0. A project copied out of its workspace alone prints that the workspace's sharp.toml is missing, and exits 1.
+Goes to: every project with its packages installed.
+
+## Build a workspace
+Sees: `sharp build` at the root prints "services/api:" before each project's own lines, builds every project even when one fails, ends with "Built 2 of 3 projects.", and exits 1 if any failed. `sharp test` and `sharp format` do the same. A command that needs one app prints the projects to run it in, and exits 1. A build error in a neighbor's copy names the neighbor's own file.
+Goes to: each project's own .sharp/.
+
 ## Add a package
 Sees: `sharp add package psr/log` prints "Added psr/log ^3.0 to sharp.toml." and "Installed 1 package.", and exits 0. A package no registry has prints `packagist.org has no package "nope/nope".`, and exits 1. A project with packages in composer.json prints Composer's progress.
 Goes to: the project with the package in sharp.toml and sharp.lock.

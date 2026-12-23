@@ -1490,6 +1490,49 @@ check_new_project() {
   fi
 }
 
+# A workspace of a web app, a console app and a library the web app uses: restore, build, test and a task of an included
+# file at the root, with one sharp.lock, then the web app built from a folder inside it after an edit in the library.
+check_workspace() {
+  local scratch="$TMPDIR/workspace" shop install sharp said
+  rm -rf "$scratch"
+  shop="$scratch/shop"
+  mkdir -p "$shop/config" "$shop/services/billing/app"
+  install=$(lay_out_install "$scratch/install")
+  sharp=("$install/bin/sharp" --no-version-check --colors never)
+  printf '%s\n' 'include = ["config/tasks.toml"]' '' '[workspace]' 'name = "acme/shop"' 'members = ["services/*"]' \
+    > "$shop/sharp.toml"
+  printf '%s\n' '[tasks]' 'greet = "echo hello from the root"' > "$shop/config/tasks.toml"
+  printf '%s\n' '[workspace]' 'name = "acme/billing"' 'namespace = "Acme.Billing"' 'root = "../.."' 'library = true' \
+    > "$shop/services/billing/sharp.toml"
+  printf '%s\n' 'namespace Acme.Billing;' '' 'module' '{}' > "$shop/services/billing/app/Module.sharp"
+  printf '%s\n' 'namespace Acme.Billing;' '' 'public class Money' '{' '    public string label() => "billed";' '}' \
+    > "$shop/services/billing/app/Money.sharp"
+  if ! (cd "$shop/services" && "${sharp[@]}" new web api && "${sharp[@]}" new console jobs); then
+    failed+=("sharp new in a workspace")
+    return
+  fi
+  printf '%s\n' '"acme/billing" = { path = "../billing" }' >> "$shop/services/api/sharp.toml"
+  sed -e 's/title: "api"/title: new Money().label()/' \
+    -e 's/^import Sharp.Net.HttpContext;/import Acme.Billing.Money;\nimport Sharp.Net.HttpContext;/' \
+    "$shop/services/api/app/Home/HomeRoutes.sharp" > "$scratch/HomeRoutes.sharp"
+  cp "$scratch/HomeRoutes.sharp" "$shop/services/api/app/Home/HomeRoutes.sharp"
+  if ! "${sharp[@]}" --workspace "$shop" restore || ! "${sharp[@]}" --workspace "$shop" build \
+    || ! "${sharp[@]}" --workspace "$shop" test || [[ $(find "$shop" -name sharp.lock) != "$shop/sharp.lock" ]]; then
+    failed+=("sharp restore, build and test at a workspace's root")
+    return
+  fi
+  said=$("${sharp[@]}" --workspace "$shop" task greet) || true
+  if [[ $said != *"hello from the root"* ]]; then
+    failed+=("sharp task at a workspace's root runs a task of an included file")
+  fi
+  sed 's/"billed"/"billed again"/' "$shop/services/billing/app/Money.sharp" > "$scratch/Money.sharp"
+  cp "$scratch/Money.sharp" "$shop/services/billing/app/Money.sharp"
+  if ! (cd "$shop/services/api/app" && "${sharp[@]}" build) \
+    || ! grep -q 'billed again' "$shop/services/api/vendor/acme/billing/app/Money.sharp"; then
+    failed+=("a build in a member reads what its neighbor holds now")
+  fi
+}
+
 # `sharp test` runs the tests on the engine of its own install, as a release archive lays it out: bin/sharp beside
 # libexec/sharp/ with the engine, php-http and Composer. Prints the install's folder, $1.
 lay_out_install() {
@@ -1525,6 +1568,8 @@ check_library_tests() {
 
 if $projects; then
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
+  ready_unit "$unit"
+  add_unit 1 "a workspace of three projects under one sharp.lock" '' "$root" check_workspace
   ready_unit "$unit"
   add_unit 1 "sharp test in sharp/composer" '' "$root" check_library_tests
   ready_unit "$unit"

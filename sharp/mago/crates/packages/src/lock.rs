@@ -134,6 +134,59 @@ impl Lock {
         Self { version: FORM, environments, packages }
     }
 
+    /// The lock of a workspace, whose environment of each name holds what that project's own lock would. A package
+    /// two of them pin alike is written once.
+    #[must_use]
+    pub fn joined(projects: &BTreeMap<String, Lock>) -> Self {
+        let mut packages: Vec<Package> = Vec::new();
+        for package in projects.values().flat_map(|lock| &lock.packages) {
+            let package = Package { features: Vec::new(), ..package.clone() };
+            if !packages.contains(&package) {
+                packages.push(package);
+            }
+        }
+        packages.sort_by(|a, b| (&a.name, &a.version, &a.url).cmp(&(&b.name, &b.version, &b.url)));
+
+        let entry = |package: &Package| {
+            let mut entry = BTreeMap::from([("composer".to_owned(), package.name.clone())]);
+            // A name the lock holds twice is told apart by its version and address.
+            if packages.iter().filter(|other| other.name == package.name).count() > 1 {
+                entry.insert("version".to_owned(), package.version.clone());
+                entry.insert("url".to_owned(), package.url.clone());
+            }
+            if !package.features.is_empty() {
+                entry.insert("features".to_owned(), package.features.join(","));
+            }
+
+            entry
+        };
+        let environments = projects
+            .iter()
+            .map(|(name, lock)| (name.clone(), Environment { packages: lock.packages.iter().map(entry).collect() }))
+            .collect();
+
+        Self { version: FORM, environments, packages }
+    }
+
+    /// The lock of the environment `name` alone, as its project's own lock would be, or `None` when this lock has no
+    /// such environment.
+    #[must_use]
+    pub fn environment(&self, name: &str) -> Option<Self> {
+        let packages = self.environments.get(name)?.packages.iter().filter_map(|entry| {
+            let is = |key: &str, value: &str| entry.get(key).is_none_or(|written| written == value);
+            let package = self.packages.iter().find(|package| {
+                entry.get("composer") == Some(&package.name)
+                    && is("version", &package.version)
+                    && is("url", &package.url)
+            })?;
+            let features = entry.get("features").map(|features| features.split(',').map(str::to_owned).collect());
+
+            Some(Package { features: features.unwrap_or_default(), ..package.clone() })
+        });
+
+        Some(Self::new(packages.collect()))
+    }
+
     /// Reads the text of a `sharp.lock`.
     ///
     /// # Errors
@@ -185,7 +238,9 @@ impl Lock {
             return false;
         };
         // The locked releases are the only ones there are, so no channel is read and no date or advisory applies.
-        let locked_only = Request { fixed, ..request.clone() };
+        let now = &request.fixed;
+        let locked = fixed.into_iter().filter(|(name, _)| now.iter().all(|(fixed, _)| fixed != name));
+        let locked_only = Request { fixed: locked.chain(now.clone()).collect(), ..request.clone() };
 
         pins_hold
             && solve(&locked_only, &[]).is_ok_and(|chosen| {

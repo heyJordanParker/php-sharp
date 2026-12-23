@@ -15,6 +15,8 @@ use std::path::Path;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::workspace;
+
 /// The file that holds a PHP# project's settings.
 pub const FILE: &str = "sharp.toml";
 
@@ -32,7 +34,7 @@ const CONTAINER_KEYS: [&str; 9] =
     ["base-image", "env", "labels", "platforms", "ports", "registry", "repository", "tags", "user"];
 
 /// The keys of `sharp.toml`'s `[workspace]` table.
-const WORKSPACE_KEYS: [&str; 4] = ["name", "version", "namespace", "exclude"];
+const WORKSPACE_KEYS: [&str; 6] = ["name", "version", "namespace", "exclude", "library", "root"];
 
 /// The keys of a `composer.json` that `sharp.toml` replaced, so a `composer.json` beside it holds none.
 const REPLACED_KEYS: [&str; 6] = ["name", "version", "type", "autoload", "autoload-dev", "extra"];
@@ -81,14 +83,10 @@ pub struct TaskArgument {
 ///
 /// When `sharp.toml` can't be read or parsed, or a task of it can't.
 pub fn read_tasks(directory: &Path) -> Result<BTreeMap<String, Task>, String> {
-    let text = match std::fs::read_to_string(directory.join(FILE)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => return Err(format!("Failed to read {FILE}: {error}")),
-    };
-    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
-
-    tasks(&table)
+    match workspace::settings(directory)? {
+        Some(settings) => tasks(&settings.table),
+        None => Ok(BTreeMap::new()),
+    }
 }
 
 /// The tables of `sharp.toml` that list packages and say how they are picked.
@@ -151,13 +149,10 @@ pub struct Packages {
 ///
 /// As [`read_sharp_toml`], and when a table of packages holds what it doesn't take.
 pub fn read_packages(directory: &Path) -> Result<Option<Packages>, String> {
-    if read_sharp_toml(directory)?.is_none() {
-        return Ok(None);
+    match workspace::settings(directory)? {
+        Some(settings) => listed_packages(&settings.table),
+        None => Ok(None),
     }
-    let text =
-        std::fs::read_to_string(directory.join(FILE)).map_err(|error| format!("Failed to read {FILE}: {error}"))?;
-
-    packages(&text)
 }
 
 /// The packages the `sharp.toml` whose text is `text` lists.
@@ -166,7 +161,19 @@ pub fn read_packages(directory: &Path) -> Result<Option<Packages>, String> {
 ///
 /// As [`read_packages`].
 pub fn packages(text: &str) -> Result<Option<Packages>, String> {
-    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+    listed_packages(&parsed(text)?)
+}
+
+fn parsed(text: &str) -> Result<toml::Table, String> {
+    text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))
+}
+
+/// The packages the settings `table` list.
+///
+/// # Errors
+///
+/// As [`read_packages`].
+pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> {
     let empty = toml::Table::new();
     let workspace = table.get("workspace").and_then(toml::Value::as_table).unwrap_or(&empty);
     let said = PACKAGE_TABLES.iter().any(|name| table.contains_key(*name))
@@ -359,10 +366,8 @@ fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
 /// When `sharp.toml` or the `composer.json` beside it can't be read or parsed, when `sharp.toml` holds a table or a key
 /// it doesn't take, or when `composer.json` holds a key that `sharp.toml` replaced.
 pub fn read_sharp_toml(directory: &Path) -> Result<Option<Value>, String> {
-    let text = match std::fs::read_to_string(directory.join(FILE)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Failed to read {FILE}: {error}")),
+    let Some(settings) = workspace::settings(directory)? else {
+        return Ok(None);
     };
     let composer = match std::fs::read(directory.join("composer.json")) {
         Ok(bytes) => Some(
@@ -373,7 +378,7 @@ pub fn read_sharp_toml(directory: &Path) -> Result<Option<Value>, String> {
         Err(error) => return Err(format!("Failed to read composer.json: {error}")),
     };
 
-    manifest(&text, composer.as_ref()).map(Some)
+    manifest_of(&settings.table, composer.as_ref()).map(Some)
 }
 
 /// The manifest of the project whose `sharp.toml` is `text` and whose `composer.json` is `composer`, if it has one.
@@ -382,7 +387,10 @@ pub fn read_sharp_toml(directory: &Path) -> Result<Option<Value>, String> {
 ///
 /// As [`read_sharp_toml`].
 pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
-    let table: toml::Table = text.parse().map_err(|error| format!("Failed to parse {FILE}: {error}"))?;
+    manifest_of(&parsed(text)?, composer)
+}
+
+fn manifest_of(table: &toml::Table, composer: Option<&Value>) -> Result<Value, String> {
     for name in table.keys() {
         if !TABLES.contains(&name.as_str()) && !PACKAGE_TABLES.contains(&name.as_str()) {
             let takes = [&TABLES[..], &PACKAGE_TABLES[..]].concat().join(", ");
@@ -408,7 +416,12 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     if namespace.split('.').any(str::is_empty) {
         return Err(format!("{FILE}'s [workspace] namespace `{namespace}` is no namespace. Write it as `Acme.Shop`."));
     }
-    tasks(&table)?;
+    tasks(table)?;
+    let library = match workspace.get("library") {
+        None => false,
+        Some(toml::Value::Boolean(library)) => *library,
+        Some(_) => return Err(format!("{FILE}'s [workspace] library is true or false.")),
+    };
     let version = workspace_string(workspace, "version")?;
     let exclude = match workspace.get("exclude") {
         None => Vec::new(),
@@ -425,7 +438,8 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
     if let Some(version) = version {
         manifest.insert("version".to_owned(), Value::String(version));
     }
-    manifest.insert("type".to_owned(), Value::String("project".to_owned()));
+    let kind = if library { "library" } else { "project" };
+    manifest.insert("type".to_owned(), Value::String(kind.to_owned()));
     let mut autoload = Map::new();
     autoload.insert("psr-4".to_owned(), psr4(&format!("{}\\", namespace.replace('.', "\\")), "app/"));
     if !exclude.is_empty() {
@@ -472,7 +486,7 @@ pub fn manifest(text: &str, composer: Option<&Value>) -> Result<Value, String> {
         let Some(composer) = composer.as_object() else {
             return Err("composer.json is a JSON object.".to_owned());
         };
-        let lists = packages(text)?.is_some();
+        let lists = listed_packages(table)?.is_some();
         for (key, value) in composer {
             if lists && ["require", "require-dev"].contains(&key.as_str()) {
                 return Err("this project lists packages in both sharp.toml and composer.json. Keep one.".to_owned());

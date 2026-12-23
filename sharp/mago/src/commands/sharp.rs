@@ -30,6 +30,7 @@ use crate::commands::generate_key::GenerateKeyCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::list_files::ListFilesCommand;
 use crate::commands::machine::MachineCommand;
+use crate::commands::members::project_folder;
 use crate::commands::r#move::MoveCommand;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::outline::OutlineCommand;
@@ -441,13 +442,13 @@ impl SharpCommand {
 
                 (!command.scaffolds_from_a_model(&folder)).then(|| Ok(command.execute(&folder, SystemTime::now())))
             }
-            Self::Restore(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::Remove(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::Update(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::List(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::Why(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::Auth(command) => Some(Ok(command.execute(&current_folder(workspace)))),
-            Self::Add(command) => Some(Ok(command.execute(&current_folder(workspace)))),
+            Self::Restore(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Remove(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Update(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::List(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Why(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Auth(command) => Some(Ok(command.execute(&project_folder(workspace)))),
+            Self::Add(command) => Some(Ok(command.execute(&project_folder(workspace)))),
             _ => None,
         }
     }

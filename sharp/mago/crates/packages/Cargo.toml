@@ -27,7 +27,7 @@ ureq = { workspace = true }
 version-ranges = { workspace = true }
 zip = { workspace = true }
 mago-allocator = { workspace = true }
-mago-database = { workspace = true }
+mago-database = { workspace = true, features = ["loader"] }
 mago-syntax = { workspace = true }
 md-5 = { workspace = true }
 rayon = { workspace = true }
