@@ -195,7 +195,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             layout.cases.push(case.as_pointer_value());
         }
     }
-    let exception = ExceptionLayout::new(context, module, runtime)?;
+    let exception = ExceptionLayout::new(context, module, &counting)?;
     let literal = literal_table(context, module)?;
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
@@ -277,11 +277,11 @@ fn exception_slots(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let pointer = context.ptr_type(AddressSpace::default());
     let text = text_type(context);
 
-    vec![integer.into(), pointer.into(), integer.into(), text.into(), text.into(), text.into(), integer.into()]
+    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
 }
 
 /// The exception object, as sharp/runtime reads it: the count and table of every object, its type, the type's name,
-/// its message, its file and its line.
+/// its message, a `string` it holds, its file and its line.
 #[derive(Clone, Copy)]
 struct ExceptionLayout<'context> {
     object: StructType<'context>,
@@ -295,15 +295,22 @@ impl<'context> ExceptionLayout<'context> {
     const FILE: u32 = 5;
     const LINE: u32 = 6;
 
-    fn new(context: &'context Context, module: &Module<'context>, runtime: Runtime<'context>) -> Result<Self, Failure> {
+    fn new(
+        context: &'context Context,
+        module: &Module<'context>,
+        counting: &Counting<'context, '_>,
+    ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let object = context.struct_type(&exception_slots(context), false);
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let drop = module.add_function("drop.exception", signature, Some(Linkage::Internal));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(drop, "entry"));
-        let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?;
-        builder.build_call(runtime.free, &[held.into()], "")?;
+        let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
+        let slot = builder.build_struct_gep(object, held, Self::MESSAGE, "")?;
+        let message = builder.build_load(pointer, slot, "")?;
+        builder.build_call(counting.release, &[message.into()], "")?;
+        builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
         let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value()]);
         let table = module.add_global(entries.get_type(), None, "table");
@@ -431,7 +438,8 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        for (index, kind) in (before..).zip(fields) {
+        let message = (before == EXCEPTION_HEADER).then_some((ExceptionLayout::MESSAGE, Type::Text));
+        for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
             if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
@@ -652,7 +660,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Try { body, catches, finally } => return self.attempt(body, catches, finally),
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
-                self.write_text(exception.into_pointer_value(), ExceptionLayout::MESSAGE, message)?;
+                let mark = self.kept.len();
+                self.keep(exception);
+                let message = self.value(message)?;
+                self.kept.truncate(mark);
+                let slot = self.message_slot(exception.into_pointer_value())?;
+                self.store(slot, message)?;
                 self.release(exception)?;
             }
         }
@@ -965,7 +978,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// A new exception of `kind`, at the site being written.
-    fn thrown(&self, kind: Exception, message: &[u8]) -> Result<PointerValue<'context>, Failure> {
+    fn thrown(&self, kind: Exception, message: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
@@ -973,9 +986,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
         self.builder.build_store(table, layout.table)?;
         self.describe(object, kind.tag(), kind.name().as_bytes())?;
-        self.write_text(object, ExceptionLayout::MESSAGE, message)?;
+        let slot = self.message_slot(object)?;
+        self.builder.build_store(slot, message)?;
 
         Ok(object)
+    }
+
+    /// The slot of an exception object that holds its message.
+    fn message_slot(&self, object: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        Ok(self.builder.build_struct_gep(self.exception.object, object, ExceptionLayout::MESSAGE, "")?)
     }
 
     /// Writes an exception's tag, its type's name, and the file and line of the site being written.
@@ -1042,7 +1061,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
         self.builder.build_conditional_branch(fails, throws, goes_on)?;
         self.builder.position_at_end(throws);
-        let exception = self.thrown(of.0, of.1.as_bytes())?;
+        let exception = self.thrown(of.0, self.literal(of.1.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
 
@@ -1091,7 +1110,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_store(self.locals[local.0], value)?;
                 held
             }
-            Expression::Exception(kind, message) => self.thrown(*kind, message)?.into(),
+            Expression::Exception(kind, message) => {
+                let message = self.value(message)?.into_pointer_value();
+                self.thrown(*kind, message)?.into()
+            }
+            Expression::ExceptionMessage(exception) => {
+                let exception = self.value(exception)?;
+                let slot = self.message_slot(exception.into_pointer_value())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let message = self.builder.build_load(pointer, slot, "")?;
+                self.retain(message)?;
+                self.release(exception)?;
+                message
+            }
             Expression::At(site, expression) => {
                 let outer = self.site.replace(site);
                 let value = self.expression(expression);
