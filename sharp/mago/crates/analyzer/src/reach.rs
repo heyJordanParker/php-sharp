@@ -3,6 +3,10 @@
 //! It is rapid type analysis: a call through an interface or an open class reaches only the classes reached code
 //! creates, and a class the container builds takes the services its modules bind.
 
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
@@ -15,6 +19,7 @@ use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::union::TUnion;
+use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_word::Word;
@@ -36,12 +41,16 @@ pub struct Reach {
     pub symbols: HashSet<SymbolIdentifier>,
     /// Each class-like an object of which reached code can create.
     pub created: WordSet,
+    /// Each module file whose binding serves a class the container builds.
+    pub modules: HashSet<FileId>,
 }
 
 /// The references of an analysis by where each is made, built once and walked from any test.
 pub struct ReferenceGraph<'codebase> {
     codebase: &'codebase CodebaseMetadata,
     references: HashMap<SymbolIdentifier, Vec<(SymbolIdentifier, SymbolReferenceKind)>>,
+    /// The hash of each declaration: a member's covers its body, and a class-like's only its declaration.
+    definitions: HashMap<SymbolIdentifier, u64>,
 }
 
 impl<'codebase> ReferenceGraph<'codebase> {
@@ -57,7 +66,33 @@ impl<'codebase> ReferenceGraph<'codebase> {
             }
         });
 
-        Self { codebase, references }
+        Self { codebase, references, definitions: definition_hashes(codebase) }
+    }
+
+    /// One hash of everything `reach` holds, the same as long as none of it changes, wherever it sits in its file.
+    #[must_use]
+    pub fn fingerprint(&self, reach: &Reach) -> u64 {
+        let mut parts: Vec<(&[u8], &[u8], u64)> = reach
+            .symbols
+            .iter()
+            .filter_map(|symbol| {
+                let hash = self.definitions.get(symbol)?;
+
+                Some((symbol.0.as_bytes(), symbol.1.as_bytes(), *hash))
+            })
+            .chain(reach.modules.iter().filter_map(|file| {
+                let signature = self.codebase.get_file_signature(file)?;
+
+                Some((&b""[..], &b""[..], signature.hash))
+            }))
+            .collect();
+        parts.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        for part in &parts {
+            part.hash(&mut hasher);
+        }
+
+        hasher.finish()
     }
 
     /// Everything the test `method` of the class keyed `class` can reach, with the services its file's test module,
@@ -178,6 +213,9 @@ impl Walk<'_, '_> {
                     self.create(one);
                 }
                 Dependency::Expression(lambda) => self.visit((empty_word(), lambda)),
+                Dependency::Module(file) => {
+                    self.reach.modules.insert(file);
+                }
             }
         }
     }
@@ -264,6 +302,28 @@ impl Walk<'_, '_> {
             })
         })
     }
+}
+
+fn definition_hashes(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, u64> {
+    let mut hashes = HashMap::default();
+    for node in codebase.file_signatures.values().flat_map(|signature| &signature.ast_nodes) {
+        let class = codebase.class_key(node.name);
+        if node.is_function || codebase.get_class_like(class).is_none() {
+            hashes.insert((empty_word(), node.name), node.hash);
+            continue;
+        }
+        hashes.insert((class, empty_word()), node.signature_hash);
+        let metadata = codebase.get_class_like(class);
+        for member in &node.children {
+            let name = match metadata {
+                Some(metadata) if member.is_function => metadata.method_key(member.name),
+                _ => member.name,
+            };
+            hashes.insert((class, name), member.hash);
+        }
+    }
+
+    hashes
 }
 
 /// The classes `type` names, its type arguments' and elements' included.

@@ -19,6 +19,11 @@ use mago_word::word;
 /// What the test `App\Tests::run` reaches in the PHP# file `code` of the namespace `App`, with the bindings
 /// `bindings` in its base module.
 fn reached(code: &str, bindings: &str) -> Reach {
+    walked(code, bindings).0
+}
+
+/// What [`reached`] gives, with the hash of it.
+fn walked(code: &str, bindings: &str) -> (Reach, u64) {
     let mut database = Database::new(DatabaseConfiguration {
         workspace: Cow::Owned(Path::new("/test").to_path_buf()),
         paths: vec![Cow::Borrowed(b"src")],
@@ -44,7 +49,11 @@ fn reached(code: &str, bindings: &str) -> Reach {
     );
     service.analyze().expect("the files analyze");
 
-    ReferenceGraph::new(service.codebase(), service.symbol_references()).reach(word("App\\Tests"), word("run"))
+    let graph = ReferenceGraph::new(service.codebase(), service.symbol_references());
+    let reach = graph.reach(word("App\\Tests"), word("run"));
+    let fingerprint = graph.fingerprint(&reach);
+
+    (reach, fingerprint)
 }
 
 fn reaches(reach: &Reach, class: &str, method: &str) -> bool {
@@ -121,4 +130,22 @@ fn a_program_the_test_names_is_built_and_runs_its_main() {
 
     assert!(reaches(&reach, "App\\Web", "main"));
     assert!(reaches(&reach, "App\\RealSender", "send"));
+}
+
+#[test]
+fn the_hash_changes_only_with_what_the_test_reaches() {
+    let hash = |price: &str, net: &str, bindings: &str| {
+        let code = format!(
+            "{SENDERS}public class Price\n{{\n    public int withTax() => {price};\n    public int net() => {net};\n}}\n\npublic class Tests\n{{\n    public Tests(private Sender sender) {{}}\n    public int run() => new Price().withTax() + this.sender.send();\n}}\n"
+        );
+
+        walked(&code, bindings).1
+    };
+    let real = "    singleton Sender = RealSender;";
+    let first = hash("2", "1", real);
+
+    assert_eq!(first, hash("2", "1", real));
+    assert_eq!(first, hash("2", "7", real), "`net` is not reached");
+    assert_ne!(first, hash("3", "1", real), "`withTax` is reached");
+    assert_ne!(first, hash("2", "1", "    singleton Sender = FakeSender;"), "the binding is reached");
 }

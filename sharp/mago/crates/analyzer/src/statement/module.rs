@@ -515,6 +515,8 @@ pub(crate) enum Dependency {
     Class(Word),
     /// A binding's expression, by the name of the lambda it is scanned as.
     Expression(Word),
+    /// The file of a module whose binding serves one of them.
+    Module(FileId),
 }
 
 /// The services the tests of one file get: its test module's, or else the base modules'.
@@ -554,6 +556,7 @@ impl<'ctx> TestServices<'ctx> {
             if !seen.insert(std::ptr::from_ref(node.1)) {
                 continue;
             }
+            found.push(Dependency::Module(node.0.span.file_id));
             if let BindingValueMetadata::Expression(lambda) = &node.1.value {
                 found.push(Dependency::Expression(*lambda));
             }
