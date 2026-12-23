@@ -238,6 +238,8 @@ jobs:
             /.gitignore
             /sharp/.gitignore
             /sharp/.cargo/
+            # The LLVM NATIVE installs, which this checkout serves too.
+            /sharp/llvm/
             /sharp/mago/
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
@@ -1429,6 +1431,44 @@ jobs:
         with:
           end: true
 
+  # The native compiler, which no released sharp links yet, built, linted and tested on each Linux platform, as
+  # sharp/bin/native-program explains. MAC_TESTS runs the same script on macOS.
+  NATIVE:
+    name: NATIVE (${{ matrix.architecture }})
+    needs: CHANGES
+    if: *land
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, architecture: x86_64 }
+          - { runner: ubuntu-24.04-arm, architecture: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+    steps:
+      - *linux-checkout
+      - *linux-checkout-again
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - *log-in-to-ghcr
+      - name: Build the engine sharp links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/docker/run sharp/bin/build-mago --engine --debug
+      - name: Compile a program with the native compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
+          sharp/bin/native-program
+      - *write-usage
+
   # php-http of each Linux platform, built against the engine mago links, as soon as that engine is built. The runtime
   # image copies the php-http as it is, and release.yml's archive takes it from the land run, kept as long as a
   # release can read it, so the two hold one binary, as they hold one sharp (#2825). IMAGE and ARCHIVE download it,
@@ -1844,7 +1884,7 @@ jobs:
     runs-on: ${{ vars.MAC_RUNNER || 'macos-15' }}
     # The last 5 green staging runs' job took 12 to 14 minutes, so a hung step fails the job, and the run ends as any red,
     # where GitHub's default of 360 minutes held every landing behind it (#1387).
-    timeout-minutes: 30
+    timeout-minutes: 45
     # contents: write publishes each library package the engine's build makes, as sharp/bin/build-mago explains.
     permissions:
       actions: write
@@ -1962,6 +2002,13 @@ jobs:
         run: |
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/launcher "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/library" "$RUNNER_TEMP/project"
+      # Last, since it builds the debug sharp again with the native compiler, which no released sharp links yet.
+      - name: Compile a program with the native compiler
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
+        run: sharp/bin/native-program
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
@@ -2033,6 +2080,7 @@ jobs:
       - PHP_HTTP
       - ARCHIVE
       - MAC_TESTS
+      - NATIVE
       - IMAGE
       - FAIL_FAST
     runs-on: ubuntu-24.04
@@ -2132,7 +2180,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()

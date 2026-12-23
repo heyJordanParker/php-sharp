@@ -290,6 +290,11 @@ pub enum DebugSubcommand {
     /// List all files that will be processed.
     #[command(name = "list-files")]
     ListFiles(ListFilesCommand),
+
+    /// Compile the project's console program to a native executable.
+    #[cfg(feature = "native")]
+    #[command(name = "native")]
+    Native(crate::commands::native::NativeCommand),
 }
 
 /// What `sharp new` creates.

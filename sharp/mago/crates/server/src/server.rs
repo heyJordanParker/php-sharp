@@ -36,6 +36,7 @@ use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
+use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::InlineForms;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
@@ -369,6 +370,23 @@ impl Server {
         self.service.set_lowering_files(Some(files));
 
         self.service.compile_ahead(folder, stamp, standard_library).map_err(ServerError::from)
+    }
+
+    /// What `output` makes of each PHP# file of `selected`, checked, as
+    /// [`IncrementalAnalysisService::checked_programs`] says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] when no analysis ran yet or when re-analyzing a file fails.
+    pub fn checked_programs<T>(
+        &self,
+        selected: impl Fn(&File) -> bool,
+        output: impl Fn(&CheckedProgram<'_>, &CodebaseMetadata) -> T + Sync,
+    ) -> Result<Vec<Result<T, IssueCollection>>, ServerError>
+    where
+        T: Send,
+    {
+        self.service.checked_programs(selected, output).map_err(ServerError::from)
     }
 
     /// The issues that refuse the laws of the last analysis, as `mago compile` reports them: the refusals of each law

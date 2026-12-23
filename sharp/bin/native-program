@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
+# console project into a native program and runs it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# engine sharp links, as sharp/bin/build-mago takes it.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+build="$root/sharp/build/$platform"
+runtime_target=()
+runtime="$build/native/debug/libsharp_runtime.a"
+if [[ "$(uname -s)" == Linux ]]; then
+  # The program links musl whole, so it runs on any Linux. The toolchain that carries musl's libraries installs in a
+  # RUSTUP_HOME of the build folder, since sharp/docker's image keeps its own read-only.
+  triple="$(uname -m)-unknown-linux-musl"
+  channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")"
+  export RUSTUP_HOME="$root/sharp/build/rustup"
+  "$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --component clippy --target "$triple"
+  runtime_target=(--target "$triple")
+  runtime="$build/native/$triple/debug/libsharp_runtime.a"
+  # The C that sharp/runtime compiles for musl has no compiler named after musl here.
+  export "CC_${triple//-/_}=gcc"
+fi
+
+"$root/sharp/llvm/build"
+export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
+
+cd "$root/sharp/mago"
+cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$build/native" ${runtime_target[@]+"${runtime_target[@]}"}
+export SHARP_RUNTIME_ARCHIVE="$runtime"
+if [[ "$(uname -s)" == Darwin ]]; then
+  SHARP_SYSTEM_LIBRARIES="$(xcrun --show-sdk-path)"
+else
+  SHARP_SYSTEM_LIBRARIES="$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained"
+fi
+export SHARP_SYSTEM_LIBRARIES
+
+"$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm
+"$root/sharp/bin/build-mago" --bin --features mago/native
+sharp="$build/mago/debug/sharp"
+
+project="$(mktemp -d)"
+trap 'rm -rf "$project"' EXIT
+cd "$project"
+"$sharp" new console cli
+cd cli
+# The template's main returns an ExitCode, a struct, which the native compiler doesn't compile yet.
+sed -e 's/public ExitCode main()/public void main()/' -e '/return ExitCode\.success;/d' app/Commands.sharp > Commands.sharp
+mv Commands.sharp app/Commands.sharp
+"$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$("$project/program")"
+if [[ $output != "Hello from cli." ]]; then
+  echo "The native program printed: $output" >&2
+  exit 1
+fi
+echo "The native program printed: $output"

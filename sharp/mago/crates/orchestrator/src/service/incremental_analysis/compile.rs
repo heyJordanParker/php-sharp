@@ -3316,6 +3316,36 @@ impl IncrementalAnalysisService {
         files
     }
 
+    /// What `output` makes of each file of `selected`, checked, and of the codebase it was checked in, or the errors
+    /// that refuse the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OrchestratorError`] when no analysis ran yet or when re-analyzing a file fails.
+    pub fn checked_programs<T>(
+        &self,
+        selected: impl Fn(&File) -> bool,
+        output: impl Fn(&CheckedProgram<'_>, &CodebaseMetadata) -> T + Sync,
+    ) -> Result<Vec<Result<T, IssueCollection>>, OrchestratorError>
+    where
+        T: Send,
+    {
+        if !self.initialized {
+            return Err(OrchestratorError::General("analyze() must be called before checked_programs()".to_string()));
+        }
+
+        let sharp = self.sharp_files();
+        let files: Vec<&Arc<File>> = sharp.iter().filter(|file| selected(file)).collect();
+        let (errors, _) = self.errors(|issues| issues);
+        let effects = self.effects_over(self.declarations_name());
+        let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
+        let forms = InlineForms::default();
+
+        self.checked_all(&files, &forms, &errors, effects, session.as_ref(), |checked, _, _| {
+            output(checked, &self.codebase)
+        })
+    }
+
     /// The last analysis's errors, a package's PHP# file's that it reports none of among them, by file: those that
     /// refuse their file, as `refusing` keeps them, and those of each other file, which refuse nothing. A file's errors
     /// that say it doesn't lower refuse it whatever `refusing` keeps, as in the hosts' compile, whose type errors refuse

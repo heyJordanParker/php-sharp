@@ -200,6 +200,7 @@ mago-extension-api = { path = "crates/extension-api" }
 mago-sharp-bridge = { path = "crates/sharp-bridge" }
 mago-converter = { path = "crates/converter" }
 mago-sharp-lean = { path = "crates/sharp-lean" }
+mago-native = { path = "crates/native" }
 mago-build-id = { path = "crates/build-id" }
 mago-engine = { path = "crates/engine" }
 sharp = { path = "../../ext/sharp" }
@@ -308,6 +309,7 @@ mago-server = { workspace = true }
 mago-sharp-bridge = { workspace = true }
 mago-converter = { workspace = true }
 mago-sharp-lean = { workspace = true }
+mago-native = { workspace = true, optional = true }
 mago-extension = { workspace = true }
 mago-extension-api = { workspace = true }
 mago-engine = { workspace = true }
@@ -392,6 +394,8 @@ libc = { workspace = true }
 
 [features]
 dhat-heap = ["dhat"]
+# The native compiler, which links the LLVM sharp/llvm/build installs. No released binary takes it.
+native = ["dep:mago-native", "mago-native/llvm"]
 
 [profile.release]
 opt-level = 3

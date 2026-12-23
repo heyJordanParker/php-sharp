@@ -27,6 +27,8 @@ pub mod list_files;
 pub mod machine;
 pub mod members;
 pub mod r#move;
+#[cfg(feature = "native")]
+pub mod native;
 mod outcome;
 pub mod outline;
 pub mod packages;

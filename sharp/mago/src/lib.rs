@@ -274,6 +274,8 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
             DebugSubcommand::Effects(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Extension(cmd) => cmd.execute(configuration),
             DebugSubcommand::ListFiles(cmd) => cmd.execute(configuration, arguments.colors),
+            #[cfg(feature = "native")]
+            DebugSubcommand::Native(cmd) => cmd.execute(configuration, arguments.colors),
             DebugSubcommand::Outline(_) => {
                 unreachable!("The outline command should have been handled before this point.")
             }
