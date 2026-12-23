@@ -8,3 +8,4 @@
 - What each word is: the semantic token types of the Language Server Protocol.
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
 - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
+- A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
