@@ -299,27 +299,43 @@ fn new_web_writes_the_web_project_in_the_one_shape() {
     assert!(sharp_toml.ends_with("[dependencies]\n"), "{sharp_toml}");
 }
 
-/// `sharp init` moves a `composer.json` project to a `sharp.toml` once, and `composer.json` keeps what Composer installs.
+/// `sharp init` moves a `composer.json` project to a `sharp.toml` once: packages at `composer.lock`'s versions, a folder
+/// outside app/ and tests/ as a package, and Composer's files deleted.
 #[test]
 fn init_moves_a_composer_json_project_to_a_sharp_toml() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    std::fs::write(
-        root.join("composer.json"),
-        r#"{"name": "acme/shop", "type": "project", "require": {"php": "^8.4"},
-        "autoload": {"psr-4": {"Acme\\Shop\\": "app/"}}, "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
-    )
-    .unwrap();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "composer.json",
+        r#"{"name": "acme/shop", "type": "project", "require": {"php": "^8.4", "psr/log": "^3.0"},
+        "autoload": {"psr-4": {"Acme\\Shop\\": "app/", "Database\\": "database/"}, "classmap": ["bootstrap/"]},
+        "autoload-dev": {"psr-4": {"Tests\\": "tests/"}}}"#,
+    );
+    write("composer.lock", r#"{"packages": [{"name": "psr/log", "version": "3.0.1"}], "packages-dev": []}"#);
+    write("database/Seeder.php", "<?php\nnamespace Database;\nclass Seeder {}\n");
+    write("bootstrap/app.php", "<?php\nreturn 1;\n");
+    write("vendor/psr/log/composer.json", "{}");
 
     let output = run(root, "init", &[]);
 
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    let sharp_toml = std::fs::read_to_string(root.join("sharp.toml")).unwrap();
-    assert!(sharp_toml.contains("name = \"acme/shop\""), "{sharp_toml}");
+    assert!(printed.starts_with("Moved composer.json to sharp.toml: 1 package, 1 folder."), "{printed}");
+    assert!(printed.contains("`bootstrap` is left out: it holds no class"), "{printed}");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let sharp_toml = read("sharp.toml");
     assert!(sharp_toml.contains("namespace = \"Acme.Shop\""), "{sharp_toml}");
-    let composer: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
-    assert_eq!(composer, serde_json::json!({"require": {"php": "^8.4"}}));
+    assert!(sharp_toml.contains("\"psr/log\" = \"^3.0\""), "{sharp_toml}");
+    assert!(read("database/composer.json").contains("acme/shop-database"));
+    assert!(read("sharp.lock").contains("3.0.1"));
+    for gone in ["composer.json", "composer.lock", "vendor"] {
+        assert!(!root.join(gone).exists(), "{gone}");
+    }
     let again = run(root, "init", &[]);
     assert_eq!(again.status.code(), Some(1), "{}", String::from_utf8_lossy(&again.stderr));
 }

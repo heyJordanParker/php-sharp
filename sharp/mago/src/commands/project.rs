@@ -90,53 +90,6 @@ impl NewProjectCommand {
     }
 }
 
-/// Moves the project in the current folder from its `composer.json` to a `sharp.toml`, once.
-#[derive(Parser, Debug)]
-pub struct InitCommand;
-
-impl InitCommand {
-    /// Writes `sharp.toml` for the `composer.json` project in `workspace`, and leaves `composer.json` holding what
-    /// Composer installs, or exits 1 and writes nothing when the project has a `sharp.toml`, has no `composer.json`, or
-    /// holds what a `sharp.toml` has no table for.
-    pub fn execute(&self, workspace: &Path) -> ExitCode {
-        let sharp_toml = workspace.join(mago_database::project::FILE);
-        let composer_json = workspace.join("composer.json");
-        if sharp_toml.exists() {
-            eprintln!("error: {} already holds a sharp.toml.", workspace.display());
-
-            return ExitCode::FAILURE;
-        }
-        let moved = std::fs::read(&composer_json)
-            .map_err(|error| format!("composer.json could not be read: {error}"))
-            .and_then(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|error| format!("composer.json could not be parsed: {error}"))
-            })
-            .and_then(|composer| mago_database::project::init(&composer))
-            .and_then(|(text, kept)| {
-                let kept = serde_json::to_string_pretty(&kept).map_err(|error| error.to_string())? + "\n";
-
-                Ok((text, kept))
-            });
-        let written = moved.and_then(|(text, kept)| {
-            std::fs::write(&sharp_toml, text)
-                .and_then(|()| std::fs::write(&composer_json, kept))
-                .map_err(|error| format!("the project could not be written: {error}"))
-        });
-        match written {
-            Ok(()) => {
-                println!("Moved composer.json's project settings to sharp.toml.");
-
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("error: {error}.");
-
-                ExitCode::FAILURE
-            }
-        }
-    }
-}
-
 /// Writes `root` in the new project's `sharp.toml` when it is inside a workspace.
 fn join_the_workspace(project: &Path) -> std::io::Result<()> {
     let project = std::path::absolute(project)?;
