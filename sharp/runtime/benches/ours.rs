@@ -204,7 +204,7 @@ fn main() {
         answered!(
             "unpack",
             size,
-            |v| joined(&v.unwrap().unwrap().iter().map(|(_, value)| value.to_string()).collect::<Vec<_>>()),
+            |v| joined(&v.unwrap().unwrap().iter().map(i64::to_string).collect::<Vec<_>>()),
             pack::unpack(format.as_bytes(), black_box(&packed), 0, &mut |_| {})
         );
     }

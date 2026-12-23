@@ -20,6 +20,13 @@ unsafe extern "C" {
 ///
 /// Returns PHP's `ValueError` for a text holding a NUL byte.
 pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
+    // An address Rust reads, every C library reads as the same bytes, and Rust reads it sooner.
+    if let Ok(read) = std::str::from_utf8(text).unwrap_or_default().parse::<IpAddr>() {
+        return Ok(Some(match read {
+            IpAddr::V4(read) => read.octets().to_vec(),
+            IpAddr::V6(read) => read.octets().to_vec(),
+        }));
+    }
     if memchr(0, text).is_some() {
         return Err(ValueError("inet_pton(): Argument #1 ($ip) must not contain any null bytes"));
     }
@@ -30,13 +37,6 @@ pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
     } else {
         return Ok(None);
     };
-    // An address Rust reads, every C library reads as the same bytes, and Rust reads it sooner.
-    if let Ok(read) = std::str::from_utf8(text).unwrap_or_default().parse::<IpAddr>() {
-        return Ok(Some(match read {
-            IpAddr::V4(read) => read.octets().to_vec(),
-            IpAddr::V6(read) => read.octets().to_vec(),
-        }));
-    }
     // An address is shorter than this, and a longer text, which C may still read, is copied to the heap.
     let mut short = [0u8; 64];
     let long;

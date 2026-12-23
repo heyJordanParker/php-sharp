@@ -78,18 +78,13 @@ fn append<const SIZE: usize>(
     out.extend(values.iter().flat_map(|&value| bytes(value)));
 }
 
-/// PHP's `unpack` of `data` from `offset` with one code, as its array's keys and values, or `None` where PHP returns
-/// false, which also warns.
+/// PHP's `unpack` of `data` from `offset` with one code, as its array's values, whose keys count from 1, or `None`
+/// where PHP returns false, which also warns.
 ///
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an `offset` outside the data, and one of its own for a format that isn't built.
-pub fn unpack(
-    format: &[u8],
-    data: &[u8],
-    offset: i64,
-    warn: &mut Warn<'_>,
-) -> Result<Option<Vec<(usize, i64)>>, ValueError> {
+pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> Result<Option<Vec<i64>>, ValueError> {
     let Some(mut rest) = usize::try_from(offset).ok().and_then(|offset| data.get(offset..)) else {
         return Err(ValueError("unpack(): Argument #3 ($offset) must be contained in argument #2 ($data)"));
     };
@@ -120,14 +115,14 @@ pub fn unpack(
     rest = &rest[..count * size];
 
     Ok(Some(match code {
-        b'C' => keyed(rest, |[byte]| i64::from(byte)),
-        b'N' => keyed(rest, |bytes| i64::from(u32::from_be_bytes(bytes))),
-        b'J' => keyed(rest, i64::from_be_bytes),
-        _ => keyed(rest, i64::from_le_bytes),
+        b'C' => each(rest, |[byte]| i64::from(byte)),
+        b'N' => each(rest, |bytes| i64::from(u32::from_be_bytes(bytes))),
+        b'J' => each(rest, i64::from_be_bytes),
+        _ => each(rest, i64::from_le_bytes),
     }))
 }
 
-/// Each value `data` holds, under its key, which counts from 1.
-fn keyed<const SIZE: usize>(data: &[u8], value: impl Fn([u8; SIZE]) -> i64) -> Vec<(usize, i64)> {
-    data.as_chunks::<SIZE>().0.iter().enumerate().map(|(at, &bytes)| (at + 1, value(bytes))).collect()
+/// Each value `data` holds.
+fn each<const SIZE: usize>(data: &[u8], value: impl Fn([u8; SIZE]) -> i64) -> Vec<i64> {
+    data.as_chunks::<SIZE>().0.iter().map(|&bytes| value(bytes)).collect()
 }
