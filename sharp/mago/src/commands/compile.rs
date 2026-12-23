@@ -144,6 +144,7 @@ use crate::commands::outcome::CommandOutcome;
 use crate::commands::packages;
 use crate::commands::project_shape;
 use crate::commands::task;
+use crate::commands::test_store;
 use crate::config::Configuration;
 use crate::config::Environment;
 use crate::config::extension::ExtensionHostConfiguration;
@@ -3610,6 +3611,7 @@ fn compiled_unless_overtaken(
                     compiled_folder.join(unit::GENERATIONS),
                     compiled_folder.join(sharp::OBJECTS),
                     compiled_folder.join(task::RECORDS),
+                    compiled_folder.join(test_store::STORE),
                 ])
                 .chain(old_generations(&compiled_folder)?)
                 // The program a design-time build generates there is a source of the compile, which it never wrote.

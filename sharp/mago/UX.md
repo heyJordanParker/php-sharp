@@ -102,7 +102,11 @@ Sees: `sharp task` prints each task with its arguments and description, without 
 Goes to: the shell.
 
 ## Run the tests
-Sees: `sharp test` prints the build's INFO lines and "Test run with 1 test passed after 0.041 seconds.", and exits 0. A failed test prints its file, line and both values, and exits 1.
+Sees: `sharp test` prints the build's INFO lines and "Test run with 3 tests passed after 0.041 seconds. Skipped 9,998 tests this edit can't reach.", and exits 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints its file, line and both values, exits 1, and runs again on the next `sharp test`.
+Goes to: the shell.
+
+## Run every test
+Sees: `sharp test --all` prints "Test run with 10,001 tests passed after 0.482 seconds.", and exits 0.
 Goes to: the shell.
 
 ## Run a test on a real database or server

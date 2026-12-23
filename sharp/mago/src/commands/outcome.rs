@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use mago_analyzer::reach::TestHash;
 use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
@@ -32,6 +33,8 @@ pub struct CommandOutcome {
 pub(crate) struct Carries {
     /// Each file of the project the analysis read, but the builtin ones.
     pub(crate) files: Option<Arc<[Arc<File>]>>,
+    /// Each test with the hash of what it can reach, for a `sharp test`.
+    pub(crate) tests: Option<Vec<TestHash>>,
 }
 
 /// The database of the `files` an analysis read that `orchestrator`'s own walk of `workspace` lists.

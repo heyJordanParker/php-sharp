@@ -30,6 +30,7 @@ use mago_word::word;
 
 use crate::statement::module::Dependency;
 use crate::statement::module::TestServices;
+use crate::statement::module::real_effect;
 
 /// The method that makes a class a program, which the container builds.
 const PROGRAM_ENTRY: &str = "main";
@@ -45,10 +46,75 @@ pub struct Reach {
     pub modules: HashSet<FileId>,
 }
 
+/// The namespace of the standard library, whose bodies no analysis of a project walks.
+const LIBRARY: &[u8] = b"sharp\\";
+
+/// The class whose type argument names the program a test serves, which the container then builds.
+const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
+
+/// The attribute that marks a method as a test.
+const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+
+/// One method marked `[Test]` of a test class the runner creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestHash {
+    /// The class and the method as they are declared, as `App\Tests\CartTests::adds`.
+    pub name: String,
+    /// The hash of what the test can reach, or `None` for one that reaches a real effect, which always runs.
+    pub hash: Option<u64>,
+}
+
+/// Every test of `codebase`, with the hash of what it can reach.
+#[must_use]
+pub fn test_hashes(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Vec<TestHash> {
+    let classes: Vec<&ClassLikeMetadata> = codebase
+        .class_likes
+        .keys()
+        .filter_map(|class| codebase.get_class_like(*class))
+        .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
+        .collect();
+    if classes.is_empty() {
+        return Vec::new();
+    }
+    let graph = ReferenceGraph::new(codebase, parts);
+    let mut tests = Vec::new();
+    for class in classes {
+        for (method, declaring) in &class.declaring_method_ids {
+            let Some(metadata) = codebase.get_method(declaring.get_class_name(), declaring.get_method_name()) else {
+                continue;
+            };
+            let marked = metadata
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
+            if !marked {
+                continue;
+            }
+            let declared = metadata.original_name;
+            let reach = graph.reach(codebase.class_key(class.name), *method);
+            let real = reach
+                .created
+                .iter()
+                .filter_map(|created| codebase.get_class_like(*created))
+                .any(|created| real_effect(codebase, created).is_some())
+                || reach.symbols.iter().any(|(class, member)| may_have_any_effect(codebase, *class, *member));
+            tests.push(TestHash {
+                name: format!("{}::{declared}", class.original_name),
+                hash: (!real).then(|| graph.fingerprint(&reach)),
+            });
+        }
+    }
+    tests.sort_by(|left, right| left.name.cmp(&right.name));
+
+    tests
+}
+
 /// The references of an analysis by where each is made, built once and walked from any test.
 pub struct ReferenceGraph<'codebase> {
     codebase: &'codebase CodebaseMetadata,
     references: HashMap<SymbolIdentifier, Vec<(SymbolIdentifier, SymbolReferenceKind)>>,
+    /// What a member of a class references, by the class: the analysis records a class it names on its class too.
+    by_members: HashSet<(Word, SymbolIdentifier)>,
     /// The hash of each declaration: a member's covers its body, and a class-like's only its declaration.
     definitions: HashMap<SymbolIdentifier, u64>,
 }
@@ -66,7 +132,13 @@ impl<'codebase> ReferenceGraph<'codebase> {
             }
         });
 
-        Self { codebase, references, definitions: definition_hashes(codebase) }
+        let by_members = references
+            .iter()
+            .filter(|((class, member), _)| *class != empty_word() && *member != empty_word())
+            .flat_map(|((class, _), targets)| targets.iter().map(|(target, _)| (*class, *target)))
+            .collect();
+
+        Self { codebase, references, by_members, definitions: definition_hashes(codebase) }
     }
 
     /// One hash of everything `reach` holds, the same as long as none of it changes, wherever it sits in its file.
@@ -109,7 +181,8 @@ impl<'codebase> ReferenceGraph<'codebase> {
             built: WordSet::default(),
         };
         walk.build(class);
-        walk.visit((class, method));
+        // The method may be a parent's, which the runner calls on an object of `class`.
+        walk.dispatch(class, method);
         while let Some(symbol) = walk.pending.pop() {
             walk.follow(symbol);
         }
@@ -138,15 +211,23 @@ impl Walk<'_, '_> {
 
     fn follow(&mut self, symbol: SymbolIdentifier) {
         let graph = self.graph;
-        for (target, kind) in graph.references.get(&symbol).into_iter().flatten() {
+        let references = graph.references.get(&symbol).map(Vec::as_slice).unwrap_or_default();
+        let (from, within) = symbol;
+        for (target, kind) in references {
             let (class, member) = *target;
             self.visit(*target);
             if class == empty_word() {
                 continue;
             }
             if member == empty_word() {
-                if *kind == SymbolReferenceKind::Body {
-                    self.named(class);
+                // What a member names is followed from the member, when the test reaches it.
+                let echo = within == empty_word() && graph.by_members.contains(&(from, *target));
+                if *kind == SymbolReferenceKind::Body && !echo {
+                    // A class a body constructs by hand takes what the body hands it, unless the body serves it too.
+                    let by_hand =
+                        references.iter().any(|((other, name), _)| *other == class && *name == word("__construct"))
+                            && !references.iter().any(|((other, _), _)| *other == word(TEST_SERVER));
+                    self.named(class, by_hand);
                 }
                 continue;
             }
@@ -162,12 +243,15 @@ impl Walk<'_, '_> {
 
     /// Records that a body names `class`, which can make an object of it from data, as `Json.parse<T>` does: a
     /// program the container builds, or each variant of a tagged class and each class its properties hold.
-    fn named(&mut self, class: Word) {
+    fn named(&mut self, class: Word, by_hand: bool) {
         let codebase = self.graph.codebase;
         let Some(metadata) = codebase.get_class_like(class) else {
             return;
         };
         if metadata.declaring_method_ids.contains_key(&word(PROGRAM_ENTRY)) {
+            if by_hand {
+                return;
+            }
             self.build(class);
             // The engine calls `main`, as for `TestServer<TFront>`, with no call written.
             self.call(class, word(PROGRAM_ENTRY));
@@ -289,7 +373,7 @@ impl Walk<'_, '_> {
     }
 
     /// Whether `method` of `class` can run with no reference to it: a method PHP calls by its name, or one that
-    /// replaces a method of built-in PHP or a plain PHP package, whose code calls it.
+    /// replaces a method of built-in PHP, a plain PHP package or the standard library, whose code calls it.
     fn runs_unnamed(&self, class: &ClassLikeMetadata, method: Word) -> bool {
         let codebase = self.graph.codebase;
         let name = method.as_bytes().to_ascii_lowercase();
@@ -298,10 +382,27 @@ impl Walk<'_, '_> {
         }
         class.overridden_method_ids.get(&method).is_some_and(|overridden| {
             overridden.iter().any(|parent| {
-                codebase.get_class_like(parent.get_class_name()).is_some_and(|parent| !parent.flags.is_user_defined())
+                codebase
+                    .get_class_like(parent.get_class_name())
+                    .is_some_and(|parent| !parent.flags.is_user_defined() || is_of_the_library(parent.original_name))
             })
         })
     }
+}
+
+/// Whether the project declares `member` of `class` with `extern … uses any`, so running it may reach anything. The
+/// compiler knows what each such line of the standard library does.
+fn may_have_any_effect(codebase: &CodebaseMetadata, class: Word, member: Word) -> bool {
+    // A class named with no member runs nothing of it.
+    if (!class.is_empty() && member.is_empty()) || is_of_the_library(class) {
+        return false;
+    }
+
+    codebase.extern_of(class, member).is_some_and(|declaration| declaration.uses_any)
+}
+
+fn is_of_the_library(name: Word) -> bool {
+    name.as_bytes().get(..LIBRARY.len()).is_some_and(|start| start.eq_ignore_ascii_case(LIBRARY))
 }
 
 fn definition_hashes(codebase: &CodebaseMetadata) -> HashMap<SymbolIdentifier, u64> {

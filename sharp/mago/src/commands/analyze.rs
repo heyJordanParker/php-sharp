@@ -43,6 +43,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::code::IssueCode;
+use mago_analyzer::reach::test_hashes;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
@@ -167,6 +168,10 @@ pub struct AnalyzeCommand {
     /// Arguments related to reporting and fixing issues.
     #[clap(flatten)]
     pub reporting: ReportingArgs,
+
+    /// Hands each test's hash to the `sharp test` that runs after.
+    #[arg(skip)]
+    pub hashes_tests: bool,
 }
 
 impl AnalyzeCommand {
@@ -498,6 +503,9 @@ impl AnalyzeCommand {
         if self.keeps_hosts_run {
             outcome.carries.files =
                 compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
+        }
+        if self.hashes_tests && exit_code == ExitCode::SUCCESS {
+            outcome.carries.tests = Some(test_hashes(server.codebase(), server.symbol_references()));
         }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());

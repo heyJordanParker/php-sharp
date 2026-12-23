@@ -42,6 +42,7 @@ pub mod run;
 pub mod sharp;
 pub mod stdin_input;
 pub mod task;
+mod test_store;
 pub mod update;
 pub mod watch;
 pub mod why;

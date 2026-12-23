@@ -1385,7 +1385,7 @@ pub(crate) fn is_binding_value(codebase: &CodebaseMetadata, function_like: &Func
 
 /// The real implementation `class` is, as `SystemHttp` is `Http`'s: the class itself or the first of its parents that is
 /// an `effect` class and not abstract, declared outside `Sharp.Testing` and the project's tests.
-fn real_effect<'ctx>(
+pub(crate) fn real_effect<'ctx>(
     codebase: &'ctx CodebaseMetadata,
     class: &'ctx ClassLikeMetadata,
 ) -> Option<&'ctx ClassLikeMetadata> {

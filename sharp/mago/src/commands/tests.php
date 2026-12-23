@@ -37,6 +37,8 @@ function test_classes(string $root): array
 function test_cases(string $root, string $filter): array
 {
     $cases = [];
+    // The command that starts the runner names the tests no edit since they passed can reach.
+    $skipped = array_flip(json_decode(getenv('SHARP_TEST_SKIPPED') ?: '[]', true));
     foreach (test_classes($root) as $names) {
         $reflection = null;
         foreach ($names as $name) {
@@ -54,14 +56,15 @@ function test_cases(string $root, string $filter): array
         $class = $reflection->getName();
         foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             $attributes = $method->getAttributes(TEST);
-            if ($attributes === [] || ($filter !== '' && !str_contains("$class::{$method->getName()}", $filter))) {
+            $test = "$class::{$method->getName()}";
+            if ($attributes === [] || isset($skipped[$test]) || ($filter !== '' && !str_contains($test, $filter))) {
                 continue;
             }
             $given = $attributes[0]->getArguments();
             $arguments = $given['arguments'] ?? $given[0] ?? null;
             foreach ($arguments === null ? [[]] : array_map(fn ($argument) => [$argument], $arguments) as $values) {
                 $label = $method->getName() . '(' . implode(', ', array_map(fn ($value) => json_encode($value), $values)) . ')';
-                $cases[] = [$class, $method, $values, $label];
+                $cases[] = [$class, $method, $values, $label, $test];
             }
         }
     }
@@ -71,8 +74,8 @@ function test_cases(string $root, string $filter): array
 
 $mode = $_SERVER['argv'][1] ?? '';
 if ($mode === 'list') {
-    foreach (test_cases($root, $_SERVER['argv'][2] ?? '') as [, , , $label]) {
-        echo $label, "\n";
+    foreach (test_cases($root, $_SERVER['argv'][2] ?? '') as [, , , $label, $test]) {
+        echo $test, "\t", $label, "\n";
     }
     exit(0);
 }

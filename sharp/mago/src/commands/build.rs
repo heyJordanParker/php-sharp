@@ -48,6 +48,10 @@ pub struct BuildCommand {
         value_parser = enum_variants!(ReportingFormat)
     )]
     pub reporting_format: ReportingFormat,
+
+    /// Hands each test's hash to the `sharp test` that runs after.
+    #[arg(skip)]
+    pub hashes_tests: bool,
 }
 
 /// The build `sharp run`, `sharp test` and `sharp watch` start: the whole project, in the format `sharp build` reports
@@ -60,6 +64,7 @@ impl Default for BuildCommand {
             stdin_input: None,
             watch: false,
             reporting_format: default_reporting_format(),
+            hashes_tests: false,
         }
     }
 }
@@ -79,12 +84,14 @@ impl BuildCommand {
             staged: self.staged,
             stdin_input,
             keeps_hosts_run: true,
+            hashes_tests: self.hashes_tests,
             reporting: reporting.clone(),
             ..AnalyzeCommand::default()
         };
         let mut outcome = analyze.execute(configuration.clone(), color_choice)?;
         let summary = outcome.summary.take();
         let files = outcome.carries.files.take().filter(|_| whole_project);
+        let tests = outcome.carries.tests.take();
         if outcome.exit_code != ExitCode::SUCCESS {
             return Ok(outcome);
         }
@@ -105,7 +112,8 @@ impl BuildCommand {
 
         let guard =
             GuardCommand { path, stdin_input, reporting, ends_without_rules: true, files, ..GuardCommand::default() };
-        let outcome = guard.execute(configuration, color_choice)?;
+        let mut outcome = guard.execute(configuration, color_choice)?;
+        outcome.carries.tests = tests;
         if let Some(summary) = summary.filter(|_| outcome.exit_code == ExitCode::SUCCESS) {
             tracing::info!("{summary}");
         }
