@@ -1,6 +1,7 @@
 //! `sharp debug native`, which compiles a console project's classes under `app/` to a native executable. Only a build with the `native`
 //! feature holds it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -18,6 +19,9 @@ use crate::commands::analyze::server_settings;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
+
+/// How many sets of type arguments a program may use before its generics are taken to grow without end.
+const SPECIALIZATIONS: usize = 10_000;
 
 #[derive(Parser, Debug)]
 pub struct NativeCommand {
@@ -48,19 +52,36 @@ impl NativeCommand {
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
         }
-        let tables = match front::Tables::new(declared) {
-            Ok(tables) => tables,
-            Err(message) => return Ok(refuse(&message)),
-        };
-        let mut functions = Vec::new();
-        for file in server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))? {
-            match file {
-                Ok(Ok(written)) => functions.extend(written),
-                Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
-                Err(issues) => return Ok(refuse_all(&issues)),
+        // A generic class or method is compiled for each set of type arguments the code uses, which lowering finds, so
+        // it lowers the program again until it finds no more.
+        let mut used = BTreeSet::new();
+        let program = loop {
+            let tables = match front::Tables::new(declared.clone(), &used) {
+                Ok(tables) => tables,
+                Err(message) => return Ok(refuse(&message)),
+            };
+            let mut functions = Vec::new();
+            let mut found = used.clone();
+            for file in
+                server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))?
+            {
+                match file {
+                    Ok(Ok(lowered)) => {
+                        functions.extend(lowered.functions);
+                        found.extend(lowered.used);
+                    }
+                    Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
+                    Err(issues) => return Ok(refuse_all(&issues)),
+                }
             }
-        }
-        let program = tables.program(functions);
+            if found == used {
+                break tables.program(functions);
+            }
+            if found.len() > SPECIALIZATIONS {
+                return Ok(refuse("A generic class or method uses itself with a new type argument without end."));
+            }
+            used = found;
+        };
 
         let system = if cfg!(target_os = "macos") {
             System::MacOs { sdk: self.system }
