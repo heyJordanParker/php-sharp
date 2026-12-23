@@ -22,6 +22,7 @@ pub mod random;
 pub mod string;
 pub mod throw;
 pub mod url;
+pub mod value;
 
 /// PHP's `ValueError`, with its message.
 #[derive(Debug, PartialEq, Eq)]
