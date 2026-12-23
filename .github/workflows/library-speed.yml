@@ -1,0 +1,40 @@
+# Times sharp/runtime on x86_64 while its misses are fixed. The measure-x86 branch holds it, and it never lands.
+name: Library speed, measured
+on:
+  push:
+    branches:
+      - measure-x86
+permissions:
+  contents: read
+  packages: read
+jobs:
+  MEASURE:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
+    steps:
+      - name: git checkout
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/docker/
+            /sharp/.cargo/
+            /sharp/mago/
+            /sharp/runtime/
+            /ext/sharp/
+            /ext/pcre/pcre2lib/
+            /benchmark/natives.php
+            /benchmark/natives-lines.php
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Time each library function
+        run: sharp/bin/library-speed
