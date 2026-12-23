@@ -1,5 +1,6 @@
 ---
 description: Builds one PHP# lane's Board threads through /implement, on the test host over ssh. Started by the PHP# orchestrator for the engine, laws, speed or bugs lane.
+roles: [builder]
 model: sonnet
 effort: medium
 ssh: enabled
