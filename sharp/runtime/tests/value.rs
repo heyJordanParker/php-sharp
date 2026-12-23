@@ -2,6 +2,10 @@ use sharp_runtime::value::Closure;
 use sharp_runtime::value::List;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
+use sharp_runtime::value::sharp_text_equals;
+use sharp_runtime::value::sharp_text_int;
+use sharp_runtime::value::sharp_text_join;
+use std::mem::ManuallyDrop;
 
 #[test]
 fn a_view_shares_the_buffer_and_keeps_it() {
@@ -13,6 +17,19 @@ fn a_view_shares_the_buffer_and_keeps_it() {
     assert_eq!(text.holders(), 3);
     drop(text);
     assert_eq!((&*two, &*w), (&b"two"[..], &b"w"[..]));
+}
+
+#[test]
+fn texts_join_into_one_of_their_own() {
+    let parts = [Text::new(b"a".to_vec()), sharp_text_int(i64::MIN)];
+    // SAFETY: the array holds its two texts.
+    let joined = unsafe { sharp_text_join(parts.as_ptr(), parts.len()) };
+    assert_eq!(&*joined, b"a-9223372036854775808");
+    assert_eq!((parts[0].holders(), joined.holders()), (1, 1));
+    let same = Text::new(joined.to_vec());
+    let [joined, same] = [joined, same].map(ManuallyDrop::new);
+    assert!(sharp_text_equals(joined.clone(), same.clone()));
+    drop([joined, same].map(ManuallyDrop::into_inner));
 }
 
 #[test]
