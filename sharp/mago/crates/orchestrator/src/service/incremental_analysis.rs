@@ -1090,6 +1090,15 @@ pub struct Work {
     pub checked_law_files: HashSet<FileId>,
 }
 
+/// Whether `file` is plain PHP of the project outside its sources, read for its uses alone: an included file under the
+/// workspace that the vendor folder doesn't hold.
+fn is_plain_caller(file: &File) -> bool {
+    file.file_type == FileType::Vendored
+        && !Dialect::of(file).is_sharp()
+        && !file.name.starts_with(b"/")
+        && !file.name.starts_with(b"vendor/")
+}
+
 /// A self-contained incremental analysis service.
 ///
 /// This service manages all the state needed for incremental analysis:
@@ -4975,11 +4984,19 @@ impl IncrementalAnalysisService {
         // The effects solve reads the body of every PHP# file `mago compile` checks, a package's `.sharp` files among
         // them, so a call into a package has the effects of what it runs, spec section 29. Such a file is only
         // summarized: its issues, its uses and the hooks' view of it stay out of the project's analysis.
+        // The project's plain PHP outside its sources is read the same way, for its uses alone, spec section 5.
+        let caller_files: HashSet<FileId> = self
+            .database
+            .files()
+            .filter(|file| settings.plain_uses && is_plain_caller(file))
+            .map(|file| file.id)
+            .collect();
         let summarized_files: HashSet<FileId> = self
             .database
             .files()
             .filter(|file| file.file_type == FileType::Vendored && Dialect::of(file).is_sharp())
             .map(|file| file.id)
+            .chain(caller_files.iter().copied())
             .collect();
         let host_files: Vec<_> = self
             .database
@@ -5049,6 +5066,27 @@ impl IncrementalAnalysisService {
                 if !external_symbol_references.is_empty() {
                     analyzer = analyzer.with_additional_symbol_references(&external_symbol_references);
                 }
+                if caller_files.contains(&file_id) {
+                    let mut artifacts = analyzer.analyze_with_artifacts(program, &mut analysis_result)?;
+                    let mut uses = AnalysisResult::new(std::mem::take(&mut analysis_result.symbol_references));
+                    uses.issues = IssueCollection::default();
+                    arena.reset();
+                    if let Some(analyzing_bar) = &analyzing_bar {
+                        analyzing_bar.inc(1);
+                    }
+
+                    return Ok((
+                        file_id,
+                        uses,
+                        IssueCollection::default(),
+                        None,
+                        std::mem::take(&mut artifacts.effect_summaries),
+                        HashSet::default(),
+                        None,
+                        None,
+                    ));
+                }
+
                 if summarized_files.contains(&file_id) {
                     let mut artifacts = analyzer.analyze_with_artifacts(program, &mut analysis_result)?;
                     let mut errors = AnalysisResult::new(SymbolReferences::new());
@@ -5197,6 +5235,10 @@ impl IncrementalAnalysisService {
             results
         {
             per_file_effect_summaries.insert(file_id, effect_summaries);
+            if caller_files.contains(&file_id) {
+                aggregated_result.symbol_references.extend(result.symbol_references);
+                continue;
+            }
             if summarized_files.contains(&file_id) {
                 per_file_package_errors.insert(file_id, result.issues);
                 continue;
