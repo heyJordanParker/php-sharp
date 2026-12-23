@@ -186,16 +186,33 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
     configuration.check_versions()?;
 
-    // A project builds with the PHP# release its lock pins, so a sharp of another release refuses it.
+    // A project builds with the PHP# release it pins, so a sharp of another release refuses it.
     let workspace = configuration.source.workspace.clone();
-    if let Some(refusal) = std::fs::read_to_string(workspace.join("composer.lock"))
-        .ok()
-        .and_then(|lock| version_check::composer_lock_pin(&lock))
-        .and_then(|pinned| version_check::pin_refusal(&pinned, consts::VERSION))
-    {
-        eprintln!("{refusal}");
+    let required = match mago_database::project::read_requires_sharp(&workspace) {
+        Ok(required) => required,
+        Err(refused) => {
+            eprintln!("error: {refused}");
 
-        return Ok(ExitCode::FAILURE);
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let locked = std::fs::read_to_string(workspace.join("composer.lock"))
+        .ok()
+        .and_then(|lock| version_check::composer_lock_pin(&lock));
+    for pinned in required.iter().chain(&locked) {
+        match version_check::pin_refusal(pinned, consts::VERSION) {
+            Ok(None) => {}
+            Ok(Some(refusal)) => {
+                eprintln!("{refusal}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+            Err(refused) => {
+                eprintln!("error: {refused}");
+
+                return Ok(ExitCode::FAILURE);
+            }
+        }
     }
 
     if let Err(message) = commands::packages::refresh_neighbors(&workspace) {

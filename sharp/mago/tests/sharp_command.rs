@@ -424,3 +424,37 @@ fn list_package_of_a_project_that_lists_nothing_says_so() {
         assert!(printed.contains("sharp.toml has no packages."), "{flags:?}: {printed}");
     }
 }
+
+/// A `sharp.toml` project whose `[workspace]` asks for the PHP# release `requires`.
+fn pinned(requires: &str) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("app")).unwrap();
+    std::fs::write(
+        directory.path().join("sharp.toml"),
+        format!("[workspace]\nname = \"demo/pinned\"\nnamespace = \"Demo\"\nrequires-sharp = \"{requires}\"\n"),
+    )
+    .unwrap();
+    directory
+}
+
+#[test]
+fn a_project_that_requires_another_release_is_refused() {
+    let directory = pinned("0.0.1");
+
+    let output = run(directory.path(), "build", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let release = env!("MAGO_RELEASE");
+    let refusal = format!("error: this project pins PHP# 0.0.1, and this sharp is {release}. Install sharp 0.0.1.");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(&refusal), "{stderr}");
+}
+
+#[test]
+fn a_project_whose_range_holds_this_release_is_taken() {
+    let directory = pinned(&format!(">={}", env!("MAGO_RELEASE")));
+
+    let output = run(directory.path(), "build", &[]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
