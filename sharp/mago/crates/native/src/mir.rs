@@ -4,11 +4,23 @@
 /// A program: its functions, and the one `main` calls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
+    /// The classes whose objects the program makes, by their ids.
+    pub classes: Vec<Class>,
     pub functions: Vec<Function>,
     pub main: FunctionId,
 }
 
 /// A function's place in [`Program::functions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassId(pub usize);
+
+/// A class as its objects are laid out: one slot for each field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Class {
+    pub name: Vec<u8>,
+    pub fields: Vec<Type>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
 
@@ -32,6 +44,8 @@ pub enum Type {
     Int,
     Float,
     Bool,
+    /// A counted reference to an object of one of the program's classes.
+    Object,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +92,12 @@ pub enum Expression {
     /// Sets the local, and gives the value it held.
     Replace(Local, Box<Expression>),
     Unary(Unary, Box<Expression>),
+    /// A new object of the class, which its constructor, the function, takes as its first argument.
+    New(ClassId, FunctionId, Vec<Expression>),
+    /// The field of an object of the class, by its index.
+    Field(Box<Expression>, ClassId, usize),
+    /// Sets the field, and gives the new value.
+    SetField(Box<Expression>, ClassId, usize, Box<Expression>),
     /// An operator on two values of the type it names.
     Binary(Binary, Type, Box<Expression>, Box<Expression>),
     /// `&&`, which reads its right side only when its left one is true.
