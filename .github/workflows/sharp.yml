@@ -247,6 +247,10 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /benchmark/laws/
+            # The documents whose examples NATIVE counts.
+            /README.md
+            /docs/spec.md
+            /docs/decisions/
             /buildconf
             /configure.ac
             /win32/build/config.w32.h.in
