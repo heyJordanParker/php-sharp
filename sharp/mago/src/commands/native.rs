@@ -35,6 +35,10 @@ pub struct NativeCommand {
     /// The macOS SDK, or the folder of musl's `libc.a` and start files.
     #[arg(long, value_name = "FOLDER")]
     pub system: PathBuf,
+
+    /// The class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
+    #[arg(long, value_name = "CLASS")]
+    pub records: Option<String>,
 }
 
 impl NativeCommand {
@@ -56,7 +60,7 @@ impl NativeCommand {
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
         let program = loop {
-            let tables = match front::Tables::new(declared.clone(), &used) {
+            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref()) {
                 Ok(tables) => tables,
                 Err(message) => return Ok(refuse(&message)),
             };

@@ -132,7 +132,7 @@ fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 32]) 
 }
 
 /// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
-fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
+pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_nan() {
         return b"NAN".to_vec();
     }

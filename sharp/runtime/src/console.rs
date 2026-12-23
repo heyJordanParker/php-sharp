@@ -27,7 +27,7 @@ pub extern "C" fn sharp_console_end_line() {
     write(|output| output.write_all(b"\n").and_then(|()| output.flush()));
 }
 
-fn write(written: impl FnOnce(&mut std::io::StdoutLock<'static>) -> std::io::Result<()>) {
+pub(crate) fn write(written: impl FnOnce(&mut std::io::StdoutLock<'static>) -> std::io::Result<()>) {
     if written(&mut std::io::stdout().lock()).is_err() {
         end("error: IOException: Console.writeLine: standard output is closed");
     }
