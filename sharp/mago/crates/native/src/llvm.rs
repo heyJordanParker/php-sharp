@@ -3,10 +3,16 @@
 use std::path::Path;
 
 use inkwell::AddressSpace;
+use inkwell::FloatPredicate;
+use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
+use inkwell::basic_block::BasicBlock;
+use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
 use inkwell::context::Context;
+use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
+use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::CodeModel;
 use inkwell::targets::FileType;
@@ -14,11 +20,44 @@ use inkwell::targets::InitializationConfig;
 use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
 use inkwell::targets::TargetTriple;
+use inkwell::types::BasicMetadataTypeEnum;
+use inkwell::types::BasicType;
+use inkwell::types::BasicTypeEnum;
+use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValueEnum;
+use inkwell::values::FloatValue;
+use inkwell::values::FunctionValue;
+use inkwell::values::IntValue;
+use inkwell::values::PointerValue;
 
 use crate::link::MACOS;
-use crate::mir::Call;
+use crate::mir::Binary;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::Part;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Type;
+use crate::mir::Unary;
+
+/// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
+struct Failure(String);
+
+impl Failure {
+    fn new(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
+impl From<BuilderError> for Failure {
+    fn from(error: BuilderError) -> Self {
+        Self(error.to_string())
+    }
+}
+
+const OVERFLOW: &str = "OverflowException: the result is outside the range of `int`";
+const DIVISION: &str = "DivisionByZeroError: division by zero";
+const SHIFT: &str = "OverflowException: a shift by a negative count";
 
 /// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
 ///
@@ -45,63 +84,494 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let builder = context.create_builder();
-    let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
-    let write_line_type = context.void_type().fn_type(&[pointer.into(), integer.into()], false);
-    let write_line = module.add_function("sharp_console_write_line", write_line_type, None);
-
-    let functions: Vec<_> = program
-        .functions
-        .iter()
-        .map(|function| {
-            let name = String::from_utf8_lossy(&function.name);
-
-            module.add_function(&name, integer.fn_type(&[], false), Some(Linkage::Internal))
-        })
-        .collect();
-    let failed = |error: BuilderError| error.to_string();
-    for (function, value) in program.functions.iter().zip(&functions) {
-        builder.position_at_end(context.append_basic_block(*value, "entry"));
-        let mut returned = false;
-        for statement in &function.body {
-            match statement {
-                Statement::Call(Call::Function(id)) => {
-                    builder.build_call(functions[id.0], &[], "").map_err(failed)?;
-                }
-                Statement::Call(Call::WriteLine(text)) => {
-                    let bytes = context.const_string(text, false);
-                    let global = module.add_global(bytes.get_type(), None, "text");
-                    global.set_initializer(&bytes);
-                    global.set_constant(true);
-                    global.set_linkage(Linkage::Private);
-                    let length = integer.const_int(text.len() as u64, false);
-                    let arguments = [global.as_pointer_value().into(), length.into()];
-                    builder.build_call(write_line, &arguments, "").map_err(failed)?;
-                }
-                Statement::Return(code) => {
-                    let code = integer.const_int(code.cast_unsigned(), true);
-                    builder.build_return(Some(&code)).map_err(failed)?;
-                    returned = true;
-                    break;
-                }
-            }
-        }
-        if !returned {
-            builder.build_return(Some(&integer.const_zero())).map_err(failed)?;
-        }
-    }
-
-    let status = context.i32_type();
-    let main = module.add_function("main", status.fn_type(&[], false), None);
-    builder.position_at_end(context.append_basic_block(main, "entry"));
-    let call = builder.build_call(functions[program.main.0], &[], "code").map_err(failed)?;
-    let code = call.try_as_basic_value().unwrap_basic().into_int_value();
-    let code = builder.build_int_truncate(code, status, "status").map_err(failed)?;
-    builder.build_return(Some(&code)).map_err(failed)?;
+    emit(&context, &module, program).map_err(|failure| failure.0)?;
 
     module.verify().map_err(|message| message.to_string())?;
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
     machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
+}
+
+fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
+    match kind {
+        Type::Int => context.i64_type().into(),
+        Type::Float => context.f64_type().into(),
+        Type::Bool => context.bool_type().into(),
+    }
+}
+
+/// The functions of sharp/runtime a program calls.
+#[derive(Clone, Copy)]
+struct Runtime<'context> {
+    write: FunctionValue<'context>,
+    write_int: FunctionValue<'context>,
+    end_line: FunctionValue<'context>,
+    throw: FunctionValue<'context>,
+}
+
+fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let nothing = context.void_type();
+    let text = [pointer.into(), integer.into()];
+    let runtime = Runtime {
+        write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
+        write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
+        end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
+        throw: module.add_function("sharp_throw", nothing.fn_type(&text, false), None),
+    };
+    let functions: Vec<_> = program
+        .functions
+        .iter()
+        .map(|function| {
+            let name = String::from_utf8_lossy(&function.name);
+            let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
+            let signature = match function.returns {
+                Some(kind) => value_type(context, kind).fn_type(&parameters, false),
+                None => nothing.fn_type(&parameters, false),
+            };
+
+            module.add_function(&name, signature, Some(Linkage::Internal))
+        })
+        .collect();
+    for (function, value) in program.functions.iter().zip(&functions) {
+        let writer = Writer {
+            context,
+            module,
+            builder: context.create_builder(),
+            function: *value,
+            runtime,
+            functions: &functions,
+            locals: Vec::new(),
+            loops: Vec::new(),
+        };
+        writer.write(function)?;
+    }
+
+    let status = context.i32_type();
+    let main = module.add_function("main", status.fn_type(&[], false), None);
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(main, "entry"));
+    let call = builder.build_call(functions[program.main.0], &[], "code")?;
+    let code = match call.try_as_basic_value().basic() {
+        Some(code) => builder.build_int_truncate(code.into_int_value(), status, "status")?,
+        None => status.const_zero(),
+    };
+    builder.build_return(Some(&code))?;
+
+    Ok(())
+}
+
+/// Writes one function's body.
+struct Writer<'context, 'program> {
+    context: &'context Context,
+    module: &'program Module<'context>,
+    builder: Builder<'context>,
+    function: FunctionValue<'context>,
+    runtime: Runtime<'context>,
+    functions: &'program [FunctionValue<'context>],
+    locals: Vec<PointerValue<'context>>,
+    /// The block `continue` and `break` go to, of each loop around the statement being written.
+    loops: Vec<(BasicBlock<'context>, BasicBlock<'context>)>,
+}
+
+impl<'context> Writer<'context, '_> {
+    fn write(mut self, function: &Function) -> Result<(), Failure> {
+        let entry = self.block("entry");
+        self.builder.position_at_end(entry);
+        for (index, kind) in function.locals.iter().enumerate() {
+            let local = self.builder.build_alloca(value_type(self.context, *kind), "local")?;
+            if let Some(parameter) = self.function.get_nth_param(u32::try_from(index).unwrap_or(u32::MAX)) {
+                self.builder.build_store(local, parameter)?;
+            }
+            self.locals.push(local);
+        }
+        if !self.statements(&function.body)? {
+            return Ok(());
+        }
+        match function.returns {
+            // The checker refuses a method that can end without a value, so no run reaches this.
+            Some(_) => self.builder.build_unreachable()?,
+            None => self.builder.build_return(None)?,
+        };
+
+        Ok(())
+    }
+
+    fn block(&self, name: &str) -> BasicBlock<'context> {
+        self.context.append_basic_block(self.function, name)
+    }
+
+    fn current(&self) -> Result<BasicBlock<'context>, Failure> {
+        self.builder.get_insert_block().ok_or(Failure::new("no block is being written"))
+    }
+
+    /// Writes each statement, and says whether the run goes on past the last one.
+    fn statements(&mut self, statements: &[Statement]) -> Result<bool, Failure> {
+        for statement in statements {
+            if !self.statement(statement)? {
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<bool, Failure> {
+        match statement {
+            Statement::Set(local, value) => {
+                let value = self.value(value)?;
+                self.builder.build_store(self.locals[local.0], value)?;
+            }
+            Statement::Evaluate(expression) => {
+                self.expression(expression)?;
+            }
+            Statement::WriteLine(parts) => {
+                // Each value is worked out before the line starts, so a throw writes no half line.
+                let values = parts
+                    .iter()
+                    .map(|part| match part {
+                        Part::Text(text) => Ok((None, Some(text))),
+                        Part::Int(value) => Ok((Some(self.value(value)?), None)),
+                    })
+                    .collect::<Result<Vec<_>, Failure>>()?;
+                for (value, text) in values {
+                    if let Some(value) = value {
+                        self.builder.build_call(self.runtime.write_int, &[value.into()], "")?;
+                    }
+                    if let Some(text) = text {
+                        let arguments = self.text(text);
+                        self.builder.build_call(self.runtime.write, &arguments, "")?;
+                    }
+                }
+                self.builder.build_call(self.runtime.end_line, &[], "")?;
+            }
+            Statement::If { condition, then, otherwise } => {
+                let condition = self.condition(condition)?;
+                let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
+                self.builder.build_conditional_branch(condition, yes, no)?;
+                let mut goes_on = false;
+                for (block, statements) in [(yes, then), (no, otherwise)] {
+                    self.builder.position_at_end(block);
+                    if self.statements(statements)? {
+                        self.builder.build_unconditional_branch(after)?;
+                        goes_on = true;
+                    }
+                }
+                self.builder.position_at_end(after);
+                if !goes_on {
+                    self.builder.build_unreachable()?;
+                    return Ok(false);
+                }
+            }
+            Statement::Loop { condition, body, step, test_first } => {
+                let (test, turn) = (self.block("test"), self.block("turn"));
+                let (next, after) = (self.block("next"), self.block("after"));
+                self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
+                self.builder.position_at_end(test);
+                let condition = self.condition(condition)?;
+                self.builder.build_conditional_branch(condition, turn, after)?;
+                self.builder.position_at_end(turn);
+                self.loops.push((next, after));
+                if self.statements(body)? {
+                    self.builder.build_unconditional_branch(next)?;
+                }
+                self.loops.pop();
+                self.builder.position_at_end(next);
+                if self.statements(step)? {
+                    self.builder.build_unconditional_branch(test)?;
+                }
+                self.builder.position_at_end(after);
+            }
+            Statement::Break | Statement::Continue => {
+                // The front end refuses either outside a loop, as the checker does.
+                if let Some((next, after)) = self.loops.last().copied() {
+                    let target = if matches!(statement, Statement::Break) { after } else { next };
+                    self.builder.build_unconditional_branch(target)?;
+                    return Ok(false);
+                }
+            }
+            Statement::Return(value) => {
+                match value {
+                    Some(value) => {
+                        let value = self.value(value)?;
+                        self.builder.build_return(Some(&value))?
+                    }
+                    None => self.builder.build_return(None)?,
+                };
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
+    }
+
+    /// The pointer and length of `text`, as a constant of the object.
+    fn text(&self, text: &[u8]) -> [BasicMetadataValueEnum<'context>; 2] {
+        let bytes = self.context.const_string(text, false);
+        let global = self.module.add_global(bytes.get_type(), None, "text");
+        global.set_initializer(&bytes);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        let length = self.context.i64_type().const_int(text.len() as u64, false);
+
+        [global.as_pointer_value().into(), length.into()]
+    }
+
+    /// Throws `message`'s exception when `fails` holds.
+    fn throw_if(&self, fails: IntValue<'context>, message: &str) -> Result<(), Failure> {
+        let (throws, goes_on) = (self.block("throws"), self.block("goes_on"));
+        self.builder.build_conditional_branch(fails, throws, goes_on)?;
+        self.builder.position_at_end(throws);
+        let arguments = self.text(message.as_bytes());
+        self.builder.build_call(self.runtime.throw, &arguments, "")?;
+        self.builder.build_unreachable()?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// The value of an expression that has one.
+    fn value(&mut self, expression: &Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        // The checker refuses a `void` call where a value is read.
+        self.expression(expression)?.ok_or(Failure::new("a `void` call has no value"))
+    }
+
+    fn condition(&mut self, expression: &Expression) -> Result<IntValue<'context>, Failure> {
+        Ok(self.value(expression)?.into_int_value())
+    }
+
+    fn expression(&mut self, expression: &Expression) -> Result<Option<BasicValueEnum<'context>>, Failure> {
+        let integer = self.context.i64_type();
+        Ok(Some(match expression {
+            Expression::Int(value) => integer.const_int(value.cast_unsigned(), true).into(),
+            Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
+            Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
+            Expression::Local(local) => self.load(local.0)?,
+            Expression::Assign(local, value) => {
+                let value = self.value(value)?;
+                self.builder.build_store(self.locals[local.0], value)?;
+                value
+            }
+            Expression::Replace(local, value) => {
+                let held = self.load(local.0)?;
+                let value = self.value(value)?;
+                self.builder.build_store(self.locals[local.0], value)?;
+                held
+            }
+            Expression::Unary(unary, operand) => {
+                let operand = self.value(operand)?;
+                match unary {
+                    Unary::NegateInt => {
+                        let zero = integer.const_zero();
+                        self.checked("llvm.ssub.with.overflow", zero, operand.into_int_value())?.into()
+                    }
+                    Unary::NegateFloat => self.builder.build_float_neg(operand.into_float_value(), "")?.into(),
+                    Unary::Not | Unary::BitwiseNot => self.builder.build_not(operand.into_int_value(), "")?.into(),
+                }
+            }
+            Expression::Binary(operator, kind, lhs, rhs) => {
+                let (lhs, rhs) = (self.value(lhs)?, self.value(rhs)?);
+                match kind {
+                    Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
+                    Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
+                }
+            }
+            Expression::And(lhs, rhs) => self.either(lhs, rhs, true)?,
+            Expression::Or(lhs, rhs) => self.either(lhs, rhs, false)?,
+            Expression::Conditional(condition, then, otherwise) => {
+                let condition = self.condition(condition)?;
+                let (yes, no, after) = (self.block("then"), self.block("else"), self.block("after"));
+                self.builder.build_conditional_branch(condition, yes, no)?;
+                self.builder.position_at_end(yes);
+                let first = self.value(then)?;
+                let first_end = self.current()?;
+                self.builder.build_unconditional_branch(after)?;
+                self.builder.position_at_end(no);
+                let second = self.value(otherwise)?;
+                let second_end = self.current()?;
+                self.builder.build_unconditional_branch(after)?;
+                self.builder.position_at_end(after);
+                let phi = self.builder.build_phi(first.get_type(), "")?;
+                phi.add_incoming(&[(&first, first_end), (&second, second_end)]);
+                phi.as_basic_value()
+            }
+            Expression::Call(id, arguments) => {
+                let arguments = arguments.iter().map(|argument| Ok(self.value(argument)?.into())).collect::<Result<
+                    Vec<BasicMetadataValueEnum<'context>>,
+                    Failure,
+                >>(
+                )?;
+                let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
+                return Ok(call.try_as_basic_value().basic());
+            }
+            Expression::IntToFloat(value) => {
+                let value = self.value(value)?.into_int_value();
+                self.builder.build_signed_int_to_float(value, self.context.f64_type(), "")?.into()
+            }
+            Expression::FloatToInt(value) => {
+                let value = self.value(value)?.into_float_value();
+                let float = self.context.f64_type();
+                // Neither NaN nor a value past the `int` range is at least -2^63 and below 2^63.
+                let (lowest, past) = ((-2.0f64).powi(63), 2.0f64.powi(63));
+                let low =
+                    self.builder.build_float_compare(FloatPredicate::OGE, value, float.const_float(lowest), "")?;
+                let high = self.builder.build_float_compare(FloatPredicate::OLT, value, float.const_float(past), "")?;
+                let held = self.builder.build_and(low, high, "")?;
+                let fails = self.builder.build_not(held, "")?;
+                self.throw_if(fails, OVERFLOW)?;
+                self.builder.build_float_to_signed_int(value, integer, "")?.into()
+            }
+        }))
+    }
+
+    fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.locals[local];
+        let kind: BasicTypeEnum<'context> = pointer
+            .as_instruction()
+            .and_then(|alloca| alloca.get_allocated_type().ok())
+            .ok_or(Failure::new("a local is no alloca"))?;
+
+        Ok(self.builder.build_load(kind, pointer, "")?)
+    }
+
+    /// `&&` when `and` holds, or else `||`: the right side runs only when the left one doesn't decide.
+    fn either(&mut self, lhs: &Expression, rhs: &Expression, and: bool) -> Result<BasicValueEnum<'context>, Failure> {
+        let left = self.condition(lhs)?;
+        let left_end = self.current()?;
+        let (right, after) = (self.block("right"), self.block("after"));
+        let (yes, no) = if and { (right, after) } else { (after, right) };
+        self.builder.build_conditional_branch(left, yes, no)?;
+        self.builder.position_at_end(right);
+        let second = self.condition(rhs)?;
+        let right_end = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(self.context.bool_type(), "")?;
+        phi.add_incoming(&[(&left, left_end), (&second, right_end)]);
+
+        Ok(phi.as_basic_value())
+    }
+
+    /// The result of an overflow intrinsic such as `llvm.sadd.with.overflow`, which throws when it overflows.
+    fn checked(
+        &self,
+        intrinsic: &str,
+        lhs: IntValue<'context>,
+        rhs: IntValue<'context>,
+    ) -> Result<IntValue<'context>, Failure> {
+        let declared = Intrinsic::find(intrinsic)
+            .and_then(|found| found.get_declaration(self.module, &[self.context.i64_type().into()]))
+            .ok_or(Failure::new("LLVM lacks an overflow intrinsic"))?;
+        let pair = self
+            .builder
+            .build_call(declared, &[lhs.into(), rhs.into()], "")?
+            .try_as_basic_value()
+            .unwrap_basic()
+            .into_struct_value();
+        let value = self.builder.build_extract_value(pair, 0, "")?.into_int_value();
+        let overflowed = self.builder.build_extract_value(pair, 1, "")?.into_int_value();
+        self.throw_if(overflowed, OVERFLOW)?;
+
+        Ok(value)
+    }
+
+    fn integer(
+        &self,
+        operator: Binary,
+        lhs: IntValue<'context>,
+        rhs: IntValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = lhs.get_type();
+        let compare = |predicate| self.builder.build_int_compare(predicate, lhs, rhs, "");
+        Ok(match operator {
+            Binary::Add => self.checked("llvm.sadd.with.overflow", lhs, rhs)?,
+            Binary::Subtract => self.checked("llvm.ssub.with.overflow", lhs, rhs)?,
+            Binary::Multiply => self.checked("llvm.smul.with.overflow", lhs, rhs)?,
+            Binary::Divide => {
+                self.throw_if(
+                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?,
+                    DIVISION,
+                )?;
+                let smallest = integer.const_int(i64::MIN.cast_unsigned(), true);
+                let by_minus_one =
+                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;
+                let from_smallest = self.builder.build_int_compare(IntPredicate::EQ, lhs, smallest, "")?;
+                self.throw_if(self.builder.build_and(by_minus_one, from_smallest, "")?, OVERFLOW)?;
+                self.builder.build_int_signed_div(lhs, rhs, "")?
+            }
+            Binary::Remainder => {
+                self.throw_if(
+                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_zero(), "")?,
+                    DIVISION,
+                )?;
+                // Every number leaves 0 by -1, and LLVM's remainder of the smallest `int` by -1 is undefined.
+                let by_minus_one =
+                    self.builder.build_int_compare(IntPredicate::EQ, rhs, integer.const_all_ones(), "")?;
+                let divisor =
+                    self.builder.build_select(by_minus_one, integer.const_int(1, false), rhs, "")?.into_int_value();
+                self.builder.build_int_signed_rem(lhs, divisor, "")?
+            }
+            Binary::BitwiseAnd => self.builder.build_and(lhs, rhs, "")?,
+            Binary::BitwiseOr => self.builder.build_or(lhs, rhs, "")?,
+            Binary::BitwiseXor => self.builder.build_xor(lhs, rhs, "")?,
+            Binary::ShiftLeft | Binary::ShiftRight => return self.shift(operator, lhs, rhs),
+            Binary::Equal => compare(IntPredicate::EQ)?,
+            Binary::NotEqual => compare(IntPredicate::NE)?,
+            Binary::Less => compare(IntPredicate::SLT)?,
+            Binary::LessOrEqual => compare(IntPredicate::SLE)?,
+            Binary::Greater => compare(IntPredicate::SGT)?,
+            Binary::GreaterOrEqual => compare(IntPredicate::SGE)?,
+        }
+        .into())
+    }
+
+    /// A shift drops the bits it shifts out, so one of 64 or more leaves only the sign, or nothing.
+    fn shift(
+        &self,
+        operator: Binary,
+        lhs: IntValue<'context>,
+        count: IntValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = lhs.get_type();
+        let negative = self.builder.build_int_compare(IntPredicate::SLT, count, integer.const_zero(), "")?;
+        self.throw_if(negative, SHIFT)?;
+        let past = self.builder.build_int_compare(IntPredicate::SGT, count, integer.const_int(63, false), "")?;
+        let last = integer.const_int(63, false);
+        let count = self.builder.build_select(past, last, count, "")?.into_int_value();
+        if operator == Binary::ShiftRight {
+            return Ok(self.builder.build_right_shift(lhs, count, true, "")?.into());
+        }
+        let shifted = self.builder.build_left_shift(lhs, count, "")?;
+
+        Ok(self.builder.build_select(past, integer.const_zero(), shifted, "")?)
+    }
+
+    fn float(
+        &self,
+        operator: Binary,
+        lhs: FloatValue<'context>,
+        rhs: FloatValue<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let compare = |predicate| self.builder.build_float_compare(predicate, lhs, rhs, "");
+        Ok(match operator {
+            Binary::Add => self.builder.build_float_add(lhs, rhs, "")?.into(),
+            Binary::Subtract => self.builder.build_float_sub(lhs, rhs, "")?.into(),
+            Binary::Multiply => self.builder.build_float_mul(lhs, rhs, "")?.into(),
+            Binary::Divide => {
+                let zero = self.context.f64_type().const_zero();
+                self.throw_if(self.builder.build_float_compare(FloatPredicate::OEQ, rhs, zero, "")?, DIVISION)?;
+                self.builder.build_float_div(lhs, rhs, "")?.into()
+            }
+            Binary::Equal => compare(FloatPredicate::OEQ)?.into(),
+            Binary::NotEqual => compare(FloatPredicate::UNE)?.into(),
+            Binary::Less => compare(FloatPredicate::OLT)?.into(),
+            Binary::LessOrEqual => compare(FloatPredicate::OLE)?.into(),
+            Binary::Greater => compare(FloatPredicate::OGT)?.into(),
+            Binary::GreaterOrEqual => compare(FloatPredicate::OGE)?.into(),
+            // The front end writes no other operator on two floats.
+            _ => return Err(Failure::new("an operator that takes two `int`s")),
+        })
+    }
 }
