@@ -93,7 +93,7 @@ pub enum Statement {
     /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
     /// statement is left.
     /// Gives the exception, an object of a class that extends one, its message.
-    Message(Expression, Vec<u8>),
+    Message(Expression, Expression),
     Try {
         body: Vec<Statement>,
         catches: Vec<Catch>,
@@ -217,7 +217,9 @@ pub enum Expression {
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
     /// A new exception of the type, with its message.
-    Exception(Exception, Vec<u8>),
+    Exception(Exception, Box<Expression>),
+    /// The message of the exception, a `string`.
+    ExceptionMessage(Box<Expression>),
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
     IntToFloat(Box<Expression>),

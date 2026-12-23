@@ -1094,7 +1094,7 @@ impl<'program> Front<'program, '_> {
                     || self.refuse(class.name, "This constructor"),
                     |(local, instance)| Ok((mir::Expression::Local(*local), instance)),
                 )?;
-                let message = self.message(&initializer.argument_list, class.name)?;
+                let message = self.message(&mut body, &initializer.argument_list, class.name)?;
                 statements.push(mir::Statement::Message(object, message));
             }
             Some(initializer) => return self.refuse(&initializer.argument_list, "A `super(…)` or a `this(…)`"),
@@ -1398,31 +1398,47 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "An exception with no message");
         };
         let message = match (kind, arguments.arguments.len()) {
-            (mir::Exception::ArgumentOutOfRange, 2) | (_, 1) => self.message(arguments, expression)?,
+            (mir::Exception::ArgumentOutOfRange, 2) | (_, 1) => self.message(body, arguments, expression)?,
             _ => return self.refuse(expression, "An exception with other than a message"),
         };
 
-        Ok(self.at(expression, mir::Expression::Exception(kind, message)))
+        Ok(self.at(expression, mir::Expression::Exception(kind, Box::new(message))))
     }
 
-    /// The message an exception's arguments give: the last, where each is a literal. `ArgumentOutOfRangeException`
-    /// names its parameter first, which no compiled code reads yet.
-    fn message(&self, arguments: &ArgumentList<'_>, node: impl HasSpan) -> Result<Vec<u8>, Unsupported> {
+    /// The message an exception's arguments give: the last. `ArgumentOutOfRangeException` names its parameter first,
+    /// which no compiled code reads yet.
+    fn message(
+        &self,
+        body: &mut Body<'_>,
+        arguments: &ArgumentList<'_>,
+        node: impl HasSpan,
+    ) -> Result<mir::Expression, Unsupported> {
         let mut message = None;
         for argument in arguments.arguments.iter() {
             let Argument::Positional(argument) = argument else {
                 return self.refuse(&node, "A named argument of an exception");
             };
-            let Expression::Literal(Literal::String(literal)) = argument.value.unparenthesized() else {
-                return self.refuse(argument.value, "A message that is no literal");
-            };
-            message = literal.value.map(<[u8]>::to_vec);
+            if let Some(before) = message.replace(argument.value)
+                && !matches!(before.unparenthesized(), Expression::Literal(_))
+            {
+                return self.refuse(before, "A parameter's name that is no literal");
+            }
+        }
+        let Some(message) = message else {
+            return self.refuse(&node, "An exception with no message");
+        };
+        if self.type_of(body, message)? != Type::Text {
+            return self.refuse(message, "A message that is no `string`");
         }
 
-        match message {
-            Some(message) => Ok(message),
-            None => self.refuse(&node, "An exception with no message"),
-        }
+        self.expression(body, message)
+    }
+
+    /// Whether objects of the class are exceptions: one of `Sharp`'s, `Throwable`, or a program's own.
+    fn is_exception(tables: &Tables, instance: &Instance) -> bool {
+        instance.class == b"throwable"
+            || exception_of(&instance.class).is_some()
+            || tables.templates.get(&instance.class).is_some_and(|template| template.exception.is_some())
     }
 
     /// `expression`, with the line `node` is on.
@@ -1901,6 +1917,12 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a computed name");
         };
         let tables = body.tables;
+        if name.value == b"getMessage"
+            && let Some(object) = object
+            && self.class_of(body, object).is_some_and(|instance| Self::is_exception(tables, &instance))
+        {
+            return Ok(mir::Expression::ExceptionMessage(Box::new(self.expression(body, object)?)));
+        }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
         let slot = target.as_ref().and_then(|class| tables.slots.get(&(class.clone(), name.value.to_vec())));

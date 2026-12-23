@@ -1,5 +1,7 @@
 //! How an exception no code catches ends the program.
 
+use crate::value;
+
 /// An exception object, as compiled code lays it out.
 #[repr(C)]
 pub struct Exception {
@@ -7,7 +9,7 @@ pub struct Exception {
     table: *const u8,
     kind: i64,
     name: Text,
-    message: Text,
+    message: value::Text,
     file: Text,
     line: i64,
 }
@@ -32,15 +34,14 @@ impl Text {
 ///
 /// # Safety
 ///
-/// `exception` points at an exception object whose texts point at their bytes.
+/// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the caller's contract above.
     let exception = unsafe { &*exception };
     // SAFETY: the caller's contract above.
     let name = unsafe { exception.name.read() };
-    // SAFETY: the caller's contract above.
-    let message = unsafe { exception.message.read() };
+    let message = String::from_utf8_lossy(&exception.message);
     // SAFETY: the caller's contract above.
     let file = unsafe { exception.file.read() };
     let line = exception.line;
