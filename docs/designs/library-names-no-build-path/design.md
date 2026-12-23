@@ -16,7 +16,7 @@ changed). Run sharp build.
 
 **Root cause:** a compiled file names each file it was compiled from, and the engine refuses it once one of them changed or is gone. The library is compiled on a CI machine from `sharp/composer`, whose `mago.toml` includes the PSR interfaces from `../harness/Psr`. That folder is outside the package, so its files are named by their full path on that machine. No other machine has them. The include came with the four classes, first released in 0.24.88.
 
-**Why no check caught it:** the compiler's tests put the interfaces in the package's `vendor/`, and a compiled file names no file of `vendor/`. The archive check on a clean Debian loads none of the four classes.
+**Why no check caught it:** the compiler's tests put the interfaces in the package's `vendor/`, and a compiled file names no file of `vendor/`. The archive check loads none of the four classes. It also compiles the library itself, in the repository's folder, which is still there when the project runs, so every path in the compiled files exists.
 
 ## sharp
 
@@ -59,6 +59,17 @@ A project's compile stays as it is. A file of an `includes` folder outside a pro
 
 An edit of the PSR interfaces in the PHP# repository still compiles the library again, because the compile's own record in `.sharp/inputs.json` lists every file under `includes`. That record is never read when a program runs.
 
+### The archive check loads a library whose build folder is gone
+
+`.github/actions/archive/check` will copy `sharp/composer`, `sharp/harness` and `sharp/bin/package-library` to a temporary folder, compile and package the library there, and delete that folder before the project restores. The project then has what a user has. A script in the project will load each class twice, once for each copy of the library a program can run on:
+
+| Copy | Compiled at | Gone when it loads |
+| --- | --- | --- |
+| the Composer package | the temporary folder | on Linux and macOS |
+| `libexec/sharp/library`, beside `sharp` | the folder the release's build used | on the clean Debian. The Mac's job builds and checks in one folder |
+
+I ran these steps on the released 0.24.125. Each copy loaded 266 classes and refused the four `Sharp.Psr` ones.
+
 **Rejected:**
 
 - **Compile against Composer's copy in the package's `vendor/`.** Each of the four places that compile the library would first have to install packages there.
@@ -70,7 +81,7 @@ An edit of the PSR interfaces in the PHP# repository still compiles the library 
 - `sharp/mago/tests/compile.rs`, fails today: the library's package compiles with the PSR interfaces in a folder beside it, that folder is deleted, and each `Sharp.Psr` class loads.
 - `sharp/mago/tests/compile.rs`, fails today: no path in that compile's generation list is absolute.
 - `sharp/mago/tests/compile.rs`: an edit of an interface in that folder compiles the library again.
-- `.github/actions/archive/check`, fails today on the clean Debian: the project loads every class of the library with the install's own engine, but those of `Sharp.Analysis`, which only extension hosts load. A class that doesn't load fails the check by name.
+- `.github/actions/archive/check`, fails today: it loads every class of the library that a project can name, all but `Sharp.Analysis` and `Sharp.Internal`, from both copies, as the next section says. A class that doesn't load fails the check by name.
 - `Zend/tests/sharp/symlinked_input.phpt` passes unchanged.
 
 ## Done when
@@ -78,9 +89,10 @@ An edit of the PSR interfaces in the PHP# repository still compiles the library 
 Each line passes before the push to master, on the `sharp` its CI run built, on a machine that isn't the one that built it.
 
 1. In a Composer project that requires `heyjordanparker/php-sharp-composer`, `sharp run` of a script loads `Sharp.Psr.Container`, `ContainerException`, `NotFoundException` and `ListenerProvider`, and `new Container().has("Missing")` gives false.
-2. The archive check's log shows every class loaded.
+2. The archive check's log shows, for each of the two copies, how many classes loaded and that none failed. The same check on the commit before the fix fails and names the four `Sharp.Psr` classes.
 3. No compiled file or generation list names a file under `sharp/harness`, in the archive's `library/` and in the Composer package `sharp/bin/package-library` writes.
 
 ## Revisions
 
 1. First version.
+2. The archive check deletes the folder it compiled the library in, and loads both copies.
