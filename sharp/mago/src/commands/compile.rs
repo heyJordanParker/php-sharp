@@ -1426,11 +1426,13 @@ fn declares_extern(file: &File) -> bool {
 /// compile, alone, as the project's compile finds its own folder current: the record stands for a compile with this
 /// checker build in all but its source files, its generation the folder's newest and unchanged and each other input's
 /// stamp in the run's `stamps` the one it holds, as the run's `verdicts` find them, the file is one of its sources
-/// unchanged, and the newest generation holds the file's compiled file. It opens no compiled file. Whether one's tree is
-/// intact is the engine's to check as it loads the file.
+/// unchanged, and the newest generation holds the file's compiled file, or `compiled_files`, what that compile kept of
+/// each file, holds the file refused, which stands while no file among `files` changed, since each file it uses is one of
+/// them. It opens no compiled file. Whether one's tree is intact is the engine's to check as it loads the file.
 #[allow(clippy::too_many_arguments)]
 fn holds_compiled(
     record: Option<&Record>,
+    compiled_files: Option<&CompiledFiles>,
     configuration: &Configuration,
     root: &Path,
     folder: &Path,
@@ -1464,7 +1466,7 @@ fn holds_compiled(
                 sources
                     .get(name.as_ref())
                     .is_some_and(|found| the_source_is_current(record, root, &name, found, verdicts))
-                    && intact(&file)
+                    && (intact(&file) || compiled_files.is_some_and(|last| last.refuses(&file.name)))
             })
     });
     #[cfg(test)]
@@ -1475,8 +1477,8 @@ fn holds_compiled(
 
 /// Lowers what the extension hosts of `hosts` load as their workers start, [`hosts_reach`], alone into their folder of
 /// the project at `root`, whose source files are `sources`, against `library`, unless the folder holds a current
-/// compiled file of each of those files already, as `previous`, the record of the folder's last compile, says,
-/// [`holds_compiled`]: the compiled file of each of those files of `server`'s database, and the folder's [`REPORT`] of
+/// compiled file or a refusal of each of those files already, as `previous`, the record of the folder's last compile,
+/// and `last`, what it kept of each file, say, [`holds_compiled`]: the compiled file of each of those files of `server`'s database, and the folder's [`REPORT`] of
 /// those it refuses, so a worker that loads one gets the checker's errors, published as the folder's newest generation,
 /// which keeps every other file of the generation before it, so the compile of the whole project that follows writes
 /// the rest of the folder and its record. They are lowered from the analysis `server` holds, the one the compile of the
@@ -1493,6 +1495,7 @@ fn write_hosts_reach(
     root: &Path,
     hosts: &HostsCompile,
     previous: Option<&Record>,
+    last: Option<&CompiledFiles>,
     sources: &BTreeMap<String, Found>,
     server: &mut Server,
     library: &unit::Library,
@@ -1512,11 +1515,11 @@ fn write_hosts_reach(
     let database = server.database();
     let mut reach = hosts_reach(configuration, root, hosts, database, restored.as_ref());
     drop(restored);
-    if holds_compiled(previous, configuration, root, &hosts.folder, sources, database, &reach.files, verdicts, stamps) {
+    let folder = &hosts.folder;
+    if holds_compiled(previous, last, configuration, root, folder, sources, database, &reach.files, verdicts, stamps) {
         return Ok(reach);
     }
     let held = server.database().read_only();
-    let folder = &hosts.folder;
     make_hosts_folder(folder, root);
     let objects = Objects::at(folder.join(sharp::OBJECTS));
     let generation_of_hosts = Generation::start(&objects, folder)?;
@@ -3309,6 +3312,7 @@ fn compiled_unless_overtaken(
                 &root,
                 hosts,
                 previous.as_ref(),
+                hosts_last.as_ref(),
                 &sources,
                 &mut server,
                 &library,
@@ -5768,6 +5772,43 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(Record::read(&hosts.join(INPUTS)).is_some(), "the hosts' folder kept no record");
         assert_eq!(written_under(&hosts, mago_compile), BTreeSet::new());
+    }
+
+    /// A file the hosts load that the last compile refused has no compiled file, so an edit of a file they don't load
+    /// lowers nothing for them.
+    #[test]
+    fn an_edit_outside_the_hosts_reach_lowers_nothing_for_them_while_a_file_they_load_stays_refused() {
+        require_php_sdk();
+        let (_directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        write(
+            &root,
+            "tools/host.php",
+            &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\\App\\Unfit::class;\n\n(new Worker"),
+        );
+        write(&root, "app/Unfit.sharp", "namespace App;\n\npublic class Unfit\n{\n    public int count( => 1;\n}\n");
+        let lowered = || {
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let mut compiles = HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner);
+            let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
+            compiles.retain(|(compiled, _)| *compiled != root);
+
+            names
+        };
+
+        let cold = lowered().expect("the first compile lowers what the hosts reach");
+        write(
+            &root,
+            "app/Outside.sharp",
+            "namespace App;\n\ninternal class Outside\n{\n    public int count() => 1;\n}\n",
+        );
+        lowered();
+        append_newline(&root, "app/Outside.sharp");
+
+        let edit = lowered();
+
+        assert!(cold.contains("app/Order.sharp"), "{cold:?}");
+        assert_eq!(edit, None);
     }
 
     /// A source file that leaves the project between two compiles takes its compiled file in the hosts' folder with it,
