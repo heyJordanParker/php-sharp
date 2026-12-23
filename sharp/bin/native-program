@@ -143,6 +143,7 @@ public class Commands
         this.console.writeLine(`declined ${this.charge(7)}`);
         this.spell();
         this.collect();
+        this.absent();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -239,6 +240,45 @@ public class Commands
         } catch (ArgumentOutOfRangeException missing) {
             this.console.writeLine(missing.getMessage());
         }
+    }
+
+    private int? half(int n)
+    {
+        if (n % 2 != 0) {
+            return null;
+        }
+        return n / 2;
+    }
+
+    private void absent()
+    {
+        int? four = this.half(4);
+        int? none = this.half(3);
+        int shown = four ?? -1;
+        int other = none ?? -1;
+        this.console.writeLine(`half ${shown} ${other} ${none == null} ${four != null} ${four == 2} ${four == none}`);
+        if (four != null) {
+            four += 10;
+            four++;
+            this.console.writeLine(`narrowed ${four}`);
+        }
+        List<int> sizes = [3, 5];
+        this.console.writeLine(`found ${sizes.getOrNull(1) ?? 0} ${sizes.getOrNull(2) ?? 0} ${sizes.isEmpty()}`);
+        Label? label = null;
+        label?.put("lost");
+        int words = label?.words.count() ?? -1;
+        label = new Label("here");
+        label?.put("kept");
+        string text = label?.text ?? "nobody";
+        this.console.writeLine(`label ${words} ${text} ${label.words[0]}`);
+        string? name = null;
+        this.console.writeLine(name ?? "unnamed");
+        name = "Ada";
+        this.console.writeLine(name ?? "unnamed");
+        float? price = null;
+        price = 2.0;
+        bool? sold = null;
+        this.console.writeLine(`${(price ?? 0.5) == 2.0} ${sold ?? true} ${sold == null}`);
     }
 
     private int guarded()
@@ -470,6 +510,13 @@ changed 7 15, held 3 5
 first a
 Undefined array key 2
 Undefined array key 5
+half 2 -1 true true true false
+narrowed 13
+found 5 0 false
+label -1 here kept
+unnamed
+Ada
+true true true
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
