@@ -71,16 +71,45 @@ fn float_to_int(value: f64, warn: &mut Warn<'_>) -> i64 {
     if value.is_sign_negative() { low.wrapping_neg() } else { low }
 }
 
-/// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
-fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
-    if value.is_nan() {
-        return b"NAN".to_vec();
+/// The `precision` digits of `value`, rounded half to even, and its decimal exponent, in one exact integer: the
+/// value's 53 bits times a power of ten, then shifted down. None for a value that doesn't fit, such as one of 2^52 or more,
+/// which Rust's formatter writes. The formatter alone takes longer than Rust takes to write a whole float.
+fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
+    let bits = value.to_bits();
+    let biased = i32::try_from((bits >> 52) & 0x7FF).ok()?;
+    let shift = u32::try_from(1075 - biased).ok().filter(|shift| biased > 0 && (1..128).contains(shift))?;
+    let mantissa = u128::from((bits & ((1 << 52) - 1)) | (1 << 52));
+    let precision = i32::try_from(precision).ok()?;
+    let limit = 10u128.pow(precision.unsigned_abs());
+    // The floor of the binary exponent times log10(2), which is the decimal exponent or one below it.
+    let mut exponent = ((biased - 1023) * 315_653) >> 20;
+    let scaled = |exponent: i32| {
+        let power = u32::try_from(precision - 1 - exponent).ok().filter(|&power| power <= 22)?;
+        Some(mantissa * 10u128.pow(power))
+    };
+    let mut product = scaled(exponent)?;
+    if product >> shift >= limit {
+        exponent += 1;
+        product = scaled(exponent)?;
     }
-    if value.is_infinite() {
-        return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
+    let mut digits = product >> shift;
+    let rest = product & ((1 << shift) - 1);
+    let half = 1 << (shift - 1);
+    if rest > half || (rest == half && digits & 1 == 1) {
+        digits += 1;
     }
+    if digits == limit {
+        digits /= 10;
+        exponent += 1;
+    }
+
+    Some((u64::try_from(digits).ok()?, exponent))
+}
+
+/// The digits of `value` as Rust's formatter writes them, moved together in `written`, with where they start and end
+/// and the decimal exponent.
+fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 32]) -> (usize, usize, i32) {
     // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
-    let mut written = [0; 32];
     let mut rest = &mut written[..];
     let fits = match precision {
         Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
@@ -90,19 +119,47 @@ fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     let length = 32 - rest.len();
     // An exponent takes five bytes at most, so its `e` is found from the end.
     let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
+    let negative = written.get(e + 1) == Some(&b'-');
+    let exponent = written[e..length].iter().skip(1).filter(|byte| byte.is_ascii_digit());
+    let exponent = exponent.fold(0, |exponent, digit| exponent * 10 + i32::from(digit - b'0'));
     // The first digit moves over the `.`, so the digits lie together.
     let start = usize::from(written[1] == b'.');
     if start == 1 {
         written[1] = written[0];
     }
-    let mut end = e;
-    while end > start + 1 && written[end - 1] == b'0' {
+
+    (start, e, if negative { -exponent } else { exponent })
+}
+
+/// zend_gcvt: `value` in `precision` digits, or in the fewest that read back as it.
+fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
+    if value.is_nan() {
+        return b"NAN".to_vec();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
+    }
+    let mut written = [0; 32];
+    let exact = precision.and_then(|precision| exact_digits(value, precision));
+    let (start, mut end, exponent) = match exact {
+        Some((digits, exponent)) => {
+            let mut buffer = itoa::Buffer::new();
+            let digits = buffer.format(digits).as_bytes();
+            written[..digits.len()].copy_from_slice(digits);
+            (0, digits.len(), exponent)
+        }
+        None => written_digits(value, precision, &mut written),
+    };
+    // zend_dtoa keeps the zeros of a tie it rounds down, which at 14 digits only an integer of 15 digits has.
+    let magnitude = value.abs();
+    let whole = magnitude as u64;
+    let fifteen_digits = (100_000_000_000_000..1_000_000_000_000_000).contains(&whole) && magnitude.fract() == 0.0;
+    // A last digit of five after an even one is the tie that rounds down.
+    let keeps_zeros = precision == Some(14) && fifteen_digits && whole % 20 == 5;
+    while !keeps_zeros && end > start + 1 && written[end - 1] == b'0' {
         end -= 1;
     }
     let (digits, count) = (&written[start..end], end - start);
-    let exponent = written[e..length].iter().skip(1).filter(|byte| byte.is_ascii_digit());
-    let exponent = exponent.fold(0, |exponent, digit| exponent * 10 + i32::from(digit - b'0'));
-    let exponent = if written.get(e + 1) == Some(&b'-') { -exponent } else { exponent };
     // Where the decimal point is, counted from the first digit.
     let point = exponent + 1;
     let mut text = Vec::with_capacity(32);
