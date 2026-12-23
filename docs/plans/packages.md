@@ -144,7 +144,7 @@ packages:
 
 **Rejected:** Composer run on a generated composer.json, as in rounds 3 and 4. It has no form for an override, for `flexible`, or for pixi's prerelease default. In the run above it refused a beta that only another beta needed.
 
-**Done when**, each run on the published release:
+**Done when**, each run before the push to `master`, on the `sharp` its CI run built:
 1. For the web template, laravel/framework and symfony/ai-bundle, `sharp update` picks Composer 2.11.4's versions, and each difference is explained by a rule above.
 2. The Laravel app of that set boots and serves a request, and its package discovery finds its packages.
 3. Every line of the sharp.toml above has a test that fails when the line has no effect.

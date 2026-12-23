@@ -136,7 +136,7 @@ The library's own throws move to `when` in #th_bzv6ecswr7rb. Each one refuses ca
 
 ## Done when
 
-On the published release, in a new console project:
+Before the push to `master`, on the `sharp` its CI run built, in a new console project:
 
 1. `book` above builds as written. A caller that tests all but the last part fails, with the error above. With the test added it builds and runs.
 2. `Stay(int first { get; }, int last { get; }) when last > first` refuses `new Stay(3, 1)`, and a method that takes a `Stay` knows `stay.last > stay.first`.

@@ -61,6 +61,6 @@ Rejected: a message that looks for `vendor/bin/sharp` first and names what it fi
 
 ## Done when
 
-1. On the published release, `sharp run --no-build` in a new console project prints `app/Commands.sharp isn't compiled. Run sharp build.`, and doing so makes the next run pass.
+1. Before the push to `master`, on the `sharp` its CI run built, `sharp run --no-build` in a new console project prints `app/Commands.sharp isn't compiled. Run sharp build.`, and doing so makes the next run pass.
 2. The same in a new web project, where the web host's message says `run sharp build`, and the app then answers a request.
 3. A `fix:` commit with its changelog.
