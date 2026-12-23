@@ -9657,6 +9657,8 @@ Each wrong template throws `ArgumentException`, from the constructor, naming the
 
 A route registered inside a group whose pattern doesn't start with the group's prefix throws `ArgumentException` from the `Routes` call: `` RoutePath `/x/{id}` is in the group `/orders`: write it under `/orders` ``.
 
+**A form post carries the page's antiforgery token.** A POST, PUT, PATCH or DELETE that is neither JSON nor carries a bearer token must hold the page's antiforgery token, or it answers 400, and `disableAntiforgery` is for a route that no signed-in browser calls.
+
 A route group answers a browser's cross-origin requests through `Cors.allow(context, next, origins, methods, headers, maxAge)`, called from a filter method of the app's own, as `Routes.group` takes a filter. A request whose `Origin` header, named in any case, is one of `origins` is allowed: a preflight, an `OPTIONS` request that carries `Access-Control-Request-Method`, answers 204 with no body and does not call `next`, and every other request gets `next`'s response with `access-control-allow-origin` set to the request's origin and `vary: Origin` added. The preflight carries `access-control-allow-methods`, `access-control-allow-headers` and `access-control-max-age` as well. A request with no `Origin`, or one outside `origins`, gets `next`'s response with no CORS header. It never answers `*` and sends no `access-control-allow-credentials`, which an app adds itself when it needs it:
 
 <!-- example cors-filter: members in Front
