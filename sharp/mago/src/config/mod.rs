@@ -51,6 +51,9 @@ use serde::Serialize;
 use mago_php_version::PHPVersion;
 use mago_reporting::ReportingFormat;
 use serde_json::Value;
+use toml_edit::Array;
+use toml_edit::DocumentMut;
+use toml_edit::Item;
 
 use crate::config::extension::ExtensionHostConfiguration;
 use crate::config::parser::ParserConfiguration;
@@ -1331,8 +1334,9 @@ fn setting_line(name: &str, value: &toml::Value) -> String {
     }
 }
 
-/// Moves the `mago.toml` in `workspace` into its `composer.json`, as `sharp format` does once: `php-version` to
-/// `require.php`, unless that names one, `[source]`'s paths to `autoload.classmap` and its excludes to
+/// Moves the `mago.toml` in `workspace` into its `sharp.toml`, or into its `composer.json` when it has none, as
+/// `sharp format` does once. Into `sharp.toml` go `[server]`, `extension-hosts` and `[source]`'s excludes. Into
+/// `composer.json` go `php-version`, to `require.php`, unless that names one, `[source]`'s paths to `autoload.classmap` and its excludes to
 /// `autoload.exclude-from-classmap`, and `[server]` and `extension-hosts` to `extra.sharp`, then deletes `mago.toml`.
 /// Gives a line for each setting it dropped, naming it, and none when the project has no `mago.toml`.
 ///
@@ -1343,16 +1347,96 @@ pub fn move_mago_toml(workspace: &Path) -> Result<Vec<String>, Error> {
     let Some((table, _)) = read_mago_toml(workspace)? else {
         return Ok(Vec::new());
     };
-    let (manifest, dropped) = moved_manifest(workspace, &table, read_manifest(workspace)?)?;
-    std::fs::write(
-        workspace.join("composer.json"),
-        serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n",
-    )
-    .map_err(Error::ReadingComposerJson)?;
+    let dropped = match std::fs::read_to_string(workspace.join(mago_database::project::FILE)) {
+        Ok(text) => {
+            let (text, dropped) = moved_sharp_toml(&table, &text)?;
+            std::fs::write(workspace.join(mago_database::project::FILE), text).map_err(Error::WritingConfiguration)?;
+            dropped
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let (manifest, dropped) = moved_manifest(workspace, &table, read_manifest(workspace)?)?;
+            std::fs::write(
+                workspace.join("composer.json"),
+                serde_json::to_string_pretty(&manifest).map_err(Error::Json)? + "\n",
+            )
+            .map_err(Error::ReadingComposerJson)?;
+            dropped
+        }
+        Err(error) => return Err(Error::WritingConfiguration(error)),
+    };
     let file = workspace.join(format!("{CONFIGURATION_FILE_NAME}.toml"));
     std::fs::remove_file(&file).map_err(|e| Error::ReadConfigFile { path: file, source: e })?;
 
     Ok(dropped)
+}
+
+/// `text`, the project's `sharp.toml`, with the settings `table` of its `mago.toml` moved in, as [`move_mago_toml`]
+/// writes it, and a line for each setting it drops, naming it.
+fn moved_sharp_toml(table: &toml::Table, text: &str) -> Result<(String, Vec<String>), Error> {
+    let file = mago_database::project::FILE;
+    let unread = |error: String| Error::SharpToml(format!("Failed to parse {file}: {error}"));
+    let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| unread(error.to_string()))?;
+    let mut dropped = Vec::new();
+    for (name, value) in table {
+        match name.as_str() {
+            "server" | "extension-hosts" => {
+                if document.contains_key(name) {
+                    dropped.push(format!("Dropped [{name}] from mago.toml: {file} already has one."));
+                    continue;
+                }
+                let written = toml::to_string(&toml::Table::from_iter([(name.clone(), value.clone())]))
+                    .map_err(|error| unread(error.to_string()))?;
+                let written: DocumentMut =
+                    written.parse().map_err(|error: toml_edit::TomlError| unread(error.to_string()))?;
+                if let Some(moved) = written.get(name) {
+                    document.insert(name, moved.clone());
+                }
+            }
+            "source" => {
+                for (key, entries) in value.as_table().into_iter().flatten() {
+                    let paths = entries.as_array().into_iter().flatten().filter_map(toml::Value::as_str);
+                    match key.as_str() {
+                        "paths" => {
+                            let in_shape = |path: &&str| {
+                                let path = path.trim_end_matches('/');
+
+                                ["app", "tests"].iter().any(|folder| Path::new(path).starts_with(folder))
+                            };
+                            dropped.extend(paths.filter(|path| !in_shape(path)).map(|path| {
+                                format!("Dropped {path} from mago.toml's source paths. PHP# compiles app/ and tests/.")
+                            }));
+                        }
+                        "excludes" => {
+                            let Some(workspace) = document.get_mut("workspace").and_then(Item::as_table_like_mut)
+                            else {
+                                return Err(unread("it needs a [workspace] table".to_owned()));
+                            };
+                            let excluded = workspace.entry("exclude").or_insert(toml_edit::value(Array::new()));
+                            let Some(excluded) = excluded.as_array_mut() else {
+                                return Err(unread("[workspace] exclude is a list of paths".to_owned()));
+                            };
+                            for path in paths {
+                                if !excluded.iter().any(|held| held.as_str() == Some(path)) {
+                                    excluded.push(path);
+                                }
+                            }
+                        }
+                        "includes" if entries.as_array().is_some_and(|_| paths.clone().all(|path| path == "vendor")) => {}
+                        key => dropped.push(format!(
+                            "Dropped source.{key} from mago.toml. Code from outside the project comes through a package."
+                        )),
+                    }
+                }
+            }
+            "php-version" => dropped.push(format!("Dropped php-version from mago.toml: {file} has no key for it.")),
+            "version" | "version-drift-fail-level" => dropped.push(format!(
+                "Dropped {name} from mago.toml. PHP# reads the project's pin from {file}'s requires-sharp."
+            )),
+            name => dropped.push(format!("Dropped {name} from mago.toml. {}", setting_line(name, value))),
+        }
+    }
+
+    Ok((document.to_string(), dropped))
 }
 
 /// `manifest`, the project's `composer.json`, with the settings `table` of its `mago.toml` in `workspace` moved in, as
