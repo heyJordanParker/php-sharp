@@ -57,7 +57,7 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
         'length' => strlen($data) - 8];
     run('base64_encode', $size, 'base64_encode($data)', $given, $same);
     run('base64_decode', $size, 'base64_decode($encoded)', $given, $same);
-    run('hash', $size, "hash('sha256', \$data, true)", $given, $same);
+    run('hash', $size, "hash('sha256', \$data)", $given, $same);
     run('hash_equals', $size, 'hash_equals($data, $data)', $given, $flag);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
