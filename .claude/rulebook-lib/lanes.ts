@@ -2,11 +2,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // A lane builder runs as its session's main agent, whose tool calls report no agent type, and rulebook judges a call
-// in a process of its own, whose environment is no session's: on 12-03 the lane-tree rule refused the CI builder's own
-// fetch twice under each of those checks. The session is the call's one sure name, so a builder is a call from a session
-// the orchestrator's agent file lists as a lane's, as `- <lane>: agent <session> php-sharp-builder, …`.
-// An unreadable file throws rather than naming no builder: read as no builder, a speed-lane `rm -rf` passed
-// block-builder-deletes on 12-15 while its worktree had no settings file.
+// in a process of its own, whose environment is no session's. The session is the call's one sure name, so a builder is
+// a call from a session the orchestrator's agent file lists as a lane's, as `- <lane>: agent <session> php-sharp-builder, …`.
+// An unreadable file throws rather than naming no builder, because every builder rule would then pass its calls.
 const ORCHESTRATOR = join(import.meta.dir, '..', '..', '.agents', 'agents', 'php-sharp-orchestrator.md')
 
 const lanes = (): string[] => {
