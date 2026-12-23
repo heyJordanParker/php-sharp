@@ -15,7 +15,7 @@ opcache.file_update_protection=0
 require __DIR__ . '/../vendor/autoload.php';
 
 $results = Sharp\Internal\parallelMap(range(1, 1000), static function (int $n): array {
-    for ($i = 0, $x = 0; $i < 20000; $i++) {
+    for ($i = 0, $x = 0; $i < 100000; $i++) {
         $x += $i;
     }
 

@@ -21,7 +21,7 @@ function slow(): void
 
 $numbers = range(1, 2000);
 $work = static function (int $n): array {
-    for ($i = 0, $x = 0; $i < 20000; $i++) {
+    for ($i = 0, $x = 0; $i < 100000; $i++) {
         $x += $i;
     }
 

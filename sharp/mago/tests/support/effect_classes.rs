@@ -23,6 +23,9 @@ macro_rules! library_file {
 /// The members of a `List`, which every collection call of a project reaches.
 pub const LIST_MEMBERS: (&str, &str) = library_file!("Sharp/ListMembers.sharp");
 
+/// What `list.parallel()` gives.
+pub const PARALLEL_LIST: (&str, &str) = library_file!("Sharp/ParallelList.sharp");
+
 /// The members of a `Map`, as `LIST_MEMBERS` are a `List`'s.
 pub const MAP_MEMBERS: (&str, &str) = library_file!("Sharp/MapMembers.sharp");
 

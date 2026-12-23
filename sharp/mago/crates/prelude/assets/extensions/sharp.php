@@ -1501,6 +1501,31 @@ function filter(array $list, \Closure $predicate): array {}
 function map(array|\Sharp\Map|\Sharp\Set $collection, \Closure $transform): array {}
 
 /**
+ * `map` on every core.
+ *
+ * @template T
+ * @template R
+ *
+ * @param list<T> $list
+ * @param \Closure(T): R $transform
+ *
+ * @return list<R>
+ */
+function parallelMap(array $list, \Closure $transform): array {}
+
+/**
+ * `filter` on every core.
+ *
+ * @template T
+ *
+ * @param list<T> $list
+ * @param \Closure(T): bool $predicate
+ *
+ * @return list<T>
+ */
+function parallelFilter(array $list, \Closure $predicate): array {}
+
+/**
  * @template T
  * @template R
  *

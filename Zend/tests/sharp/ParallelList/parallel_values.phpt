@@ -19,7 +19,7 @@ file_put_contents("$project/classes.php", <<<'CLASSES'
 <?php
 function work(): void
 {
-    for ($i = 0, $x = 0; $i < 20000; $i++) {
+    for ($i = 0, $x = 0; $i < 100000; $i++) {
         $x += $i;
     }
 }

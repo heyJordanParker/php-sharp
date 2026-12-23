@@ -99,6 +99,7 @@ mod effect_classes;
 use effect_classes::EFFECT_CLASSES;
 use effect_classes::LIST_MEMBERS;
 use effect_classes::MAP_MEMBERS;
+use effect_classes::PARALLEL_LIST;
 use effect_classes::SET_MEMBERS;
 
 use crate::PRELUDE;
@@ -29499,12 +29500,6 @@ fn facts_a_method_with_a_condition_is_never_passed() {
     assert_eq!(facts_errors(desk, &[]), ["`this.hold` has a `when`, so it is called, never passed."]);
 }
 
-/// Spec section 12: `ParallelList` as the standard library declares it.
-const PARALLEL_LIST: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ParallelList.sharp",
-    "namespace Sharp;\n\npublic final class ParallelList<T>\n{\n    public List<TResult> map<TResult>(Function<TResult(T) uses none> transform) => [];\n\n    public List<T> filter(Function<bool(T) uses none> predicate) => [];\n}\n",
-);
-
 /// The parallel errors of `source`, the class `App.Report`, beside the files every case shares and `more`, as
 /// `code: message Help: help`.
 fn parallel_issues(source: &'static str, more: &[(&'static str, &'static str)]) -> Vec<String> {
@@ -29861,5 +29856,33 @@ fn parallel_allows_reading_a_zoned_date() {
             &[]
         ),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn parallel_allows_a_list_call_and_a_parallel_call_inside_the_lambda() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<List<int>> run(List<Image> images) =>\n        images.parallel().map((image) => [image.width].parallel().map((width) => width * 2).map((width) => width + 1));\n"
+            ),
+            &[]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn parallel_refuses_a_write_to_an_item_of_the_list_the_method_takes() {
+    assert_eq!(
+        parallel_issues(
+            report!(
+                "    public List<Image> run(List<Image> images) => images.parallel().filter((image) => { image.width = 1; return true; });\n"
+            ),
+            &[]
+        ),
+        [
+            "parallel-shared-write: the lambda parallel().filter runs writes image.width, and image comes from the list, which every core shares. Help: Return a new value instead."
+        ]
     );
 }

@@ -2552,6 +2552,27 @@ plans.count();                // 0
 
 A `List`'s `removeAt(i)` removes the element at index `i` and returns it, `removeFirst()` and `removeLast()` remove the first and the last element and return it, and `set(i, v)`, which `list[i] = v` runs, replaces the element at `i` and returns the one it replaced. Each throws `ArgumentOutOfRangeException` on an empty list or an index outside the list. A `Map`'s `set(key, value)`, which `map[key] = value` runs, inserts the key with the value, or replaces the value of an equal key. `isEmpty()` and `isNotEmpty()` tell whether a `List`, a `Map` or a `Set` holds no element.
 
+**`parallel()` runs a `List`'s `map` or `filter` on every core,** for work that waits on the processor, such as resizing each image of a list. It gives what `map` or `filter` on the list gives: the same values in the list's order, the same objects under `==`, and, when the function throws, the exception of the first element that throws.
+
+<!-- example collection-parallel: statements
+List<int> widths = [100, 200];
+-->
+```csharp
+widths.parallel().map(width => width * 2);       // [200, 400]
+widths.parallel().filter(width => width > 100);  // [200]
+```
+<!-- run collection-parallel
+widths.parallel().map(width => width * 2);       // [200, 400]
+widths.parallel().filter(width => width > 100);  // [200]
+-->
+
+The cores run the function at the same time, so it shares nothing it changes. Each is a compile error:
+
+- **It has an effect,** or it is `async`: `parallel-effect`. `Async.parallel` runs I/O at once (section 34).
+- **It changes something that existed before the call,** an element, a captured variable, an object either one holds, or a static: `parallel-shared-write`. It may change what it creates itself.
+- **It calls what the checker can't see into,** a function value whose lambda isn't written in the call, or a plain PHP method on or with an object the function did not create: `parallel-unknown-call`. A method that takes a function and passes it to `parallel().map` is refused too.
+- **It uses a value that can't move from one core to another,** one of PHP's own objects, such as a `Dom.HTMLDocument` or a `DateTimeImmutable`, as an element, as its result, in a captured variable, or in a field of `this` it reads: `parallel-not-copied`. A `DateTime`, a `Decimal` and the collections do move.
+
 **`List`, `Map` and `Set` each have the static `parse`,** called on the type, which reads a value as the collection it names and gives a `Result` with a `ParseError` when the value doesn't fit, as `List<Order>.parse(rows)` does (section 26).
 
 **Each collection does the natural thing with a method:**
