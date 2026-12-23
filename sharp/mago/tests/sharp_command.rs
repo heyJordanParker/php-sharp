@@ -501,3 +501,23 @@ fn a_project_whose_range_holds_this_release_is_taken() {
 
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn a_use_from_plain_php_outside_the_class_map_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let write = |name: &str, contents: &str| {
+        let path = directory.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    };
+    write("sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n");
+    write("app/Carts.sharp", "namespace App;\n\npublic class Carts\n{\n    public int total() => 1;\n}\n");
+    // Neither declares a class, and no setting of the project names either folder.
+    write("bootstrap/providers.php", "<?php\n\nreturn [App\\Carts::class];\n");
+    write("routes/web.php", "<?php\n\n$total = (new App\\Carts())->total();\n$undefined = missing();\n");
+
+    let output = run(directory.path(), "build", &[]);
+    let written = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);
+
+    assert!(output.status.success(), "build: {written}");
+}
