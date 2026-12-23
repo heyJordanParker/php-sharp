@@ -55,7 +55,7 @@ fn intval_reads_another_base_as_strtoll_does() {
 
 #[test]
 fn strval_writes_a_float_with_14_digits() {
-    let cases: [(Scalar<'_>, &str); 12] = [
+    let cases: [(Scalar<'_>, &str); 14] = [
         (Scalar::Null, ""),
         (Scalar::Bool(true), "1"),
         (Scalar::Int(i64::MIN), "-9223372036854775808"),
@@ -64,6 +64,8 @@ fn strval_writes_a_float_with_14_digits() {
         (Scalar::Float(100.0), "100"),
         (Scalar::Float(1e15), "1.0E+15"),
         (Scalar::Float(1e14), "1.0E+14"),
+        (Scalar::Float(100_000_000_000_005.0), "1.0000000000000E+14"),
+        (Scalar::Float(439_060_193_935_505.0), "4.3906019393550E+14"),
         (Scalar::Float(0.000_012_5), "1.25E-5"),
         (Scalar::Float(0.000_5), "0.0005"),
         (Scalar::Float(-1_234.567_890_123_456), "-1234.5678901235"),
