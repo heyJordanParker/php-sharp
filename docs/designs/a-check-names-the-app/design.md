@@ -19,7 +19,9 @@ Source: PHP#'s daily review of 12-23, problem 1 of `th_yzqutgla65ta`, which Jarv
 
 A check may run any code of the app, so all of the app has to be there, compiled, before the check starts.
 
-A check needs far less. It names the app: which class, which method. On 12-23 a check that says `typeof(Orders).name()` and `nameof(Orders.total)` printed `App.Shop.Orders.total`, and the engine had loaded one class, the check's own. `Orders` was never loaded.
+A check needs far less. It names the app: which class, which method. On 12-23 a check that says `typeof(Orders).name()` and `nameof(Orders.total)` printed `App.Shop.Orders.total`, and the engine had loaded one class, the check's own. `Orders` was never loaded. Passing `typeof(Orders)` to a method that reads its `name()` loads nothing either.
+
+Our one project with checks uses the app this way in 49 files: 10 times `nameof`, 67 times `typeof(X)` for its name alone, and two classes it runs. One is a helper of one line, the other an enum.
 
 ## sharp/mago
 
@@ -78,12 +80,15 @@ What a check may write:
 | In a check | Today | After |
 | --- | --- | --- |
 | `nameof(Orders.total)` | works | works, with the same error after a rename |
-| `typeof(Orders).name()` | works | works, with the same error after a rename |
+| `typeof(Orders)`, for its `name()`, also passed to a method first | works | works, with the same error after a rename |
+| a package's class, such as Laravel's `Model` | works | works |
 | `Codebase.method("App.Shop.Orders", "total")` | works | works |
 | code in the check's own folder, a package, the standard library | works | works |
 | `Prices.round(3)`, `new Prices()`, `Status.Paid`, `extends Orders`, `typeof(Orders).fields()` | works | compile error |
 
 The app may use a class in the check's folder, as today. So code both need has one home, and is written once.
+
+That holds for an enum too. A check that compares an attribute's argument with `Audience.Owner` keeps `evaluate()`, which gives the case, once `Audience` sits in the check's folder. `evaluate()` on a constant, a case or a `new` of any other app class throws, and the message names that class and the folder to move it to.
 
 ## Architecture
 
@@ -109,7 +114,7 @@ What a host's folder holds becomes a fixed list: each file under the host's fold
 
 The hosts' folder in sharp's cache stays, with its lock, and holds the check's own files. A host has to start before the build has accepted the app, so it can't read `.sharp/`.
 
-The new error is one rule in the analyzer. It runs on a file of a host's folder and reports each use of a class outside that folder, the packages and the standard library, unless it stands in `nameof` or in `typeof(X).name()`.
+The new error is one rule in the analyzer. It runs on a file of a host's folder and reports each use of a class outside that folder, the packages and the standard library, unless it stands in `nameof` or `typeof`. On a `typeof` of such a class, only `name()` and `==` are allowed. The rule can't see a `Class<T>` value that reaches `fields()` or `parse` through a method. That call fails when the check runs, and the build prints the class and the check's line.
 
 A check that names a class with a type error still starts, as today, because it never loads that class.
 
@@ -126,14 +131,16 @@ A check that names a class with a type error still starts, as today, because it 
 3. Rename `Orders.total` and leave the check: the build stops at the check's line.
 4. Each row of the table above, one test per row.
 5. A check whose named class has a type error starts, and reports.
-6. On the frozen project, once its checks run no code of the app: the same errors as 0.24.152, line for line.
+6. An attribute's argument that holds an enum case: `evaluate()` gives the case when the enum is in the check's folder, and throws the message above when it is not.
+7. On the frozen project, once its checks run no code of the app: the same errors as 0.24.152, line for line.
 
 ## Done when
 
 - A build compiles no file of the app for a check: check 1.
-- A project's checks report the same errors as before: check 6.
+- A project's checks report the same errors as before: check 7.
 - `hosts_reach`, `compile_into`, `write_hosts_folder` and `write_hosts` are gone from `compile.rs`.
 
 ## Revisions
 
 1. First version.
+2. What a check does with a class value it passes on, and with an enum case, from the count of our one project with checks.
