@@ -645,7 +645,7 @@ impl<'cfg> Orchestrator<'cfg> {
         // The whole project, so plain PHP outside the sources is read for its uses. The vendor folder is its own
         // include, which holds its files first.
         if include_externals && self.config.analyzer_settings.plain_uses {
-            includes.push(Cow::Borrowed(b"."));
+            includes.push(Cow::Borrowed(b"**/*.php"));
             excludes.extend(create_excludes_from_patterns(&["**/node_modules/**"], workspace));
         }
         if !include_externals {
