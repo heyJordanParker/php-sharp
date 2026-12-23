@@ -155,21 +155,15 @@ pub fn restore_members(found: &Workspace, index: Option<usize>, mode: Mode) -> R
     Ok(())
 }
 
-/// Runs `ours` on a project whose packages `sharp.toml` lists, and Composer with `composers` on any other, and exits
-/// as whichever ran did.
-pub fn run(workspace: &Path, composers: &[&str], ours: impl FnOnce() -> Result<(), String>) -> ExitCode {
-    let composers_own = scope(workspace).and_then(|scope| match scope {
-        Scope::Alone(_) => is_composers(workspace),
-        _ => Ok(false),
+/// Runs `ours`, unless the project's `composer.json` still lists its packages, and exits as it did.
+pub fn run(workspace: &Path, ours: impl FnOnce() -> Result<(), String>) -> ExitCode {
+    let done = scope(workspace).and_then(|scope| {
+        if matches!(scope, Scope::Alone(_)) {
+            refuse_composers(workspace)?;
+        }
+
+        ours()
     });
-    let done = match composers_own {
-        Ok(true) => match Install::find() {
-            Ok(install) => return install.composer(workspace, composers),
-            Err(message) => Err(message),
-        },
-        Ok(false) => ours(),
-        Err(message) => Err(message),
-    };
 
     exit(done)
 }
@@ -486,14 +480,22 @@ fn open(
         .collect()
 }
 
-/// Whether the project's packages are Composer's: its `composer.json` asks for some.
-pub fn is_composers(workspace: &Path) -> Result<bool, String> {
-    if read_sharp_toml(workspace)?.is_none() {
-        return Ok(true);
+/// Refuses a project whose `composer.json` still lists its packages, which `sharp init` moves.
+///
+/// # Errors
+///
+/// With what `sharp` prints for such a project, or when its `composer.json` can't be read.
+pub fn refuse_composers(workspace: &Path) -> Result<(), String> {
+    let composer: serde_json::Value = match std::fs::read(workspace.join("composer.json")) {
+        Ok(text) => serde_json::from_slice(&text).map_err(|error| format!("Failed to parse composer.json: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Failed to read composer.json: {error}")),
+    };
+    if ["require", "require-dev"].iter().any(|key| composer.get(key).is_some()) {
+        return Err("composer.json lists packages, and PHP# no longer reads them there.\n  Run `sharp init` to move them to sharp.toml.".to_owned());
     }
-    let manifest = read_sharp_toml(workspace)?.unwrap_or_default();
 
-    Ok(["require", "require-dev"].iter().any(|key| manifest.get(key).is_some()))
+    Ok(())
 }
 
 /// What `sharp.toml` says about packages, which for a file that says nothing is Packagist and no package.

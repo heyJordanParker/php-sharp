@@ -16,7 +16,7 @@ pub struct AddCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum AddSubcommand {
-    /// Require a package and install it, as Composer's `require` does, with the Composer and the engine the install holds.
+    /// Require a package and install it, as Composer's `require` does.
     ///
     /// **Usage**: `sharp add package <name>`
     #[command(name = "package")]
@@ -41,8 +41,6 @@ impl AddCommand {
             None => (package.name.as_str(), None),
         };
 
-        packages::run(workspace, &["require", &package.name], || {
-            packages::add(workspace, name, range, package.feature.as_deref())
-        })
+        packages::run(workspace, || packages::add(workspace, name, range, package.feature.as_deref()))
     }
 }

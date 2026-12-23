@@ -37,12 +37,7 @@ pub struct ListPackageCommand {
 impl ListCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
         let ListSubcommand::Package(package) = &self.command;
-        let composers: &[&str] = match (package.outdated, package.vulnerable) {
-            (true, _) => &["outdated"],
-            (_, true) => &["audit"],
-            _ => &["show"],
-        };
 
-        packages::run(workspace, composers, || packages::list(workspace, package.outdated, package.vulnerable))
+        packages::run(workspace, || packages::list(workspace, package.outdated, package.vulnerable))
     }
 }

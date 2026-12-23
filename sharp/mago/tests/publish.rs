@@ -89,7 +89,6 @@ fn install() -> tempfile::TempDir {
     std::fs::create_dir_all(&libexec).unwrap();
     std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), install.path().join("bin/sharp")).unwrap();
     common::script(&libexec.join("php-http"), "echo '{\"php\":\"8.4.0\"}'\n");
-    std::fs::write(libexec.join("composer.phar"), "").unwrap();
 
     install
 }
@@ -172,7 +171,6 @@ fn a_path_folder_inside_the_project_is_used_where_it_is() {
     let sharp = install.path().join("bin/sharp");
     std::fs::hard_link(env!("CARGO_BIN_EXE_sharp"), &sharp).unwrap();
     common::script(&libexec.join("php-http"), "echo '{\"php\":\"8.4.0\"}'\n");
-    std::fs::write(libexec.join("composer.phar"), "").unwrap();
 
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("shop");
@@ -308,4 +306,18 @@ fn a_container_publish_of_a_project_with_no_sharp_file_builds_the_image() {
     assert!(folder.status.success(), "{}", printed(&folder));
 
     assert!(printed(&output).contains("127.0.0.1:1"), "{}", printed(&output));
+}
+
+#[test]
+fn a_package_command_on_a_project_not_moved_names_sharp_init() {
+    let install = install();
+    let directory = tempfile::tempdir().unwrap();
+    write(directory.path(), "composer.json", "{\"name\": \"acme/shop\", \"require\": {\"acme/log\": \"^1.0\"}}\n");
+
+    for arguments in [&["restore"][..], &["add", "package", "acme/log"], &["update"], &["list", "package"]] {
+        let output = installed(&install, directory.path(), arguments);
+
+        assert!(!output.status.success(), "{arguments:?}: {}", printed(&output));
+        assert!(printed(&output).contains("Run `sharp init` to move them to sharp.toml."), "{}", printed(&output));
+    }
 }

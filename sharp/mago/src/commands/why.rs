@@ -15,6 +15,6 @@ pub struct WhyCommand {
 
 impl WhyCommand {
     pub fn execute(&self, workspace: &Path) -> ExitCode {
-        packages::run(workspace, &["why", &self.name], || packages::why_installed(workspace, &self.name))
+        packages::run(workspace, || packages::why_installed(workspace, &self.name))
     }
 }
