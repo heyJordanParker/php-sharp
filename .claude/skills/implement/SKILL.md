@@ -19,7 +19,7 @@ This section holds for every step of /build. Build, test and measure on the test
 
 - Work in your lane's one MacBook worktree, `worktrees/<lane>`, on its one branch, `<lane>`, for every thread. Make no other copy of the repository but your test host tree, and leave the main checkout on `master`.
 - Never build or test on this MacBook, in the checkout, or in another lane's folders.
-- Never edit `docs/spec.md` beyond the spec text the design quotes. The spec is the language owner's: a rule it seems to need is a question for the orchestrator.
+- Change `docs/spec.md` in the same push as the code, for every rule the accepted design states. Use the text the design quotes, and word the rest yourself. Never add a rule the design doesn't state: the spec is the language owner's, so a rule it seems to need is a question for the orchestrator.
 - A command, tool or measurement the thread names that can't run is a question for the orchestrator: never substitute another.
 - Never start a subagent. Never write a memory file, a rule or a change to PHP#'s process: one it seems to need goes to the orchestrator.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
