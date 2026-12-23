@@ -3,11 +3,12 @@
 //! binary under test. Each request's `do` parameter names what the front controller does, and its scoped Visit writes
 //! "disposed" to the log as the request's scope ends.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -47,8 +48,7 @@ impl Reply {
 impl Server {
     /// php-http on the suite's front controller.
     fn start() -> Self {
-        let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
-        Self::serving(front, &[])
+        Self::serving(Path::new(FRONT), &[])
     }
 
     /// php-http on the front controller `front`, with `variables` set, on a free port it binds itself, once it accepts
@@ -144,6 +144,60 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The suite's front controller, and the one whose app routes its requests.
+const FRONT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp");
+const ROUTED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp");
+
+/// The server of `front` with `variables` that the tests with this starting state share, started by the first of them.
+/// Those tests only send requests and read replies. It lives as long as the test binary, which ends it as it exits.
+fn shared(front: &Path, variables: &[(&str, &str)]) -> &'static Server {
+    static SERVERS: LazyLock<Mutex<HashMap<String, &'static OnceLock<Server>>>> = LazyLock::new(Default::default);
+    let key = format!("{} {variables:?}", front.display());
+    let server = *SERVERS.lock().expect("the shared servers").entry(key).or_insert_with(|| Box::leak(Box::default()));
+    server.get_or_init(|| {
+        let server = Server::serving(front, variables);
+        at_exit().processes.push(server.child.id());
+        server
+    })
+}
+
+/// The shared server of the suite's front controller.
+fn front() -> &'static Server {
+    shared(Path::new(FRONT), &[])
+}
+
+/// The shared servers' processes, and the files and folders they serve from.
+struct AtExit {
+    processes: Vec<u32>,
+    paths: Vec<PathBuf>,
+}
+
+/// What the test binary ends and removes as it exits, since no static is dropped.
+fn at_exit() -> MutexGuard<'static, AtExit> {
+    static AT_EXIT: Mutex<AtExit> = Mutex::new(AtExit { processes: Vec::new(), paths: Vec::new() });
+    static REGISTERED: Once = Once::new();
+
+    extern "C" fn end() {
+        let Ok(mut left) = AT_EXIT.lock() else { return };
+        for process in left.processes.drain(..).filter_map(|process| libc::pid_t::try_from(process).ok()) {
+            // SAFETY: `process` is a child of this process that nothing else waits for, so its ID names it still.
+            unsafe {
+                libc::kill(process, libc::SIGKILL);
+                libc::waitpid(process, std::ptr::null_mut(), 0);
+            }
+        }
+        for path in left.paths.drain(..) {
+            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+        }
+    }
+
+    REGISTERED.call_once(|| {
+        // SAFETY: `end` takes no argument and doesn't unwind.
+        assert_eq!(unsafe { libc::atexit(end) }, 0, "the exit handler that ends the shared servers is registered");
+    });
+    AT_EXIT.lock().expect("what the test binary ends as it exits")
 }
 
 fn request(
@@ -928,6 +982,32 @@ fn https_project_with(name: &str, statement: &str, limits: &str) -> Project {
     project
 }
 
+/// The shared server of an HTTPS project whose `main` runs `statement`, which `project` holds for the test binary.
+fn shared_https(project: &'static LazyLock<Project>) -> &'static Server {
+    shared(&project.root.join("app/Web.sharp"), &[])
+}
+
+/// An HTTPS project for a shared server, removed as the test binary exits.
+fn kept_https_project(name: &str, statement: &str) -> Project {
+    let project = https_project(name, statement);
+    at_exit().paths.push(project.root.clone());
+    project
+}
+
+/// The shared HTTPS server that answers `Hello`.
+fn https_hello() -> &'static Server {
+    static PROJECT: LazyLock<Project> =
+        LazyLock::new(|| kept_https_project("https-hello", "context.response.write(\"Hello\");"));
+    shared_https(&PROJECT)
+}
+
+/// The shared HTTPS server that answers each request's url.
+fn https_url() -> &'static Server {
+    static PROJECT: LazyLock<Project> =
+        LazyLock::new(|| kept_https_project("https-url", "context.response.write(context.request.url);"));
+    shared_https(&PROJECT)
+}
+
 /// A TLS client configuration that trusts the test certificate alone and offers `protocols` by ALPN.
 fn tls_client_config(protocols: &[&[u8]]) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
@@ -1016,8 +1096,7 @@ async fn http2_body(response: http::Response<h2::RecvStream>) -> Vec<u8> {
 
 #[test]
 fn an_https_request_is_served_with_the_configured_certificate() {
-    let project = https_project("https", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_hello();
 
     let reply = request(&mut tls_connection(&server), "GET", "/", &[], &[]);
 
@@ -1027,8 +1106,7 @@ fn an_https_request_is_served_with_the_configured_certificate() {
 /// Spec section 27: over HTTPS, the url of the request's `HttpContext` names the https scheme.
 #[test]
 fn an_https_requests_url_has_the_https_scheme() {
-    let project = https_project("https-url", "context.response.write(context.request.url);");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_url();
 
     let reply = request(&mut tls_connection(&server), "GET", "/orders?id=7", &[], &[]);
 
@@ -1315,8 +1393,7 @@ fn a_method_with_no_http_method_case_gets_501_before_the_app_runs() {
 
 #[test]
 fn a_plain_request_to_an_https_endpoint_gets_no_response() {
-    let project = https_project("https-plain", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_hello();
     let mut stream = server.connection();
 
     stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
@@ -1339,8 +1416,7 @@ fn a_large_response_over_https_arrives_whole() {
 
 #[test]
 fn a_client_offering_h2_over_tls_gets_http2() {
-    let project = https_project("h2", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_hello();
 
     let (status, version, body) = http2_runtime().block_on(async {
         let response = http2_send(&http2_client(&server).await, "GET", "/", &[]).await;
@@ -1353,8 +1429,7 @@ fn a_client_offering_h2_over_tls_gets_http2() {
 
 #[test]
 fn two_streams_on_one_connection_each_get_their_own_response() {
-    let project = https_project("h2-streams", "context.response.write(context.request.url);");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_url();
 
     let bodies = http2_runtime().block_on(async {
         let client = http2_client(&server).await;
@@ -1431,8 +1506,7 @@ fn a_flushed_response_streams_on_http2() {
 /// Each second the client waits for the connection to end, and sends its next byte when it hasn't.
 #[test]
 fn an_http2_body_slower_than_the_minimum_rate_ends_the_connection() {
-    let project = https_project("h2-slow-body", "context.response.write(\"Hello\");");
-    let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
+    let server = https_hello();
 
     let ended = http2_runtime().block_on(async {
         let (client, connection) = http2_connect(&server).await;
@@ -1751,7 +1825,7 @@ fn a_start_with_opcache_s_file_cache_on_never_corrupts_the_heap() {
 
 #[test]
 fn each_request_s_context_holds_only_its_own_values() {
-    let server = Server::start();
+    let server = front();
 
     let first = server.get("/?do=show&name=ada", &[("Cookie", "flavor=mint"), ("X-Test", "one")]);
     let second = server.get("/?do=show", &[]);
@@ -1762,7 +1836,7 @@ fn each_request_s_context_holds_only_its_own_values() {
 
 #[test]
 fn a_shutdown_callback_runs_when_its_request_ends() {
-    let server = Server::start();
+    let server = front();
     let file = std::env::temp_dir().join(format!("php-http-shutdown-{}", std::process::id()));
     let _ = std::fs::remove_file(&file);
     let target = format!("/?do=shutdown&file={}", file.display());
@@ -1794,7 +1868,7 @@ fn a_scoped_service_is_built_once_per_request_and_disposed_as_it_ends() {
 /// More requests than the runtime's threads, one per CPU and one more, each holding its own PHP context, make some
 /// context serve a second, whose count goes on from its first.
 fn counts_on_across_a_workers_requests(action: &str) {
-    let server = Server::start();
+    let server = front();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
     let bodies: Vec<String> = (0..workers + 2).map(|_| server.get(&format!("/?do={action}"), &[]).body).collect();
@@ -1821,7 +1895,7 @@ fn a_static_counts_on_across_a_workers_requests() {
 
 #[test]
 fn a_capitalized_header_name_reads_lowercase_on_http1() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=language", &[("Accept-Language", "fr")]);
 
@@ -1872,7 +1946,7 @@ fn a_request_parses_its_cookie_header_when_the_handler_first_reads_cookies_and_o
 
 #[test]
 fn a_response_that_sets_two_cookies_sends_both() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=cookies", &[]);
 
@@ -1884,7 +1958,7 @@ fn a_response_that_sets_two_cookies_sends_both() {
 
 #[test]
 fn the_response_has_the_status_headers_and_body_the_request_set() {
-    let server = Server::start();
+    let server = front();
 
     let made = server.get("/?do=respond", &[]);
     let coded = server.get("/?do=code", &[]);
@@ -1899,9 +1973,8 @@ fn the_response_has_the_status_headers_and_body_the_request_set() {
 }
 
 /// php-http on the front controller that maps its routes with `Routes`.
-fn routed() -> Server {
-    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp"));
-    Server::serving(front, &[])
+fn routed() -> &'static Server {
+    shared(Path::new(ROUTED), &[])
 }
 
 /// The `Cookie` a visit to `sign_in` on `server` sends, which signs its visitor in.
@@ -1997,7 +2070,7 @@ fn a_group_s_filter_runs_before_its_routes_and_can_stop_them() {
 
 #[test]
 fn a_route_group_over_its_rate_limit_answers_429_with_retry_after() {
-    let server = routed();
+    let server = Server::serving(Path::new(ROUTED), &[]);
 
     let replies: Vec<Reply> = std::thread::scope(|scope| {
         let requests: Vec<_> = (0..8).map(|_| scope.spawn(|| server.get("/limited/ping", &[]))).collect();
@@ -2157,7 +2230,7 @@ fn a_cors_group_answers_a_preflight_and_marks_an_allowed_origins_response() {
 
 #[test]
 fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=json", &[]);
 
@@ -2174,7 +2247,7 @@ fn a_worker_s_first_response_carries_only_the_content_type_its_handler_set() {
 /// Each way a request ends early ends only that request: the next request on the same connection, which the same
 /// worker serves, gets its own response.
 fn ends_only_its_request(action: &str, status: u16, body: &str) {
-    let server = Server::start();
+    let server = front();
 
     let replies = server.get_each(&[&format!("/?do={action}"), "/?do=show&name=next"]);
 
@@ -3160,7 +3233,7 @@ fn a_throw_after_writing_answers_500_with_problem_details() {
 
 #[test]
 fn a_throw_answers_500_with_problem_details_and_none_of_its_headers() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=cookie-then-throw", &[]);
 
@@ -3230,7 +3303,7 @@ fn a_request_past_the_memory_budget_answers_500_with_problem_details_and_the_ser
 
 #[test]
 fn a_form_post_reaches_the_app_s_post_fields() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.post("/?do=form", "application/x-www-form-urlencoded", b"field=posted+value&other=1");
 
@@ -3239,7 +3312,7 @@ fn a_form_post_reaches_the_app_s_post_fields() {
 
 #[test]
 fn an_uploaded_file_reaches_the_app_s_files() {
-    let server = Server::start();
+    let server = front();
     let body = "--edge\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\n\
         Content-Type: text/plain\r\n\r\nuploaded text\r\n--edge--\r\n";
 
@@ -3253,7 +3326,7 @@ fn an_uploaded_file_reaches_the_app_s_files() {
 /// whose last request built both empty.
 #[test]
 fn an_uploaded_file_reaches_the_app_s_files_after_its_post_fields() {
-    let server = Server::start();
+    let server = front();
     let body = "--edge\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nposted\r\n\
         --edge\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"note.txt\"\r\n\
         Content-Type: text/plain\r\n\r\nuploaded text\r\n--edge--\r\n";
@@ -3270,7 +3343,7 @@ fn an_uploaded_file_reaches_the_app_s_files_after_its_post_fields() {
 
 #[test]
 fn the_raw_body_reads_from_php_input() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.post("/?do=input", "application/json", br#"{"raw": true}"#);
 
@@ -3280,7 +3353,7 @@ fn the_raw_body_reads_from_php_input() {
 /// A body past the server's limit gets 413 before the app runs, so the reply holds nothing the front controller wrote.
 #[test]
 fn a_body_over_30_000_000_bytes_gets_413() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.post("/?do=form", "application/x-www-form-urlencoded", &vec![b'a'; 30_000_001]);
 
@@ -3289,7 +3362,7 @@ fn a_body_over_30_000_000_bytes_gets_413() {
 
 #[test]
 fn memory_limit_returns_to_its_configured_value_after_each_request() {
-    let server = Server::start();
+    let server = front();
 
     let replies = server.get_each(&["/?do=raise", "/?do=limit", "/?do=raise", "/?do=limit"]);
 
@@ -3301,7 +3374,7 @@ fn memory_limit_returns_to_its_configured_value_after_each_request() {
 /// request still sleeps.
 #[test]
 fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(&server, b"GET /?do=stream HTTP/1.1\r\nHost: localhost\r\n\r\n");
 
     let (status, headers) = read_head(&mut reader);
@@ -3325,7 +3398,7 @@ fn a_flush_sends_what_the_app_wrote_before_the_request_ends() {
 /// connection answers its next request.
 #[test]
 fn a_finished_response_reaches_the_client_before_the_request_ends() {
-    let server = Server::start();
+    let server = front();
     let fifo = Fifo::new("finished");
     let mut stream = server.connection();
 
@@ -3356,7 +3429,7 @@ fn a_second_finish_does_nothing_and_later_writes_are_dropped() {
 /// A response far larger than the socket's send buffer, read 64 KiB at a time, arrives whole and in order.
 #[test]
 fn a_response_larger_than_the_socket_buffer_reaches_a_slow_reader_whole() {
-    let server = Server::start();
+    let server = front();
     let mut reader = BufReader::with_capacity(
         64 * 1024,
         send(&server, b"GET /?do=large HTTP/1.1\r\nHost: localhost\r\n\r\n").into_inner(),
@@ -3392,7 +3465,7 @@ impl BufRead for SlowReader<'_> {
 
 #[test]
 fn two_requests_on_one_connection_are_both_answered() {
-    let server = Server::start();
+    let server = front();
 
     let replies = server.get_each(&["/?do=show&name=one", "/?do=show&name=two"]);
 
@@ -3402,7 +3475,7 @@ fn two_requests_on_one_connection_are_both_answered() {
 
 #[test]
 fn connection_close_closes_the_connection_after_its_response() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(&server, b"GET /?do=show&name=last HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
 
     let reply = read_reply(&mut reader);
@@ -3413,7 +3486,7 @@ fn connection_close_closes_the_connection_after_its_response() {
 
 #[test]
 fn an_http_1_0_request_closes_the_connection_unless_it_asks_to_keep_it_alive() {
-    let server = Server::start();
+    let server = front();
     let mut plain = send(&server, b"GET /?do=show&name=old HTTP/1.0\r\n\r\n");
     let mut kept = send(&server, b"GET /?do=show&name=kept HTTP/1.0\r\nConnection: keep-alive\r\n\r\n");
 
@@ -3430,7 +3503,7 @@ fn an_http_1_0_request_closes_the_connection_unless_it_asks_to_keep_it_alive() {
 
 #[test]
 fn pipelined_requests_are_answered_in_order() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(
         &server,
         b"GET /?do=show&name=one HTTP/1.1\r\nHost: localhost\r\n\r\nGET /?do=show&name=two HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -3448,7 +3521,7 @@ fn pipelined_requests_are_answered_in_order() {
 /// once the stream's first chunk arrives: its answer comes while the stream's second chunk has not.
 #[test]
 fn a_request_is_read_while_another_connection_runs_php() {
-    let server = Server::start();
+    let server = front();
     let mut streaming = server.connection();
     let mut other = server.connection();
     assert_eq!(request(&mut streaming, "GET", "/?do=show&name=one", &[], &[]).status, 200);
@@ -3516,7 +3589,7 @@ fn a_connection_with_its_next_request_waiting_lets_another_connection_go_first()
 
 #[test]
 fn a_chunked_request_body_reaches_php_input_whole() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(
         &server,
         b"POST /?do=input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
@@ -3565,7 +3638,7 @@ fn a_malformed_request_gets_400_while_every_worker_runs_a_held_request() {
 
 #[test]
 fn expect_100_continue_gets_100_continue_before_the_body_is_read() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(
         &server,
         b"POST /?do=input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 13\r\nExpect: 100-continue\r\n\r\n",
@@ -3581,7 +3654,7 @@ fn expect_100_continue_gets_100_continue_before_the_body_is_read() {
 
 #[test]
 fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
-    let server = Server::start();
+    let server = front();
     let headers: String = (0..101).map(|index| format!("X-Field-{index}: {index}\r\n")).collect();
     let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").as_bytes());
 
@@ -3593,7 +3666,7 @@ fn a_head_of_more_than_100_headers_gets_431_and_the_connection_closes() {
 
 #[test]
 fn a_head_past_32_kib_answers_431() {
-    let server = Server::start();
+    let server = front();
     let long = "x".repeat(40 * 1024);
     let mut reader = send(&server, format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Long: {long}\r\n\r\n").as_bytes());
 
@@ -3605,7 +3678,7 @@ fn a_head_past_32_kib_answers_431() {
 
 #[test]
 fn a_request_line_past_8_kib_answers_414() {
-    let server = Server::start();
+    let server = front();
     let query = "x".repeat(9 * 1024);
     let mut reader = send(&server, format!("GET /?q={query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
 
@@ -3617,7 +3690,7 @@ fn a_request_line_past_8_kib_answers_414() {
 
 #[test]
 fn a_malformed_request_gets_400_and_the_connection_closes() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(&server, b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n");
 
     let reply = read_reply(&mut reader);
@@ -3628,7 +3701,7 @@ fn a_malformed_request_gets_400_and_the_connection_closes() {
 
 #[test]
 fn a_request_with_a_header_that_is_not_utf8_is_refused_with_400() {
-    let server = Server::start();
+    let server = front();
     let mut reader = send(&server, b"GET /?do=show HTTP/1.1\r\nHost: localhost\r\nX-Name: bad\xFF\r\n\r\n");
 
     let reply = read_reply(&mut reader);
@@ -3640,7 +3713,7 @@ fn a_request_with_a_header_that_is_not_utf8_is_refused_with_400() {
 /// RFC 9112 section 3.2: an HTTP/1.1 request with no `Host` field, or with two, gets 400, and its connection closes.
 #[test]
 fn an_http_1_1_request_without_one_host_gets_400() {
-    let server = Server::start();
+    let server = front();
     let mut none = send(&server, b"GET / HTTP/1.1\r\n\r\n");
     let mut two = send(&server, b"GET / HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n");
 
@@ -3654,7 +3727,7 @@ fn an_http_1_1_request_without_one_host_gets_400() {
 /// The front controller starts a session before it reads `$_COOKIE`, and the session takes the id the cookie names.
 #[test]
 fn a_session_finds_its_cookie_when_the_app_reads_no_cookie_first() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=session", &[("Cookie", "PHPSESSID=kept0session0id")]);
 
@@ -3664,7 +3737,7 @@ fn a_session_finds_its_cookie_when_the_app_reads_no_cookie_first() {
 /// `ada:lovelace` in a Basic `Authorization` header.
 #[test]
 fn basic_credentials_reach_the_authorization_header() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=auth", &[("Authorization", "Basic YWRhOmxvdmVsYWNl")]);
     let none = server.get("/?do=auth", &[]);
@@ -3676,7 +3749,7 @@ fn basic_credentials_reach_the_authorization_header() {
 /// The first request puts a variable in the environment, and the next one, on whichever worker, finds none.
 #[test]
 fn a_putenv_ends_with_its_request() {
-    let server = Server::start();
+    let server = front();
 
     let replies = server.get_each(&["/?do=putenv", "/?do=getenv"]);
 
@@ -3704,7 +3777,7 @@ fn a_client_that_leaves_a_full_socket_aborts_its_request() {
 /// Sends a GET of `action` to the front controller, reads the response's head, and leaves once the front controller
 /// reports it sent what it sends first. Gives the path of the front controller's last report.
 fn leave_during(action: &str) -> String {
-    let server = Server::start();
+    let server = front();
     let reports = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's port for the reports");
     let port = reports.local_addr().expect("the port's address").port();
     let (lines, received) = mpsc::channel();
@@ -3740,7 +3813,7 @@ fn leave_during(action: &str) -> String {
 /// and every request reads what the first did.
 #[test]
 fn a_requests_ini_settings_end_with_it() {
-    let server = Server::start();
+    let server = front();
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
 
     let bodies: Vec<String> = (0..workers + 2).map(|_| server.get("/?do=settings", &[]).body).collect();
@@ -3754,7 +3827,7 @@ fn a_requests_ini_settings_end_with_it() {
 /// starts with.
 #[test]
 fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
-    let server = Server::start();
+    let server = front();
 
     let replies = server.get_each(&["/?do=level", "/?do=silence", "/?do=level"]);
 
@@ -3765,7 +3838,7 @@ fn a_silenced_call_leaves_the_next_request_s_error_reporting_as_configured() {
 
 #[test]
 fn every_response_carries_a_date() {
-    let server = Server::start();
+    let server = front();
 
     let reply = server.get("/?do=show", &[]);
     let date = reply.header("date").expect("a date header");
@@ -3778,7 +3851,7 @@ const STYLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp
 
 #[test]
 fn a_file_under_public_is_served_as_itself() {
-    let server = Server::start();
+    let server = front();
     let style = std::fs::read_to_string(STYLE).expect("the suite project's `public/` holds style.css");
 
     let got = server.get("/style.css", &[]);
@@ -3833,7 +3906,7 @@ fn a_path_that_leaves_public_reaches_the_app() {
 
 #[test]
 fn a_path_outside_the_folder_or_to_a_php_file_runs_the_front_controller() {
-    let server = Server::start();
+    let server = front();
 
     for target in [
         "/../secret",
@@ -3970,38 +4043,18 @@ const PLAIN_SESSION_COOKIE: &str = ".Sharp.Session=eyJpZCI6IjAxMjM0NTY3ODlhYmNkZ
 /// The cookie `.Sharp.Session` holding the encrypted form `{"id":{"encrypted":"…"}}` with bytes no key encrypted.
 const FORGED_SESSION_COOKIE: &str = ".Sharp.Session=eyJpZCI6eyJlbmNyeXB0ZWQiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSJ9fQ";
 
-/// php-http on the front controller of cookies and sessions, Zend/tests/sharp/HttpServer/Visitor.sharp, with the key ring
-/// and the SQLite file that keeps the sessions' values, which the test removes when it ends.
-struct Visitors {
-    server: Server,
-    cache: PathBuf,
-}
-
-impl Visitors {
-    fn start() -> Self {
-        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let number = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let cache = std::env::temp_dir().join(format!("php-http-sessions-{}-{number}.sqlite", std::process::id()));
+/// The shared server of the front controller of cookies and sessions, Zend/tests/sharp/HttpServer/Visitor.sharp, with
+/// the key ring and the SQLite file that keeps the sessions' values, which the test binary removes as it exits.
+fn visitors() -> &'static Server {
+    static CACHE: LazyLock<PathBuf> = LazyLock::new(|| {
+        let cache = std::env::temp_dir().join(format!("php-http-sessions-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&cache);
-        let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Visitor.sharp"));
-        let variables = [("SHARP_KEYS", SESSION_KEYS), ("SESSION_CACHE", cache.to_str().expect("a UTF-8 path"))];
+        at_exit().paths.push(cache.clone());
+        cache
+    });
+    let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Visitor.sharp"));
 
-        Self { server: Server::serving(front, &variables), cache }
-    }
-}
-
-impl std::ops::Deref for Visitors {
-    type Target = Server;
-
-    fn deref(&self) -> &Server {
-        &self.server
-    }
-}
-
-impl Drop for Visitors {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.cache);
-    }
+    shared(front, &[("SHARP_KEYS", SESSION_KEYS), ("SESSION_CACHE", CACHE.to_str().expect("a UTF-8 path"))])
 }
 
 /// The `Set-Cookie` header lines of `reply`.
@@ -4025,14 +4078,14 @@ fn cookie_to_send(reply: &Reply, name: &str) -> Option<String> {
 
 #[test]
 fn a_request_s_cookies_reach_its_handler() {
-    let reply = Visitors::start().get("/?do=cookies", &[("Cookie", "a=1; b=two%20words")]);
+    let reply = visitors().get("/?do=cookies", &[("Cookie", "a=1; b=two%20words")]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "a=1,b=two words"));
 }
 
 #[test]
 fn a_cookie_the_handler_writes_is_secure_http_only_and_lax() {
-    let reply = Visitors::start().get("/?do=cookie", &[]);
+    let reply = visitors().get("/?do=cookie", &[]);
 
     let cookies = set_cookies(&reply);
     assert_eq!(cookies.len(), 1, "{cookies:?}");
@@ -4043,7 +4096,7 @@ fn a_cookie_the_handler_writes_is_secure_http_only_and_lax() {
 
 #[test]
 fn a_session_value_reaches_the_visitor_s_next_request() {
-    let server = Visitors::start();
+    let server = visitors();
 
     let stored = server.get("/?do=store", &[]);
     let cookie = cookie_to_send(&stored, ".Sharp.Session").expect("the first write sends the session's cookie");
@@ -4057,7 +4110,7 @@ fn a_session_value_reaches_the_visitor_s_next_request() {
 
 #[test]
 fn a_visitor_who_stores_nothing_gets_no_session_cookie() {
-    let reply = Visitors::start().get("/?do=read", &[]);
+    let reply = visitors().get("/?do=read", &[]);
 
     assert_eq!((reply.status, reply.body.as_str()), (200, "cart=-"));
     assert_eq!(set_cookies(&reply), Vec::<&str>::new());
@@ -4065,7 +4118,7 @@ fn a_visitor_who_stores_nothing_gets_no_session_cookie() {
 
 #[test]
 fn a_session_cookie_the_keys_did_not_encrypt_counts_as_none() {
-    let server = Visitors::start();
+    let server = visitors();
 
     let plain = server.get("/?do=read", &[("Cookie", PLAIN_SESSION_COOKIE)]);
     let forged = server.get("/?do=read", &[("Cookie", FORGED_SESSION_COOKIE)]);
@@ -4080,9 +4133,9 @@ const PLAIN_AUTH_COOKIE: &str = ".Sharp.Auth=eyJleHBpcmVzIjoiMjA5OS0wMS0wMVQwMDo
 
 /// php-http on the routed front controller, Zend/tests/sharp/HttpServer/Routed.sharp, with the key ring that encrypts a
 /// sign-in's cookie.
-fn signing_in() -> Server {
+fn signing_in() -> &'static Server {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Routed.sharp"));
-    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+    shared(front, &[("SHARP_KEYS", SESSION_KEYS)])
 }
 
 #[test]
@@ -4167,9 +4220,9 @@ fn a_route_struct_reads_the_query_and_body_and_an_invalid_request_gets_problem_d
 
 /// php-http on the front controller of a page with a form and a route it posts to, Zend/tests/sharp/HttpServer/Forms.sharp,
 /// with the key ring that encrypts the antiforgery cookie.
-fn forms() -> Server {
+fn forms() -> &'static Server {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Forms.sharp"));
-    Server::serving(front, &[("SHARP_KEYS", SESSION_KEYS)])
+    shared(front, &[("SHARP_KEYS", SESSION_KEYS)])
 }
 
 /// The request token the page `reply` holds in its hidden input.
@@ -4252,10 +4305,10 @@ fn a_form_post_with_the_request_token_of_another_visitor_answers_400() {
 }
 
 /// php-http on the front controller of posted forms and uploaded files, Zend/tests/sharp/HttpServer/Uploads.sharp.
-fn uploads() -> Server {
+fn uploads() -> &'static Server {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Uploads.sharp"));
 
-    Server::serving(front, &[])
+    shared(front, &[])
 }
 
 /// A `multipart/form-data` body of the text field `title` and the file field `avatar`, whose `file` bytes it holds.
