@@ -2636,6 +2636,7 @@ dependencies = [
  "inkwell",
  "mago-codex",
  "mago-database",
+ "mago-hash",
  "mago-names",
  "mago-sharp-bridge",
  "mago-span",

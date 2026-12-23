@@ -31,6 +31,7 @@ inkwell = { version = "0.11", default-features = false, features = [
     "target-aarch64",
 ], optional = true }
 mago-codex = { workspace = true }
+mago-hash = { workspace = true }
 mago-names = { workspace = true }
 mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true }

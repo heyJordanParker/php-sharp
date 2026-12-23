@@ -20,6 +20,7 @@ pub mod pack;
 pub mod pcre;
 pub mod random;
 pub mod string;
+pub mod throw;
 pub mod url;
 
 /// PHP's `ValueError`, with its message.
