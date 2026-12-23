@@ -288,3 +288,24 @@ fn a_folder_package_is_still_found_after_the_project_moves() {
 
     assert!(moved.join("vendor/acme/database/Seeder.php").is_file());
 }
+
+/// A new Laravel app moved by `sharp init` holds no PHP# file.
+#[test]
+fn a_container_publish_of_a_project_with_no_sharp_file_builds_the_image() {
+    let install = install();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("shop");
+    write(
+        &root,
+        "sharp.toml",
+        "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[container]\nbase-image = \"127.0.0.1:1/php:1\"\n",
+    );
+    write(&root, "app/Cart.php", "<?php\nnamespace App;\nfinal class Cart {}\n");
+
+    let folder = installed(&install, &root, &["publish"]);
+    let output = installed(&install, &root, &["publish", "--container", "--registry", "127.0.0.1:1"]);
+
+    assert!(folder.status.success(), "{}", printed(&folder));
+
+    assert!(printed(&output).contains("127.0.0.1:1"), "{}", printed(&output));
+}
