@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
@@ -160,6 +161,35 @@ impl Deref for Text {
         // SAFETY: `start` points at `length` bytes of the buffer the object, or the one it views, keeps unchanged.
         unsafe { std::slice::from_raw_parts(bytes.start.as_ptr(), bytes.length) }
     }
+}
+
+/// The `string` that holds each of `count` texts at `parts` one after another.
+///
+/// # Safety
+///
+/// `parts` points at `count` texts, which stay unchanged during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_text_join(parts: *const Text, count: usize) -> Text {
+    // SAFETY: the caller's contract above.
+    let parts = unsafe { std::slice::from_raw_parts(parts, count) };
+    let mut joined = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+    for part in parts {
+        joined.extend_from_slice(part);
+    }
+
+    Text::new(joined)
+}
+
+/// `value` in decimal.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_int(value: i64) -> Text {
+    Text::new(value.to_string().into_bytes())
+}
+
+/// Whether two texts hold the same bytes. The caller stays the holder of each.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> bool {
+    **left == **right
 }
 
 /// A `List<T>`. A function takes it for the one `T` the compiler knows, so no element is tested while it runs.
