@@ -10061,6 +10061,38 @@ ZEND_FUNCTION(Sharp_Internal_enumBackingType)
 	}
 }
 
+/* Spec section 10: the type, `int`, `string`, `float` or `bool`, of the value a struct the class `type` names is stored
+ * as, and null for a struct with fields and any other class. */
+ZEND_FUNCTION(Sharp_Internal_backingType)
+{
+	zend_string *value;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(value)
+	ZEND_PARSE_PARAMETERS_END();
+
+	const sharp_type *arguments;
+	zend_class_entry *ce = sharp_class_value_declaring(value, &arguments);
+	if (!ce) {
+		RETURN_THROWS();
+	}
+	if (!sharp_backed_value_method(ce, false)) {
+		return;
+	}
+	zend_function *parse = zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("parse"));
+	zend_type backing = parse->common.arg_info[0].type;
+	if (ZEND_TYPE_CONTAINS_CODE(backing, IS_LONG)) {
+		RETURN_STRING("int");
+	}
+	if (ZEND_TYPE_CONTAINS_CODE(backing, IS_DOUBLE)) {
+		RETURN_STRING("float");
+	}
+	if (ZEND_TYPE_CONTAINS_CODE(backing, IS_STRING)) {
+		RETURN_STRING("string");
+	}
+	RETURN_STRING("bool");
+}
+
 /* Spec section 25: `Class<T>.makeGenericType(arguments)`, the class value of the generic type `type` holds, which has no
  * type arguments, with `arguments`, as `typeof(List<Order>)` for `typeof(List)` and `[typeof(Order)]`. Throws
  * InvalidArgumentException when the type is not generic, when `arguments` has another count than it has type
@@ -19078,6 +19110,27 @@ ZEND_FUNCTION(Sharp_Internal_variants)
 	} ZEND_HASH_FOREACH_END();
 }
 
+/* Spec section 29: Mcp's report of `thrown`, which a tool threw, as one that escapes a web request's `main` is reported:
+ * to the handler the server set, which logs it through the app's `Logger`, and as a warning where none is set. */
+ZEND_FUNCTION(Sharp_Internal_reportException)
+{
+	zval *thrown;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_OBJECT_OF_CLASS(thrown, zend_ce_throwable)
+	ZEND_PARSE_PARAMETERS_END();
+
+	if (Z_TYPE(EG(user_exception_handler)) == IS_UNDEF) {
+		Z_ADDREF_P(thrown);
+		zend_exception_error(Z_OBJ_P(thrown), E_WARNING);
+		return;
+	}
+	zval returned;
+	ZVAL_UNDEF(&returned);
+	call_user_function(NULL, NULL, &EG(user_exception_handler), &returned, 1, thrown);
+	zval_ptr_dtor(&returned);
+}
+
 /* Spec section 29: the MCP tools of the class `tools`, each `[name, method, description, argument]` as mago compile
  * writes them into the listener table's `tools`. A compiled `routes.mcp` names a class with tools, so a table that
  * lists none is one a compile before them wrote: it throws that, and gives NULL, as it does after an exception reading
@@ -19133,11 +19186,12 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 			}
 			RETURN_THROWS();
 		}
-		zval slots[3], tool;
+		zval slots[4], tool;
 		ZVAL_STR_COPY(&slots[0], Z_STR_P(sharp_element(row, 0, IS_STRING)));
 		ZVAL_STR_COPY(&slots[1], Z_STR_P(sharp_element(row, 2, IS_STRING)));
 		ZVAL_STR_COPY(&slots[2], argument_class->name);
-		if (!sharp_reflection_value(&tool, row_class, slots, 3)) {
+		ZVAL_STR_COPY(&slots[3], Z_STR_P(sharp_element(row, 1, IS_STRING)));
+		if (!sharp_reflection_value(&tool, row_class, slots, 4)) {
 			RETURN_THROWS();
 		}
 		add_next_index_zval(return_value, &tool);
@@ -19145,7 +19199,7 @@ ZEND_FUNCTION(Sharp_Internal_mcpTools)
 }
 
 /* Spec section 29: Mcp's call of the tool `name` of `tools`, a direct call of the method the listener table names for
- * it, with `argument`. */
+ * it, with `argument`: an `async` method's call, which Mcp awaits, and else what the method gave, as a call to await. */
 ZEND_FUNCTION(Sharp_Internal_callTool)
 {
 	zend_object *tools;
@@ -19170,7 +19224,22 @@ ZEND_FUNCTION(Sharp_Internal_callTool)
 		zend_string *method = Z_STR_P(sharp_element(row, 1, IS_STRING));
 		zend_function *function = zend_hash_find_ptr_lc(&tools->ce->function_table, method);
 		if (function) {
-			zend_call_known_instance_method(function, tools, return_value, 1, argument);
+			zval returned;
+			ZVAL_UNDEF(&returned);
+			zend_call_known_instance_method(function, tools, &returned, 1, argument);
+			if (EG(exception)) {
+				zval_ptr_dtor(&returned);
+				RETURN_THROWS();
+			}
+			if (Z_TYPE(returned) == IS_OBJECT && instanceof_function(Z_OBJCE(returned), zend_ce_generator)) {
+				RETURN_COPY_VALUE(&returned);
+			}
+			zend_class_entry *mcp = sharp_library_class(ZEND_STRL("Sharp\\Net\\Mcp"));
+			zend_function *ready = mcp ? zend_hash_str_find_ptr(&mcp->function_table, ZEND_STRL("ready")) : NULL;
+			if (ready) {
+				zend_call_known_function(ready, NULL, mcp, return_value, 1, &returned, NULL);
+			}
+			zval_ptr_dtor(&returned);
 			return;
 		}
 	} ZEND_HASH_FOREACH_END();
