@@ -31,6 +31,12 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 record="$root/sharp/bin/record"
 # The arguments of this run, which the clean copy publish_packages builds runs again.
 args=("$@")
+# The features the caller adds to its build, whose third-party crates its package holds too.
+features=''
+for ((n = 1; n < $#; n++)); do
+  next=$((n + 1))
+  [[ ${!n} != --features ]] || features+=" --features ${!next}"
+done
 mode=tests
 debug=false
 crates_only=false
@@ -66,6 +72,9 @@ if [[ "$(uname -s)" == Darwin ]]; then
   export MACOSX_DEPLOYMENT_TARGET
 fi
 target="$root/sharp/build/$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)/mago"
+# The native compiler's crates take a package of their own, and one build folder takes one package: a package installed
+# over another replaces units that crates built there can then no longer load (#1986).
+[[ $features != *native* ]] || target+=-native
 # Every file a rename publishes is written under a name with this process's id first, so two builds in one checkout
 # never rename each other's: two builders writing build.json.part both renamed it, and the second rename failed with
 # "No such file or directory". Every temporary path joins `temporaries` before the run writes it, and the one trap removes
@@ -1437,9 +1446,9 @@ crates_commands() {
   case $1 in
     tests | bin)
       profile=debug
-      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build" "build --workspace --test suite")
+      commands=("build --workspace --all-targets --features mago-allocator/rayon,mago-prelude/build$features" "build --workspace --test suite$features")
       ;;
-    release) profile=release commands=("build --profile release --bin sharp") ;;
+    release) profile=release commands=("build --profile release --bin sharp$features") ;;
   esac
 }
 third_party_crates() {
