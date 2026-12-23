@@ -150,7 +150,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
 
             Some(folder)
         }
-        named => named,
+        named => named.inspect(|named| tracing::info!("Overriding workspace directory with {}.", named.display())),
     };
 
     // `sharp format` moves a project's `mago.toml` into its `composer.json` once, before it reads the settings.
