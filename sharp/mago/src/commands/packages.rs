@@ -491,7 +491,12 @@ pub fn refuse_composers(workspace: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("Failed to read composer.json: {error}")),
     };
-    if ["require", "require-dev"].iter().any(|key| composer.get(key).is_some()) {
+    // `php` and an `ext-` entry ask for no package, which is named `vendor/name`.
+    let lists = |key: &str| {
+        let required = composer.get(key).and_then(serde_json::Value::as_object);
+        required.is_some_and(|required| required.keys().any(|name| name.contains('/')))
+    };
+    if lists("require") || lists("require-dev") {
         return Err("composer.json lists packages, and PHP# no longer reads them there.\n  Run `sharp init` to move them to sharp.toml.".to_owned());
     }
 
