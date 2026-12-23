@@ -21,8 +21,12 @@ unsafe extern "C" {
 /// Returns PHP's `ValueError` for a text holding a NUL byte.
 pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
     // An address Rust reads, every C library reads as the same bytes, and Rust reads it sooner.
-    // SAFETY: ASCII is UTF-8, and an address is ASCII.
-    let ascii = if text.is_ascii() { unsafe { std::str::from_utf8_unchecked(text) } } else { "" };
+    let ascii = if text.is_ascii() {
+        // SAFETY: ASCII is UTF-8, and an address is ASCII.
+        unsafe { std::str::from_utf8_unchecked(text) }
+    } else {
+        ""
+    };
     if let Ok(read) = ascii.parse::<IpAddr>() {
         return Ok(Some(match read {
             IpAddr::V4(read) => read.octets().to_vec(),
