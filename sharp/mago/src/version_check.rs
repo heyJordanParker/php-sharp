@@ -66,7 +66,9 @@ mod tests {
     fn a_project_pinned_to_another_release_is_refused_with_the_release_to_install() {
         assert_eq!(
             pin_refusal("0.14.1", "0.14.2"),
-            Ok(Some("error: this project pins PHP# 0.14.1, and this sharp is 0.14.2. Install sharp 0.14.1.".to_owned()))
+            Ok(Some(
+                "error: this project pins PHP# 0.14.1, and this sharp is 0.14.2. Install sharp 0.14.1.".to_owned()
+            ))
         );
         assert_eq!(pin_refusal("0.14.2", "0.14.2"), Ok(None));
     }
