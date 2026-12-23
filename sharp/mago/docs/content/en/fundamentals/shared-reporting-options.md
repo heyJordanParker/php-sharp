@@ -65,10 +65,9 @@ If `--reporting-format` is not set, Mago picks one based on the environment:
 | :--- | :--- | :--- |
 | GitHub Actions | `GITHUB_ACTIONS` | `github` |
 | GitLab CI | `GITLAB_CI` | `gitlab` |
-| AI coding agents | `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`, `OPENCODE_CLIENT` | `medium` |
 | Anything else | (none) | `rich` |
 
-CI pipelines therefore get native annotations and AI agents get a token-efficient format with no configuration. Pass `--reporting-format` explicitly to override.
+CI pipelines therefore get native annotations with no configuration, and everyone else, AI coding agents included, sees the line of code of each issue. Pass `--reporting-format` explicitly to override.
 
 ## Baseline
 

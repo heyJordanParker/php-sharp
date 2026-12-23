@@ -9,3 +9,4 @@
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
 - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
 - A test on the real thing: Blood's `blood test`. The test module names the real effect, since only a module creates one, and the test runs among the others.
+- How an error reads: the Rust compiler. The message, the file and line, the line of code with a mark under each part, then the note and the help. An agent gets what a person gets.
