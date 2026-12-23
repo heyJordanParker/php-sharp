@@ -348,28 +348,44 @@ pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u
         return Vec::new();
     }
     let mask = mask(characters, warn);
-    let mut escaped = Vec::with_capacity(text.len() * 2);
+    // A byte takes 4 at the most, as PHP allocates.
+    let mut escaped: Vec<u8> = Vec::with_capacity(text.len() * 4);
+    let start = escaped.as_mut_ptr();
+    let mut end = start;
+    let mut push = |byte: u8, count: usize| {
+        // SAFETY: a byte of `text` writes 4 bytes at the most, so `end` stays inside the capacity.
+        unsafe { end.write(byte) };
+        // SAFETY: as above.
+        end = unsafe { end.add(count) };
+    };
     for &byte in text {
-        if !mask[usize::from(byte)] {
-            escaped.push(byte);
+        let listed = mask[usize::from(byte)];
+        if !listed || matches!(byte, b' '..=b'~') {
+            // The backslash is written over, and stays only before a listed byte.
+            push(b'\\', usize::from(listed));
+            push(byte, 1);
             continue;
         }
-        if (32..=126).contains(&byte) {
-            escaped.extend_from_slice(&[b'\\', byte]);
-            continue;
-        }
-        escaped.push(b'\\');
+        push(b'\\', 1);
         match byte {
-            b'\n' => escaped.push(b'n'),
-            b'\t' => escaped.push(b't'),
-            b'\r' => escaped.push(b'r'),
-            0x07 => escaped.push(b'a'),
-            0x0B => escaped.push(b'v'),
-            0x08 => escaped.push(b'b'),
-            0x0C => escaped.push(b'f'),
-            _ => escaped.extend([b'0' + (byte >> 6), b'0' + ((byte >> 3) & 7), b'0' + (byte & 7)]),
+            b'\n' => push(b'n', 1),
+            b'\t' => push(b't', 1),
+            b'\r' => push(b'r', 1),
+            0x07 => push(b'a', 1),
+            0x0B => push(b'v', 1),
+            0x08 => push(b'b', 1),
+            0x0C => push(b'f', 1),
+            _ => {
+                push(b'0' + (byte >> 6), 1);
+                push(b'0' + ((byte >> 3) & 7), 1);
+                push(b'0' + (byte & 7), 1);
+            }
         }
     }
+    // SAFETY: every byte up to `end` was written.
+    let length = unsafe { end.offset_from_unsigned(start) };
+    // SAFETY: as above.
+    unsafe { escaped.set_len(length) };
 
     escaped
 }
@@ -403,5 +419,6 @@ fn mask(characters: &[u8], warn: &mut Warn<'_>) -> [bool; 256] {
 /// PHP's `crc32`.
 #[must_use]
 pub fn crc32(text: &[u8]) -> i64 {
-    i64::from(crc32fast::hash(text))
+    // The answer is in the low 32 bits.
+    i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
 }

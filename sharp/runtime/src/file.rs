@@ -1,21 +1,24 @@
 //! ext/standard's `getcwd` and `is_file`.
 
+use std::ffi::CStr;
 use std::ffi::OsStr;
+use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 
 /// PHP's `getcwd`, or `None` where it returns false.
 #[must_use]
 pub fn getcwd() -> Option<Vec<u8>> {
-    let mut folder = [0u8; libc::PATH_MAX as usize];
+    let mut folder = MaybeUninit::<[u8; libc::PATH_MAX as usize]>::uninit();
     // SAFETY: the call writes at most the buffer's length.
-    let found = unsafe { libc::getcwd(folder.as_mut_ptr().cast(), folder.len()) };
+    let found = unsafe { libc::getcwd(folder.as_mut_ptr().cast(), libc::PATH_MAX as usize) };
     if found.is_null() {
         // A folder's name can be longer than PATH_MAX, which the standard library grows a buffer for.
         return std::env::current_dir().ok().map(|folder| folder.into_os_string().into_vec());
     }
 
-    Some(folder.split(|&byte| byte == 0).next().unwrap_or_default().to_vec())
+    // SAFETY: the call answered the buffer, which holds the name up to its NUL.
+    Some(unsafe { CStr::from_ptr(found) }.to_bytes().to_vec())
 }
 
 /// PHP's `is_file` of a local path, which a `file://` may start.
