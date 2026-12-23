@@ -174,7 +174,7 @@ fn parallel_issue(
         if let Some((own, _, impurity)) = change {
             let place = written(impurity.cause, &class_name);
             let from_list = match own {
-                Item::Changed(Changed::Parameter(_)) if impurity.path.is_empty() => {
+                Item::Changed(Changed::Parameter(_) | Changed::HeldByParameter(_)) if impurity.path.is_empty() => {
                     let value = place.split(['.', '[']).next().unwrap_or(&place);
 
                     format!(", and {value} comes from the list")
