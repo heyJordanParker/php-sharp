@@ -5,6 +5,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_sharp_bridge::CheckedProgram;
@@ -23,6 +24,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
+use mago_syntax::cst::Interface;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalTarget;
@@ -80,6 +82,8 @@ pub struct Declared {
     name: Vec<u8>,
     fields: Vec<(Vec<u8>, Written)>,
     methods: Vec<DeclaredMethod>,
+    implements: Vec<Vec<u8>>,
+    is_interface: bool,
 }
 
 #[derive(Debug)]
@@ -98,6 +102,9 @@ pub struct Tables {
     classes: HashMap<Vec<u8>, ClassInfo>,
     layouts: Vec<mir::Class>,
     signatures: HashMap<(Vec<u8>, Vec<u8>), Signature>,
+    interfaces: HashSet<Vec<u8>>,
+    /// The interface methods, by interface and name, each with its slot in every class's table.
+    slots: HashMap<(Vec<u8>, Vec<u8>), Slot>,
     start: mir::Function,
 }
 
@@ -122,6 +129,18 @@ impl Tables {
             Written::Class(name) if keys.contains(name) => Ok(Type::Object),
             Written::Class(name) => Err(format!("The type `{}` is not compiled yet.", String::from_utf8_lossy(name))),
         };
+        let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
+            declared.into_iter().partition(|class| class.is_interface);
+        let mut slots = HashMap::default();
+        for interface in &interfaces {
+            for method in &interface.methods {
+                let parameters = method.parameters.iter().map(&kind).collect::<Result<Vec<_>, _>>()?;
+                let returns = method.returns.as_ref().map(&kind).transpose()?;
+                let slot = Slot { index: slots.len(), parameters, returns };
+                slots.insert((interface.key.clone(), method.name.clone()), slot);
+            }
+        }
+        let interfaces: HashSet<Vec<u8>> = interfaces.into_iter().map(|interface| interface.key).collect();
         let mut classes = HashMap::default();
         let mut layouts = Vec::new();
         let mut signatures = HashMap::default();
@@ -129,14 +148,21 @@ impl Tables {
         let mut next = 0;
         for (index, mut class) in declared.into_iter().enumerate() {
             let id = mir::ClassId(index);
-            let mut fields = HashMap::default();
-            let mut slots = Vec::new();
+            let mut named = HashMap::default();
+            let mut fields = Vec::new();
             for (slot, (name, written)) in class.fields.iter().enumerate() {
                 let kind = kind(written)?;
-                fields.insert(name.clone(), (slot, kind));
-                slots.push(kind);
+                named.insert(name.clone(), (slot, kind));
+                fields.push(kind);
             }
-            layouts.push(mir::Class { name: class.name.clone(), fields: slots });
+            let mut layout = mir::Class { name: class.name.clone(), fields, methods: vec![None; slots.len()] };
+            if let Some(base) = class.implements.iter().find(|base| !interfaces.contains(*base)) {
+                return Err(format!(
+                    "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
+                    String::from_utf8_lossy(&class.key),
+                    String::from_utf8_lossy(base)
+                ));
+            }
             class.methods.sort_by(|left, right| left.name.cmp(&right.name));
             let mut constructor = None;
             let mut main = None;
@@ -169,7 +195,21 @@ impl Tables {
                     if is_static { Vec::new() } else { vec![mir::Expression::New(id, constructor, Vec::new())] };
                 start = Some(start_of(mir::Expression::Call(main, receiver), returns));
             }
-            classes.insert(class.key, ClassInfo { id, fields });
+            for ((interface, name), slot) in &slots {
+                if !class.implements.contains(interface) {
+                    continue;
+                }
+                let Some(method) = signatures.get(&(class.key.clone(), name.clone())) else {
+                    return Err(format!(
+                        "`{}` declares no `{}`, and a default body is not compiled yet.",
+                        String::from_utf8_lossy(&class.key),
+                        String::from_utf8_lossy(name)
+                    ));
+                };
+                layout.methods[slot.index] = Some(method.id);
+            }
+            layouts.push(layout);
+            classes.insert(class.key, ClassInfo { id, fields: named });
         }
         let Some(start) = start else {
             return Err(format!(
@@ -177,7 +217,7 @@ impl Tables {
             ));
         };
 
-        Ok(Self { classes, layouts, signatures, start })
+        Ok(Self { classes, layouts, signatures, interfaces, slots, start })
     }
 
     /// The program of the functions [`lower`] wrote for each file.
@@ -210,7 +250,14 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
 pub fn declare(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Declared>, Unsupported> {
     let front = Front { checked, codebase };
 
-    front.classes(checked.program().statements.as_slice())?.into_iter().map(|class| front.declared(class)).collect()
+    let statements = checked.program().statements.as_slice();
+    let mut declared =
+        front.classes(statements)?.into_iter().map(|class| front.declared(class)).collect::<Result<Vec<_>, _>>()?;
+    for interface in interfaces_of(statements) {
+        declared.push(front.declared_interface(interface)?);
+    }
+
+    Ok(declared)
 }
 
 /// The functions of the methods and constructors of the classes `checked` declares.
@@ -238,6 +285,14 @@ pub fn lower(
 struct Front<'program, 'check> {
     checked: &'check CheckedProgram<'program>,
     codebase: &'check CodebaseMetadata,
+}
+
+/// An interface method: its place in a class's table, and what it takes and gives.
+#[derive(Debug)]
+struct Slot {
+    index: usize,
+    parameters: Vec<Type>,
+    returns: Option<Type>,
 }
 
 /// What a method takes and gives. A method that is not static also takes its object, first.
@@ -304,13 +359,59 @@ impl<'program> Front<'program, '_> {
         for statement in statements {
             match statement {
                 Statement::Namespace(namespace) => classes.extend(self.classes(namespace.statements().as_slice())?),
-                Statement::Class(class) if class.extends.is_none() && class.implements.is_none() => classes.push(class),
+                Statement::Class(class) => classes.push(class),
+                Statement::Interface(interface) if interface.extends.is_none() && interface.inheritance.is_none() => {}
                 Statement::Use(_) | Statement::Module(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
             }
         }
 
         Ok(classes)
+    }
+
+    fn declared_interface(&self, interface: &Interface<'_>) -> Result<Declared, Unsupported> {
+        let mut methods = Vec::new();
+        for member in &interface.members {
+            let ClassLikeMember::Method(method) = member else {
+                return self.refuse(member, "An interface member that is not a method");
+            };
+            if !matches!(method.body, MethodBody::Abstract(_)) {
+                return self.refuse(member, "An interface method with a body");
+            }
+            methods.push(self.declared_method(method)?);
+        }
+
+        Ok(Declared {
+            file: self.checked.file().name.to_vec(),
+            key: self.checked.names().get(&interface.name).to_ascii_lowercase(),
+            name: interface.name.value.to_vec(),
+            fields: Vec::new(),
+            methods,
+            implements: Vec::new(),
+            is_interface: true,
+        })
+    }
+
+    fn declared_method(&self, method: &Method<'_>) -> Result<DeclaredMethod, Unsupported> {
+        let parameters = method
+            .parameter_list
+            .parameters
+            .iter()
+            .map(|parameter| self.parameter(parameter))
+            .collect::<Result<Vec<_>, _>>()?;
+        let returns = match &method.return_type_hint {
+            Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
+            Some(hint) => Some(self.written(&hint.hint)?),
+            None => return self.refuse(method, "A method with no return type"),
+        };
+
+        Ok(DeclaredMethod {
+            name: method.name.value.to_vec(),
+            parameters,
+            returns,
+            is_static: method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+            takes_console: false,
+        })
     }
 
     fn key(&self, class: &Class<'_>) -> Vec<u8> {
@@ -346,26 +447,7 @@ impl<'program> Front<'program, '_> {
                         constructor.parameters.push(written);
                     }
                 }
-                ClassLikeMember::Method(method) => {
-                    let parameters = method
-                        .parameter_list
-                        .parameters
-                        .iter()
-                        .map(|parameter| self.parameter(parameter))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let returns = match &method.return_type_hint {
-                        Some(hint) if matches!(hint.hint, Hint::Void(_)) => None,
-                        Some(hint) => Some(self.written(&hint.hint)?),
-                        None => return self.refuse(method, "A method with no return type"),
-                    };
-                    methods.push(DeclaredMethod {
-                        name: method.name.value.to_vec(),
-                        parameters,
-                        returns,
-                        is_static: method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
-                        takes_console: false,
-                    });
-                }
+                ClassLikeMember::Method(method) => methods.push(self.declared_method(method)?),
                 _ => return self.refuse(member, "A member that is not a field or a method"),
             }
         }
@@ -377,6 +459,14 @@ impl<'program> Front<'program, '_> {
             name: class.name.value.to_vec(),
             fields,
             methods,
+            // PHP# writes a base class and interfaces in one list, after `:`.
+            implements: class
+                .inheritance
+                .iter()
+                .flat_map(|inheritance| inheritance.names())
+                .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
+                .collect(),
+            is_interface: false,
         })
     }
 
@@ -446,7 +536,11 @@ impl<'program> Front<'program, '_> {
     fn value_type(&self, body: &Body<'_>, hint: &Hint<'_>) -> Result<Type, Unsupported> {
         match self.written(hint)? {
             Written::Value(kind) => Ok(kind),
-            Written::Class(name) if body.tables.classes.contains_key(&name) => Ok(Type::Object),
+            Written::Class(name)
+                if body.tables.classes.contains_key(&name) || body.tables.interfaces.contains(&name) =>
+            {
+                Ok(Type::Object)
+            }
             Written::Class(_) => self.refuse(hint, "A type that is no class of the program"),
         }
     }
@@ -898,7 +992,7 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A `new` of a class that takes a `Console`");
                 }
                 let values = match &instantiation.argument_list {
-                    Some(arguments) => self.arguments(body, expression, arguments, constructor)?,
+                    Some(arguments) => self.arguments(body, expression, arguments, &constructor.parameters)?,
                     None if constructor.parameters.is_empty() => Vec::new(),
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
@@ -1085,9 +1179,21 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a computed name");
         };
         let tables = body.tables;
-        let signature = self.checked.types().call_target(expression).and_then(|target| {
-            tables.signatures.get(&(target.class.as_bytes().to_ascii_lowercase(), name.value.to_vec()))
-        });
+        let key = self
+            .checked
+            .types()
+            .call_target(expression)
+            .map(|target| (target.class.as_bytes().to_ascii_lowercase(), name.value.to_vec()));
+        if let Some(slot) = key.as_ref().and_then(|key| tables.slots.get(key)) {
+            let Some(object) = object else {
+                return self.refuse(expression, "A call of a method with no object");
+            };
+            let mut values = vec![self.expression(body, object)?];
+            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters)?);
+
+            return Ok(mir::Expression::Invoke(slot.index, slot.returns, values));
+        }
+        let signature = key.and_then(|key| tables.signatures.get(&key));
         let Some(signature) = signature else {
             return self.refuse(expression, "A call of a method that is not the program's");
         };
@@ -1110,7 +1216,7 @@ impl<'program> Front<'program, '_> {
             }
             _ => {}
         }
-        values.append(&mut self.arguments(body, expression, arguments, signature)?);
+        values.append(&mut self.arguments(body, expression, arguments, &signature.parameters)?);
 
         Ok(mir::Expression::Call(signature.id, values))
     }
@@ -1120,16 +1226,16 @@ impl<'program> Front<'program, '_> {
         body: &mut Body<'_>,
         expression: &Expression<'_>,
         arguments: &ArgumentList<'_>,
-        signature: &Signature,
+        parameters: &[Type],
     ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let mut values = Vec::with_capacity(signature.parameters.len());
-        for (argument, kind) in arguments.arguments.iter().zip(&signature.parameters) {
+        let mut values = Vec::with_capacity(parameters.len());
+        for (argument, kind) in arguments.arguments.iter().zip(parameters) {
             let Argument::Positional(argument) = argument else {
                 return self.refuse(expression, "A named argument");
             };
             values.push(self.expression_as(body, argument.value, Some(*kind))?);
         }
-        if values.len() != signature.parameters.len() {
+        if values.len() != parameters.len() {
             return self.refuse(expression, "A call that leaves arguments out");
         }
 
@@ -1157,6 +1263,19 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+fn interfaces_of<'program>(statements: &'program [Statement<'program>]) -> Vec<&'program Interface<'program>> {
+    let mut interfaces = Vec::new();
+    for statement in statements {
+        match statement {
+            Statement::Namespace(namespace) => interfaces.extend(interfaces_of(namespace.statements().as_slice())),
+            Statement::Interface(interface) => interfaces.push(interface),
+            _ => {}
+        }
+    }
+
+    interfaces
 }
 
 fn methods_of<'program>(class: &'program Class<'program>) -> impl Iterator<Item = &'program Method<'program>> {
