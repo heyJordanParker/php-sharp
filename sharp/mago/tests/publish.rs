@@ -162,7 +162,7 @@ fn a_container_publish_that_fails_keeps_what_a_feature_lists_in_vendor() {
 }
 
 /// A path folder inside the project is installed as a link to it, so an edit there runs without another restore, and
-/// one outside the project is copied.
+/// one outside the project is copied again by the next build.
 #[test]
 fn a_path_folder_inside_the_project_is_used_where_it_is() {
     let install = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -184,20 +184,26 @@ fn a_path_folder_inside_the_project_is_used_where_it_is() {
         "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n\n[dependencies]\n\
          \"acme/database\" = { path = \"database\" }\n\"acme/shared\" = { path = \"../shared\" }\n",
     );
+    write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{}\n");
 
-    let restored = process::output(
-        Command::new(&sharp)
-            .args(["--no-version-check", "--colors", "never", "restore"])
-            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
-            .current_dir(&root),
-    )
-    .unwrap();
-    assert!(restored.status.success(), "{}", printed(&restored));
+    let sharp = |command: &str| {
+        let ran = process::output(
+            Command::new(&sharp)
+                .args(["--no-version-check", "--colors", "never", command])
+                .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+                .current_dir(&root),
+        )
+        .unwrap();
+        assert!(ran.status.success(), "{}", printed(&ran));
+    };
+    sharp("restore");
 
     write(&root, "database/Seeder.php", "<?php\n");
     write(directory.path(), "shared/Later.php", "<?php\n");
     assert!(root.join("vendor/acme/database/Seeder.php").is_file());
     assert!(!root.join("vendor/acme/shared/Later.php").exists());
+    sharp("build");
+    assert!(root.join("vendor/acme/shared/Later.php").is_file());
 }
 
 /// A new console project lists no package, so it has no sharp.lock to install from.
