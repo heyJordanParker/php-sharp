@@ -232,6 +232,8 @@ pub struct Tables {
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    /// The lowercase name of the class whose `value` calls record what an example claims, for `sharp/bin/spec`.
+    records: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -310,7 +312,11 @@ impl Tables {
     ///
     /// Returns a message when a declaration names a type that is no class of the program, or when [`PROGRAM`]
     /// declares no `main` method that takes nothing and gives an `int` or nothing.
-    pub fn new(declared: Vec<Declared>, used: &BTreeSet<Specialization>) -> Result<Self, String> {
+    pub fn new(
+        declared: Vec<Declared>,
+        used: &BTreeSet<Specialization>,
+        records: Option<&str>,
+    ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
             declared.into_iter().partition(|class| class.is_interface);
@@ -489,7 +495,20 @@ impl Tables {
             ));
         };
 
-        Ok(Self { templates, classes, layouts, signatures, interfaces, slots, equalities, equality_functions, start })
+        let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
+
+        Ok(Self {
+            templates,
+            classes,
+            layouts,
+            signatures,
+            interfaces,
+            slots,
+            equalities,
+            equality_functions,
+            start,
+            records,
+        })
     }
 
     /// The program of the functions [`lower`] wrote for each file.
@@ -1324,6 +1343,48 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Conditional(Box::new(tested), Box::new(other), Box::new(value)))
     }
 
+    /// The record of an example's claim, when `expression` is a call of the recording class's `value`.
+    fn recorded(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let (method, argument_list) = match expression.unparenthesized() {
+            Expression::Call(Call::Method(call)) => (&call.method, &call.argument_list),
+            Expression::Call(Call::StaticMethod(call)) => (&call.method, &call.argument_list),
+            _ => return Ok(None),
+        };
+        let records = body.tables.records.as_ref();
+        let target = self.checked.types().call_target(expression);
+        let names =
+            records.zip(target).is_some_and(|(records, target)| target.class.as_bytes().eq_ignore_ascii_case(records));
+        if !names || !matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value == b"value") {
+            return Ok(None);
+        }
+        let mut arguments = argument_list.arguments.iter();
+        let (Some(Argument::Positional(line)), Some(Argument::Positional(value)), None) =
+            (arguments.next(), arguments.next(), arguments.next())
+        else {
+            return self.refuse(expression, "A record of other than a line and a value").map(Some);
+        };
+        let line = self.expression(body, line.value)?;
+        let found = self.checked.types().expression_type(value.value);
+        let shape = if found.is_null() {
+            Some(b"n".to_vec())
+        } else {
+            Self::concrete(found, body.arguments).as_ref().and_then(shape_of)
+        };
+        let Some(shape) = shape else {
+            return self.refuse(value.value, "A claimed value that is an object");
+        };
+        let value = match shape.as_slice() {
+            b"n" => mir::Expression::Null(Type::Object),
+            _ => self.expression(body, value.value)?,
+        };
+
+        Ok(Some(mir::Statement::Record { line, value, shape }))
+    }
+
     /// Whether `object` is a `?.` chain that may be null. The checker refuses a `.` on any other `T?`.
     fn chains(&self, body: &Body<'_>, object: &Expression<'_>) -> bool {
         let names = matches!(object, Expression::ConstantAccess(name)
@@ -1653,6 +1714,10 @@ impl<'program> Front<'program, '_> {
             let place = self.place(body, call.object)?;
 
             return Ok(mir::Statement::Append(place, self.expression_as(body, value.value, Some(element))?));
+        }
+
+        if let Some(recorded) = self.recorded(body, expression)? {
+            return Ok(recorded);
         }
 
         let safely = match expression.unparenthesized() {
@@ -2529,6 +2594,23 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// How sharp/runtime reads a value of the type, or none for one it reads no such value of.
+fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
+    let (prefix, held) = match kind {
+        Concrete::Value(Type::Int) => return Some(b"i".to_vec()),
+        Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
+        Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
+        Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
+        Concrete::Value(_) | Concrete::Object(_) => return None,
+        Concrete::List(element) => (b'L', element),
+        Concrete::Nullable(held) => (b'?', held),
+    };
+    let mut shape = shape_of(held)?;
+    shape.insert(0, prefix);
+
+    Some(shape)
 }
 
 /// The other side of a `==` or a `!=` with `null`, and whether it is a `!=`.
