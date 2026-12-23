@@ -71,7 +71,8 @@ COPY --from=lean /opt/elan/ /opt/elan/
 # The image the build jobs run in.
 FROM base AS build
 
-# autoconf, bison, build-essential, cmake, pkg-config and re2c build the engine. cmake builds the libzip sharp's engine
+# autoconf, bison, build-essential, cmake, pkg-config and re2c build the engine. python3 and cmake build LLVM, as
+# sharp/llvm/build does. cmake builds the libzip sharp's engine
 # links from its archive, and sharp's engine runs readline on libedit and links libxml2's archive, which needs liblzma's.
 # The lib*-dev packages are the headers it builds against. actionlint checks each workflow's scripts with shellcheck when
 # it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
@@ -88,6 +89,7 @@ RUN apt-get update \
       gh \
       linux-perf \
       pkg-config \
+      python3 \
       re2c \
       rustup \
       shellcheck \
