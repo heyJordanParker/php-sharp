@@ -141,6 +141,7 @@ public class Commands
         }
         this.console.writeLine(`caught ${caught}, rethrown ${this.guarded()}`);
         this.console.writeLine(`declined ${this.charge(7)}`);
+        this.spell();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -163,6 +164,20 @@ public class Commands
             throw new ArgumentOutOfRangeException("i", "low");
         }
         return 10 / (i - 2);
+    }
+
+    private void spell()
+    {
+        Label label = new Label("Order");
+        for (int i = 1; i <= 3; i += 1) {
+            label.add(i);
+        }
+        string word = label.text;
+        word += "!";
+        this.console.writeLine(word);
+        string copy = `Order${123}`;
+        this.console.writeLine(`${label.text} ${label.text == copy} ${word != label.text}`);
+        this.console.writeLine("é" + `${label.text + "."}`);
     }
 
     private int guarded()
@@ -208,6 +223,19 @@ internal class Declined : InvalidOperationException
     internal Declined(private int amount) : super("declined") {}
 
     internal int doubled() => this.amount * 2;
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal class Label
+{
+    internal Label(internal string text { get; set; }) {}
+
+    internal void add(int number)
+    {
+        this.text = this.text + `${number}`;
+    }
 }
 SHARP
 cat > app/Divisor.sharp <<'SHARP'
@@ -358,6 +386,9 @@ suit 4, spades 1, not hearts 1
 box 42, even 1, 1
 caught 24, rethrown 15
 declined 14
+Order123!
+Order123 true true
+éOrder123.
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero

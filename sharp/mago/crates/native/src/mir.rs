@@ -52,6 +52,16 @@ pub enum Type {
     Bool,
     /// A counted reference to an object of one of the program's classes.
     Object,
+    /// A counted reference to a `string`, as sharp/runtime holds it.
+    Text,
+}
+
+impl Type {
+    /// Whether a value of the type is counted, as its holders come and go.
+    #[must_use]
+    pub const fn is_counted(self) -> bool {
+        matches!(self, Type::Object | Type::Text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -162,6 +172,8 @@ pub struct Site {
 pub enum Part {
     Text(Vec<u8>),
     Int(Expression),
+    /// A `string` the program worked out.
+    Value(Expression),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +181,12 @@ pub enum Expression {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A `string` the source writes.
+    Text(Vec<u8>),
+    /// The `string` that holds each of these `string`s one after another.
+    Join(Vec<Expression>),
+    /// The `int` as a `string`, in decimal.
+    IntToText(Box<Expression>),
     Local(Local),
     /// Sets the local, and gives the new value.
     Assign(Local, Box<Expression>),

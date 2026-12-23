@@ -104,7 +104,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object => context.ptr_type(AddressSpace::default()).into(),
+        Type::Object | Type::Text => context.ptr_type(AddressSpace::default()).into(),
     }
 }
 
@@ -118,6 +118,9 @@ struct Runtime<'context> {
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
+    join: FunctionValue<'context>,
+    int_to_text: FunctionValue<'context>,
+    text_equals: FunctionValue<'context>,
 }
 
 fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
@@ -133,6 +136,13 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function("calloc", pointer.fn_type(&[integer.into(), integer.into()], false), None),
         free: module.add_function("free", nothing.fn_type(&[pointer.into()], false), None),
+        join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
+        int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
+        text_equals: module.add_function(
+            "sharp_text_equals",
+            context.bool_type().fn_type(&[pointer.into(), pointer.into()], false),
+            None,
+        ),
     };
     let counting = Counting::new(context, module, runtime)?;
     let mut classes = program
@@ -186,6 +196,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         }
     }
     let exception = ExceptionLayout::new(context, module, runtime)?;
+    let literal = literal_table(context, module)?;
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
             context,
@@ -203,6 +214,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             kept: Vec::new(),
             site: None,
             exception: &exception,
+            literal,
         };
         writer.write(function)?;
     }
@@ -303,6 +315,26 @@ impl<'context> ExceptionLayout<'context> {
     }
 }
 
+/// The table a literal `string`'s object holds. No release reaches its count, so its function frees nothing.
+fn literal_table<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let signature = context.void_type().fn_type(&[pointer.into()], false);
+    let drop = module.add_function("drop.literal", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(drop, "entry"));
+    builder.build_return(None)?;
+    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value()]);
+    let table = module.add_global(entries.get_type(), None, "table");
+    table.set_initializer(&entries);
+    table.set_constant(true);
+    table.set_linkage(Linkage::Private);
+
+    Ok(table.as_pointer_value())
+}
+
 /// What a `break`, a `continue`, a `return` or a throw passes on its way out.
 #[derive(Clone, Copy)]
 enum Scope<'context, 'body> {
@@ -400,7 +432,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
         for (index, kind) in (before..).zip(fields) {
-            if *kind == Type::Object {
+            if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
                 builder.build_call(self.release, &[field.into()], "")?;
@@ -441,6 +473,8 @@ struct Writer<'context, 'program, 'body> {
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
+    /// The table of a literal `string`'s object.
+    literal: PointerValue<'context>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -453,7 +487,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             if let Some(parameter) = parameter {
                 self.builder.build_store(local, parameter)?;
             }
-            if *kind == Type::Object {
+            if kind.is_counted() {
                 if parameter.is_none() {
                     let nothing = self.context.ptr_type(AddressSpace::default()).const_null();
                     self.builder.build_store(local, nothing)?;
@@ -508,16 +542,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Statement::WriteLine(parts) => {
                 // Each value is worked out before the line starts, so a throw writes no half line.
+                let mark = self.kept.len();
                 let values = parts
                     .iter()
                     .map(|part| match part {
                         Part::Text(text) => Ok((None, Some(text))),
-                        Part::Int(value) => Ok((Some(self.value(value)?), None)),
+                        Part::Int(value) | Part::Value(value) => {
+                            let value = self.value(value)?;
+                            self.keep(value);
+                            Ok((Some(value), None))
+                        }
                     })
                     .collect::<Result<Vec<_>, Failure>>()?;
+                self.kept.truncate(mark);
                 for (value, text) in values {
-                    if let Some(value) = value {
-                        self.builder.build_call(self.runtime.write_int, &[value.into()], "")?;
+                    match value {
+                        Some(BasicValueEnum::PointerValue(object)) => {
+                            let [bytes, length] = self.held_text(object)?;
+                            self.builder.build_call(self.runtime.write, &[bytes, length], "")?;
+                            self.release(object.into())?;
+                        }
+                        Some(value) => {
+                            self.builder.build_call(self.runtime.write_int, &[value.into()], "")?;
+                        }
+                        None => {}
                     }
                     if let Some(text) = text {
                         let arguments = self.text(text);
@@ -823,6 +871,99 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .collect()
     }
 
+    /// The object of a literal `string`: a count no release ends, then its bytes, as sharp/runtime holds a `string`.
+    fn literal(&self, text: &[u8]) -> PointerValue<'context> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let [bytes, length] = self.text(text);
+        let object = self.context.const_struct(
+            &[
+                integer.const_int(1 << 62, false).into(),
+                self.literal.into(),
+                bytes.into_pointer_value().into(),
+                length.into_int_value().into(),
+                pointer.const_null().into(),
+            ],
+            false,
+        );
+        // Each holder writes the count, so the object is no constant.
+        let global = self.module.add_global(object.get_type(), None, "literal");
+        global.set_initializer(&object);
+        global.set_linkage(Linkage::Private);
+
+        global.as_pointer_value()
+    }
+
+    /// The bytes and the length of the `string` `object` holds.
+    fn held_text(&self, object: PointerValue<'context>) -> Result<[BasicMetadataValueEnum<'context>; 2], Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let header = [integer.into(), pointer.into(), pointer.into(), integer.into()];
+        let layout = self.context.struct_type(&header, false);
+        let start = self.builder.build_struct_gep(layout, object, 2, "")?;
+        let start = self.builder.build_load(pointer, start, "")?;
+        let length = self.builder.build_struct_gep(layout, object, 3, "")?;
+        let length = self.builder.build_load(integer, length, "")?;
+
+        Ok([start.into(), length.into()])
+    }
+
+    /// What a runtime function that gives a value gives.
+    fn called(
+        &self,
+        function: FunctionValue<'context>,
+        arguments: &[BasicMetadataValueEnum<'context>],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let call = self.builder.build_call(function, arguments, "")?;
+        call.try_as_basic_value().basic().ok_or(Failure::new("a runtime function gives no value"))
+    }
+
+    fn join(&mut self, parts: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mark = self.kept.len();
+        let values = self.values(parts)?;
+        self.kept.truncate(mark);
+        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a string has too many parts"))?;
+        // The array stands in the first block, so a loop takes no more stack on each turn.
+        let first = self.function.get_first_basic_block().ok_or(Failure::new("a function has no block"))?;
+        let builder = self.context.create_builder();
+        match first.get_first_instruction() {
+            Some(instruction) => builder.position_before(&instruction),
+            None => builder.position_at_end(first),
+        }
+        let array = builder.build_alloca(pointer.array_type(count), "parts")?;
+        for (index, value) in values.iter().enumerate() {
+            let position = self.context.i64_type().const_int(index as u64, false);
+            // SAFETY: the array holds an entry for each value.
+            let entry = unsafe { self.builder.build_gep(pointer, array, &[position], "")? };
+            self.builder.build_store(entry, *value)?;
+        }
+        let count = self.context.i64_type().const_int(u64::from(count), false);
+        let joined = self.called(self.runtime.join, &[array.into(), count.into()])?;
+        for value in values {
+            self.release(value)?;
+        }
+
+        Ok(joined)
+    }
+
+    /// Whether two `string`s hold, or don't hold, the same bytes.
+    fn equals(
+        &self,
+        operator: Binary,
+        lhs: BasicValueEnum<'context>,
+        rhs: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
+        self.release(lhs)?;
+        self.release(rhs)?;
+
+        Ok(match operator {
+            Binary::NotEqual => self.builder.build_not(equal, "")?.into(),
+            _ => equal.into(),
+        })
+    }
+
     /// A new exception of `kind`, at the site being written.
     fn thrown(&self, kind: Exception, message: &[u8]) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
@@ -924,6 +1065,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Int(value) => integer.const_int(value.cast_unsigned(), true).into(),
             Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
+            Expression::Text(text) => self.literal(text).into(),
+            Expression::Join(parts) => self.join(parts)?,
+            Expression::IntToText(value) => {
+                let value = self.value(value)?;
+                self.called(self.runtime.int_to_text, &[value.into()])?
+            }
             Expression::Local(local) => {
                 let value = self.load(local.0)?;
                 self.retain(value)?;
@@ -1009,6 +1156,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 match kind {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
+                    Type::Text => self.equals(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
             }
