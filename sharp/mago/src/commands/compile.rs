@@ -5502,31 +5502,36 @@ mod tests {
 
     #[test]
     fn make_hosts_folder_keeps_the_folder_of_each_project_built_at_once() {
-        let cache = tempfile::tempdir().unwrap();
-        let roots = tempfile::tempdir().unwrap();
-        let hosts = cache.path().join("hosts");
-        let projects = |thread: u32| (0..100).map(move |project| format!("{thread}-{project}"));
+        let projects = |thread: u32| (0..10).map(move |project| format!("{thread}-{project}"));
 
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let (hosts, roots) = (&hosts, roots.path());
-                scope.spawn(move || {
-                    for name in projects(thread) {
-                        let root = roots.join(&name);
-                        std::fs::create_dir(&root).unwrap();
-                        make_hosts_folder(&hosts.join(&name), &root);
-                    }
-                });
-            }
-        });
+        // Many short rounds, since each new project's folder makes its build read every folder the round holds.
+        for round in 0..10 {
+            let cache = tempfile::tempdir().unwrap();
+            let roots = tempfile::tempdir().unwrap();
+            let hosts = cache.path().join("hosts");
 
-        let lost: Vec<String> = (0..8)
-            .flat_map(projects)
-            .filter(|name| {
-                std::fs::read_to_string(hosts.join(name).join(ROOT)).ok().as_deref() != roots.path().join(name).to_str()
-            })
-            .collect();
-        assert_eq!(lost, Vec::<String>::new());
+            std::thread::scope(|scope| {
+                for thread in 0..8 {
+                    let (hosts, roots) = (&hosts, roots.path());
+                    scope.spawn(move || {
+                        for name in projects(thread) {
+                            let root = roots.join(&name);
+                            std::fs::create_dir(&root).unwrap();
+                            make_hosts_folder(&hosts.join(&name), &root);
+                        }
+                    });
+                }
+            });
+
+            let lost: Vec<String> = (0..8)
+                .flat_map(projects)
+                .filter(|name| {
+                    std::fs::read_to_string(hosts.join(name).join(ROOT)).ok().as_deref()
+                        != roots.path().join(name).to_str()
+                })
+                .collect();
+            assert_eq!(lost, Vec::<String>::new(), "round {round}");
+        }
     }
 
     /// `Acme\Rate` in `vendor/`, whose `percent()` returns `returned`.
