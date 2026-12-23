@@ -108,6 +108,14 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
         Type::Object | Type::Text | Type::List(_) => context.ptr_type(AddressSpace::default()).into(),
+        Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
+            let held = match kind {
+                Type::MaybeInt => context.i64_type().into(),
+                Type::MaybeFloat => context.f64_type().into(),
+                _ => BasicTypeEnum::from(context.bool_type()),
+            };
+            context.struct_type(&[held, context.bool_type().into()], false).into()
+        }
     }
 }
 
@@ -1044,6 +1052,94 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(value)
     }
 
+    /// The `T?` that holds `value`.
+    fn some(&self, value: BasicValueEnum<'context>) -> Result<BasicValueEnum<'context>, Failure> {
+        let there = self.context.bool_type();
+        let kind = self.context.struct_type(&[value.get_type(), there.into()], false);
+        let held = self.builder.build_insert_value(kind.get_undef(), value, 0, "")?.into_struct_value();
+        let held = self.builder.build_insert_value(held, there.const_int(1, false), 1, "")?.into_struct_value();
+
+        Ok(held.into())
+    }
+
+    /// Whether a `T?` is null: no object, or a value that is not there. Releases the object.
+    fn missing(&self, value: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
+        if let BasicValueEnum::PointerValue(object) = value {
+            let missing = self.builder.build_is_null(object, "")?;
+            self.release(value)?;
+            return Ok(missing);
+        }
+        let there = self.builder.build_extract_value(value.into_struct_value(), 1, "")?.into_int_value();
+
+        Ok(self.builder.build_not(there, "")?)
+    }
+
+    /// Whether two `T?`s are both null or hold equal values. A null one holds zero.
+    fn both(
+        &self,
+        operator: Binary,
+        lhs: BasicValueEnum<'context>,
+        rhs: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mut equal = self.context.bool_type().const_int(1, false);
+        for index in 0..2 {
+            let left = self.builder.build_extract_value(lhs.into_struct_value(), index, "")?;
+            let right = self.builder.build_extract_value(rhs.into_struct_value(), index, "")?;
+            let same = match left {
+                BasicValueEnum::FloatValue(left) => {
+                    self.builder.build_float_compare(FloatPredicate::OEQ, left, right.into_float_value(), "")?
+                }
+                left => {
+                    let (left, right) = (left.into_int_value(), right.into_int_value());
+                    self.builder.build_int_compare(IntPredicate::EQ, left, right, "")?
+                }
+            };
+            equal = self.builder.build_and(equal, same, "")?;
+        }
+
+        Ok(match operator {
+            Binary::NotEqual => self.builder.build_not(equal, "")?.into(),
+            _ => equal.into(),
+        })
+    }
+
+    /// The element of the list at the index as a `T?`, which is null past the list's end.
+    fn find(
+        &mut self,
+        list: &'body Expression,
+        index: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let list = self.value(list)?;
+        let mark = self.kept.len();
+        self.keep(list);
+        let index = self.value(index)?.into_int_value();
+        self.kept.truncate(mark);
+        let (start, length) = self.elements(list.into_pointer_value())?;
+        let held = value_type(self.context, kind);
+        let has = self.builder.build_int_compare(IntPredicate::ULT, index, length, "")?;
+        let before = self.current()?;
+        let (found, after) = (self.block("found"), self.block("after"));
+        self.builder.build_conditional_branch(has, found, after)?;
+        self.builder.position_at_end(found);
+        // SAFETY: the index is one the list has.
+        let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
+        let mut value = self.builder.build_load(held, slot, "")?;
+        self.retain(value)?;
+        if !value.is_pointer_value() {
+            value = self.some(value)?;
+        }
+        let found_end = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(value.get_type(), "")?;
+        let nothing = value.get_type().const_zero();
+        phi.add_incoming(&[(&value, found_end), (&nothing, before)]);
+        self.release(list)?;
+
+        Ok(phi.as_basic_value())
+    }
+
     /// Goes on for an index a list of the length has, and throws for any other.
     fn within(&self, index: IntValue<'context>, length: IntValue<'context>) -> Result<(), Failure> {
         // A negative index is past every length, unsigned.
@@ -1278,6 +1374,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
+            Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
+            Expression::Null(kind) => value_type(self.context, *kind).const_zero(),
+            Expression::Some(value) => {
+                let value = self.value(value)?;
+                self.some(value)?
+            }
+            Expression::Unwrap(value) => {
+                let value = self.value(value)?.into_struct_value();
+                self.builder.build_extract_value(value, 0, "")?
+            }
+            Expression::IsNull(value) => {
+                let value = self.value(value)?;
+                self.missing(value)?.into()
+            }
             Expression::Count(list) => {
                 let list = self.value(list)?;
                 let (_, length) = self.elements(list.into_pointer_value())?;
@@ -1387,6 +1497,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
                     Type::List(_) => return Err(Failure::new("an operator on two lists")),
+                    Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
             }

@@ -22,6 +22,7 @@ use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
@@ -92,6 +93,7 @@ enum Written {
     Value(Type),
     Class(Vec<u8>, Vec<Written>),
     List(Box<Written>),
+    Nullable(Box<Written>),
     Parameter(Vec<u8>),
 }
 
@@ -105,7 +107,8 @@ impl Written {
 
                 Some(Concrete::Object(Instance { class: class.clone(), arguments }))
             }
-            Written::List(element) => Some(Concrete::List(Box::new(element.with(arguments)?))),
+            Written::List(element) => list_of(element.with(arguments)?),
+            Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
             }
@@ -119,6 +122,7 @@ enum Concrete {
     Value(Type),
     Object(Instance),
     List(Box<Concrete>),
+    Nullable(Box<Concrete>),
 }
 
 impl Concrete {
@@ -127,8 +131,22 @@ impl Concrete {
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
+            Concrete::Nullable(held) => held.kind().maybe(),
         }
     }
+}
+
+/// The `T?` of `held`.
+fn nullable(held: Concrete) -> Concrete {
+    match held {
+        Concrete::Nullable(_) => held,
+        held => Concrete::Nullable(Box::new(held)),
+    }
+}
+
+/// The `List` of `element`. A `List` of a `T?` is not compiled yet.
+fn list_of(element: Concrete) -> Option<Concrete> {
+    (!matches!(element, Concrete::Nullable(_))).then(|| Concrete::List(Box::new(element)))
 }
 
 /// A class with a type for each of its type parameters, which compiles to a class of its own.
@@ -437,6 +455,16 @@ impl Tables {
                         Concrete::Value(kind) => Some((*kind, None)),
                         // A list's `==` compares its elements, which is not compiled yet.
                         Concrete::List(_) => None,
+                        Concrete::Nullable(held) => match held.as_ref() {
+                            Concrete::Value(kind) => Some((kind.maybe(), None)),
+                            Concrete::Object(held)
+                                if templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
+                            {
+                                Some((Type::Object, None))
+                            }
+                            // A struct's `==` takes no null yet.
+                            _ => None,
+                        },
                         Concrete::Object(held)
                             if templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
                         {
@@ -739,6 +767,9 @@ impl<'program> Front<'program, '_> {
 
     /// The type `found` is, where `arguments` gives each type parameter its type.
     fn concrete(found: &TUnion, arguments: &[(Vec<u8>, Concrete)]) -> Option<Concrete> {
+        if found.accepts_null() && !found.is_null() && !found.has_nullable_mixed() {
+            return Some(nullable(Self::concrete(&found.to_non_nullable(), arguments)?));
+        }
         if found.is_int() {
             return Some(Concrete::Value(Type::Int));
         }
@@ -765,7 +796,7 @@ impl<'program> Front<'program, '_> {
                 _ => Self::concrete(&list.element_type, arguments)?,
             };
 
-            return Some(Concrete::List(Box::new(element)));
+            return list_of(element);
         }
         if let Some(object) = found.get_single_named_object() {
             let types = object
@@ -801,9 +832,13 @@ impl<'program> Front<'program, '_> {
         {
             return None;
         }
-        match Self::concrete(self.checked.types().expression_type(expression), body.arguments)? {
+        let found = match Self::concrete(self.checked.types().expression_type(expression), body.arguments)? {
+            Concrete::Nullable(held) => *held,
+            found => found,
+        };
+        match found {
             Concrete::Object(instance) => Some(instance),
-            Concrete::Value(_) | Concrete::List(_) => None,
+            _ => None,
         }
     }
 
@@ -1020,6 +1055,7 @@ impl<'program> Front<'program, '_> {
             Hint::Float(_) => Written::Value(Type::Float),
             Hint::Bool(_) => Written::Value(Type::Bool),
             Hint::String(_) => Written::Value(Type::Text),
+            Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
@@ -1054,17 +1090,21 @@ impl<'program> Front<'program, '_> {
 
     fn value_type(&self, body: &Body<'_>, hint: &Hint<'_>) -> Result<Type, Unsupported> {
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
-        match self.written(hint, &scope)?.with(body.arguments) {
-            Some(Concrete::Value(kind)) => Ok(kind),
-            Some(list @ Concrete::List(_)) => Ok(list.kind()),
-            Some(Concrete::Object(instance))
-                if body.tables.interfaces.contains(&instance.class)
-                    || body.tables.templates.contains_key(&instance.class) =>
-            {
-                Ok(Type::Object)
-            }
-            _ => self.refuse(hint, "A type that is no class of the program"),
+        let Some(found) = self.written(hint, &scope)?.with(body.arguments) else {
+            return self.refuse(hint, "A `List` of a `T?`, or a type parameter with no type");
+        };
+        let held = match &found {
+            Concrete::Nullable(held) => held.as_ref(),
+            found => found,
+        };
+        if let Concrete::Object(instance) = held
+            && !body.tables.interfaces.contains(&instance.class)
+            && !body.tables.templates.contains_key(&instance.class)
+        {
+            return self.refuse(hint, "A type that is no class of the program");
         }
+
+        Ok(found.kind())
     }
 
     /// A class's constructor, which gives its fields their first values and then runs the body it declares.
@@ -1225,21 +1265,149 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return self.refuse(access.object, "A computed member name");
         };
-        let class = self.class_of(body, access.object).and_then(|instance| self.info(body.tables, &instance));
-        let Some((class, (index, kind))) =
-            class.and_then(|class| class.fields.get(name.value).copied().map(|field| (class.id, field)))
-        else {
-            return self.refuse(access.object, "A member that is no field of a class of the program");
-        };
+        let (class, index, kind) = self.member(body, access.object, name.value)?;
         let object = self.expression(body, access.object)?;
 
         Ok((object, class, index, kind))
+    }
+
+    /// The class, index and type of the field `name` of the objects `object` gives.
+    fn member(
+        &self,
+        body: &Body<'_>,
+        object: &Expression<'_>,
+        name: &[u8],
+    ) -> Result<(mir::ClassId, usize, Type), Unsupported> {
+        let class = self.class_of(body, object).and_then(|instance| self.info(body.tables, &instance));
+        match class.and_then(|class| class.fields.get(name).map(|(index, kind)| (class.id, *index, *kind))) {
+            Some(found) => Ok(found),
+            None => self.refuse(object, "A member that is no field of a class of the program"),
+        }
+    }
+
+    /// Keeps the object `object` gives in a local of its own, and tests it for null.
+    fn tested(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'_>,
+    ) -> Result<(mir::Expression, mir::Local), Unsupported> {
+        let value = self.expression(body, object)?;
+        let held = body.temporary(self.type_of(body, object)?);
+
+        Ok((mir::Expression::IsNull(Box::new(mir::Expression::Assign(held, Box::new(value)))), held))
+    }
+
+    /// `left ?? right`: the left value unless it is null, and only then the right one.
+    fn coalesce(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        left: &Expression<'_>,
+        right: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = self.type_of(body, expression)?;
+        // What is never null never gives way to the right value.
+        if !self.may_be_null(body, left) {
+            return self.expression_as(body, left, Some(kind));
+        }
+        let stored = self.type_of(body, left)?;
+        if kind == Type::Float && stored == Type::MaybeInt {
+            return self.refuse(expression, "A `??` of an `int?` and a `float`");
+        }
+        let (tested, held) = self.tested(body, left)?;
+        let mut value = mir::Expression::Local(held);
+        if stored.is_maybe() && !kind.is_maybe() {
+            value = mir::Expression::Unwrap(Box::new(value));
+        }
+        let other = self.expression_as(body, right, Some(kind))?;
+
+        Ok(mir::Expression::Conditional(Box::new(tested), Box::new(other), Box::new(value)))
+    }
+
+    /// Whether `object` is a `?.` chain that may be null. The checker refuses a `.` on any other `T?`.
+    fn chains(&self, body: &Body<'_>, object: &Expression<'_>) -> bool {
+        let names = matches!(object, Expression::ConstantAccess(name)
+            if matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class)));
+
+        !names && self.may_be_null(body, object)
+    }
+
+    /// The call at `expression`, which runs only when `object` is not null.
+    fn safe_call(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let (tested, held) = self.tested(body, object)?;
+        let kind = self.type_of(body, expression)?;
+        let mut value = self.call(body, expression, Some(mir::Expression::Local(held)))?;
+        let gives_maybe = match &value {
+            mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
+            mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
+            mir::Expression::Call(id, _) => body
+                .tables
+                .signatures
+                .values()
+                .any(|signature| signature.id == *id && signature.returns.is_some_and(Type::is_maybe)),
+            _ => false,
+        };
+        if kind.is_maybe() && !gives_maybe {
+            value = mir::Expression::Some(Box::new(value));
+        }
+
+        Ok(mir::Expression::Conditional(Box::new(tested), Box::new(mir::Expression::Null(kind)), Box::new(value)))
+    }
+
+    /// The field the access at `expression` reads, only when `object` is not null.
+    fn safe_property(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: &Expression<'_>,
+        property: &ClassLikeMemberSelector<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = property else {
+            return self.refuse(object, "A computed member name");
+        };
+        let (tested, held) = self.tested(body, object)?;
+        let kind = self.type_of(body, expression)?;
+        let (class, index, stored) = self.member(body, object, name.value)?;
+        let mut value = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, index);
+        if kind.is_maybe() && !stored.is_maybe() {
+            value = mir::Expression::Some(Box::new(value));
+        }
+
+        Ok(mir::Expression::Conditional(Box::new(tested), Box::new(mir::Expression::Null(kind)), Box::new(value)))
     }
 
     fn is_enum(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let class = self.class_of(body, expression).and_then(|instance| self.info(body.tables, &instance));
 
         class.is_some_and(|class| class.kind == Kind::Enum)
+    }
+
+    /// Whether the checker found that `expression` may give null.
+    fn may_be_null(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        let found = self.checked.types().expression_type(expression);
+
+        found.is_null() || matches!(Self::concrete(found, body.arguments), Some(Concrete::Nullable(_)))
+    }
+
+    /// `written`, which holds a value of the type `held`, as `expression` reads it: the checker narrows a `T?` to `T`
+    /// where it proves that the value is not null.
+    fn narrowed(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        held: Type,
+        written: mir::Expression,
+    ) -> mir::Expression {
+        if held.is_maybe() && !self.may_be_null(body, expression) {
+            return mir::Expression::Unwrap(Box::new(written));
+        }
+
+        written
     }
 
     /// The type the checker found `expression` to have.
@@ -1422,6 +1590,10 @@ impl<'program> Front<'program, '_> {
         }
         match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(Concrete::List(element)) => Ok(element.kind()),
+            Some(Concrete::Nullable(held)) => match *held {
+                Concrete::List(element) => Ok(element.kind()),
+                _ => self.refuse(expression, "A collection other than a `List`"),
+            },
             _ => self.refuse(expression, "A collection other than a `List`"),
         }
     }
@@ -1471,6 +1643,7 @@ impl<'program> Front<'program, '_> {
             && let ClassLikeMemberSelector::Identifier(name) = &call.method
             && name.value == b"add"
             && self.is_list(body, call.object)
+            && !self.chains(body, call.object)
         {
             let mut arguments = call.argument_list.arguments.iter();
             let (Some(Argument::Positional(value)), None) = (arguments.next(), arguments.next()) else {
@@ -1480,6 +1653,22 @@ impl<'program> Front<'program, '_> {
             let place = self.place(body, call.object)?;
 
             return Ok(mir::Statement::Append(place, self.expression_as(body, value.value, Some(element))?));
+        }
+
+        let safely = match expression.unparenthesized() {
+            Expression::Call(Call::NullSafeMethod(call)) => Some(call.object),
+            Expression::Call(Call::Method(call)) if self.chains(body, call.object) => Some(call.object),
+            _ => None,
+        };
+        if let Some(object) = safely {
+            let (tested, held) = self.tested(body, object)?;
+            let called = self.call(body, expression.unparenthesized(), Some(mir::Expression::Local(held)))?;
+
+            return Ok(mir::Statement::If {
+                condition: tested,
+                then: Vec::new(),
+                otherwise: vec![mir::Statement::Evaluate(called)],
+            });
         }
 
         if let Expression::Throw(throw) = expression.unparenthesized() {
@@ -1495,7 +1684,7 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         let written = match step {
-            Some((operand, operator)) => self.at(expression, self.step(body, operand, operator)?),
+            Some((operand, operator)) => self.at(expression, self.step(body, operand, operator)?.0),
             None => self.expression(body, expression)?,
         };
 
@@ -1680,7 +1869,12 @@ impl<'program> Front<'program, '_> {
                             let held = Box::new(self.expression(body, value)?);
                             mir::Part::Value(mir::Expression::Conditional(held, written(b"true"), written(b"false")))
                         }
-                        Type::Float | Type::Object | Type::List(_) => {
+                        Type::Float
+                        | Type::Object
+                        | Type::List(_)
+                        | Type::MaybeInt
+                        | Type::MaybeFloat
+                        | Type::MaybeBool => {
                             return self.refuse(value, "An interpolated value other than an `int`, `bool` or `string`");
                         }
                     });
@@ -1729,9 +1923,24 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(mir::Expression::List(element, Vec::new()));
         }
-        let written = self.expression(body, expression)?;
-        if kind == Some(Type::Float) && self.type_of(body, expression)? == Type::Int {
-            return Ok(mir::Expression::IntToFloat(Box::new(written)));
+        if let Some(kind) = kind
+            && let Expression::Literal(Literal::Null(_)) = expression.unparenthesized()
+        {
+            return Ok(mir::Expression::Null(kind));
+        }
+        let mut written = self.expression(body, expression)?;
+        let Some(kind) = kind else {
+            return Ok(written);
+        };
+        if matches!(kind, Type::Float | Type::MaybeFloat) {
+            match self.type_of(body, expression)? {
+                Type::Int => written = mir::Expression::IntToFloat(Box::new(written)),
+                Type::MaybeInt => return self.refuse(expression, "An `int?` where a `float?` is read"),
+                _ => {}
+            }
+        }
+        if kind.is_maybe() && !self.may_be_null(body, expression) {
+            written = mir::Expression::Some(Box::new(written));
         }
 
         Ok(written)
@@ -1770,7 +1979,7 @@ impl<'program> Front<'program, '_> {
             Expression::Literal(Literal::Float(float)) => mir::Expression::Float(float.value.into_inner()),
             Expression::ConstantAccess(name) => match self.checked.names().binding(&name.name) {
                 Some(Binding::Local(_)) => match body.local(name.name.value()) {
-                    Some(local) => mir::Expression::Local(local),
+                    Some(local) => self.narrowed(body, expression, body.locals[local.0], mir::Expression::Local(local)),
                     None => return self.refuse(expression, "A name that is no local"),
                 },
                 Some(Binding::This) => match &body.this {
@@ -1779,11 +1988,14 @@ impl<'program> Front<'program, '_> {
                 },
                 _ => return self.refuse(expression, "A name that is no local"),
             },
+            Expression::Access(Access::Property(access)) if self.chains(body, access.object) => {
+                self.safe_property(body, expression, access.object, &access.property)?
+            }
             Expression::Access(Access::Property(access)) => match self.case(body, access) {
                 Some(case) => case,
                 None => {
-                    let (object, class, index, _) = self.field(body, access)?;
-                    mir::Expression::Field(Box::new(object), class, index)
+                    let (object, class, index, kind) = self.field(body, access)?;
+                    self.narrowed(body, expression, kind, mir::Expression::Field(Box::new(object), class, index))
                 }
             },
             Expression::Instantiation(instantiation) => {
@@ -1821,6 +2033,20 @@ impl<'program> Front<'program, '_> {
                 let copy = mir::Expression::Copy(class.id, Box::new(self.expression(body, with.object)?));
                 self.initialize(body, expression, copy, with.initializer.values.iter())?
             }
+            Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::NullCoalesce(_)) => {
+                self.coalesce(body, expression, binary.lhs, binary.rhs)?
+            }
+            Expression::Binary(binary) if compares_null(binary).is_some() => {
+                let Some((value, negated)) = compares_null(binary) else {
+                    return self.refuse(expression, "This operator");
+                };
+                let mut tested = self.expression(body, value)?;
+                if !self.may_be_null(body, value) && self.type_of(body, value)?.maybe().is_maybe() {
+                    tested = mir::Expression::Some(Box::new(tested));
+                }
+                let tested = mir::Expression::IsNull(Box::new(tested));
+                if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(tested)) } else { tested }
+            }
             Expression::Binary(binary) => {
                 let lhs = self.expression(body, binary.lhs)?;
                 let rhs = self.expression(body, binary.rhs)?;
@@ -1830,6 +2056,9 @@ impl<'program> Front<'program, '_> {
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if self.type_of(body, binary.lhs)? == Type::Object && !self.is_enum(body, binary.lhs) =>
                     {
+                        if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
+                            return self.refuse(expression, "An `==` of a struct that may be null");
+                        }
                         let instance = self
                             .class_of(body, binary.lhs)
                             .filter(|instance| self.class_of(body, binary.rhs).as_ref() == Some(instance));
@@ -1854,14 +2083,31 @@ impl<'program> Front<'program, '_> {
                         let Some(operator) = operator_of(operator) else {
                             return self.refuse(expression, "This operator");
                         };
-                        let sides = (self.type_of(body, binary.lhs)?, self.type_of(body, binary.rhs)?);
+                        let mut sides = (self.type_of(body, binary.lhs)?, self.type_of(body, binary.rhs)?);
+                        let (mut lhs, mut rhs) = (lhs, rhs);
+                        // A `==` of a `T?` and a `T` compares them as two `T?`s.
+                        if matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual) {
+                            if sides.0.is_maybe() && !sides.1.is_maybe() && sides.0 == sides.1.maybe() {
+                                rhs = mir::Expression::Some(Box::new(rhs));
+                                sides.1 = sides.0;
+                            } else if sides.1.is_maybe() && !sides.0.is_maybe() && sides.1 == sides.0.maybe() {
+                                lhs = mir::Expression::Some(Box::new(lhs));
+                                sides.0 = sides.1;
+                            }
+                        }
                         self.binary(expression, operator, sides, lhs, rhs)?
                     }
                 }
             }
             Expression::UnaryPrefix(unary) => match &unary.operator {
-                UnaryPrefixOperator::PreIncrement(_) => self.step(body, unary.operand, mir::Binary::Add)?,
-                UnaryPrefixOperator::PreDecrement(_) => self.step(body, unary.operand, mir::Binary::Subtract)?,
+                UnaryPrefixOperator::PreIncrement(_) => {
+                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Add)?;
+                    self.narrowed(body, expression, kind, written)
+                }
+                UnaryPrefixOperator::PreDecrement(_) => {
+                    let (written, kind) = self.step(body, unary.operand, mir::Binary::Subtract)?;
+                    self.narrowed(body, expression, kind, written)
+                }
                 UnaryPrefixOperator::Plus(_) => self.expression(body, unary.operand)?,
                 operator => {
                     let operand = Box::new(self.expression(body, unary.operand)?);
@@ -1891,7 +2137,9 @@ impl<'program> Front<'program, '_> {
                     UnaryPostfixOperator::PostDecrement(_) => mir::Binary::Subtract,
                 };
                 match self.step(body, unary.operand, operator)? {
-                    mir::Expression::Assign(local, value) => mir::Expression::Replace(local, value),
+                    (mir::Expression::Assign(local, value), kind) => {
+                        self.narrowed(body, expression, kind, mir::Expression::Replace(local, value))
+                    }
                     _ => return self.refuse(expression, "This step"),
                 }
             }
@@ -1905,11 +2153,13 @@ impl<'program> Front<'program, '_> {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
                     Some(operator) => {
                         let rhs = self.expression(body, assignment.rhs)?;
-                        let sides = (kind, self.type_of(body, assignment.rhs)?);
-                        self.binary(expression, operator, sides, read, rhs)?
+                        let sides = (self.type_of(body, assignment.lhs)?, self.type_of(body, assignment.rhs)?);
+                        let read = self.narrowed(body, assignment.lhs, kind, read);
+                        let value = self.binary(expression, operator, sides, read, rhs)?;
+                        if kind.is_maybe() { mir::Expression::Some(Box::new(value)) } else { value }
                     }
                 };
-                write(target, value)
+                self.narrowed(body, expression, kind, write(target, value))
             }
             Expression::Conditional(conditional) => {
                 let Some(then) = conditional.then else {
@@ -1939,7 +2189,15 @@ impl<'program> Front<'program, '_> {
                 let index = self.expression(body, access.index)?;
                 mir::Expression::Index(Box::new(list), Box::new(index), element)
             }
-            Expression::Call(_) => self.call(body, expression)?,
+            Expression::Call(Call::NullSafeMethod(call)) => self.safe_call(body, expression, call.object)?,
+            // A `.` after a `?.` goes on only where the chain so far is not null, as `?.` does.
+            Expression::Call(Call::Method(call)) if self.chains(body, call.object) => {
+                self.safe_call(body, expression, call.object)?
+            }
+            Expression::Call(_) => self.call(body, expression, None)?,
+            Expression::Access(Access::NullSafeProperty(access)) => {
+                self.safe_property(body, expression, access.object, &access.property)?
+            }
             _ => return self.refuse(expression, "This expression"),
         })
     }
@@ -2017,17 +2275,21 @@ impl<'program> Front<'program, '_> {
         body: &mut Body<'_>,
         target: &Expression<'_>,
         operator: mir::Binary,
-    ) -> Result<mir::Expression, Unsupported> {
-        let (written, kind, read) = self.target(body, target)?;
+    ) -> Result<(mir::Expression, Type), Unsupported> {
+        let (written, stored, read) = self.target(body, target)?;
+        let kind = self.type_of(body, target)?;
+        let read = self.narrowed(body, target, stored, read);
         let one = match kind {
             Type::Int => mir::Expression::Int(1),
             Type::Float => mir::Expression::Float(1.0),
-            Type::Bool | Type::Object | Type::Text | Type::List(_) => {
-                return self.refuse(target, "A step of other than a number");
-            }
+            _ => return self.refuse(target, "A step of other than a number"),
         };
+        let mut value = mir::Expression::Binary(operator, kind, Box::new(read), Box::new(one));
+        if stored.is_maybe() {
+            value = mir::Expression::Some(Box::new(value));
+        }
 
-        Ok(write(written, mir::Expression::Binary(operator, kind, Box::new(read), Box::new(one))))
+        Ok((write(written, value), stored))
     }
 
     /// An operator on two values, which turns the `int` side of a mixed pair into a `float`.
@@ -2068,6 +2330,9 @@ impl<'program> Front<'program, '_> {
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
             Type::List(_) => false,
+            Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
+                matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
+            }
             // `+` joins two `string`s.
             Type::Text => matches!(operator, mir::Binary::Add | mir::Binary::Equal | mir::Binary::NotEqual),
         };
@@ -2082,9 +2347,16 @@ impl<'program> Front<'program, '_> {
     }
 
     /// A call of a method, on an object, on `this` or on a class's name.
-    fn call(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+    /// `receiver` is the object of a `?.` call, which is kept and not null where the call runs.
+    fn call(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        receiver: Option<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
         let (object, name, arguments) = match expression {
             Expression::Call(Call::Method(call)) => (Some(call.object), &call.method, &call.argument_list),
+            Expression::Call(Call::NullSafeMethod(call)) => (Some(call.object), &call.method, &call.argument_list),
             Expression::Call(Call::StaticMethod(call)) => (None, &call.method, &call.argument_list),
             _ => return self.refuse(expression, "This call"),
         };
@@ -2092,20 +2364,44 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a computed name");
         };
         let tables = body.tables;
+        let safely = receiver.is_some();
         if let Some(object) = object
             && self.is_list(body, object)
         {
-            if name.value != b"count" || !arguments.arguments.is_empty() {
-                return self.refuse(expression, "This method of a `List`");
-            }
+            let element = self.element_of(body, object)?;
+            let list = Box::new(match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            });
+            let mut values = arguments.arguments.iter();
+            let count = mir::Expression::Count;
+            let zero = Box::new(mir::Expression::Int(0));
 
-            return Ok(mir::Expression::Count(Box::new(self.expression(body, object)?)));
+            return Ok(match (name.value, values.next(), values.next()) {
+                (b"count", None, _) => count(list),
+                (b"isEmpty", None, _) => {
+                    mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(count(list)), zero)
+                }
+                (b"isNotEmpty", None, _) => {
+                    mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(count(list)), zero)
+                }
+                (b"getOrNull", Some(Argument::Positional(index)), None) => {
+                    let index = Box::new(self.expression(body, index.value)?);
+                    mir::Expression::Find(list, index, element)
+                }
+                _ => return self.refuse(expression, "This method of a `List`"),
+            });
         }
         if name.value == b"getMessage"
             && let Some(object) = object
             && self.class_of(body, object).is_some_and(|instance| Self::is_exception(tables, &instance))
         {
-            return Ok(mir::Expression::ExceptionMessage(Box::new(self.expression(body, object)?)));
+            let exception = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
+
+            return Ok(mir::Expression::ExceptionMessage(Box::new(exception)));
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
@@ -2114,10 +2410,17 @@ impl<'program> Front<'program, '_> {
             let Some(object) = object else {
                 return self.refuse(expression, "A call of a method with no object");
             };
-            let mut values = vec![self.expression(body, object)?];
+            let mut values = vec![match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            }];
             values.append(&mut self.arguments(body, expression, arguments, &slot.parameters)?);
+            let called = mir::Expression::Invoke(slot.index, slot.returns, values);
 
-            return Ok(mir::Expression::Invoke(slot.index, slot.returns, values));
+            return Ok(match slot.returns {
+                Some(returns) if !safely => self.narrowed(body, expression, returns, called),
+                _ => called,
+            });
         }
         let types = self
             .checked
@@ -2162,7 +2465,10 @@ impl<'program> Front<'program, '_> {
         };
         let mut values = Vec::new();
         match object {
-            Some(object) if !signature.is_static => values.push(self.expression(body, object)?),
+            Some(object) if !signature.is_static => values.push(match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            }),
             Some(object) if !names_this(object) && !names_a_class(object) => {
                 return self.refuse(expression, "A call of a static method on an object");
             }
@@ -2172,8 +2478,13 @@ impl<'program> Front<'program, '_> {
             _ => {}
         }
         values.append(&mut self.arguments(body, expression, arguments, &signature.parameters)?);
+        let called = mir::Expression::Call(signature.id, values);
 
-        Ok(mir::Expression::Call(signature.id, values))
+        // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
+        Ok(match signature.returns {
+            Some(returns) if !safely => self.narrowed(body, expression, returns, called),
+            _ => called,
+        })
     }
 
     fn arguments(
@@ -2218,6 +2529,21 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// The other side of a `==` or a `!=` with `null`, and whether it is a `!=`.
+fn compares_null<'ast, 'arena>(binary: &'ast Binary<'arena>) -> Option<(&'ast Expression<'arena>, bool)> {
+    let negated = match binary.operator {
+        BinaryOperator::Equal(_) | BinaryOperator::Identical(_) => false,
+        BinaryOperator::NotEqual(_) | BinaryOperator::NotIdentical(_) => true,
+        _ => return None,
+    };
+    let is_null = |side: &Expression<'_>| matches!(side.unparenthesized(), Expression::Literal(Literal::Null(_)));
+    if is_null(binary.rhs) {
+        return Some((binary.lhs, negated));
+    }
+
+    is_null(binary.lhs).then_some((binary.rhs, negated))
 }
 
 /// The type of `Sharp` the class of the lowercase name is.

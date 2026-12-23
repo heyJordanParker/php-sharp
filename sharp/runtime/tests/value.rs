@@ -27,7 +27,7 @@ fn texts_join_into_one_of_their_own() {
     assert_eq!(&*joined, b"a-9223372036854775808");
     assert_eq!((parts[0].holders(), joined.holders()), (1, 1));
     let same = Text::new(joined.to_vec());
-    let [joined, same] = [joined, same].map(ManuallyDrop::new);
+    let [joined, same] = [joined, same].map(|text| ManuallyDrop::new(Some(text)));
     assert!(sharp_text_equals(joined.clone(), same.clone()));
     drop([joined, same].map(ManuallyDrop::into_inner));
 }

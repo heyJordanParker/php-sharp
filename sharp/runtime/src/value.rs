@@ -186,10 +186,10 @@ pub extern "C" fn sharp_text_int(value: i64) -> Text {
     Text::new(value.to_string().into_bytes())
 }
 
-/// Whether two texts hold the same bytes. The caller stays the holder of each.
+/// Whether two `string?`s are both null or hold the same bytes. The caller stays the holder of each.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> bool {
-    **left == **right
+pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: ManuallyDrop<Option<Text>>) -> bool {
+    left.as_deref() == right.as_deref()
 }
 
 /// What a `List` object holds, the parts of a `Vec`, which compiled code reads its elements and its length from.
