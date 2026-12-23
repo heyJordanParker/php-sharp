@@ -57,7 +57,7 @@ $files = [
         (new Acme\Jobs\Job())->run();
         PHP,
 ];
-$files += ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/library/"]}}'] + library_sources($library);
+$files += ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/app/"]}}'] + library_sources($library);
 $root = compile_project('effect-report-fibers', $files);
 
 $report = "$root/effects.json";

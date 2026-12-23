@@ -92,7 +92,7 @@ namespace Composer {
 namespace {
     (new Composer\Autoload\ClassLoader([
         'App\\' => [dirname(__DIR__, 2) . '/app'],
-        'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],
+        'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/app'],
     ]))->register(dirname(__DIR__));
 }
 PHP,

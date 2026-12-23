@@ -197,7 +197,7 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 | 498 | A bare call of a built-in names the method | Works for every row `REPLACEMENTS` has, as `ceil`, `trim` and `json_encode`. **Wrong message** for `max` and `min` ("write `global.max(…)`"), `str_getcsv` ("write `global.str_getcsv(…)`" though `line.parseCsv()` ships) and `count` ("write `global.count(…)`" though `items.count()` compiles) | Rows (decisions 2 and 3); the language owner's question 2 | `REPLACEMENTS`, `syntax_form` |
 | 498 | `printf`, `time()` and `file_put_contents` are compile errors too | Works as errors: each gets "A plain PHP function is called through its namespace: write `global.printf(…)`", `global.time(…)` and `global.file_put_contents(…)`. Naming the effect class member waits on #151 | #151 | |
 | 499 | A built-in with no method is called through PHP's root namespace: `global.levenshtein(a, b)` | Works: `global.levenshtein("kitten", "sitting")` gives 3, and a bare `levenshtein(a, b)` names `global.levenshtein(…)` | None new; the language owner's question 3 | `namespace_form` |
-| 499 | The standard library calls PHP the same way | Works: every call in `sharp/composer/library/` but `Builtins.sharp` goes through `global.`, and a bare `abs(x)` added to the library copy is refused, "write `global.abs(…)`", and the package with it | None new | |
+| 499 | The standard library calls PHP the same way | Works: every call in `sharp/composer/app/` but `Builtins.sharp` goes through `global.`, and a bare `abs(x)` added to the library copy is refused, "write `global.abs(…)`", and the package with it | None new | |
 | 500 | PHP's constants through `global`: `global.PHP_EOL` | Works: gives `"\n"` | None new | |
 | 500 | A bare `PHP_EOL` is a compile error | Works: "`PHP_EOL` is PHP's constant, and a bare name reads only this code's own: write `global.PHP_EOL`." | None new | |
 
@@ -254,9 +254,9 @@ docs/
 sharp/
 ├── baseline/spec/§7/variadic-parameters                         deleted (decision 5)
 ├── baseline/spec/§8/standard-library-calls                      deleted (decision 5)
-├── composer/library/Sharp/Math/Math.sharp                       max and min (decision 1)
-├── composer/library/Sharp/Environment.sharp                     variables() (decision 9)
-├── composer/library/Sharp/Process.sharp                         exit takes a code from 0 to 254 (decision 10)
+├── composer/app/Math/Math.sharp                       max and min (decision 1)
+├── composer/app/Environment.sharp                     variables() (decision 9)
+├── composer/app/Process.sharp                         exit takes a code from 0 to 254 (decision 10)
 └── mago/
     ├── crates/analyzer/
     │   ├── src/expression/call/function_call.rs                 REPLACEMENTS rows; Replacement::CollectionMethod by kind; the global. refusal after the arguments; a property member; no exit status check (decisions 2, 3, 7, 8, 9, 10)

@@ -366,7 +366,7 @@ docs/
 └── architecture/slices/singles.md            this note
 sharp/
 ├── baseline/spec/                            drops §9/parameter-member-limits, §18/template-to-string, §19/operators
-├── composer/library/Sharp/
+├── composer/app/
 │   ├── Data/{Binary,Compression,Hex,PhpSerializer}.sharp, Environment.sharp, Text/Regex.sharp
 │   │                                         @global.x(…) is @(global.x(…)) (Q1)
 │   └── Process.sharp                         (after #151) exit is never (4)

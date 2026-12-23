@@ -6,7 +6,7 @@ require __DIR__ . '/Container.inc';
 
 $library = copy_library(sys_get_temp_dir() . '/sharp-test-container-missing-library-module-library-' . getmypid());
 $root = container_project('container-missing-library-module');
-$module = "$library/library/Sharp/Module.sharp";
+$module = "$library/app/Module.sharp";
 rename($module, "$module.gone");
 Sharp\Internal\readModule($module);
 echo "named\n";
@@ -19,4 +19,4 @@ remove_project(dirname($library));
 ?>
 --EXPECT--
 named
-CompileError: library/Sharp/InvalidOperationException.sharp is out of date (library/Sharp/Module.sharp changed). Run sharp build.
+CompileError: app/InvalidOperationException.sharp is out of date (app/Module.sharp changed). Run sharp build.

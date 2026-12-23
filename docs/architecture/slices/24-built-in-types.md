@@ -245,8 +245,8 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 
 | Name | Where | What it is |
 |---|---|---|
-| `Json.encode(Any? value)` | `sharp/composer/library/Sharp/Json/Json.sharp` | The spec's own name. Decision 10 |
-| `Int.parse`, `Int.tryParse`, `Float.parse`, `Float.tryParse` | `sharp/composer/library/Sharp/{Int,Float}.sharp` | Each parameter becomes `string`. Decision 6 |
+| `Json.encode(Any? value)` | `sharp/composer/app/Json/Json.sharp` | The spec's own name. Decision 10 |
+| `Int.parse`, `Int.tryParse`, `Float.parse`, `Float.tryParse` | `sharp/composer/app/{Int,Float}.sharp` | Each parameter becomes `string`. Decision 6 |
 | `\Sharp\Internal\equals` | `ext/sharp/sharp.c` | Same name and signature. Its non-class-value branch runs `sharp_equal`. Decision 8 |
 | Warning messages | `semantics` | "Method name `TotalIn` should be in camel case.", and the same shape for each kind. Decision 5 |
 | `App.Billing.Line`, `App.Billing.Money` | `sharp/harness/app/Billing/` | Two new harness classes. Decision 13 |
@@ -281,7 +281,7 @@ sharp/mago/crates/
     │                                            == with an unchecked Any? side lowers to \Sharp\Internal\equals
     └── lower/types.rs                        <- checked_text checks Any; call_check checks a float result of a function value
 ext/sharp/sharp.c                             <- Sharp\Internal\equals runs sharp_equal; a struct key's JSON text is toString()
-sharp/composer/library/Sharp/
+sharp/composer/app/
 ├── Json/Json.sharp                           <- encode
 ├── Int.sharp                                 <- parse and tryParse take a string
 └── Float.sharp                               <- parse and tryParse take a string

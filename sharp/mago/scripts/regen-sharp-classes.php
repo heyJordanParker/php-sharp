@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * Prints the class-likes a `.sharp` file names with no import, read from php-sharp's standard library,
- * `sharp/composer/library`, and the prelude's `crates/prelude/assets/extensions/sharp.php`:
+ * `sharp/composer/app`, and the prelude's `crates/prelude/assets/extensions/sharp.php`:
  *
  * - the class-likes declared directly in `Sharp`, spec section 23: each public one of `Sharp/*.sharp`, and each one of
  *   the prelude;
@@ -19,12 +19,12 @@ declare(strict_types=1);
  *   a `global.name(` calls, each constant a `global.NAME` reads, each root class a file imports, and each standard root
  *   class a file names by its bare name, unless the library declares a class-like of that name itself.
  *
- * `just regen-sharp-classes <path to sharp/composer/library>` writes it to `crates/names/src/sharp_classes.rs`.
+ * `just regen-sharp-classes <path to sharp/composer/app>` writes it to `crates/names/src/sharp_classes.rs`.
  */
 
-$library = $argv[1] ?? throw new InvalidArgumentException('Pass the path to php-sharp\'s `sharp/composer/library`.');
+$library = $argv[1] ?? throw new InvalidArgumentException('Pass the path to php-sharp\'s `sharp/composer/app`.');
 if (count($argv) > 2) {
-    throw new InvalidArgumentException('Pass only the path to php-sharp\'s `sharp/composer/library`.');
+    throw new InvalidArgumentException('Pass only the path to php-sharp\'s `sharp/composer/app`.');
 }
 $library = rtrim($library, '/');
 

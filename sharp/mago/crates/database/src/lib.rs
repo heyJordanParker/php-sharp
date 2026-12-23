@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn an_update_keeps_a_standard_library_file_marked_while_a_snapshot_holds_it() {
         let mut database = Database::new(configuration());
-        let mut file = File::new(Cow::Borrowed(b"library/Sharp/Text.sharp"), FileType::Host, None, Cow::Borrowed(b"a"));
+        let mut file = File::new(Cow::Borrowed(b"app/Text.sharp"), FileType::Host, None, Cow::Borrowed(b"a"));
         file.is_standard_library = true;
         let id = database.add(file);
         let snapshot = database.read_only();

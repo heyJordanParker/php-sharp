@@ -253,7 +253,7 @@
             "autoload": {
                 "psr-4": {
                     "PhpSharp\\Composer\\": "src/",
-                    "Sharp\\": "library/Sharp/"
+                    "Sharp\\": "app/"
                 },
                 "files": [
                     "autoload.php"

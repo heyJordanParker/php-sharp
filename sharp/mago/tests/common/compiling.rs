@@ -132,14 +132,14 @@ pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
     process::output(&mut copied).unwrap()
 }
 
-/// Compiles the standard library's package at `package`, its `library/` folder, as PHP# compiles the library at its
+/// Compiles the standard library's package at `package`, its `app/` folder, as PHP# compiles the library at its
 /// release, so a project that installs it there reads its compiled files and codex.
 pub fn release_library(package: &Path) {
     let path = package.join("composer.json");
     let mut manifest: serde_json::Value = std::fs::read(&path)
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
         .unwrap_or_else(|_| serde_json::json!({"name": "heyjordanparker/php-sharp-composer"}));
-    manifest["autoload"] = serde_json::json!({"classmap": ["library/"]});
+    manifest["autoload"] = serde_json::json!({"classmap": ["app/"]});
     manifest["config"] = serde_json::json!({"vendor-dir": "vendor"});
     write(package, "composer.json", &manifest.to_string());
     write_psr_interfaces(package);

@@ -5,7 +5,7 @@
 A project that uses one of the four `Sharp.Psr` classes stops on its first load of it. `Sharp.Psr.Container` lets a framework's container ask PHP#'s for a class, and `Sharp.Psr.ListenerProvider` gives a framework's events to PHP# listeners. So an app that joins PHP# to a framework this way can't run at all, not even its framework's `--version` command. One project hit it as it moved to 0.24.125. How many others are hit is unknown.
 
 ```text
-library/Sharp/Psr/Container.sharp is out of date
+app/Psr/Container.sharp is out of date
 (/home/runner/work/php-sharp/php-sharp/sharp/harness/Psr/Container/ContainerExceptionInterface.php
 changed). Run sharp build.
 ```

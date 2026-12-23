@@ -1130,7 +1130,7 @@ function runner(string $folder, array $files, array $harness): string
             $classes[$name] = $file['path'];
         }
     }
-    $library = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$folder/" . PACKAGE_FOLDER . '/library', FilesystemIterator::SKIP_DOTS));
+    $library = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$folder/" . PACKAGE_FOLDER . '/app', FilesystemIterator::SKIP_DOTS));
     foreach ($library as $file) {
         $path = substr($file->getPathname(), strlen("$folder/"));
         foreach (declared_names(file_get_contents($file->getPathname()), 'sharp') as $name) {
@@ -1161,7 +1161,7 @@ function runner(string $folder, array $files, array $harness): string
         . 'spl_autoload_register(static function (string $class) use ($compiled, $classes): void { if (isset($compiled[$class])) { require_once $compiled[$class]; } elseif (isset($classes[$class])) { require_once __DIR__ . "/" . $classes[$class]; } });' . "\n"
         // The standard library's module binds `Environment` and its other services, as its Composer autoload reads it.
         . "if (function_exists('Sharp\\Internal\\readModule')) {\n"
-        . '    \Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/library/Sharp/Module.sharp', true) . ");\n}\n"
+        . '    \Sharp\Internal\readModule(__DIR__ . ' . var_export('/' . PACKAGE_FOLDER . '/app/Module.sharp', true) . ");\n}\n"
         . RUN_ENTRY
         . (is_file("$folder/app/functions.php") ? "require __DIR__ . '/app/functions.php';\n" : '')
         . "try {\n    " . implode("\n    ", $entries) . "\n} catch (\\Throwable \$e) {\n    \\App\\Outcome::threw(-1, \$e);\n}\n";

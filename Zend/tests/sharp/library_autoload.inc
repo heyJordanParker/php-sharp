@@ -132,7 +132,7 @@ namespace {
         file_put_contents("$project/vendor/composer/installed.php", "<?php return ['root' => ['install_path' => __DIR__ . '/../../']];");
         $loader = new ClassLoader([], true);
     } else {
-        $loader = new ClassLoader(['Sharp\\' => ["$package/library/Sharp"], 'App\\' => ["$project/src/App"]], false);
+        $loader = new ClassLoader(['Sharp\\' => ["$package/app"], 'App\\' => ["$project/src/App"]], false);
     }
     ClassLoader::$loaders = [realpath("$project/vendor") => $loader];
 

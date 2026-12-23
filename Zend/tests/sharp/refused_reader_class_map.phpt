@@ -8,7 +8,7 @@ const A = "namespace App;\n\nclass A\n{\n    internal static int value() => 1;\n
 
 $root = program_project('refused-reader-class-map', 'vendor', [
     'composer.json' => "{\"type\": \"project\"}\n",
-    'vendor/composer/autoload_psr4.php' => "<?php\n\nreturn [\n    'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],\n];\n",
+    'vendor/composer/autoload_psr4.php' => "<?php\n\nreturn [\n    'Sharp\\\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/app'],\n];\n",
     'app/Index.sharp' => "namespace App;\n\npublic class Index\n{\n    public void main()\n    {\n        B.value();\n    }\n}\n",
     'app/B.sharp' => "namespace App;\n\nclass B\n{\n    internal static int value() => A.value();\n}\n",
     'app/A.sharp' => A,

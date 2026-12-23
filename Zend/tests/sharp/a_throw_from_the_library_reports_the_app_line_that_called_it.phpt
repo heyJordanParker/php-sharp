@@ -4,9 +4,9 @@ A throw from the standard library that escapes main, because the program's code 
 <?php
 require __DIR__ . '/program.inc';
 
-$library = dirname(__DIR__, 3) . '/sharp/composer/library/Sharp';
+$library = dirname(__DIR__, 3) . '/sharp/composer/app';
 $root = program_project('a-throw-from-the-library', 'vendor', [
-    'vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/ExitCode.sharp' =>
+    'vendor/heyjordanparker/php-sharp-composer/app/System/ExitCode.sharp' =>
         file_get_contents("$library/System/ExitCode.sharp"),
     'app/Console/Status.sharp' => <<<'SHARP'
 namespace App.Console;

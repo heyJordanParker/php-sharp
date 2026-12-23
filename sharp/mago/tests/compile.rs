@@ -1680,7 +1680,7 @@ fn project_with_a_host_constructing_system_files() -> tempfile::TempDir {
 /// The standard library's compiled `SystemFiles`, in the `.sharp` folder of the library beside sharp.
 fn system_files() -> PathBuf {
     newest_generation(&Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"))
-        .join("library/Sharp/IO/SystemFiles.sharpc")
+        .join("app/IO/SystemFiles.sharpc")
 }
 
 /// A host that constructs a standard library class as it loads starts on a tree no compile ran on, in one
@@ -3917,7 +3917,7 @@ fn an_async_php_sharp_method_a_plain_php_rule_calls_reports_before_and_after_an_
         root,
         "tools/host.php",
         &format!(
-            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/library/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once dirname(__DIR__) . '/app/Reporter.php';\nrequire_once __DIR__ . '/GuardedReporter.sharp';\nrequire_once __DIR__ . '/Marker.sharp';\n\nfinal class MarkerRule implements Plugin, AfterFileAnalysisHook\n{{\n    public function __construct(private Tools\\Reporter $reporter) {{}}\n\n    public PluginDefinition $definition {{ get\n    {{\n        return new PluginDefinition('acme', 'Acme rules', 'Reports each file.');\n    }} }}\n\n    public function register(PluginRegistry $registry): void\n    {{\n        $registry->registerAfterFileAnalysisHook($this);\n    }}\n\n    public array $requirements {{ get\n    {{\n        return [];\n    }} }}\n\n    public function afterFileAnalysis(AfterFileAnalysisContext $context): void\n    {{\n        $this->reporter->report($context);\n    }}\n}}\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule(new Tools\\Marker(new Sharp\\IO\\SystemFiles()))])))->run();\n"
+            "{head}spl_autoload_register(static function (string $class): void {{\n    if (str_starts_with($class, 'Sharp\\\\')) {{\n        require dirname(__DIR__) . '/vendor/heyjordanparker/php-sharp-composer/app/' . str_replace('\\\\', '/', $class) . '.sharp';\n    }}\n}});\nrequire_once dirname(__DIR__) . '/app/Reporter.php';\nrequire_once __DIR__ . '/GuardedReporter.sharp';\nrequire_once __DIR__ . '/Marker.sharp';\n\nfinal class MarkerRule implements Plugin, AfterFileAnalysisHook\n{{\n    public function __construct(private Tools\\Reporter $reporter) {{}}\n\n    public PluginDefinition $definition {{ get\n    {{\n        return new PluginDefinition('acme', 'Acme rules', 'Reports each file.');\n    }} }}\n\n    public function register(PluginRegistry $registry): void\n    {{\n        $registry->registerAfterFileAnalysisHook($this);\n    }}\n\n    public array $requirements {{ get\n    {{\n        return [];\n    }} }}\n\n    public function afterFileAnalysis(AfterFileAnalysisContext $context): void\n    {{\n        $this->reporter->report($context);\n    }}\n}}\n\n(new Worker(new Extension('acme', 'Acme', '0.0.0', analyzerPlugins: [new MarkerRule(new Tools\\Marker(new Sharp\\IO\\SystemFiles()))])))->run();\n"
         ),
     );
     write(root, "app/Reporter.php", ASYNC_REPORTER);
@@ -4311,9 +4311,9 @@ fn a_generation_lists_each_input_a_standard_library_file_names() {
     let root = directory.path();
     write(root, "composer.json", r#"{"type": "library", "autoload": {"classmap": ["app/"]}}"#);
     let install = copied_install();
-    std::fs::create_dir_all(install.library.join("library/Sharp/Text")).unwrap();
+    std::fs::create_dir_all(install.library.join("app/Text")).unwrap();
     std::fs::write(
-        install.library.join("library/Sharp/Text/Words.sharp"),
+        install.library.join("app/Text/Words.sharp"),
         "namespace Sharp.Text;\n\npublic static class Words\n{\n    extension(string text)\n    {\n        public string shout() => \"default\";\n    }\n}\n",
     )
     .unwrap();
@@ -5451,7 +5451,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
     let directory = project(law, MONEY);
     let root = directory.path();
     let install = copied_install();
-    let box_file = install.library.join("library/Sharp/Box.sharp");
+    let box_file = install.library.join("app/Box.sharp");
     std::fs::write(
         &box_file,
         "namespace Sharp;\n\npublic struct Box\n{\n    public Box(public int value { get; }) { }\n\n    public static bool operator ==(Box a, Box b) => a.value == b.value;\n\n    public int hash() => this.value;\n\n    public bool half() => this.value / 2.0 == 1.0;\n}\n",
@@ -5472,7 +5472,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
     assert!(printed(&refused).contains("Law same reaches a float in Box.half"), "{}", printed(&refused));
-    assert!(printed(&refused).contains("library/Sharp/Box.sharp"), "{}", printed(&refused));
+    assert!(printed(&refused).contains("app/Box.sharp"), "{}", printed(&refused));
 
     let again = rich();
 
@@ -5713,11 +5713,11 @@ fn compile_writes_a_generic_event_s_listener_with_its_type_arguments() {
 const LIBRARY_DISPATCHER: [(&str, &str); 2] = [
     (
         "vendor/heyjordanparker/php-sharp-composer/composer.json",
-        "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"library/Sharp/\"}}}\n",
+        "{\"name\": \"heyjordanparker/php-sharp-composer\", \"autoload\": {\"psr-4\": {\"Sharp\\\\\": \"app/\"}}}\n",
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp",
-        include_str!("../../composer/library/Sharp/Dispatcher.sharp"),
+        "vendor/heyjordanparker/php-sharp-composer/app/Dispatcher.sharp",
+        include_str!("../../composer/app/Dispatcher.sharp"),
     ),
 ];
 
@@ -5738,7 +5738,7 @@ fn compile_names_the_app_module_that_binds_the_dispatcher() {
     let [composer, dispatcher] = LIBRARY_DISPATCHER;
     // The `Async` the library's dispatcher names, alone, as the library's file needs the rest of the library.
     let r#async = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Async.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Async.sharp",
         "namespace Sharp;\n\npublic final class Async<T>\n{\n    private Async(T result) {}\n}\n",
     );
     let directory = lawful_project(&[
@@ -5808,12 +5808,12 @@ fn the_library_s_package_names_no_file_outside_it() {
     write(
         &package,
         "composer.json",
-        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"classmap": ["library/"]}, "config": {"vendor-dir": "vendor"}}"#,
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"classmap": ["app/"]}, "config": {"vendor-dir": "vendor"}}"#,
     );
-    write(&package, "mago.toml", "[source]\npaths = [\"library\"]\nincludes = [\"../psr\"]\n");
+    write(&package, "mago.toml", "[source]\npaths = [\"app\"]\nincludes = [\"../psr\"]\n");
     write(
         &package,
-        "library/Sharp/Psr/Adapter.sharp",
+        "app/Psr/Adapter.sharp",
         "namespace Sharp.Psr;\n\nimport Psr.Container.ContainerInterface;\n\npublic class Adapter : ContainerInterface\n{\n    public bool has(string id) => false;\n}\n",
     );
     let psr = directory.path().join("psr");
@@ -5844,9 +5844,9 @@ fn compile_records_a_module_of_the_standard_library_s_package_under_its_own_name
     write(
         root,
         "composer.json",
-        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "library/Sharp/"}}}"#,
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "app/"}}}"#,
     );
-    write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
+    write(root, "app/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
     write(root, "src/App/Ledger.sharp", "namespace App;\n\npublic class Ledger\n{\n}\n");
     write(root, "src/App/Module.sharp", "namespace App;\n\nmodule\n{\n    transient Ledger = Ledger;\n}\n");
 
@@ -5863,9 +5863,9 @@ fn a_compile_of_the_standard_library_s_package_with_nothing_to_do_succeeds() {
     write(
         root,
         "composer.json",
-        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "library/Sharp/"}}}"#,
+        r#"{"name": "heyjordanparker/php-sharp-composer", "autoload": {"psr-4": {"App\\": "src/App/", "Sharp\\": "app/"}}}"#,
     );
-    write(root, "library/Sharp/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
+    write(root, "app/Module.sharp", "namespace Sharp;\n\nmodule\n{\n}\n");
     compile_succeeds(root);
 
     compile_succeeds(root);
@@ -7296,7 +7296,7 @@ fn a_plain_php_class_in_a_sharp_namespace_leaves_the_standard_library_naming_php
 
     let error = generation_file(&compiled_as_the_engine_finds_it(
         &Path::new(env!("CARGO_BIN_EXE_sharp")).with_file_name("library"),
-        "library/Sharp/Data/SaveChangesError.sharp",
+        "app/Data/SaveChangesError.sharp",
     ))
     .unwrap();
     let names = |name: &[u8]| error.windows(name.len()).any(|window| window == name);
@@ -7379,7 +7379,7 @@ fn a_codex_compiled_from_other_library_sources_is_refused() {
     let install = copied_install();
     let built = compile_with(&install, root);
     assert!(built.status.success(), "{}", printed(&built));
-    let int = install.library.join("library/Sharp/Int.sharp");
+    let int = install.library.join("app/Int.sharp");
     let source = std::fs::read_to_string(&int).unwrap();
     std::fs::write(&int, format!("{source}\n")).unwrap();
 

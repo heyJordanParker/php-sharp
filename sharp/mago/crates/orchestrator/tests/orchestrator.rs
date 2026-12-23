@@ -251,7 +251,7 @@ fn a_standard_library_file_the_loader_lists_is_not_read_again_by_the_autoloader(
     write(root.path(), &format!("{library}/composer.json"), r#"{"name": "heyjordanparker/php-sharp-composer"}"#);
     write(
         root.path(),
-        &format!("{library}/library/Sharp/Result.sharp"),
+        &format!("{library}/app/Result.sharp"),
         "namespace Sharp;\n\npublic class Result {}\n",
     );
     write(
@@ -263,7 +263,7 @@ fn a_standard_library_file_the_loader_lists_is_not_read_again_by_the_autoloader(
         root.path(),
         "vendor/composer/autoload_psr4.php",
         &format!(
-            "{HEADER}    'Acme\\\\' => array($vendorDir . '/acme/money/src'),\n    'Sharp\\\\' => array($vendorDir . '/heyjordanparker/php-sharp-composer/library/Sharp'),\n);\n"
+            "{HEADER}    'Acme\\\\' => array($vendorDir . '/acme/money/src'),\n    'Sharp\\\\' => array($vendorDir . '/heyjordanparker/php-sharp-composer/app'),\n);\n"
         ),
     );
     write(
@@ -275,12 +275,12 @@ fn a_standard_library_file_the_loader_lists_is_not_read_again_by_the_autoloader(
     let found = issues(&service.analyze().unwrap().issues);
 
     assert!(
-        database.files().any(|file| file.name.ends_with(b"library/Sharp/Result.sharp") && file.is_standard_library),
+        database.files().any(|file| file.name.ends_with(b"app/Result.sharp") && file.is_standard_library),
         "the loader lists the standard library's file"
     );
     assert!(!found.iter().any(|issue| issue.contains("Result")), "{found:?}");
     assert!(
-        !vendor_names(service.autoloaded().to_vec()).iter().any(|name| name.ends_with("library/Sharp/Result.sharp")),
+        !vendor_names(service.autoloaded().to_vec()).iter().any(|name| name.ends_with("app/Result.sharp")),
         "the autoloader reads no standard library file the loader lists"
     );
 }

@@ -941,14 +941,14 @@ fn the_default_class_likes_are_generated_from_the_standard_library_and_the_prelu
     let output = mago_database::process::output(
         std::process::Command::new("php")
             .arg(mago.join("scripts/regen-sharp-classes.php"))
-            .arg(mago.join("../composer/library")),
+            .arg(mago.join("../composer/app")),
     )
     .expect("php runs");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         include_str!("../src/sharp_classes.rs"),
-        "the standard library or the prelude changed: run `just regen-sharp-classes ../composer/library` in sharp/mago"
+        "the standard library or the prelude changed: run `just regen-sharp-classes ../composer/app` in sharp/mago"
     );
 }
 

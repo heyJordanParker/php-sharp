@@ -35,7 +35,7 @@ Each claim below ran on master `02c05cb5f1` in slot 3, or was read from the sour
 
 ## Decisions team-lead approved
 
-1. **`Scope.run` is a library method, and this PR builds section 29's rule for function parameters (answer 4).** `sharp/composer/library/Sharp/Scope.sharp` declares `public static T run<T>(Function<T()> body) => Internal.runScoped(body);` with `extern Internal.runScoped uses none;`, as `Events.sharp` wraps `Internal.listen`. The whole section 29 rule holds: a function parameter whose type states no effects holds any function, each call takes on the effects of the function it passes there, and the parameter never escapes the call. The `function-effects` example passes, and its baseline entry leaves. The prelude path issue #60 deletes gains nothing.
+1. **`Scope.run` is a library method, and this PR builds section 29's rule for function parameters (answer 4).** `sharp/composer/app/Scope.sharp` declares `public static T run<T>(Function<T()> body) => Internal.runScoped(body);` with `extern Internal.runScoped uses none;`, as `Events.sharp` wraps `Internal.listen`. The whole section 29 rule holds: a function parameter whose type states no effects holds any function, each call takes on the effects of the function it passes there, and the parameter never escapes the call. The `function-effects` example passes, and its baseline entry leaves. The prelude path issue #60 deletes gains nothing.
 2. **`Sharp\Container::scope` is deleted, and `Sharp\Internal\runScoped` replaces it,** so one call starts a scope. Its test and `modules.md` move to `Scope.run`.
 3. **A scope is a refcounted table with an ended mark, and each fiber holds its current scope** in a slot of its `zend_fiber_context`, through the fiber observers (section "How ext/sharp keeps the scope stack").
 4. **CI gains a thread-safe Linux job.** `sharp/bin/build --zts` and `sharp/bin/test --zts` build and test in `sharp/build/<os>-<arch>-zts`, beside the NTS build. A `LINUX_ZTS` job in `.github/workflows/sharp.yml` runs `sharp/bin/build --linux --zts` and `sharp/bin/test --linux --zts --opcache --repeat --passes`: every mode. Linux has a thread-safe JIT, so every `*_jit_*` test passes there. Only Apple Silicon has none, so MACOS stays NTS. `CI_PASSED` needs `LINUX_ZTS`.
@@ -143,7 +143,7 @@ A new file with the Goal as the language owner set it: v1 is feature-complete PH
 # The `Scope` API
 
 ```csharp
-// sharp/composer/library/Sharp/Scope.sharp
+// sharp/composer/app/Scope.sharp
 namespace Sharp;
 
 import Sharp.Internal;
@@ -248,7 +248,7 @@ ext/sharp/
 ├── sharp.stub.php                            runScoped in Sharp\Internal; Container loses scope
 └── sharp_arginfo.h                           generated from sharp.stub.php
 sharp/
-├── composer/library/Sharp/Scope.sharp        new: Scope.run
+├── composer/app/Scope.sharp        new: Scope.run
 ├── mago/crates/
 │   ├── codex/                                TAKES_ON_EFFECTS marks a function parameter whose type states no effects
 │   ├── names/src/binding.rs                  takes_on_effects; which of a method's `uses` names are its parameters
