@@ -4631,6 +4631,125 @@ fn test_watch_a_removed_class_analyzes_again_only_the_files_that_name_it() {
     assert_matches_full(&service, &db, "the class was deleted");
 }
 
+/// A type no file declares is named by its lowercase name, as a plain PHP class of that name is, and a PHP# type by its
+/// exact name. Declaring one, or removing it, reaches what named either, so each rebuild reports what a full analysis
+/// of the same files reports: however `Row` uses the type, whatever the type is, whatever stood in its place before,
+/// and whether `Row` shares its namespace or imports it.
+#[test]
+fn a_type_declared_after_the_file_that_names_it_is_checked_as_a_full_analysis_checks_it() {
+    let users = [
+        ("a parameter", "public class Row\n{\n    public string f(UserId id) => id.name();\n}"),
+        ("a return type", "public class Row\n{\n    public UserId? f() => null;\n}"),
+        ("a type argument", "public class Row\n{\n    public int f(List<UserId> ids) => ids.length;\n}"),
+        ("a property", "public class Row\n{\n    private UserId? id = null;\n\n    public UserId? f() => this.id;\n}"),
+        ("a body", "public class Row\n{\n    public string f() => new UserId().name();\n}"),
+        ("a parent", "public class Row : UserId\n{\n}"),
+        (
+            "a grandparent",
+            "public open class Row : UserId\n{\n}\n\npublic class Leaf : Row\n{\n    public string g() => this.name();\n}",
+        ),
+    ];
+    let types = [
+        ("an open class", "public open class UserId\n{\n    public string name() => \"a\";\n}\n"),
+        ("an abstract class", "public abstract class UserId\n{\n    public string name() => \"a\";\n}\n"),
+        ("an interface", "public interface UserId\n{\n    string name();\n}\n"),
+    ];
+    let starts = ["a type that does not parse", "no file", "a plain PHP class", "a plain PHP class in another case"];
+    let id = FileId::new(b"src/UserId.sharp");
+    let mut wrong = Vec::new();
+
+    for (import, namespace) in [("", "App"), ("import App.Ids.UserId;\n\n", "App.Ids")] {
+        let plain_namespace = namespace.replace('.', "\\");
+        let other = format!("<?php\nnamespace {plain_namespace};\n\nclass Other {{ public const B = 1; }}\n");
+        let broken =
+            format!("namespace {namespace};\n\npublic clss UserId\n{{\n    public string name( => \"a\";\n}}\n");
+        let plain = |name: &str| {
+            format!(
+                "<?php\nnamespace {plain_namespace};\n\nclass {name}\n{{\n    public const A = Other::B;\n    public ?Other $o = null;\n\n    public function name(): int {{ return Other::B; }}\n}}\n"
+            )
+        };
+
+        for (used_as, row) in users {
+            let row = format!("namespace App;\n\n{import}{row}\n");
+            for (kind, declaration) in types {
+                let declaration = format!("namespace {namespace};\n\n{declaration}");
+                for before in starts {
+                    let first = match before {
+                        "a type that does not parse" => Some(("src/UserId.sharp", broken.clone())),
+                        "a plain PHP class" => Some(("src/Old.php", plain("UserId"))),
+                        "a plain PHP class in another case" => Some(("src/Old.php", plain("Userid"))),
+                        _ => None,
+                    };
+                    let mut files = vec![("src/Row.sharp", row.as_str()), ("src/Other.php", other.as_str())];
+                    if let Some((name, text)) = &first {
+                        files.push((name, text.as_str()));
+                    }
+                    let mut db = make_database(files);
+                    let mut service = make_watch_service(&db);
+                    service.analyze().expect("Initial analysis failed.");
+                    let mut check = |db: &Database<'_>, step: &str| {
+                        service.update_database(db.read_only());
+                        service.analyze_incremental(None).expect("Incremental analysis failed.");
+                        let full = make_watch_service(db).analyze().expect("Full analysis failed.");
+                        let (only_kept, only_full) = diff_issues(&service.last_issues().unwrap(), &full.issues);
+                        if !only_kept.is_empty() || !only_full.is_empty() {
+                            wrong.push(format!(
+                                "UserId in {namespace}, {kind} used as {used_as}, after {before}, {step}\n     kept only: {only_kept:?}\n     full only: {only_full:?}"
+                            ));
+                        }
+                    };
+
+                    if db.get(&id).is_ok() {
+                        db.update(id, Cow::Owned(declaration.clone().into_bytes()));
+                    } else {
+                        db.add(File::new(
+                            Cow::Borrowed(b"src/UserId.sharp"),
+                            FileType::Host,
+                            None,
+                            Cow::Owned(declaration.clone().into_bytes()),
+                        ));
+                    }
+                    check(&db, "declared");
+                    db.update(
+                        FileId::new(b"src/Other.php"),
+                        Cow::Owned(other.replace("B = 1", "B = 'y'").into_bytes()),
+                    );
+                    check(&db, "another file edited");
+                    if before == "a type that does not parse" {
+                        db.update(id, Cow::Owned(broken.clone().into_bytes()));
+                    } else {
+                        db.delete(id);
+                    }
+                    check(&db, "the declaration undone");
+                }
+            }
+        }
+    }
+
+    assert!(wrong.is_empty(), "{} rebuilds differ from a full analysis:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A type declared before and after an edit changes neither of its names, so a save inside it analyzes again its own
+/// file alone.
+#[test]
+fn a_save_inside_a_declared_type_analyzes_again_its_own_file() {
+    let class = |name: &str| {
+        format!("namespace App;\n\npublic class UserId\n{{\n    public string name() => \"{name}\";\n}}\n")
+    };
+    let row = "namespace App;\n\npublic class Row\n{\n    public string f(UserId id) => id.name();\n}\n";
+    let mut db = make_database(vec![("src/UserId.sharp", class("a").as_str()), ("src/Row.sharp", row)]);
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    let id = FileId::new(b"src/UserId.sharp");
+
+    db.update(id, Cow::Owned(class("b").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(None).expect("Incremental analysis failed.");
+
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([id]));
+    assert_matches_full(&service, &db, "a body edited");
+}
+
 /// Every recorded reference names a class-like or function by the lowercase name its declaration has, however
 /// the code wrote it, because the warm path finds changes by the declaration's name. Only a global constant
 /// keeps its case, as its declaration does.
