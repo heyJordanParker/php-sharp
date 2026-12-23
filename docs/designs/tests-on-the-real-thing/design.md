@@ -6,7 +6,7 @@ The thread is #th_ztsvou7rhswz.
 
 A PHP# developer can't check that an app works with the real database or server it will run on. A test module that binds `SystemHttp` stops the build with `real-effect-in-test`, so such a check is a console program with no test report.
 
-**Who has it today.** Nobody is stopped yet. Our largest project tests on its real database through Pest, and our one web app with PHP# tests has 20, on fakes. The first to need it is an app written in PHP# from the start, once it has a database.
+**Who has it today.** constructor. Its library runs on a real SQLite database and real files. Its builder tried a `[Test]` on `SystemSqliteDatabase` first and got this refusal, so nine TypeScript files start its program and read the database afterwards. They take about 30% of its test time, and its suite is over its 90 s limit. Rule 1 below is built first, alone, in #th_bx2vxchdehki.
 
 **The same rule lets a test run on the real thing with nobody asking for it.** It looks only at what the test class itself takes. Three ways around it were run, and each test built, passed and touched the real thing:
 
@@ -128,3 +128,4 @@ The check reads a walk `sharp test` makes anyway. `sharp build` doesn't read tes
 
 1. First version.
 2. The check reads the walk of everything a test can run, so it also holds through `TestServer` and events. It says who has the Problem, and counts the tests it stops before the push.
+3. constructor is stopped by the refusal today, so rule 1 is a thread of its own and is built first.
