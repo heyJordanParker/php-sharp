@@ -214,7 +214,10 @@ impl Project<'_> {
             request.fixed.push((source.name.clone(), release));
         }
 
-        sources_hold && lock.satisfies(&request)
+        // A lock `sharp init` wrote holds each version and no address, so a restore resolves it, keeping those versions.
+        let fetched = lock.packages.iter().all(|package| !package.url.is_empty());
+
+        sources_hold && fetched && lock.satisfies(&request)
     }
 
     /// The request with each source's one release, and the hash of each source the cache now holds.
