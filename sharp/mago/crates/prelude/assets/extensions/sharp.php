@@ -880,6 +880,12 @@ function classFacts(string $type): array {}
 function enumBackingType(string $type): ?string {}
 
 /**
+ * The type, `int`, `string`, `float` or `bool`, of the value a struct the class `$type` names is stored as, and null for
+ * a struct with fields and any other class.
+ */
+function backingType(string $type): ?string {}
+
+/**
  * The class value of the generic type the class value `$type` holds with `$arguments`, class values, as its type
  * arguments. The standard library's `Class<T>.makeGenericType()` returns it.
  *
@@ -1162,10 +1168,18 @@ function closeScope(int $scope): void {}
 function mcpTools(object $tools): array {}
 
 /**
- * Calls the method of `$tools` whose tool is named `$name` with `$argument`, directly, and returns what it returns.
- * The standard library's `Mcp` runs it for `tools/call`.
+ * Calls the method of `$tools` whose tool is named `$name` with `$argument`, directly, and returns the `Async` of what it
+ * gives. The standard library's `Mcp` runs it for `tools/call`.
+ *
+ * @return \Sharp\Async<mixed>
  */
-function callTool(object $tools, string $name, mixed $argument): mixed {}
+function callTool(object $tools, string $name, mixed $argument): \Generator {}
+
+/**
+ * Reports `$thrown` as a throw that escapes a web request's `main` is reported. The standard library's `Mcp` runs it for
+ * a tool that throws.
+ */
+function reportException(\Throwable $thrown): void {}
 
 /**
  * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the

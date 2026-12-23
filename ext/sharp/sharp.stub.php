@@ -208,6 +208,8 @@ function classFacts(string $type): array {}
 
 function enumBackingType(string $type): ?string {}
 
+function backingType(string $type): ?string {}
+
 function makeGenericType(string $type, array $arguments): string {}
 
 function makeGenericMethod(string $class, string $method, array $arguments): array {}
@@ -268,7 +270,9 @@ function closeScope(int $scope): void {}
 
 function mcpTools(object $tools): array {}
 
-function callTool(object $tools, string $name, mixed $argument): mixed {}
+function callTool(object $tools, string $name, mixed $argument): \Generator {}
+
+function reportException(\Throwable $thrown): void {}
 
 function endpoint(?\Closure $handler, mixed $argument): void {}
 

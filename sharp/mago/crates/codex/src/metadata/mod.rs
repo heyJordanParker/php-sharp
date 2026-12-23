@@ -2034,6 +2034,15 @@ impl CodebaseMetadata {
         self.machine_value(variant).or_else(|| self.attribute_text(variant.attribute(b"Sharp\\Key")?, 0, b"name"))
     }
 
+    /// The name of the MCP tool `method` is, spec section 29, or `None` when it is not marked `[McpTool]`: what the
+    /// attribute's `name` says, and else the method's own.
+    #[must_use]
+    pub fn mcp_tool_name<'codebase>(&'codebase self, method: &'codebase FunctionLikeMetadata) -> Option<&'codebase [u8]> {
+        let attribute = method.attributes.iter().find(|found| found.name.as_bytes() == b"Sharp\\Net\\McpTool")?;
+
+        Some(self.attribute_text(attribute, 1, b"name").unwrap_or(method.original_name.as_bytes()))
+    }
+
     /// The string the attribute's argument at `position`, or the one `name` names, gives, spec sections 1 and 10: a
     /// literal string, or the value of the class constant or the namespace's constant it names, as `"return_url"` of
     /// `Key("return_url")`, `Key(name: "return_url")` and `Key(Order.RETURN_URL)` where `Order.RETURN_URL` is that
