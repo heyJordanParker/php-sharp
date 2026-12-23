@@ -122,7 +122,52 @@ public class Commands
         let pair = new Pairing<int> { left: 4, right: 4 };
         let even = pair == new Pairing<int> { left: 4, right: 4 } ? 1 : 0;
         this.console.writeLine(`box ${box.value + this.same(nested).value.value}, even ${even}, ${this.same(1)}`);
+        int caught = 0;
+        for (let i = 0; i < 4; i++) {
+            try {
+                if (i == 1) {
+                    continue;
+                } else if (i == 3) {
+                    break;
+                }
+                this.risky(i);
+            } catch (DivideByZeroException | ArgumentException failure) {
+                caught += 10;
+            } catch (Throwable other) {
+                caught += 1000;
+            } finally {
+                caught += 1;
+            }
+        }
+        this.console.writeLine(`caught ${caught}, rethrown ${this.guarded()}`);
         this.console.writeLine(`${this.divide(1, 0)}`);
+    }
+
+    private int risky(int i)
+    {
+        if (i == 0) {
+            throw new ArgumentOutOfRangeException("low");
+        }
+        return 10 / (i - 2);
+    }
+
+    private int guarded()
+    {
+        let tally = new Tally();
+        try {
+            try {
+                tally.add(new Pair(this.divide(1, 0), 2));
+            } finally {
+                tally.add(new Pair(3, 4));
+            }
+        } catch (Throwable failure) {
+            try {
+                throw failure;
+            } catch (DivideByZeroException again) {
+                return tally.result();
+            }
+        }
+        return 0;
     }
 
     private int area(Shape shape)
@@ -287,15 +332,17 @@ area 29
 point 1 3 2, same 1, differs 1
 suit 4, spades 1, not hearts 1
 box 42, even 1, 1
+caught 24, rethrown 15
 OUTPUT
-diff - numbers.err <<'ERROR'
-Uncaught DivisionByZeroError: division by zero
+diff - numbers.err <<ERROR
+error: DivideByZeroException: Division by zero
+  at app/Commands.sharp:$(grep -n 'return a / b;' app/Commands.sharp | cut -d: -f1)
 ERROR
-if [[ $status != 255 ]]; then
-  echo "The native program ended with $status, not 255." >&2
+if [[ $status != 101 ]]; then
+  echo "The native program ended with $status, not 101." >&2
   exit 1
 fi
-echo "The native program's numbers, control flow and methods ran as expected."
+echo "The native program's numbers, control flow, methods and exceptions ran as expected."
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES"

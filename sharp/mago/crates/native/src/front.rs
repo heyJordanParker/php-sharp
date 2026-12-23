@@ -49,6 +49,7 @@ use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StringPart;
+use mago_syntax::cst::Try;
 use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
@@ -1211,6 +1212,7 @@ impl<'program> Front<'program, '_> {
                 };
                 written.push(mir::Statement::Return(value));
             }
+            Statement::Try(r#try) => written.push(self.attempt(body, r#try)?),
             Statement::Noop(_) => {}
             Statement::If(r#if) => {
                 let IfBody::Statement(if_body) = &r#if.body else {
@@ -1320,6 +1322,10 @@ impl<'program> Front<'program, '_> {
             return Ok(mir::Statement::WriteLine(parts));
         }
 
+        if let Expression::Throw(throw) = expression.unparenthesized() {
+            return Ok(mir::Statement::Throw(self.thrown(body, throw.exception)?));
+        }
+
         // A step whose value nothing reads writes a field as it writes a local.
         let step = match expression.unparenthesized() {
             Expression::UnaryPostfix(unary) => Some(match unary.operator {
@@ -1329,11 +1335,95 @@ impl<'program> Front<'program, '_> {
             _ => None,
         };
         let written = match step {
-            Some((operand, operator)) => self.step(body, operand, operator)?,
+            Some((operand, operator)) => self.at(expression, self.step(body, operand, operator)?),
             None => self.expression(body, expression)?,
         };
 
         Ok(mir::Statement::Evaluate(written))
+    }
+
+    /// What a `throw` throws.
+    fn thrown(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if matches!(expression.unparenthesized(), Expression::ConstantAccess(_)) {
+            return self.expression(body, expression);
+        }
+        let Expression::Instantiation(instantiation) = expression.unparenthesized() else {
+            return self.refuse(expression, "A `throw` of other than a new exception or a caught one");
+        };
+        let Some(kind) = self.class_of(body, expression).and_then(|instance| exception_of(&instance.class)) else {
+            return self.refuse(expression, "An exception type that is none of `Sharp`'s");
+        };
+        let arguments = instantiation.argument_list.as_ref().map(|list| list.arguments.iter().collect::<Vec<_>>());
+        let Some([Argument::Positional(message)]) = arguments.as_deref() else {
+            return self.refuse(expression, "An exception with other than a message");
+        };
+        let Expression::Literal(Literal::String(literal)) = message.value.unparenthesized() else {
+            return self.refuse(message.value, "A message that is no literal");
+        };
+        let Some(text) = literal.value else {
+            return self.refuse(message.value, "A string with no value");
+        };
+
+        Ok(self.at(expression, mir::Expression::Exception(kind, text.to_vec())))
+    }
+
+    /// `expression`, with the line `node` is on.
+    fn at(&self, node: &impl HasSpan, expression: mir::Expression) -> mir::Expression {
+        let file = self.checked.file();
+        let line = file.line_number(node.span().start.offset) + 1;
+        let file = String::from_utf8_lossy(&file.name).into_owned();
+
+        mir::Expression::At(mir::Site { file, line }, Box::new(expression))
+    }
+
+    fn attempt(&self, body: &mut Body<'_>, attempt: &Try<'_>) -> Result<mir::Statement, Unsupported> {
+        let tried = self.statements(body, attempt.block.statements.as_slice())?;
+        let mut catches = Vec::new();
+        for clause in attempt.catch_clauses.iter() {
+            let types = self.caught(&clause.hint)?;
+            body.scopes.push(HashMap::default());
+            let local =
+                clause.variable.as_ref().map(|variable| body.declare(&variable_name(variable.name), Type::Object));
+            let taken = self.statements(body, clause.block.statements.as_slice())?;
+            body.scopes.pop();
+            catches.push(mir::Catch { types, local, body: taken });
+        }
+        let finally = match &attempt.finally_clause {
+            Some(clause) => self.statements(body, clause.block.statements.as_slice())?,
+            None => Vec::new(),
+        };
+
+        Ok(mir::Statement::Try { body: tried, catches, finally })
+    }
+
+    /// The exception types a `catch` of `hint` takes, or none of them when it takes every one.
+    fn caught(&self, hint: &Hint<'_>) -> Result<Vec<mir::Exception>, Unsupported> {
+        match hint {
+            Hint::Parenthesized(parenthesized) => self.caught(parenthesized.hint),
+            Hint::Union(union) => {
+                let (mut left, right) = (self.caught(union.left)?, self.caught(union.right)?);
+                if left.is_empty() || right.is_empty() {
+                    return Ok(Vec::new());
+                }
+                left.extend(right);
+                Ok(left)
+            }
+            Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
+                let class = self.checked.names().get(name).to_ascii_lowercase();
+                if class == b"throwable" {
+                    return Ok(Vec::new());
+                }
+                match exception_of(&class) {
+                    // `ArgumentOutOfRangeException` extends `ArgumentException`.
+                    Some(mir::Exception::Argument) => {
+                        Ok(vec![mir::Exception::Argument, mir::Exception::ArgumentOutOfRange])
+                    }
+                    Some(kind) => Ok(vec![kind]),
+                    None => self.refuse(hint, "A `catch` of other than `Sharp`'s exceptions and `Throwable`"),
+                }
+            }
+            _ => self.refuse(hint, "This `catch`"),
+        }
     }
 
     fn writes_line(&self, expression: &Expression<'_>) -> bool {
@@ -1395,6 +1485,18 @@ impl<'program> Front<'program, '_> {
     }
 
     fn expression(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        let written = self.unsited(body, expression)?;
+        // The operators are what can throw.
+        Ok(match expression {
+            Expression::Binary(_)
+            | Expression::UnaryPrefix(_)
+            | Expression::UnaryPostfix(_)
+            | Expression::Assignment(_) => self.at(expression, written),
+            _ => written,
+        })
+    }
+
+    fn unsited(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         Ok(match expression {
             Expression::Parenthesized(parenthesized) => self.expression(body, parenthesized.expression)?,
             Expression::Literal(Literal::True(_)) => mir::Expression::Bool(true),
@@ -1797,6 +1899,13 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// The type of `Sharp` the class of the lowercase name is.
+fn exception_of(class: &[u8]) -> Option<mir::Exception> {
+    let name = class.strip_prefix(b"sharp\\")?;
+
+    mir::Exception::ALL.into_iter().find(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
 }
 
 fn interfaces_of<'program>(statements: &'program [Statement<'program>]) -> Vec<&'program Interface<'program>> {
