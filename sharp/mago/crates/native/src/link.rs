@@ -5,10 +5,15 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 unsafe extern "C" {
     fn sharp_lld(arguments: *const *const c_char, count: usize) -> c_int;
 }
+
+/// lld keeps its state in globals, so one link runs at a time.
+static LINKING: Mutex<()> = Mutex::new(());
 
 /// The oldest macOS an executable runs on, the one `sharp` itself targets.
 pub const MACOS: &str = "12.0";
@@ -55,6 +60,7 @@ pub fn link(object: &Path, runtime: &Path, system: &System, executable: &Path) -
         .map(|argument| CString::new(argument).map_err(|_| "A path holds a zero byte.".to_owned()))
         .collect::<Result<Vec<_>, _>>()?;
     let pointers: Vec<*const c_char> = arguments.iter().map(|argument| argument.as_ptr()).collect();
+    let _linking = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: `pointers` holds `pointers.len()` strings that end in zero, which outlive the call.
     let code = unsafe { sharp_lld(pointers.as_ptr(), pointers.len()) };
     if code == 0 { Ok(()) } else { Err(format!("lld could not link {}.", executable.display())) }

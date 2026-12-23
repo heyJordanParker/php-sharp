@@ -1,8 +1,8 @@
-//! The middle form: a program as functions of statements, with every name resolved and every call naming the one
-//! function it runs. LLVM reads it, and so does the interpreter of PHP made while running.
+//! The middle form: what each function does, with every type the checker found written out, so the code generator
+//! asks the checker nothing.
 
-/// A program, which starts at its [`Program::main`] function.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A program: its functions, and the one `main` calls.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub main: FunctionId,
@@ -12,23 +12,111 @@ pub struct Program {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionId(pub usize);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A local's place in [`Function::locals`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Local(pub usize);
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Function {
-    /// The name a stack trace prints, such as `App\Commands::main`.
     pub name: Vec<u8>,
+    /// How many of the first locals the caller passes.
+    pub parameters: usize,
+    pub locals: Vec<Type>,
+    /// What the function returns, or `None` for a `void` one.
+    pub returns: Option<Type>,
     pub body: Vec<Statement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Statement {
-    Call(Call),
-    /// Ends the function with an exit code.
-    Return(i64),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Int,
+    Float,
+    Bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Call {
-    Function(FunctionId),
-    /// `Console.writeLine`, whose body is sharp/runtime's.
-    WriteLine(Vec<u8>),
+#[derive(Debug, Clone, PartialEq)]
+pub enum Statement {
+    Set(Local, Expression),
+    /// Runs an expression for what it does, such as a call, and drops its value.
+    Evaluate(Expression),
+    /// Writes the parts to standard output, then a newline.
+    WriteLine(Vec<Part>),
+    If {
+        condition: Expression,
+        then: Vec<Statement>,
+        otherwise: Vec<Statement>,
+    },
+    /// Runs `body`, then `step`, while `condition` holds. A `do` loop tests it only after the first turn.
+    Loop {
+        condition: Expression,
+        body: Vec<Statement>,
+        step: Vec<Statement>,
+        test_first: bool,
+    },
+    /// Leaves the innermost loop.
+    Break,
+    /// Goes on with the innermost loop's `step`.
+    Continue,
+    Return(Option<Expression>),
+}
+
+/// One part of a line written to standard output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    Text(Vec<u8>),
+    Int(Expression),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expression {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Local(Local),
+    /// Sets the local, and gives the new value.
+    Assign(Local, Box<Expression>),
+    /// Sets the local, and gives the value it held.
+    Replace(Local, Box<Expression>),
+    Unary(Unary, Box<Expression>),
+    /// An operator on two values of the type it names.
+    Binary(Binary, Type, Box<Expression>, Box<Expression>),
+    /// `&&`, which reads its right side only when its left one is true.
+    And(Box<Expression>, Box<Expression>),
+    /// `||`, which reads its right side only when its left one is false.
+    Or(Box<Expression>, Box<Expression>),
+    Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
+    Call(FunctionId, Vec<Expression>),
+    IntToFloat(Box<Expression>),
+    FloatToInt(Box<Expression>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unary {
+    /// Throws `OverflowException` for the smallest `int`.
+    NegateInt,
+    NegateFloat,
+    Not,
+    BitwiseNot,
+}
+
+/// The `int` forms of `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder` throw on a result no `int` holds, and on
+/// a division by zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binary {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    ShiftLeft,
+    ShiftRight,
 }
