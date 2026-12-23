@@ -1688,7 +1688,8 @@ for built in "$target"/{debug,release,profiling}/sharp; do
   if [[ ! -f $built.kept ]]; then
     continue
   fi
-  if cmp -s "$built.kept" "$built"; then
+  # A cargo run that left the file alone left both names on it, which GNU mv refuses to move onto itself.
+  if [[ ! $built.kept -ef $built ]] && cmp -s "$built.kept" "$built"; then
     mv -f "$built.kept" "$built"
   else
     rm -f "$built.kept"
