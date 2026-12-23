@@ -115,7 +115,8 @@ impl LintRule for NoLiteralPasswordRule {
                     Expression::Literal(Literal::String(literal_string)) if is_password_literal( literal_string),
                 );
 
-                if !is_key_a_password {
+                // A model's cast names a type under a password's name, as `'password' => 'hashed'`.
+                if !is_key_a_password || ctx.is_in_casts() {
                     return;
                 }
 

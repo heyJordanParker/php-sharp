@@ -21,4 +21,5 @@ mago.toml export-ignore
 scripts/ export-ignore
 /cases/ export-ignore
 /src/ export-ignore
+/templates/ export-ignore
 /tests/ export-ignore
