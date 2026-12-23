@@ -67,6 +67,13 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 5. Keep your claim, and start /board's `gh run watch` line in the background.
 6. Once that run passed and every Done when line is met on the `sharp` it built, run `git push origin land/<thread id>:master`, then hand the thread over with /build's step 5. You wait for nobody's approval. When master moved first, repeat from step 3.
 
+When `sharp/bin/land` names a run ahead of yours, block your thread with
+`cmod board tasks block <thread id> --by-check "<your worktree>/sharp/bin/land-free <thread id>" --every 1m`,
+and go on with your next thread. The block wakes you when you may land. Repeat from step 3 then.
+
+When your run passed and you will not push it, delete its branch with
+`git push origin --delete land/<thread id>`, so the next builder can start.
+
 Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
 
 IF a land needs a redo while your branch holds the next thread's commits:
