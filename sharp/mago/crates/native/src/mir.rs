@@ -96,6 +96,10 @@ pub enum Expression {
     Unary(Unary, Box<Expression>),
     /// A new object of the class, which its constructor, the function, takes as its first argument.
     New(ClassId, FunctionId, Vec<Expression>),
+    /// A new object of the class whose fields hold what the object's fields hold.
+    Copy(ClassId, Box<Expression>),
+    /// The object, once the values are written to its fields, in order.
+    Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
     /// Sets the field, and gives the new value.

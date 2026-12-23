@@ -16,7 +16,6 @@ use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
-use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
@@ -24,17 +23,21 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
+use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
+use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::LocalTarget;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::NamedValue;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyItem;
+use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StringPart;
 use mago_syntax::cst::UnaryPostfixOperator;
@@ -74,6 +77,15 @@ enum Written {
     Class(Vec<u8>),
 }
 
+/// A class or a struct, which both compile to counted objects.
+#[derive(Clone, Copy)]
+struct Item<'program> {
+    name: &'program LocalIdentifier<'program>,
+    members: &'program Sequence<'program, ClassLikeMember<'program>>,
+    inheritance: Option<&'program Inheritance<'program>>,
+    is_struct: bool,
+}
+
 /// A class of the program, as one file declares it and every file reaches it.
 #[derive(Debug)]
 pub struct Declared {
@@ -84,6 +96,8 @@ pub struct Declared {
     methods: Vec<DeclaredMethod>,
     implements: Vec<Vec<u8>>,
     is_interface: bool,
+    /// A struct's `==` compares its fields.
+    is_struct: bool,
 }
 
 #[derive(Debug)]
@@ -105,6 +119,9 @@ pub struct Tables {
     interfaces: HashSet<Vec<u8>>,
     /// The interface methods, by interface and name, each with its slot in every class's table.
     slots: HashMap<(Vec<u8>, Vec<u8>), Slot>,
+    /// The function that is each struct's `==`, for a struct whose fields all have one.
+    equalities: HashMap<Vec<u8>, mir::FunctionId>,
+    equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
 }
 
@@ -146,8 +163,12 @@ impl Tables {
         let mut signatures = HashMap::default();
         let mut start = None;
         let mut next = 0;
+        let mut structs = Vec::new();
         for (index, mut class) in declared.into_iter().enumerate() {
             let id = mir::ClassId(index);
+            if class.is_struct {
+                structs.push((class.key.clone(), id, class.name.clone(), class.fields.clone()));
+            }
             let mut named = HashMap::default();
             let mut fields = Vec::new();
             for (slot, (name, written)) in class.fields.iter().enumerate() {
@@ -211,18 +232,46 @@ impl Tables {
             layouts.push(layout);
             classes.insert(class.key, ClassInfo { id, fields: named });
         }
+        // A struct has an `==` once every struct it holds has one.
+        let mut equalities: HashMap<Vec<u8>, mir::FunctionId> = HashMap::default();
+        let mut equality_functions = Vec::new();
+        let mut found = true;
+        while found {
+            found = false;
+            for (key, class, name, fields) in &structs {
+                if equalities.contains_key(key) {
+                    continue;
+                }
+                let compared = fields
+                    .iter()
+                    .map(|(_, written)| match written {
+                        Written::Value(kind) => Some((*kind, None)),
+                        Written::Class(held) => equalities.get(held).map(|function| (Type::Object, Some(*function))),
+                    })
+                    .collect::<Option<Vec<_>>>();
+                let Some(compared) = compared else {
+                    continue;
+                };
+                let function = mir::FunctionId(next);
+                next += 1;
+                equalities.insert(key.clone(), function);
+                equality_functions.push((function, equality(*class, name, &compared)));
+                found = true;
+            }
+        }
         let Some(start) = start else {
             return Err(format!(
                 "{PROGRAM} declares no `main` method that takes nothing and gives an `int` or nothing."
             ));
         };
 
-        Ok(Self { classes, layouts, signatures, interfaces, slots, start })
+        Ok(Self { classes, layouts, signatures, interfaces, slots, equalities, equality_functions, start })
     }
 
     /// The program of the functions [`lower`] wrote for each file.
     #[must_use]
     pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
+        functions.extend(self.equality_functions.iter().cloned());
         functions.sort_by_key(|(id, _)| id.0);
         let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
         let main = mir::FunctionId(functions.len());
@@ -240,6 +289,31 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     };
 
     mir::Function { name: b"start".to_vec(), parameters: 0, locals: Vec::new(), returns, body }
+}
+
+/// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
+fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::FunctionId>)]) -> mir::Function {
+    let field =
+        |local, index| mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), class, index);
+    let equal = fields
+        .iter()
+        .enumerate()
+        .map(|(index, (kind, held))| match held {
+            Some(function) => mir::Expression::Call(*function, vec![field(0, index), field(1, index)]),
+            None => {
+                mir::Expression::Binary(mir::Binary::Equal, *kind, Box::new(field(0, index)), Box::new(field(1, index)))
+            }
+        })
+        .reduce(|left, right| mir::Expression::And(Box::new(left), Box::new(right)))
+        .unwrap_or(mir::Expression::Bool(true));
+
+    mir::Function {
+        name: [name, b"::=="].concat(),
+        parameters: 2,
+        locals: vec![Type::Object; 2],
+        returns: Some(Type::Bool),
+        body: vec![mir::Statement::Return(Some(equal))],
+    }
 }
 
 /// The classes `checked` declares.
@@ -351,15 +425,27 @@ impl<'program> Front<'program, '_> {
         Err(self.unsupported(node.span().start.offset, construct))
     }
 
-    fn classes(
-        &self,
-        statements: &'program [Statement<'program>],
-    ) -> Result<Vec<&'program Class<'program>>, Unsupported> {
+    fn classes(&self, statements: &'program [Statement<'program>]) -> Result<Vec<Item<'program>>, Unsupported> {
         let mut classes = Vec::new();
         for statement in statements {
             match statement {
                 Statement::Namespace(namespace) => classes.extend(self.classes(namespace.statements().as_slice())?),
-                Statement::Class(class) => classes.push(class),
+                Statement::Class(class) if class.type_parameters.is_none() => classes.push(Item {
+                    name: &class.name,
+                    members: &class.members,
+                    inheritance: class.inheritance.as_ref(),
+                    is_struct: false,
+                }),
+                Statement::Struct(r#struct)
+                    if r#struct.type_parameters.is_none() && r#struct.backing_type_hint.is_none() =>
+                {
+                    classes.push(Item {
+                        name: &r#struct.name,
+                        members: &r#struct.members,
+                        inheritance: r#struct.inheritance.as_ref(),
+                        is_struct: true,
+                    });
+                }
                 Statement::Interface(interface) if interface.extends.is_none() && interface.inheritance.is_none() => {}
                 Statement::Use(_) | Statement::Module(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
@@ -389,6 +475,7 @@ impl<'program> Front<'program, '_> {
             methods,
             implements: Vec::new(),
             is_interface: true,
+            is_struct: false,
         })
     }
 
@@ -414,11 +501,18 @@ impl<'program> Front<'program, '_> {
         })
     }
 
-    fn key(&self, class: &Class<'_>) -> Vec<u8> {
-        self.checked.names().get(&class.name).to_ascii_lowercase()
+    fn key(&self, class: Item<'_>) -> Vec<u8> {
+        self.checked.names().get(class.name).to_ascii_lowercase()
     }
 
-    fn declared(&self, class: &'program Class<'program>) -> Result<Declared, Unsupported> {
+    /// The key of the class the checker found `expression` to be an object of.
+    fn class_of(&self, expression: &Expression<'_>) -> Option<Vec<u8>> {
+        let found = self.checked.types().expression_type(expression).get_single_named_object();
+
+        found.map(|object| object.name.as_bytes().to_ascii_lowercase())
+    }
+
+    fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         let mut constructor = DeclaredMethod {
@@ -428,7 +522,7 @@ impl<'program> Front<'program, '_> {
             is_static: false,
             takes_console: false,
         };
-        for member in &class.members {
+        for member in class.members {
             match member {
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
@@ -462,11 +556,12 @@ impl<'program> Front<'program, '_> {
             // PHP# writes a base class and interfaces in one list, after `:`.
             implements: class
                 .inheritance
-                .iter()
+                .into_iter()
                 .flat_map(|inheritance| inheritance.names())
                 .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
                 .collect(),
             is_interface: false,
+            is_struct: class.is_struct,
         })
     }
 
@@ -549,7 +644,7 @@ impl<'program> Front<'program, '_> {
     fn constructor(
         &self,
         tables: &Tables,
-        class: &'program Class<'program>,
+        class: Item<'program>,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let key = self.key(class);
         let declared = class.members.iter().find_map(|member| match member {
@@ -575,7 +670,7 @@ impl<'program> Front<'program, '_> {
         }
         let parameter_count = body.locals.len();
         let mut statements = Vec::new();
-        for member in &class.members {
+        for member in class.members {
             if let ClassLikeMember::Property(property) = member {
                 let (name, _, value) = self.property(property)?;
                 if let Some(value) = value {
@@ -617,12 +712,12 @@ impl<'program> Front<'program, '_> {
     fn start<'tables>(
         &self,
         tables: &'tables Tables,
-        class: &Class<'_>,
+        class: Item<'_>,
         name: &[u8],
         key: &[u8],
     ) -> Result<(Body<'tables>, &'tables Signature), Unsupported> {
         let Some(signature) = tables.signatures.get(&(key.to_vec(), name.to_vec())) else {
-            return self.refuse(class, "This method");
+            return self.refuse(class.name, "This method");
         };
         let mut body = Body {
             tables,
@@ -641,19 +736,24 @@ impl<'program> Front<'program, '_> {
     fn method(
         &self,
         tables: &Tables,
-        class: &Class<'_>,
+        class: Item<'_>,
         method: &Method<'_>,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
-        let MethodBody::Concrete(block) = &method.body else {
-            return self.refuse(method, "A method with no body");
-        };
         let key = self.key(class);
         let (mut body, signature) = self.start(tables, class, method.name.value, &key)?;
         for (parameter, kind) in method.parameter_list.parameters.iter().zip(&signature.parameters) {
             body.declare(&variable_name(parameter.variable.name), *kind);
         }
         let parameters = body.locals.len();
-        let statements = self.statements(&mut body, block.statements.as_slice())?;
+        let statements = match &method.body {
+            MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
+            MethodBody::Expression(arrow) if signature.returns.is_some() => {
+                let value = self.expression_as(&mut body, arrow.expression, signature.returns)?;
+                vec![mir::Statement::Return(Some(value))]
+            }
+            MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
+            MethodBody::Abstract(_) => return self.refuse(method, "A method with no body"),
+        };
         let name = [class.name.value, b"::", method.name.value].concat();
 
         Ok((
@@ -689,12 +789,7 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return self.refuse(access.object, "A computed member name");
         };
-        let found = self
-            .checked
-            .types()
-            .expression_type(access.object)
-            .get_single_named_object()
-            .map(|object| object.name.as_bytes().to_ascii_lowercase());
+        let found = self.class_of(access.object);
         let tables = body.tables;
         let class = found.and_then(|key| tables.classes.get(&key));
         let Some((class, (index, kind))) =
@@ -966,18 +1061,10 @@ impl<'program> Front<'program, '_> {
                 mir::Expression::Field(Box::new(object), class, index)
             }
             Expression::Instantiation(instantiation) => {
-                if instantiation.type_arguments.is_some()
-                    || instantiation.constructor.is_some()
-                    || instantiation.initializer.is_some()
-                {
-                    return self.refuse(expression, "A `new` with type arguments, a name or an initializer");
+                if instantiation.type_arguments.is_some() || instantiation.constructor.is_some() {
+                    return self.refuse(expression, "A `new` with type arguments or a name");
                 }
-                let key = self
-                    .checked
-                    .types()
-                    .expression_type(expression)
-                    .get_single_named_object()
-                    .map(|object| object.name.as_bytes().to_ascii_lowercase());
+                let key = self.class_of(expression);
                 let tables = body.tables;
                 let found = key.and_then(|key| {
                     let class = tables.classes.get(&key)?;
@@ -996,7 +1083,19 @@ impl<'program> Front<'program, '_> {
                     None if constructor.parameters.is_empty() => Vec::new(),
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
-                mir::Expression::New(class, constructor.id, values)
+                let new = mir::Expression::New(class, constructor.id, values);
+                match &instantiation.initializer {
+                    Some(initializer) => self.initialize(body, expression, new, initializer.values.iter())?,
+                    None => new,
+                }
+            }
+            Expression::With(with) => {
+                let tables = body.tables;
+                let Some(class) = self.class_of(with.object).and_then(|key| tables.classes.get(&key)) else {
+                    return self.refuse(expression, "A `with` of other than a class or a struct of the program");
+                };
+                let copy = mir::Expression::Copy(class.id, Box::new(self.expression(body, with.object)?));
+                self.initialize(body, expression, copy, with.initializer.values.iter())?
             }
             Expression::Binary(binary) => {
                 let lhs = self.expression(body, binary.lhs)?;
@@ -1004,6 +1103,23 @@ impl<'program> Front<'program, '_> {
                 match binary.operator {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if self.type_of(binary.lhs)? == Type::Object =>
+                    {
+                        let key = self.class_of(binary.lhs);
+                        let function = key
+                            .as_ref()
+                            .filter(|key| self.class_of(binary.rhs).as_ref() == Some(*key))
+                            .and_then(|key| body.tables.equalities.get(key));
+                        let Some(function) = function else {
+                            return self.refuse(expression, "An `==` of other than two values of one struct");
+                        };
+                        let equal = mir::Expression::Call(*function, vec![lhs, rhs]);
+                        match operator {
+                            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                            _ => equal,
+                        }
+                    }
                     operator => {
                         let Some(operator) = operator_of(operator) else {
                             return self.refuse(expression, "This operator");
@@ -1079,6 +1195,29 @@ impl<'program> Front<'program, '_> {
             Expression::Call(_) => self.call(body, expression)?,
             _ => return self.refuse(expression, "This expression"),
         })
+    }
+
+    /// `object`, once each value is written to the field it names.
+    fn initialize<'value>(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: mir::Expression,
+        values: impl Iterator<Item = &'value NamedValue<'value>>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let Some(class) = self.class_of(expression).and_then(|key| tables.classes.get(&key)) else {
+            return self.refuse(expression, "An initializer of other than a class or a struct of the program");
+        };
+        let mut written = Vec::new();
+        for value in values {
+            let Some((index, kind)) = class.fields.get(value.name.value).copied() else {
+                return self.refuse(expression, "An initializer of a member that is no field");
+            };
+            written.push((index, self.expression_as(body, value.value, Some(kind))?));
+        }
+
+        Ok(mir::Expression::Initialize(Box::new(object), class.id, written))
     }
 
     /// Where an assignment to `target` writes, its type, and what reads the value it holds before the write.
@@ -1278,8 +1417,8 @@ fn interfaces_of<'program>(statements: &'program [Statement<'program>]) -> Vec<&
     interfaces
 }
 
-fn methods_of<'program>(class: &'program Class<'program>) -> impl Iterator<Item = &'program Method<'program>> {
-    class.members.iter().filter_map(|member| match member {
+fn methods_of(class: Item<'_>) -> impl Iterator<Item = &Method<'_>> {
+    class.members.iter().filter_map(move |member| match member {
         ClassLikeMember::Method(method) if method.name.value != class.name.value => Some(method),
         _ => None,
     })
