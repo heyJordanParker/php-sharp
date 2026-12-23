@@ -2,7 +2,6 @@
 
 use std::io::Write;
 
-
 use crate::Scalar;
 use crate::Warn;
 
