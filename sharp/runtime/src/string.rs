@@ -232,7 +232,22 @@ pub fn chr(value: i64, warn: &mut Warn<'_>) -> u8 {
 #[must_use]
 #[inline]
 pub fn strtolower(text: &[u8]) -> Vec<u8> {
-    text.iter().map(u8::to_ascii_lowercase).collect()
+    // 64 bytes at a time, so the compiler lowers four vectors in each turn of its loop.
+    let mut lowered = Vec::with_capacity(text.len());
+    let (blocks, rest) = lowered.spare_capacity_mut()[..text.len()].as_chunks_mut::<64>();
+    let (read, tail) = text.as_chunks::<64>();
+    for (to, from) in blocks.iter_mut().zip(read) {
+        for (slot, byte) in to.iter_mut().zip(from) {
+            slot.write(byte.to_ascii_lowercase());
+        }
+    }
+    for (slot, byte) in rest.iter_mut().zip(tail) {
+        slot.write(byte.to_ascii_lowercase());
+    }
+    // SAFETY: the two loops wrote each of the first `text.len()` bytes.
+    unsafe { lowered.set_len(text.len()) };
+
+    lowered
 }
 
 /// PHP's `strpbrk`: `text` from the first byte that is one of `characters`.
