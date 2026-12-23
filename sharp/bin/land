@@ -92,6 +92,19 @@ if [[ -n $(git log --format=%h --grep='^release: ' origin/master..HEAD) ]]; then
   echo "$rebase" >&2
   exit 1
 fi
+# Spec guard refuses a land that changes sharp/bin/spec beside anything else that runs, while the PHP# run beside it goes
+# on, so the land runs that comparison with origin/master's sharp/bin/spec, as completes.yml runs it.
+if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
+  # From a file outside the checkout, since the script looks beside itself for sharp/bin/record.
+  guard=$(mktemp -d)
+  git show origin/master:sharp/bin/spec > "$guard/spec"
+  if ! php "$guard/spec" --base origin/master >&2; then
+    rm -rf "$guard"
+    echo "Spec guard would fail the land run, so nothing is pushed." >&2
+    exit 1
+  fi
+  rm -rf "$guard"
+fi
 # BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' workspace-hack check, fail a land run whose tree
 # differs from what their generators write 15 minutes after its jobs started: the signal wait's land runs 50568519817,
 # 50575511091, 50579583270 and 50577104466. sharp/bin/check pre-land runs those checks, and writes its note on the

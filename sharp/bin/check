@@ -1979,6 +1979,8 @@ land_fixture() {
   git init -q "$folder/tree"
   mkdir -p "$folder/tree/sharp/mago/src"
   cp -R "$root/sharp/bin" "$folder/tree/sharp/"
+  # The fixture holds no examples for Spec guard to compare.
+  rm "$folder/tree/sharp/bin/spec"
   cp "$root/rust-toolchain.toml" "$folder/tree/"
   cp "$root/sharp/mago/.rustfmt.toml" "$folder/tree/sharp/mago/"
   printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n' > "$folder/tree/sharp/mago/Cargo.toml"
@@ -2017,6 +2019,27 @@ land_refuses_unformatted_rust() {
   fi
   if [[ $printed != *"(cd sharp/mago && cargo fmt --all)"* ]]; then
     echo "sharp/bin/land refused a commit whose Rust isn't formatted without naming the command that formats it: $printed" >&2
+    return 1
+  fi
+}
+# sharp/bin/land, on a commit origin/master's sharp/bin/spec refuses, refuses before it pushes, since Spec guard would
+# fail the land run while its other jobs run.
+land_refuses_what_spec_guard_refuses() {
+  local folder="$TMPDIR/land-guard" printed
+  land_fixture "$folder"
+  printf '<?php\necho "refused by the guard: ", $argv[1], PHP_EOL;\nexit(1);\n' > "$folder/tree/sharp/bin/spec"
+  git -C "$folder/tree" add sharp/bin/spec
+  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -m "chore: a guard that refuses"
+  git -C "$folder/tree" push -q origin HEAD:refs/heads/master
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: two"
+  note_passed "$folder" guarded
+  if printed="$(land_in "$folder" guarded "chore: two")"; then
+    echo "sharp/bin/land landed a commit Spec guard refuses, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" guarded
+  if [[ $printed != *"refused by the guard: --base"*"Spec guard would fail the land run"* ]]; then
+    echo "sharp/bin/land refused a commit Spec guard refuses without the guard's words: $printed" >&2
     return 1
   fi
 }
@@ -2252,6 +2275,7 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   step land_refuses_unformatted_rust
   step land_refuses_a_commit_with_no_note
+  step land_refuses_what_spec_guard_refuses
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked
