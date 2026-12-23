@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow and methods. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods and objects. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -100,6 +100,11 @@ public class Commands
         if (half > 3 && !(larger == 0) || this.divide(1, 0) == 0) {
             this.console.writeLine(`larger ${larger}, held ${held}, turns ${turns}, gcd ${Divisor.of(84, 36)}`);
         }
+        let tally = new Tally();
+        for (let i = 0; i < 1000000; i++) {
+            tally.add(new Pair(i, 2));
+        }
+        this.console.writeLine(`tally ${tally.result()}`);
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -120,6 +125,42 @@ internal class Divisor
     }
 }
 SHARP
+cat > app/Pair.sharp <<'SHARP'
+namespace App;
+
+internal class Pair
+{
+    internal Pair(
+        internal int left { get; },
+        internal int right { get; },
+    ) {}
+}
+SHARP
+cat > app/Tally.sharp <<'SHARP'
+namespace App;
+
+internal class Tally
+{
+    private int total = 0;
+    private Pair last;
+
+    internal Tally()
+    {
+        this.last = new Pair(0, 0);
+    }
+
+    internal void add(Pair pair)
+    {
+        this.last = pair;
+        this.total += pair.left * pair.right;
+    }
+
+    internal int result()
+    {
+        return this.total + this.last.left;
+    }
+}
+SHARP
 "$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 status=0
 "$project/numbers" > numbers.out 2> numbers.err || status=$?
@@ -129,6 +170,7 @@ factorial 120, turns 3, n 1
 whole 14, quotient -3, remainder -1
 bits 23, shifted -4, past 0
 larger 120, held 3, turns 4, gcd 12
+tally 999999999999
 OUTPUT
 diff - numbers.err <<'ERROR'
 Uncaught DivisionByZeroError: division by zero
