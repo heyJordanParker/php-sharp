@@ -167,6 +167,9 @@ pub struct Request {
     pub platform: Vec<(String, Version)>,
     /// Versions to keep when they still fit.
     pub locked: Vec<(String, Version)>,
+    /// Versions the project installed before `sharp init` moved it, which no date, advisory or prerelease mode leaves
+    /// out.
+    pub held: Vec<(String, Version)>,
     pub ignored_advisories: Vec<String>,
     pub prerelease: Prerelease,
     pub strategy: Strategy,
@@ -720,6 +723,9 @@ impl<'request> Provider<'request> {
                         let allows = format!("[advisories] ignore = [\"{id}\"] allows it.");
                         left_out = Some((Left::Vulnerable, format!("and has the known vulnerability {id}. {allows}")));
                     }
+                }
+                if request.held.iter().any(|(held, version)| *held == name && *version == release.version) {
+                    left_out = None;
                 }
                 for (needed, written) in release.links("require") {
                     if is_platform(needed) && !platform_has(&request.platform, needed, written) {
