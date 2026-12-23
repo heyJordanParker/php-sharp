@@ -291,6 +291,24 @@ pub(crate) fn apply(workspace: &std::path::Path, fixes: &[ShapeFix]) -> std::io:
             }
         }
     }
+    // What the class map leaves out stays left out where its folder moved.
+    for section in ["autoload", "autoload-dev"].into_iter().filter(|_| sharp_toml.is_none()) {
+        let excluded =
+            manifest.get_mut(section).and_then(|autoload| autoload.get_mut("exclude-from-classmap")?.as_array_mut());
+        for path in excluded.into_iter().flatten() {
+            let Some(held) = path.as_str() else {
+                continue;
+            };
+            let moved = moves.iter().find_map(|(from, to)| {
+                let rest = held.strip_prefix(*from)?.strip_prefix('/')?;
+                Some(format!("{to}/{rest}"))
+            });
+            if let Some(moved) = moved {
+                lines.push(format!("Changed {held} to {moved} in composer.json's {section}.exclude-from-classmap."));
+                *path = serde_json::Value::from(moved);
+            }
+        }
+    }
     // A sharp.toml project's sources are app/ and its tests tests/, so a move into them changes no map.
     for section in ["autoload", "autoload-dev"].into_iter().filter(|_| sharp_toml.is_none()) {
         let Some(psr4) = manifest.get_mut(section).and_then(|autoload| autoload.get_mut("psr-4")?.as_object_mut())
