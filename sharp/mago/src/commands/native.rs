@@ -43,24 +43,24 @@ impl NativeCommand {
         let mut declared = Vec::new();
         for file in server.checked_programs(sources, front::declare)? {
             match file {
-                Ok(Ok(methods)) => declared.extend(methods),
+                Ok(Ok(classes)) => declared.extend(classes),
                 Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
         }
-        let methods = match front::Methods::new(declared) {
-            Ok(methods) => methods,
+        let tables = match front::Tables::new(declared) {
+            Ok(tables) => tables,
             Err(message) => return Ok(refuse(&message)),
         };
         let mut functions = Vec::new();
-        for file in server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &methods))? {
+        for file in server.checked_programs(sources, |checked, codebase| front::lower(checked, codebase, &tables))? {
             match file {
                 Ok(Ok(written)) => functions.extend(written),
                 Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
         }
-        let program = methods.program(functions);
+        let program = tables.program(functions);
 
         let system = if cfg!(target_os = "macos") {
             System::MacOs { sdk: self.system }
