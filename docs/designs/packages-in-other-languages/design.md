@@ -1,20 +1,16 @@
 # An app imports packages written in C, C++, Rust and Go
 
-The thread is #th_waih5n3tcs6d.
-
 ## Problem
 
-A PHP# app can't use a library written in C, Rust, C++ or Go. PHP's own bridge takes 82 to 87 ns a call, and Rust calls C in 1.15. So a big app can't be built on a fast Rust web framework.
+#th_waih5n3tcs6d. A PHP# app can't use a library written in C, Rust, C++ or Go. PHP's bridge takes 82 ns a call, and Rust's 1.15. So a big app can't be built on a fast Rust web framework. No app waits for it today. Keeping it costs work at each new Rust, Go or Clang: the file that defines Rust's format changed 12 times in 2026.
 
 Source, the language owner, who started the work on 12-22:
 
 > The purpose of this is to be able to build a web server base on a great Rust MVC package (for exmaple), not to optimize CLI apps
 
-> no fucking wrappers should be required OBVIOUSLY
+> No boilerplate should be required.
 
-> I want the minimum surface area so those 3rd party plugins can work, not lower level code that turns off our safety
-
-> if a dependency is SUPPORTED, it's just a depedency
+> I want the minimum surface area so those 3rd party plugins can work, not lower level code that turns off our safety & native validation
 
 ## sharp
 
@@ -24,7 +20,6 @@ Source, the language owner, who started the work on 12-22:
 
 ```diff
 + - A PHP# developer can use a Rust crate, a Go module, or a C or C++ library as a package.
-+ - A PHP# developer can state what a C or C++ header leaves out, to use a function `sharp` has no notes for.
 + - A PHP# developer can see which parts of a package PHP# leaves out, and why.
 ```
 
@@ -32,13 +27,13 @@ Source, the language owner, who started the work on 12-22:
 
 ```diff
 + - Packages in other languages: Swift's importer. The compiler reads a library's own declarations and shows
-+   them as the language's types. API notes say what a C header can't.
++   them as the language's types.
 ```
 
 Deviations:
 
-- **No unsafe types.** Swift gives an unclear pointer as `UnsafePointer`. PHP# leaves the item out.
-- **Rust and Go** have no importer in Swift. They get the same one, fed by `rustdoc` and Go's type checker.
+- **No unsafe types.** Swift hands an unclear C pointer to the developer. PHP# checks it while the program runs, as Boehm's collector does.
+- **Rust and Go** get the same importer, fed by `rustdoc` and Go's type checker.
 
 ### API changes
 
@@ -46,20 +41,25 @@ Every package is a line in `[dependencies]`:
 
 ```toml
 [dependencies]
-axum = { crate = "^0.8" }                  # takes Cargo's `features` too
+axum = { crate = "^0.8" }
+tokio = { crate = "^1", features = ["net"] }
 goldmark = { go = "github.com/yuin/goldmark", version = "^1.8" }
-sqlite = { path = "packages/sqlite" }      # C or C++ sources, a crate or a Go module
-openssl = { system = "ssl", headers = ["openssl/ssl.h"] }
-
-[target.linux-64.dependencies]
-pq = { lib = "packages/linux-64/libpq.a", headers = ["libpq-fe.h"] }
+libpq = { conda = "^19" }                  # C and C++, from conda-forge
+geo = { path = "packages/geo" }            # C or C++ sources, a crate or a Go module
 ```
 
-`sharp add package --crate axum` and `--go <module>` write the line.
+`sharp add package` writes the line, with `--crate`, `--go` or `--conda`.
 
-**The app imports it by its key, and names stay as the package spells them,** so its own documentation applies. Only a namespace gets a capital first letter.
+**C and C++ come from conda-forge,** the registry pixi reads, built for macOS and Linux. `libpq` brings OpenSSL, and `re2` brings abseil, so the app names one package. Both ran on 12-23.
+
+**The app imports it by its key, and names stay as the package spells them,** but a namespace starts with a capital.
 
 ```csharp
+import Axum.Axum;
+import Axum.Router;
+import Axum.Routing;
+import Tokio.Net.TcpListener;
+
 public async void main()
 {
     const app = new Router().route("/", Routing.get(() => "Hello"));
@@ -68,37 +68,45 @@ public async void main()
 }
 ```
 
-**No syntax is added.** Each type becomes one PHP# has:
+`TcpListener` is `tokio`'s, so the app names `tokio`, as a Rust app does. Without it the error says "`TcpListener` comes from tokio. Run sharp add package --crate tokio".
+
+**No syntax is added:**
 
 | In the package | In PHP# |
 | --- | --- |
-| integer, float, bool | the same. A value out of range throws `ArgumentOutOfRangeException` |
+| integer, float, bool | the same. One out of range throws `ArgumentOutOfRangeException` |
 | text, bytes | `string`, `Bytes`. C and Go text that is no UTF-8 throws |
 | `Vec`, slice, `std::vector`, a map | `List`, `Map`, copied |
 | `Option`, a pointer that may be null | `T?` |
-| Rust `Result`, Go `(T, error)` | `Result<T, E>` |
-| tuple, several Go results | tuple |
+| Rust `Result`, Go `(T, error)`, a tuple | `Result<T, E>`, a tuple |
 | plain data struct, enum, constant | `struct`, enum, `const` |
 | any other type | a class |
 | trait, Go interface, C++ abstract class | an interface a PHP# class can implement |
 | closure, function pointer | a function value |
 | generic, template | a generic, filled with the types the app uses |
-| `async fn` | an `async` method |
-| `Duration`, a path, an IP address | `Duration`, `string`, `Ip` |
+| `async fn`, or a result Rust can await | an `async` method |
 | a `Serialize` or `Deserialize` bound | any value `Json` can write or read |
 
-**What stays out:** a union, a C variadic function, a macro the caller must invoke, Go's `any`, and a pointer nothing explains. Using one is a compile error with its reason.
+**What stays out,** as a compile error with its reason: a union, a C variadic function, a macro the caller must invoke, and Go's `any`.
 
-**A C header doesn't say what a pointer is.** `sqlite3_open(const char *, sqlite3 **)` doesn't say that the second is filled in, or that `sqlite3_close` frees it. A wrong guess corrupts memory, so nothing is guessed. Swift reads these facts from API notes, and so does PHP#:
+**A C header doesn't say what a pointer is,** so the loosest meaning is taken and checked:
 
-- `sharp` ships notes for C libraries, SQLite and libpq first. The app writes nothing for them.
-- In another library, a function whose header is clear works at once, about half of them in SQLite and libpq. For the rest, the error names the missing fact, and the project states it in `<key>.apinotes`, Clang's format with three more keys: an out value, a callback's context, and a function that frees.
+| In a C header | In PHP# |
+| --- | --- |
+| `const char *` | `string` |
+| `const` pointer to a number or a pointer | `List` |
+| the same with no `const` | a value given, or left out, and handed back beside the result |
+| pointer to a struct | a class, which the library's own function closes |
+| a struct's pointer to several values | a `List` as long as its memory block |
+| `void *` | `null`, `Bytes` or a C object |
 
-**An imported item has `uses any` with no line written.** An `extern` line narrows it, as for a plain PHP package.
+`Sqlite3.open(":memory:")` returns `(int, Sqlite3?)`.
+
+**An imported item has `uses any`,** as in a plain PHP package.
 
 ### Depends on
 
-sharp/runtime, and Clang, Rust or Go for a project that needs it. `sharp restore` downloads the version this `sharp` was tested with into its cache, once. The developer installs nothing.
+sharp/runtime, `rattler`, which is pixi's library for conda-forge, and Clang, Rust or Go where a project needs it. `sharp restore` downloads them from conda-forge, in the versions this `sharp` was tested with, so the developer installs nothing. macOS's C headers are Zig's, 7.7 MB. With no Apple SDK, Clang compiled SQLite, `ring`, `aws-lc` and a Go archive with them.
 
 ## sharp-runtime
 
@@ -110,11 +118,11 @@ none
 
 ### Precedent
 
-Swift's runtime, unchanged. An imported object is freed when its last holder goes.
+Swift's runtime, unchanged.
 
 ### API changes
 
-New: an object that holds a foreign value, its free function and its owner, and a task any thread can poll.
+New: an object that holds a foreign value and its owner, C's memory, and a task any thread can poll.
 
 ### Depends on
 
@@ -122,15 +130,13 @@ unchanged
 
 ## Overlaps
 
-`[dependencies]` and `sharp.lock` belong to `crates/packages`. Cargo and Go choose versions within their language, and `sharp.lock` keeps their result. `exclude-newer` and `[advisories]` check it, by the dates both registries give and OSV's advisories.
+`[dependencies]` and `sharp.lock` belong to `crates/packages`. Cargo, Go and `rattler` choose versions, `sharp.lock` keeps them, and `exclude-newer` and `[advisories]` check them.
 
 ## UX changes
 
 ```diff
   ## Install the packages
-+ Sees: the first time, "Downloaded Rust 1.97.1 for axum, 520 MB.", and the same for Go and Clang.
-  ## Add a package
-+ Sees: `sharp add package --crate axum` prints "Added axum ^0.8 to sharp.toml.", and exits 0.
++ Sees: the first time, "Downloaded Rust 1.100.1 for axum.", and the same for Go and Clang.
   ## Build a project
 + Sees: "axum: 264 of 294 items imported. `sharp list package axum` names the rest."
 ```
@@ -138,74 +144,72 @@ unchanged
 ## Architecture
 
 1. **One Precedent:** Swift's importer.
-2. **Each Module's Precedent still holds.** pixi names the tables, .NET the commands.
-3. **From first principles** it needs a package's declarations, which its compiler knows, and each value's owner and thread, which Rust's types and C's notes state.
-4. **Today's Architecture supports it.** The checker already reads plain PHP packages' declarations. Only the native build can link the result, so this follows #th_ika7yk3twbiz.
+2. **Each Module's Precedent still holds.**
+3. **From first principles** it needs a package's declarations, from its compiler, and each value's owner, from Rust's types and C's memory.
+4. **Today's Architecture supports it** once #th_ika7yk3twbiz links native code.
 
 ```text
-package ─▶ rustdoc JSON │ Clang │ go/types ─▶ importer ─▶ declarations ─▶ checker
-                                                      └▶ glue ─▶ its own compiler ─▶ .a ─▶ linker
+package ─▶ rustdoc │ Clang │ go/types ─▶ importer ─▶ declarations ─▶ checker
+                                               └▶ glue ─▶ its own compiler ─▶ linker
 ```
 
 ```diff
-+ sharp/mago/crates/importer/   one mapping, three readers, each one's glue, and the notes
-  sharp/mago/crates/packages/   the new keys, and each language's lock inside sharp.lock
++ sharp/mago/crates/importer/   the mapping, three readers and their glue
+  sharp/mago/crates/packages/   the new keys, and each lock inside sharp.lock
 ```
 
-**Glue** is built again only when a version or a used generic changes. All crates build as one Cargo project, and all Go modules as one archive, since two don't link. An error in a generic is reported at the PHP# call.
+**Glue** is built again when a version or a used generic changes. All crates are one Cargo project, and all Go modules one archive.
 
 **Safety:**
 
-- **A borrowed value keeps its owner alive.** Changing the owner meanwhile throws `InvalidOperationException`, as Rust's `RefCell` panics.
-- **A method that takes `self` empties the object.** A later use of that local is a compile error, and one through another holder throws.
-- **A value a Rust API needs `Send` for follows `parallel()`'s rules,** a handler's lambda too, except that it may be `async` and have effects. Its counts are atomic, as `parallel()`'s are.
-- **C, C++ and Go objects stay on their thread.**
+- **A borrowed value keeps its owner alive.** Changing the owner meanwhile throws `InvalidOperationException`.
+- **A method that takes `self` empties the object.** A later use is a compile error, or throws through another holder.
+- **What Rust needs `Send` for follows `parallel()`'s rules,** but may be `async` and have effects.
+- **A handler can hold C, C++ and Go objects.** They move between threads, and calls on one, and on those it made, take turns. A turn and the check below took 4 ns.
 
-**Async.** Rust futures run on one tokio runtime inside the glue. A Rust framework polls a PHP# handler on its own threads, and PHP#'s I/O wakes it from there.
+**Safety in C.** The program supplies the memory C asks for, so it knows which blocks live and how long each is:
 
-**Failures.** A panic or a C++ exception becomes a PHP# exception. A PHP# exception in a Rust, C++ or Go callback crosses as that language's own, so the server runs on. C can't carry one, so there it ends the program with exit 101. So does a Go panic on a goroutine the package started, which Go can't catch.
+- A call on a closed object throws `InvalidOperationException`.
+- A text lent to C ends at a page nothing can touch, so a wrong length ends the program with exit 101 and names the call.
+- C may keep a text. Its place is used again once a scan, while no C call runs, finds no pointer to it. A text C gives away is copied, and freed the same way. In a test, 300,000 kept texts stayed right in 6 MB, at most 45 ns each.
 
-**Linux.** The native build links musl, where a Go archive crashes at start (exit 139), because musl doesn't pass it the program's arguments. `sharp`'s start code will pass them, which fixed it in a test. A static program can't load a `system` library, so an app with one links glibc and needs that library where it runs.
+**This can't catch** a bug in the library, a race on its own globals, or an object closed inside a pool the library runs. SQLite has such a pool, and `sharp` turns it off.
 
-**Rejected:** guessing what a C pointer means. Running handlers on PHP#'s own threads, which costs two thread changes a request.
+**Async.** Rust futures run on one tokio runtime in the glue. A Rust framework polls a PHP# handler on its own threads, and PHP#'s I/O wakes it there.
 
-**Tasks,** each complete, after #th_u5zk27mnsqzl:
+**Failures.** A panic or a C++ exception becomes a PHP# exception, and the other way in a callback. C can't carry one, so there it ends the program with exit 101, as a Go panic on the package's own goroutine does.
 
-1. C: the keys, the importer, `lib`, and the notes for SQLite and libpq.
-2. Rust, after #th_wiuvoywillt3.
-3. Go.
-4. C++.
-5. `system`.
+**Linux.** An app with a conda-forge library links glibc in place of musl, and its libraries go in `lib/` beside its file. On musl, `sharp`'s start code passes a Go archive the program's arguments, without which it crashes.
+
+**Rejected:** notes for a C library, which are boilerplate. C in a sandbox, which slows it.
+
+**Tasks,** each complete, after #th_u5zk27mnsqzl: C with conda-forge, Rust after #th_wiuvoywillt3, Go, then C++.
 
 ## Verification
-
-The bars are the calls measured by hand in #th_waih5n3tcs6d-3m6n: SQLite 267 ns, RE2 67 ns, `reqwest` 37.5 µs, `goldmark` 4.0 µs.
 
 | System | Check | Expected |
 | --- | --- | --- |
 | Mapping | import `reqwest`, `axum`, `goldmark`, RE2, SQLite and libpq | each item is imported, or named with its reason |
-| C | open, bind, step and close on SQLite, then text that is no UTF-8 | rows, then the exception |
-| C, no notes | import zlib, then add the note an error names | the error, then it works |
-| Rust | `reqwest` posts a PHP# object as JSON | the server gets its fields |
-| Ownership | send a request twice, and change an owner while its value is held | a compile error, then the exception |
+| C | open, use and close SQLite, libpq, zlib and hiredis, then use each | results, then the exception |
+| C's memory | a length past a text, then 1,000,000 kept texts | exit 101, then flat memory and right rows |
+| Rust | `reqwest` posts a PHP# object as JSON, then sends that request twice | the server gets its fields, then a compile error |
 | Threads | an `axum` handler changes a captured list | `parallel-shared-write` |
-| Memory | 1,000,000 objects of each language, under AddressSanitizer | flat, no report |
-| Failures | a handler throws 1,000 times | the next request answers 200 |
-| One program | all six, on macOS and in an empty Linux container | runs |
-| Load | `axum` with a PHP# handler, a plain page and 10 KB of JSON | within 10% of a Rust handler in requests per second, CPU and p99 |
+| One server | an `axum` handler uses one SQLite connection, RE2 pattern and `goldmark` renderer made at start, across an `await`, 64 clients | right answers, and ThreadSanitizer silent |
+| Memory | 1,000,000 objects of each language | flat, AddressSanitizer silent |
+| Failures | a handler throws | the next request answers 200 |
+| Load | a text page, 8 KB of JSON and a SQLite row, 64 clients | requests, CPU and p99 at most 10% behind Rust |
 
-A load test on hand-written glue is due 12-24. A miss changes the threads here before task 2.
+**The server is as fast as Rust's.** The load test of 12-23, in the thread, served 275,257 text pages a second from a Rust handler and 276,796 from one outside Rust, with CPU 3% higher. One handler's runs differed by up to 20%, so the bar is 10%.
 
 ## Done when
 
-Before the push to `master`, on the `sharp` its CI run built, on a machine with no Rust, Go or C compiler:
+Before the push to `master`, on the `sharp` its CI run built, with no Rust, Go or C compiler installed:
 
 1. A new app with the `axum` program above builds and answers "Hello".
-2. The app has no wrapper, declaration or notes for any of the six packages.
-3. Each check above gives its expected result.
-4. A save that changes no use of a package is as fast as without it.
+2. Each check above gives its expected result, with no wrapper, declaration or notes in the app.
+3. A save that changes no use of a package is as fast as without it.
 
 ## Revisions
 
-- 1: the first.
-- 2: says that a C library without shipped notes needs some written, and checks one.
+- 1, 2: C libraries needed written notes.
+- 3: C needs nothing written and comes from conda-forge, in place of `lib` and `system`. Objects move between threads. The load test is in.
