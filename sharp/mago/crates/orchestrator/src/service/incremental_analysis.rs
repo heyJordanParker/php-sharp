@@ -3890,6 +3890,20 @@ impl IncrementalAnalysisService {
                         }),
                 ),
             );
+            // A name no file declares is referenced in lowercase, as a plain PHP class is found in any case, so a type
+            // declared or removed changes its lowercase name too.
+            let types = |signatures: &CodebaseMetadata| -> WordSet {
+                let nodes = signatures.file_signatures.values().flat_map(|file| &file.ast_nodes);
+
+                nodes.filter(|node| !node.is_function).map(|node| node.name).collect()
+            };
+            diff.extend(
+                CodebaseDiff::new().with_changed(
+                    types(&old_sigs)
+                        .symmetric_difference(&types(&new_sigs))
+                        .map(|name| (mago_word::ascii_lowercase_word(name.as_bytes()), mago_word::empty_word())),
+                ),
+            );
             diff
         };
 
@@ -4223,18 +4237,10 @@ impl IncrementalAnalysisService {
                     .map(|(symbol, _)| *symbol),
             )
             .collect();
-        // A reference to a class-like that no file declared is keyed by the lowercase name, as `Symbols::class_key` keys a
-        // name of no known symbol, so a class-like declared or removed reaches its readers by its lowercase key too.
         let readers_of_changed: HashSet<ReferenceOrigin> = changed_symbols
             .iter()
-            .flat_map(|symbol| {
-                let lowercase =
-                    symbol.1.is_empty().then(|| (mago_word::ascii_lowercase_word(symbol.0.as_bytes()), symbol.1));
-
-                previous_native_symbol_references
-                    .referrers_of(symbol)
-                    .chain(lowercase.into_iter().flat_map(|key| previous_native_symbol_references.referrers_of(&key)))
-            })
+            .flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol))
+            .chain(diff.get_changed().iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
             .collect();
         let reads_changed = |name: mago_word::Word, file_id: &FileId| {
             readers_of_changed.contains(&ReferenceOrigin::File(name))

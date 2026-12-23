@@ -1416,7 +1416,7 @@ impl SymbolReferences {
         let changed_parents: WordSet = codebase_diff
             .get_changed()
             .iter()
-            .filter(|(class, member)| member.is_empty() && codebase.class_likes.contains_key(class))
+            .filter(|(_, member)| member.is_empty())
             .map(|(class, _)| *class)
             .collect();
         if !changed_parents.is_empty() {
