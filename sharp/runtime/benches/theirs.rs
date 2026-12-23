@@ -362,7 +362,7 @@ fn main() {
         let held: Vec<Scalar> = list.iter().map(|&value| Scalar::Int(value.into())).collect();
         answered!("pack", size, |v| v, {
             let (code, count) = entry(black_box(format));
-            assert!(code == b'N');
+            assert_eq!(code, b'N', "the twin reads N and N100 only");
             black_box(held.as_slice())[..count]
                 .iter()
                 .flat_map(|value| match *value {
@@ -373,7 +373,7 @@ fn main() {
         });
         answered!("unpack", size, |v| joined(&v.iter().map(i64::to_string).collect::<Vec<_>>()), {
             let (code, count) = entry(black_box(format));
-            assert!(code == b'N');
+            assert_eq!(code, b'N', "the twin reads N and N100 only");
             black_box(packed.as_slice())[..4 * count]
                 .chunks_exact(4)
                 .map(|bytes| i64::from(u32::from_be_bytes(bytes.try_into().expect("a chunk holds four bytes"))))
