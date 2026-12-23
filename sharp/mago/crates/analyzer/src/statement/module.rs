@@ -1338,15 +1338,18 @@ fn fake_of(context: &Context<'_, '_>, real: &ClassLikeMetadata) -> String {
     format!("Fake{}", short.strip_prefix("System").unwrap_or(short))
 }
 
-/// Reports a `new` of a real effect in a test file, since a test gets its effects from fakes: a test module binds
-/// `new FakeClock(instant)`, never `new SystemClock()`.
+/// Reports a `new` of a real effect in a test file outside a module binding, since only a module creates an effect, and
+/// a test gets the one its module binds.
 pub(crate) fn check_real_effect_in_test(
     context: &mut Context<'_, '_>,
     class: &ClassLikeMetadata,
     name: Word,
     span: Span,
 ) {
-    if !context.dialect.is_sharp() || !context.codebase.is_test_file(context.source_file.id) {
+    if !context.dialect.is_sharp()
+        || !context.codebase.is_test_file(context.source_file.id)
+        || enclosing_binding(context.codebase, span).is_some()
+    {
         return;
     }
     let Some(real) = real_effect(context.codebase, class) else {
@@ -1411,8 +1414,8 @@ pub(crate) fn check_real_effects_of_test_class(context: &mut Context<'_, '_>, cl
     }
 }
 
-/// Reports a test module binding that replaces a service that is no effect, or binds a real effect, as spec section 32
-/// lets a test replace only effects, each with a fake.
+/// Reports a test module binding that replaces a service that is no effect, as spec section 32 lets a test replace only
+/// effects. It binds each to a fake, or to the real implementation the test runs on.
 fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: &BindingMetadata) {
     let Some(served) = single_class(context.codebase, service) else {
         return;
@@ -1448,20 +1451,6 @@ fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: 
             ))
             .with_annotation(Annotation::primary(binding.span).with_message("Replaces a class that is no effect."))
             .with_help(format!("Bind a fake of one of the effects: {}.", effects.join(", "))),
-        );
-        return;
-    }
-    if let BindingValueMetadata::Class(class, span) = binding.value
-        && let Some(real) =
-            context.codebase.get_class_like(class).and_then(|class| real_effect(context.codebase, class))
-    {
-        let fake = fake_of(context, real);
-        let name = display_class_like_name(context, real.original_name);
-        context.collector.report_with_code(
-            IssueCode::RealEffectInTest,
-            Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
-                .with_annotation(Annotation::primary(span).with_message("A real effect."))
-                .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
         );
     }
 }

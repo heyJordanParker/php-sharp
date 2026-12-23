@@ -105,6 +105,10 @@ Goes to: the shell.
 Sees: `sharp test` prints the build's INFO lines and "Test run with 1 test passed after 0.041 seconds.", and exits 0. A failed test prints its file, line and both values, and exits 1.
 Goes to: the shell.
 
+## Run a test on a real database or server
+Sees: a test whose test module binds a real effect runs among the others, and `sharp test` prints the same lines. A database or server that doesn't answer fails the test, with the error's text, file and line, and exits 1.
+Goes to: the shell.
+
 ## Add a migration
 Sees: `sharp migrations add AddUsers` prints "Created app/Migrations/M20261222000557_AddUsers.sharp.", and exits 0.
 Goes to: the new migration file.
