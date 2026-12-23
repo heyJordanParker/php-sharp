@@ -1,0 +1,36 @@
+//! ext/standard's `inet_pton`, on C's.
+
+use std::ffi::CString;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_void;
+
+use crate::ValueError;
+
+unsafe extern "C" {
+    #[link_name = "inet_pton"]
+    fn c_inet_pton(family: c_int, text: *const c_char, address: *mut c_void) -> c_int;
+}
+
+/// PHP's `inet_pton`: the 4 or 16 bytes of an IP address, or `None` where it returns false.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a text holding a NUL byte.
+pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
+    let Ok(address) = CString::new(text) else {
+        return Err(ValueError("inet_pton(): Argument #1 ($ip) must not contain any null bytes"));
+    };
+    let (family, size) = if text.contains(&b':') {
+        (libc::AF_INET6, 16)
+    } else if text.contains(&b'.') {
+        (libc::AF_INET, 4)
+    } else {
+        return Ok(None);
+    };
+    let mut bytes = [0u8; 16];
+    // SAFETY: `address` ends in NUL, and `bytes` holds the longest address.
+    let read = unsafe { c_inet_pton(family, address.as_ptr(), bytes.as_mut_ptr().cast()) };
+
+    Ok((read > 0).then(|| bytes[..size].to_vec()))
+}
