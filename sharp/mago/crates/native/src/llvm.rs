@@ -164,6 +164,20 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
         layout.table = global.as_pointer_value();
+        // A case's object lives as long as the program, so its count starts where no release can end it.
+        for values in &class.cases {
+            let count = context.i64_type().const_int(1 << 62, false);
+            let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
+            fields.extend(
+                values
+                    .iter()
+                    .map(|value| BasicValueEnum::from(context.i64_type().const_int(value.cast_unsigned(), false))),
+            );
+            let case = module.add_global(layout.object, None, "case");
+            case.set_initializer(&layout.object.const_named_struct(&fields));
+            case.set_linkage(Linkage::Private);
+            layout.cases.push(case.as_pointer_value());
+        }
     }
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
@@ -205,6 +219,7 @@ struct Layout<'context> {
     fields: Vec<Type>,
     drop: FunctionValue<'context>,
     table: PointerValue<'context>,
+    cases: Vec<PointerValue<'context>>,
 }
 
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
@@ -281,7 +296,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.build_call(self.free, &[held.into()], "")?;
         builder.build_return(None)?;
 
-        Ok(Layout { object, fields: fields.to_vec(), drop, table: pointer.const_null() })
+        Ok(Layout { object, fields: fields.to_vec(), drop, table: pointer.const_null(), cases: Vec::new() })
     }
 }
 
@@ -510,6 +525,11 @@ impl<'context> Writer<'context, '_> {
             }
             Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
+            Expression::Case(class, index) => {
+                let case = self.classes[class.0].cases[*index];
+                self.retain(case.into())?;
+                case.into()
+            }
             Expression::Copy(class, source) => self.copy(*class, source)?,
             Expression::Initialize(object, class, values) => {
                 let object = self.value(object)?;
@@ -550,8 +570,7 @@ impl<'context> Writer<'context, '_> {
                 let (lhs, rhs) = (self.value(lhs)?, self.value(rhs)?);
                 match kind {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
-                    // The front end writes no operator on two objects.
-                    Type::Object => return Err(Failure::new("an operator on two objects")),
+                    Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
             }
@@ -640,6 +659,25 @@ impl<'context> Writer<'context, '_> {
         }
 
         Ok(())
+    }
+
+    /// Whether two references are, or are not, one object.
+    fn same(
+        &self,
+        operator: Binary,
+        lhs: BasicValueEnum<'context>,
+        rhs: BasicValueEnum<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let predicate = match operator {
+            Binary::Equal => IntPredicate::EQ,
+            Binary::NotEqual => IntPredicate::NE,
+            _ => return Err(Failure::new("an operator on two objects")),
+        };
+        let same = self.builder.build_int_compare(predicate, lhs.into_pointer_value(), rhs.into_pointer_value(), "")?;
+        self.release(lhs)?;
+        self.release(rhs)?;
+
+        Ok(same.into())
     }
 
     /// A new object of the class, with one holder and every field zero.
