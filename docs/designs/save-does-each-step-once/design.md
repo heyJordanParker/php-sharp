@@ -116,7 +116,7 @@ This takes the save to about 1.0 s, not to 0.35 s. The other time is reading the
 
 Before the push to `master`, on the `sharp` its CI run built, median of 5 saves of a one-line edit, with the load beside it and 0.24.120 measured in the same session:
 
-1. On the frozen project, `sharp build` takes at least 0.9 s less than 0.24.120.
+1. On a copy of the frozen project that the CI build's own `sharp format` finished, 20 saves alternate between the CI build and a build of the same `master` commit without this change. The CI build is faster in each of the 4 rounds of 5, and this change makes no step of the save slower.
 2. On the generated project with 3,404 classes that builds clean, it takes at least 0.15 s less.
 3. `sharp build` with no `.sharp/` folder takes no longer than on 0.24.120, on both projects.
 4. `.sharp/`'s `extensions.json` is byte for byte the one 0.24.120 writes, on both projects.
@@ -126,3 +126,4 @@ Before the push to `master`, on the `sharp` its CI run built, median of 5 saves 
 
 1. First version.
 2. Every check runs before the push to `master`, in place of on the published release.
+3. The frozen project's bar compares the same commit with and without this change, on a fully formatted copy. The 0.9 s came from a copy whose format had stopped partway. On a formatted copy 0.24.120 saves in 1.34 s, and its extension hosts already take 0.03 s.
