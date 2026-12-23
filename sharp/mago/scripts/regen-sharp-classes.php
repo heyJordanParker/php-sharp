@@ -4,27 +4,27 @@ declare(strict_types=1);
 
 /**
  * Prints the class-likes a `.sharp` file names with no import, read from php-sharp's standard library,
- * `sharp/composer/library`, and the prelude's `crates/prelude/assets/extensions/sharp.php`:
+ * `sharp/composer/app`, and the prelude's `crates/prelude/assets/extensions/sharp.php`:
  *
- * - the class-likes declared directly in `Sharp`, spec section 23: each public one of `Sharp/*.sharp`, and each one of
+ * - the class-likes declared directly in `Sharp`, spec section 23: each public one of `app/*.sharp`, and each one of
  *   the prelude;
- * - the standard root classes, spec section 23: each class `Sharp/Internal/Builtins.sharp` declares with no import,
+ * - the standard root classes, spec section 23: each class `app/Internal/Builtins.sharp` declares with no import,
  *   and each class of `sharp/bin/builtins`'s `STANDARD_NAMESPACED_CLASSES`, which it imports;
  * - the standard effects, spec section 29: each `effect abstract` class of the standard library, in any of its
  *   namespaces;
  * - the class marked `EffectOfEmit`, the effect of `emit`, and the interface marked `PropertyBehavior`, the one a
  *   property behavior implements;
  * - the root classes, functions and constants of PHP the standard library's files reach outside
- *   `Sharp/Internal/Builtins.sharp`, which no `extern namespace` line gives a namespace, spec section 23: each function
+ *   `app/Internal/Builtins.sharp`, which no `extern namespace` line gives a namespace, spec section 23: each function
  *   a `global.name(` calls, each constant a `global.NAME` reads, each root class a file imports, and each standard root
  *   class a file names by its bare name, unless the library declares a class-like of that name itself.
  *
- * `just regen-sharp-classes <path to sharp/composer/library>` writes it to `crates/names/src/sharp_classes.rs`.
+ * `just regen-sharp-classes <path to sharp/composer/app>` writes it to `crates/names/src/sharp_classes.rs`.
  */
 
-$library = $argv[1] ?? throw new InvalidArgumentException('Pass the path to php-sharp\'s `sharp/composer/library`.');
+$library = $argv[1] ?? throw new InvalidArgumentException('Pass the path to php-sharp\'s `sharp/composer/app`.');
 if (count($argv) > 2) {
-    throw new InvalidArgumentException('Pass only the path to php-sharp\'s `sharp/composer/library`.');
+    throw new InvalidArgumentException('Pass only the path to php-sharp\'s `sharp/composer/app`.');
 }
 $library = rtrim($library, '/');
 
@@ -78,15 +78,15 @@ function code_of(string $source): string
 }
 
 /**
- * The `.sharp` files of `Sharp` that git tracks, so the output is a function of the commit, not of the tree it runs in.
+ * The `.sharp` files of the library that git tracks, so the output is a function of the commit, not of the tree it runs in.
  *
  * @return list<string>
  */
 function tracked_sharp_files(string $library): array
 {
-    $listing = shell_exec('git -C ' . escapeshellarg($library) . ' ls-files -z -- Sharp');
+    $listing = shell_exec('git -C ' . escapeshellarg($library) . ' ls-files -z -- .');
     if (!is_string($listing)) {
-        throw new RuntimeException("Unable to list the files git tracks in {$library}/Sharp.");
+        throw new RuntimeException("Unable to list the files git tracks in {$library}.");
     }
 
     $files = [];
@@ -102,10 +102,10 @@ function tracked_sharp_files(string $library): array
 $tracked = tracked_sharp_files($library);
 $files = array_values(array_filter(
     $tracked,
-    static fn(string $file): bool => substr_count($file, '/', strlen($library) + 1) === 1,
+    static fn(string $file): bool => substr_count($file, '/', strlen($library) + 1) === 0,
 ));
 if ($files === []) {
-    throw new RuntimeException("Unable to find the standard library's files in {$library}/Sharp.");
+    throw new RuntimeException("Unable to find the standard library's files in {$library}.");
 }
 
 $classes = [];
@@ -128,7 +128,7 @@ $declarations = [];
 preg_match_all('/^(?:\w+\s+)*?(?:class|interface|enum|trait)\s+(\w+)/m', $body, $declarations);
 array_push($classes, ...array_map(static fn(string $class): string => "Sharp\\{$class}", $declarations[1]));
 
-$builtins = read("{$library}/Sharp/Internal/Builtins.sharp");
+$builtins = read("{$library}/Internal/Builtins.sharp");
 $imports = [];
 preg_match_all('/^import ([\w.]+)(?: as (\w+))?;$/m', $builtins, $imports, PREG_SET_ORDER);
 // Each imported class by the name `Builtins.sharp` gives it, its alias or its short name, to its full name.
@@ -172,7 +172,7 @@ foreach ($tracked as $path) {
     $own = [];
     preg_match_all('/\b(?:class|struct|enum|interface|machine|trait|record|union|type)\s+(\w+)/', $source, $own);
     array_push($declaredByLibrary, ...array_map(strtolower(...), $own[1]));
-    if (!str_ends_with($path, '/Sharp/Internal/Builtins.sharp')) {
+    if (!str_ends_with($path, '/app/Internal/Builtins.sharp')) {
         $code = code_of($source);
         $reached = [];
         preg_match_all('/\bglobal\.(\w+)(\s*\()?/', $code, $reached, PREG_SET_ORDER);

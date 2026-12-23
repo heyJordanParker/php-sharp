@@ -22,10 +22,10 @@ Every state below was observed on master 754ab7ce08, in the `php-sharp:754ab7ce0
 ```text
 fixture/
 ├── app/Greeting.sharp
-├── vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp
+├── vendor/heyjordanparker/php-sharp-composer/app/Module.sharp
 └── .sharp/
     ├── app/Greeting.sharpc                                                 <- starts with the bytes "SHARPC", no PHP
-    ├── vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharpc
+    ├── vendor/heyjordanparker/php-sharp-composer/app/Module.sharpc
     └── registry.json
 ```
 
@@ -204,7 +204,7 @@ The extension-host probe's worker exits with status 1 after it loads `vendor/aut
 
 1. **Solution A for discovery,** with the file's content as shown, for project files only.
 2. **Option 3b for the first compile.** It removes the one module the engine reads eagerly, so every module is read the same way.
-3. **`Sharp\Internal\readModule` no longer reads.** Its callsite in `autoload.php` is `\Sharp\Internal\readModule(__DIR__ . '/library/Sharp/Module.sharp');`. The word that changes is the verb:
+3. **`Sharp\Internal\readModule` no longer reads.** Its callsite in `autoload.php` is `\Sharp\Internal\readModule(__DIR__ . '/app/Module.sharp');`. The word that changes is the verb:
    - `readModule`: keep. Reads "read the module (now)", which stops being true.
    - `addModule`: what the container gains. Reads "add the module at this path to the container's modules".
    - `useModule`: what the caller wants. Reads "use the module at this path". Close to `addModule`.
@@ -280,7 +280,7 @@ command = ["php", "tools/worker.php"]
 $ rm -rf .sharp; mago --no-version-check --colors never compile
 ERROR Orchestrator error: External plugin error: external analyzer worker failed: extension worker 0 disconnected: worker closed stdout
 compile exit: 2
-worker saw: CompileError: /p/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp isn't compiled. Run vendor/bin/mago compile.
+worker saw: CompileError: /p/vendor/heyjordanparker/php-sharp-composer/app/Module.sharp isn't compiled. Run vendor/bin/mago compile.
 ls .sharp: No such file or directory
 ```
 
@@ -299,11 +299,11 @@ Any PHP script, and the documented command, on a fresh tree:
 
 ```text
 $ rm -rf .sharp; php -r 'require "vendor/autoload.php"; echo "loaded\n";'
-Fatal error: /p/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp isn't compiled. Run vendor/bin/mago compile. in /p/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp on line 1
+Fatal error: /p/vendor/heyjordanparker/php-sharp-composer/app/Module.sharp isn't compiled. Run vendor/bin/mago compile. in /p/vendor/heyjordanparker/php-sharp-composer/app/Module.sharp on line 1
 exit: 255
 
 $ rm -rf .sharp; vendor/bin/mago compile        # heyjordanparker/mago-sharp installed from sharp/mago/
-Fatal error: /p/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp isn't compiled. Run vendor/bin/mago compile. in /p/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp on line 1
+Fatal error: /p/vendor/heyjordanparker/php-sharp-composer/app/Module.sharp isn't compiled. Run vendor/bin/mago compile. in /p/vendor/heyjordanparker/php-sharp-composer/app/Module.sharp on line 1
 vendor/bin/mago compile exit: 255
 ```
 

@@ -295,20 +295,20 @@ const WORDS: (&str, &str) = (
 
 /// `Sharp\Wording` at the standard library's path, with methods each inlining rule takes or leaves.
 const WORDING: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Wording.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Wording.sharp",
     "namespace Sharp;\n\npublic class Wording\n{\n    public static string capitalized(string text) => global.ucfirst(text);\n\n    public static string padded(string text, int width = 8) => global.str_pad(global.trim(text), width);\n\n    public static string twice(string text) => global.str_repeat(text, global.strlen(text));\n\n    public static string trimmed(string text)\n    {\n        const trimmed = global.trim(text);\n        return trimmed;\n    }\n\n    public static Wording make() => new Wording();\n\n    public string label() => \"text\";\n\n    public string wrapped(string format) => global.sprintf(format, this.label());\n\n    public string secret(string text) => this.hidden(text);\n\n    private string hidden(string text) => global.lcfirst(text);\n\n    public static string quiet(string text) => Wording.muted(text);\n\n    protected static string muted(string text) => global.lcfirst(text);\n\n    public virtual string echoed(string text) => this.wrapped(text);\n\n    public static string again(string text) => Self.capitalized(text);\n}\n",
 );
 
 /// The standard library's `Behavior<T>`, which a property behavior implements.
 const BEHAVIOR_LIBRARY: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Behavior.sharp",
-    include_str!("../../../../composer/library/Sharp/Behavior.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Behavior.sharp",
+    include_str!("../../../../composer/app/Behavior.sharp"),
 );
 
 /// The standard library's `Dispatcher`, which it marks `DispatchesEmits`, the service every `emit` hands its event to.
 const DISPATCHER_LIBRARY: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Dispatcher.sharp",
-    include_str!("../../../../composer/library/Sharp/Dispatcher.sharp"),
+    "vendor/heyjordanparker/php-sharp-composer/app/Dispatcher.sharp",
+    include_str!("../../../../composer/app/Dispatcher.sharp"),
 );
 
 /// `Lib\Loud`, a project file with a method the inlining rule would take in the standard library: a call of a plain
@@ -340,7 +340,7 @@ fn inlined_body(signature: &str, statements: &str) -> String {
 /// `StringMembers.replace` compares `old` with `""`. `paired` compares two parameters, `counted` and `limited` test a
 /// default with `is`, and `guarded` compares a local with a literal.
 const SWAPS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Swaps.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Swaps.sharp",
     "namespace Sharp;\n\npublic class Swaps\n{\n    public static string swapped(string text, string old, string replacement) => old == \"\" ? global.strtoupper(text) : global.str_replace(old, replacement, text);\n\n    public static string paired(string text, bool loud = false, bool quiet = false) => loud == quiet ? global.strtoupper(text) : global.strtolower(text);\n\n    public static string counted(string text, int? limit = null) => limit is int ? global.strtoupper(text) : global.strtolower(text);\n\n    public static string limited(string text, int? limit = 3) => limit is int ? global.strtoupper(text) : global.strtolower(text);\n\n    public static string guarded(string text)\n    {\n        const trimmed = global.trim(text);\n        if (trimmed == \"\") {\n            return text;\n        }\n        return trimmed;\n    }\n}\n",
 );
 
@@ -802,7 +802,7 @@ fn a_class_an_enum_or_a_module_with_a_law_lowers_to_the_nodes_it_lowers_to_witho
 fn the_standard_library_module_names_its_own_namespace_as_any_module_does() {
     let binding = "import Sharp.System.Environment;\nimport Sharp.System.SystemEnvironment;\n\nmodule\n{\n    singleton Environment = SystemEnvironment;\n}\n";
     for (path, namespace, expected) in [
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Module.sharp", "Sharp", "ZVAL \"sharp\"\n"),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Module.sharp", "Sharp", "ZVAL \"sharp\"\n"),
         ("app/Module.sharp", "App", "ZVAL \"app\"\n"),
     ] {
         let code = format!("namespace {namespace};\n\n{binding}");
@@ -836,12 +836,12 @@ fn a_test_module_hands_its_bindings_to_the_container_for_the_class_its_file_decl
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n",
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+            include_str!("../../../../composer/app/Testing/Test.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+            include_str!("../../../../composer/app/Testing/Expect.sharp"),
         ),
     ];
     let file = |types: &str| {
@@ -908,12 +908,12 @@ fn a_test_files_class_starts_each_test_with_the_test_module_and_ends_it_after() 
         ("app/Mail/Mailer.sharp", "namespace App.Mail;\n\npublic effect abstract class Mailer\n{\n}\n"),
         ("app/Mail/FakeMailer.sharp", "namespace App.Mail;\n\npublic class FakeMailer : Mailer\n{\n}\n"),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+            include_str!("../../../../composer/app/Testing/Test.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+            include_str!("../../../../composer/app/Testing/Expect.sharp"),
         ),
     ];
     let file = |members: &str| {
@@ -971,12 +971,12 @@ fn a_test_class_with_a_main_constructor_declares_no_php_constructor() {
         ("app/Shop/Checkout.sharp", "namespace App.Shop;\n\npublic effect abstract class Checkout\n{\n}\n"),
         ("tests/Shop/FakeCheckout.sharp", "namespace App.Shop;\n\npublic class FakeCheckout : Checkout\n{\n}\n"),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+            include_str!("../../../../composer/app/Testing/Test.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+            include_str!("../../../../composer/app/Testing/Expect.sharp"),
         ),
     ];
     let code = "namespace App.Shop;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\nmodule : App.Shop\n{\n    transient Checkout = FakeCheckout;\n}\n\npublic class CheckoutTest\n{\n    public CheckoutTest(private Checkout checkout) { }\n\n    [Test]\n    public void uses() { Expect.require(this.checkout); }\n}\n";
@@ -3711,7 +3711,7 @@ fn get_or_null_to_set_and_to_list_lower_to_php_on_the_array() {
 fn parse_on_a_class_object_passes_the_result_type_it_gives() {
     // `ClassMembers.parse` alone, since the rest of `ClassMembers` reads types the test's library doesn't declare.
     let class_members = (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ClassMembers.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/ClassMembers.sharp",
         "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.parseAs uses none;\n\npublic static class ClassMembers\n{\n    extension<T>(Class<T> type)\n    {\n        public Result<T, ParseError> parse(Any? value)\n            => Internal.parseAs(type, value, false);\n    }\n}\n",
     );
     let code = method_with("void run(Class<Object> type)", "        let parsed = type.parse([:]);\n");
@@ -8591,7 +8591,7 @@ fn a_generic_call_carries_its_type_arguments_and_a_generic_method_its_metadata()
 #[test]
 fn a_collection_the_project_returns_from_plain_php_is_checked_element_by_element() {
     let body = Lowered(common::checked(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Report.sharp",
         "namespace Sharp;\n\nimport Lib.Calc;\n\nclass Report\n{\n    public int run()\n    {\n        let ints = Calc.ints();\n        let keyed = Calc.keyed();\n        let untyped = Calc.untyped();\n        let anything = Calc.anything();\n        let letters = global.str_split(\"ab\");\n        return 1;\n    }\n}\n",
         &[(
             "src/Lib/Calc.php",
@@ -14413,7 +14413,7 @@ fn a_call_through_a_namespace_is_a_call_of_its_plain_php_function() {
 #[test]
 fn a_list_a_vendored_call_gives_is_checked_element_by_element_and_a_built_ins_is_not() {
     let lowered = Lowered(common::checked(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Report.sharp",
         "namespace Sharp;\n\nimport Acme.Sizes;\n\nclass Report\n{\n    public int run(string text)\n    {\n        List<string> pieces = global.str_split(text);\n        List<int> sizes = Sizes.all();\n        return pieces.count() + sizes.count();\n    }\n}\n",
         &[(
             "vendor/acme/sizes/src/Sizes.php",
@@ -14476,7 +14476,7 @@ fn a_list_a_vendored_call_gives_is_checked_element_by_element_and_a_built_ins_is
 #[test]
 fn a_call_of_a_built_in_that_returns_its_failure_runs_without_its_warning() {
     let lowered = Lowered(common::checked(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Report.sharp",
         "namespace Sharp;\n\nimport Vendor.Pdf;\n\nclass Report\n{\n    public bool run(string text)\n    {\n        int size = global.strlen(text);\n        bool starts = global.str_starts_with(text, \"a\");\n        bool decoded = Pdf.decode(text) is string;\n        Any? called = global.call_user_func(global.strlen, text);\n        return global.iconv(\"UTF-8\", \"ASCII\", text) is string;\n    }\n}\n",
         &[(
             "src/Vendor/Pdf/functions.php",
@@ -14568,7 +14568,7 @@ fn a_call_of_a_built_in_that_returns_its_failure_runs_without_its_warning() {
 #[test]
 fn a_standard_library_call_of_a_built_in_method_that_returns_its_failure_runs_without_its_warning() {
     let lowered = Lowered(common::checked(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Packer.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Packer.sharp",
         "namespace Sharp;\n\nimport ReflectionMethod;\nimport ZipArchive;\n\nclass Packer\n{\n    public bool run(ZipArchive archive, ReflectionMethod method)\n    {\n        int count = archive.count();\n        Any? result = method.invoke(null);\n        Any? declared = method.getReturnType();\n        return archive.close();\n    }\n}\n",
         &[],
         lower,
@@ -14693,7 +14693,7 @@ fn exit_is_a_call_of_the_global_function_exit() {
     let halt = "namespace Sharp;\n\npublic class Halt\n{\n    public void run(int extra)\n    {\n        global.exit(extra);\n    }\n}\n";
 
     assert_eq!(
-        Lowered::named("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Halt.sharp", halt).body(),
+        Lowered::named("vendor/heyjordanparker/php-sharp-composer/app/Halt.sharp", halt).body(),
         indoc! {r#"
             STMT_LIST
               CALL
@@ -17104,7 +17104,7 @@ fn a_let_local_crosses_into_and_back_from_a_plain_php_reference_parameter() {
     let status =
         ("src/Lib/Status.php", "<?php namespace Lib; enum Status: string { case Open = 'open'; case Shut = 'shut'; }");
     let lowered = Lowered(common::checked(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Report.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Report.sharp",
         code,
         &[status],
         lower,
@@ -18615,7 +18615,7 @@ fn every_construct_of_the_slice_lowers_into_nodes_of_their_kinds_child_count() {
         ],
     );
     lowered.push(Lowered::named(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Text.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Text/Text.sharp",
         include_str!("../../semantics/tests/fixtures/library.sharp"),
     ));
 
@@ -18664,7 +18664,7 @@ fn form_names((path, code): (&str, &str)) -> Vec<String> {
 /// A standard library class whose methods each make one call of a plain PHP function, with a float, `true` and
 /// `false`, a named argument, and a spread, and whose methods from `starts` on branch on a parameter with a default.
 const CALLS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Calls.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Calls.sharp",
     "namespace Sharp;\n\npublic class Calls\n{\n    public static float remainder(float value) => global.fmod(value, 1.5);\n\n    public static string broken(string text) => global.nl2br(text, true);\n\n    public static string plain(string text) => global.nl2br(text, false);\n\n    public static string named(string text) => global.nl2br(text, use_xhtml: false);\n\n    public static string formatted(string format, List<int> values) => global.sprintf(format, ...values);\n\n    public static bool starts(string text, string prefix, bool folded = false) => folded ? global.str_starts_with(global.strtolower(text), global.strtolower(prefix)) : global.str_starts_with(text, prefix);\n\n    public static bool folds(string text, bool folded = false) => folded ? global.ctype_lower(text) : global.ctype_lower(global.strtolower(text) + text);\n\n    public static bool trues(string text, bool folded = true) => folded ? global.ctype_lower(text) : global.ctype_upper(text);\n\n    public static bool negated(string text, bool folded = false) => !folded ? global.ctype_lower(text) : global.ctype_upper(text);\n\n    public static string limited(string text, string? suffix = null) => suffix == null ? global.strtoupper(text) : global.strtoupper(text + suffix);\n\n    public static string shouted(string text, bool quiet = false)\n    {\n        if (!quiet) {\n            return global.strtoupper(text);\n        }\n        return global.strtolower(text);\n    }\n\n    public static string sized(string text, int width = 3) => width > 2 ? global.strtoupper(text) : global.strtolower(text);\n\n    public static string wrapped(string text, bool loud = false) => (loud ? global.strtoupper(text) : global.strtolower(text));\n\n    public static string spoken(string text, bool quiet = false)\n    {\n        if (quiet) {\n            return global.strtolower(text);\n        } else if (!(quiet)) {\n            return global.strtoupper(text);\n        }\n        return global.strtolower(text);\n    }\n\n    public static string muted(string text, bool quiet = false)\n    {\n        if (quiet) {\n            return global.strtolower(text);\n        }\n        return global.strtoupper(text);\n    }\n\n    public static string reversed(string text, string? suffix = null) => null == suffix ? global.strtoupper(text) : global.strtoupper(text + suffix);\n\n    public static string capped(string text, int count = 3) => count == global.PHP_INT_MAX ? global.strtoupper(text) : global.strtolower(text);\n}\n",
 );
 
@@ -18758,7 +18758,7 @@ fn a_list_member_with_a_type_argument_php_sharp_cannot_write_passes_none() {
             "namespace Sharp;\n\npublic static class Summed\n{{\n    public static int|float run(List<int> numbers) => global.array_sum({call});\n}}\n"
         );
 
-        Lowered::named("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Summed.sharp", &code).body_of("run")
+        Lowered::named("vendor/heyjordanparker/php-sharp-composer/app/Summed.sharp", &code).body_of("run")
     };
 
     let inlined = lowered("numbers.map(n => n * 2)");
@@ -18775,7 +18775,7 @@ fn a_void_method_gives_an_inline_form_and_a_constructor_none() {
     let code = "namespace Sharp;\n\npublic class Counter\n{\n    private string name;\n\n    public Counter(string name) => this.name = name;\n\n    public static void log(string text) => global.error_log(text);\n}\n";
 
     assert_eq!(
-        form_names(("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Counter.sharp", code)),
+        form_names(("vendor/heyjordanparker/php-sharp-composer/app/Counter.sharp", code)),
         ["Sharp\\Counter::log"]
     );
 }
@@ -18786,7 +18786,7 @@ fn a_void_method_gives_an_inline_form_and_a_constructor_none() {
 fn a_method_that_runs_position_current_gives_no_inline_form() {
     assert_eq!(
         form_names((
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Here.sharp",
+            "vendor/heyjordanparker/php-sharp-composer/app/Here.sharp",
             "namespace Sharp;\n\npublic class Here\n{\n    public static Position now() => Position.current();\n\n    public static string capitalized(string text) => global.ucfirst(text);\n}\n"
         )),
         ["Sharp\\Here::capitalized"]
@@ -18820,7 +18820,7 @@ fn a_form_that_reads_its_slots_in_order_first_inlines_with_any_arguments() {
 
 /// `Sharp\Padding` at the standard library's path, with a method whose body reads PHP's constant `STR_PAD_LEFT`.
 const PADDING: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Padding.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Padding.sharp",
     "namespace Sharp;\n\npublic class Padding\n{\n    public static string left(string text, int width) => global.str_pad(text, width, \" \", global.STR_PAD_LEFT);\n\n    public static string after(string text, int start) => global.substr(text, start, null);\n}\n",
 );
 
@@ -20834,7 +20834,7 @@ fn an_extension_member_passes_a_named_argument_by_its_name() {
 /// `Sharp\Text\TextExtensions` at the standard library's path, beside a constant: its extension on `string` wraps
 /// `trim` with a method, `strlen` with a computed property and `mb_strtoupper` with a method whose block returns it.
 const TEXT_EXTENSIONS: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/TextExtensions.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Text/TextExtensions.sharp",
     "namespace Sharp.Text;\n\npublic static class TextExtensions\n{\n    public const int LIMIT = 80;\n\n    extension(string text)\n    {\n        public string tidy() => global.trim(text);\n\n        public int length => global.strlen(text);\n\n        public string shout()\n        {\n            return global.mb_strtoupper(text, \"UTF-8\");\n        }\n    }\n}\n",
 );
 
@@ -21020,11 +21020,11 @@ fn a_static_member_read_in_an_enum_case_value_is_an_error() {
 /// The standard library's `Result` and `Error`, and an enum of failures that implements `Error`, spec section 31.
 const RESULTS: [(&str, &str); 3] = [
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Result.sharp",
         "namespace Sharp;\n\npublic enum Result<out T, out TError : Error>\n{\n    case Ok(T value);\n    case Err(TError error);\n}\n",
     ),
     (
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Error.sharp",
         "namespace Sharp;\n\npublic interface Error { string message { get; } }\n",
     ),
     (

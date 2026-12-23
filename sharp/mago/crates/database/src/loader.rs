@@ -2168,9 +2168,9 @@ mod tests {
             r#"{"name": "heyjordanparker/php-sharp-composer"}"#,
         );
         create_test_file(&temp_dir, &format!("{library}/autoload.php"), "<?php");
-        create_test_file(&temp_dir, &format!("{library}/library/Sharp/Text/Text.sharp"), "");
-        create_test_file(&temp_dir, &format!("{library}/library/Sharp/Text/Slug.sharp"), "");
-        create_test_file(&temp_dir, &format!("{library}/library/Sharp/Text.sharp"), "");
+        create_test_file(&temp_dir, &format!("{library}/app/Text/Text.sharp"), "");
+        create_test_file(&temp_dir, &format!("{library}/app/Text/Slug.sharp"), "");
+        create_test_file(&temp_dir, &format!("{library}/app/Text.sharp"), "");
         create_test_file(&temp_dir, &format!("{library}/vendor/acme/tools/composer.json"), r#"{"name": "acme/tools"}"#);
         create_test_file(&temp_dir, &format!("{library}/vendor/acme/tools/Sharp/Tools.sharp"), "");
 
@@ -2185,9 +2185,9 @@ mod tests {
         assert_eq!(
             in_library,
             [
-                format!("{library}/library/Sharp/Text.sharp"),
-                format!("{library}/library/Sharp/Text/Slug.sharp"),
-                format!("{library}/library/Sharp/Text/Text.sharp"),
+                format!("{library}/app/Text.sharp"),
+                format!("{library}/app/Text/Slug.sharp"),
+                format!("{library}/app/Text/Text.sharp"),
             ]
         );
     }
@@ -2203,7 +2203,7 @@ mod tests {
                 &format!("{package}/composer.json"),
                 r#"{"name": "heyjordanparker/php-sharp-composer"}"#,
             );
-            create_test_file(&temp_dir, &format!("{package}/library/Sharp/Text.sharp"), "");
+            create_test_file(&temp_dir, &format!("{package}/app/Text.sharp"), "");
         }
 
         let mut config = create_test_config(&temp_dir, vec!["src"], vec!["vendor"]);
@@ -2216,14 +2216,14 @@ mod tests {
         assert_eq!(
             [first.as_path(), second.as_path()],
             [
-                Path::new("src/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"),
-                Path::new("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"),
+                Path::new("src/heyjordanparker/php-sharp-composer/app/Text.sharp"),
+                Path::new("vendor/heyjordanparker/php-sharp-composer/app/Text.sharp"),
             ]
         );
         assert_eq!(
             error.to_string(),
-            "`src/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` and \
-             `vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp` are two copies of one package. \
+            "`src/heyjordanparker/php-sharp-composer/app/Text.sharp` and \
+             `vendor/heyjordanparker/php-sharp-composer/app/Text.sharp` are two copies of one package. \
              Keep one."
         );
     }
@@ -2242,7 +2242,7 @@ mod tests {
                 &format!("{package}/composer.json"),
                 r#"{"name": "heyjordanparker/php-sharp-composer"}"#,
             );
-            create_test_file(&temp_dir, &format!("{package}/library/Sharp/Text.sharp"), "");
+            create_test_file(&temp_dir, &format!("{package}/app/Text.sharp"), "");
         }
         create_test_file(&temp_dir, "worktrees/w/.git", "gitdir: ../../.git/worktrees/w\n");
         create_test_file(&temp_dir, "worktrees/w/src/Page.sharp", "");
@@ -2259,7 +2259,7 @@ mod tests {
 
         assert_eq!(
             names,
-            ["vendor/acme/tool/src/Tool.sharp", "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp"]
+            ["vendor/acme/tool/src/Tool.sharp", "vendor/heyjordanparker/php-sharp-composer/app/Text.sharp"]
         );
     }
 
@@ -2284,7 +2284,7 @@ mod tests {
             "vendor/heyjordanparker/php-sharp-composer/composer.json",
             &format!(r#"{{"name": "{STANDARD_LIBRARY_PACKAGE}", "type": "composer-plugin"}}"#),
         );
-        create_test_file(&temp_dir, "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp", "");
+        create_test_file(&temp_dir, "vendor/heyjordanparker/php-sharp-composer/app/Text.sharp", "");
         create_test_file(&temp_dir, "vendor/acme/tools/composer.json", r#"{"name": "acme/tools"}"#);
         create_test_file(&temp_dir, "vendor/acme/tools/src/Tools.sharp", "");
         create_test_file(&temp_dir, "vendor/acme/bare/Bare.sharp", "");

@@ -42,7 +42,7 @@ return [
     'App\\' => [dirname(__DIR__, 2) . '/app'],
     'Acme\\Adapter\\' => [dirname(__DIR__) . '/acme/adapter/src'],
     'Psr\\Container\\' => [dirname(__DIR__) . '/psr/container/src'],
-    'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/library/Sharp'],
+    'Sharp\\' => [dirname(__DIR__) . '/heyjordanparker/php-sharp-composer/app'],
 ];
 PHP,
     'adapter.php' => <<<'PHP'

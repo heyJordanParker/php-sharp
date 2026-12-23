@@ -6,7 +6,7 @@ Spec section 29, lines 3688 to 3997 of `docs/spec.md` on master `849232f4e1`, wi
 
 **Superseded in part by [decision 83](../../decisions/083-php-through-the-standard-library.md):** `global.` does not exist in PHP# code, and a bare call of a PHP function or a bare PHP constant names nothing, as a misspelled name does. Every `global.` call in user code below is the error an unknown name gets, and every message that names a member to write in place of a PHP function is gone, with the checker's table of replacements (`REPLACEMENTS`, `WRAPPED_CLASSES`) and the functions that read it.
 
-**Superseded in part by the standard library's collection members:** the engine has no `Sharp\Collection` and no PHP# method-call opcode. Every `List`, `Map`, `Set` and `Iterable` method is a member of the `ListMembers`, `MapMembers`, `SetMembers` or `IterableMembers` extension block in `sharp/composer/library/Sharp`, which calls a `Sharp\Internal` engine function or the engine's `Sharp\Internal\Sequence`, and a member that changes the collection takes it by `ref`. `map[key] = value` runs the `Map`'s `set`, as `list[i] = v` runs the `List`'s. A `Map`'s `filter` runs as `Sharp\Internal\filterEntries`, and `filterValues` and `delete` exist nowhere. Every `Sharp\Collection` method, `IterableMethods` class, `Sharp\Sequence` name, `sharp_collection_*` function, `ZEND_METHOD_CALL_SHARP` mark and `zend_compile_sharp_receiver` arm below describes the engine before that change.
+**Superseded in part by the standard library's collection members:** the engine has no `Sharp\Collection` and no PHP# method-call opcode. Every `List`, `Map`, `Set` and `Iterable` method is a member of the `ListMembers`, `MapMembers`, `SetMembers` or `IterableMembers` extension block in `sharp/composer/app`, which calls a `Sharp\Internal` engine function or the engine's `Sharp\Internal\Sequence`, and a member that changes the collection takes it by `ref`. `map[key] = value` runs the `Map`'s `set`, as `list[i] = v` runs the `List`'s. A `Map`'s `filter` runs as `Sharp\Internal\filterEntries`, and `filterValues` and `delete` exist nowhere. Every `Sharp\Collection` method, `IterableMethods` class, `Sharp\Sequence` name, `sharp_collection_*` function, `ZEND_METHOD_CALL_SHARP` mark and `zend_compile_sharp_receiver` arm below describes the engine before that change.
 
 **Superseded in part by the effects' abstract boundaries:** every effect is an `effect abstract` class that declares its members, and code has the effect by the type it holds. An `effect class` that isn't abstract extends one, as its real implementation, and only a module binding creates it: each standard effect's is `System<Effect>`, as `SystemHttp`, which the standard library's `Module.sharp` binds. A class that extends one without `effect` is a fake, created anywhere, and `Sharp.Testing` holds one per standard effect, as `FakeHttp`. Every `effect class` below that extends no abstract effect class is now a compile error, every `new` of a standard effect class names its `System<Effect>`, and `Clock.fixed` and `Random`'s seed are gone, replaced by `FakeClock` and `FakeRandom`.
 
@@ -140,7 +140,7 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 
 | Line | Rule | State on master | Mechanism | Reuses |
 |---|---|---|---|---|
-| 3746 to 3757 | Ten effect classes replace PHP's built-ins | Missing for nine: only `Environment.sharp` declares an `effect class`. `uses Files` resolves to a name in `NAMED_EFFECTS` with no class | Nine effect classes and seven types in `sharp/composer/library/Sharp/`, decision 1 | `29-effect-classes.md`, `Environment.sharp` |
+| 3746 to 3757 | Ten effect classes replace PHP's built-ins | Missing for nine: only `Environment.sharp` declares an `effect class`. `uses Files` resolves to a name in `NAMED_EFFECTS` with no class | Nine effect classes and seven types in `sharp/composer/app/`, decision 1 | `29-effect-classes.md`, `Environment.sharp` |
 | 3759 | A replaced function called directly names the method | Wrong: `time()` gets "write `global.time(…)`", which is the plain PHP call | `REPLACEMENTS` rows, decision 8 | `report_bare_function_call`, `member_form` |
 | 3759 | Creating a built-in class the library replaces is refused, naming the member to use | Silently accepted: `new DateTime().format("Y")` compiles | `wrapped-class` at `new` and a static factory, decision 4 | `member_form`, `wrapped-function`'s shape |
 | 3761 to 3801 | `pure-interface`: `greet` is pure, `remember` has `Files`, `FileFormatter.format` is refused | Fails: "Cannot find type `Files`" | `Sharp.Files`. The refusal itself already holds: `ClockShape.area` and `Loud.name` show it | `implementations_must_fit_their_declarations` |
@@ -232,7 +232,7 @@ The states are **works**, **refused** (rejected, with the message noted), **sile
 
 | Name | Where | What it is |
 |---|---|---|
-| `Clock`, `Random`, `Console`, `Process`, `Files`, `Http`, `Cache`, `Mail`, `Database` | `sharp/composer/library/Sharp/` | The spec's names. Members as `29-effect-classes.md` lists them |
+| `Clock`, `Random`, `Console`, `Process`, `Files`, `Http`, `Cache`, `Mail`, `Database` | `sharp/composer/app/` | The spec's names. Members as `29-effect-classes.md` lists them |
 | `Duration`, `HttpMethod`, `HttpRequest`, `HttpResponse`, `ProcessResult`, `MailAddress`, `MailMessage` | `Sharp.Time`, `Sharp.Net`, `Sharp` | As `29-effect-classes.md` lists them |
 | `effect-object-outside-module` | `IssueCode::EffectObjectOutsideModule` | Line 3871 |
 | `wrapped-class` | `IssueCode::WrappedClass` | Line 3759 |
@@ -279,7 +279,7 @@ sharp/mago/
 ├── crates/semantics/tests/sharp.rs     <- the superglobal rows
 └── crates/sharp-lean/src/translate/body.rs  <- decision 9: a List, a lambda, map, filter and count in Lean
 sharp/bin/builtins                      <- declares every built-in exception class (decision 10)
-sharp/composer/library/Sharp/
+sharp/composer/app/
 ├── Builtins.sharp                      <- regenerated: an extern for each built-in exception class
 ├── Clock.sharp  Random.sharp  Console.sharp  Process.sharp  Files.sharp
 ├── Http.sharp  Cache.sharp  Mail.sharp  Database.sharp  ProcessResult.sharp   <- new (decision 1)

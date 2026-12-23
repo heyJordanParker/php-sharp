@@ -113,14 +113,14 @@ $files = [
         SHARP,
 ];
 // typeof(X).attributes<T>() is a member of a class value, which the library declares with the types it gives.
-$files += ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/library/"]}}'] + library_sources($library);
+$files += ['composer.json' => '{"type": "library", "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/app/"]}}'] + library_sources($library);
 $root = compile_project('extern-attributes', $files);
 
 foreach (['Group', 'AsEventListener', 'Plain', 'Mailer', 'functions'] as $class) {
     require "$root/vendor/acme/events/$class.php";
 }
 foreach (['ClassMembers', 'ListMembers', 'Method', 'Parameter', 'Visibility'] as $class) {
-    require library_folder() . "/library/Sharp/$class.sharp";
+    require library_folder() . "/app/$class.sharp";
 }
 require "$root/app/Demo/Reader.sharp";
 

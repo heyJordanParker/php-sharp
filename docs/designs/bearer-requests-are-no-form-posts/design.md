@@ -21,7 +21,7 @@ I sent these to a new web project on the released 0.24.125:
 
 ## Sharp.Net
 
-`sharp/composer/library/Sharp/Net`.
+`sharp/composer/app/Net`.
 
 ### Capabilities
 

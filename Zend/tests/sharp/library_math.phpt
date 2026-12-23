@@ -3,10 +3,10 @@ A PHP# class calls every method of Math, which call the PHP functions of their o
 --FILE--
 <?php
 // Sharp.Math and the PHP# class that calls it, which library_math.phpt requires and library_math_preload.phpt preloads.
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/ArgumentException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/DivideByZeroException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/OverflowException.sharp';
-require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/ArgumentException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/DivideByZeroException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/OverflowException.sharp';
+require __DIR__ . '/vendor/heyjordanparker/php-sharp-composer/app/Math.sharp';
 require __DIR__ . '/Demo/MathCalls.sharp';
 
 use Demo\MathCalls;

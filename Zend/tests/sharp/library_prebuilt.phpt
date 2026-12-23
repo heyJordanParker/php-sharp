@@ -18,8 +18,8 @@ Sharp\Internal\drive($basket->sell('pie', 3));
 echo implode(', ', Basket::$log), "\n";
 echo $basket->counted(), "\n";
 $library = 'vendor/heyjordanparker/php-sharp-composer';
-echo zend_test_sharp_generation_read(__DIR__, "$library/library/Sharp/Encoding/Json.sharpc") !== null ? "The project compiled the library.\n" : "The project compiled no file of the library.\n";
-echo zend_test_sharp_generation_read(__DIR__ . "/$library", 'library/Sharp/Encoding/Json.sharpc') !== null ? "The library's package holds its compiled files.\n" : "The library's package holds no compiled file.\n";
+echo zend_test_sharp_generation_read(__DIR__, "$library/app/Encoding/Json.sharpc") !== null ? "The project compiled the library.\n" : "The project compiled no file of the library.\n";
+echo zend_test_sharp_generation_read(__DIR__ . "/$library", 'app/Encoding/Json.sharpc') !== null ? "The library's package holds its compiled files.\n" : "The library's package holds no compiled file.\n";
 ?>
 --EXPECT--
 heard tea, watched 2, heard cake, watched 1, heard pie

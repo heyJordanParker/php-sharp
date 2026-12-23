@@ -20,7 +20,7 @@ fn codex_flags() -> BTreeMap<String, u32> {
 
 fn library_flags() -> BTreeMap<String, u32> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../composer/library/Sharp/Analysis/Analyzer/Metadata/MetadataFlags.sharp");
+        .join("../../../composer/app/Analysis/Analyzer/Metadata/MetadataFlags.sharp");
     let source = std::fs::read_to_string(&path).expect("the library declares MetadataFlags");
 
     source

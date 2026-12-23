@@ -135,7 +135,7 @@ Probe\Point => app/Point.sharp
 Probe\Shows => app/Shows.sharp
 Probe\Shows\Defaults => app/Shows.sharp
 Probe\Switched => app/Switched.sharp
-Sharp\Text\StringMembers => <library>/library/Sharp/Text/StringMembers.sharp
+Sharp\Text\StringMembers => <library>/app/Text/StringMembers.sharp
 Probe\Lamp: loads
 Probe\Point: loads
 Probe\Shows: loads

@@ -25,10 +25,10 @@ $body
 SHARP;
 
 // A program's main may return the library's Result, whose Err holds a Sharp.Error.
-$library = dirname(__DIR__, 3) . '/sharp/composer/library/Sharp';
+$library = dirname(__DIR__, 3) . '/sharp/composer/app';
 $root = program_project('program-exit-codes', 'vendor', [
-    'vendor/heyjordanparker/php-sharp-composer/library/Sharp/Result.sharp' => file_get_contents("$library/Result.sharp"),
-    'vendor/heyjordanparker/php-sharp-composer/library/Sharp/Error.sharp' => file_get_contents("$library/Error.sharp"),
+    'vendor/heyjordanparker/php-sharp-composer/app/Result.sharp' => file_get_contents("$library/Result.sharp"),
+    'vendor/heyjordanparker/php-sharp-composer/app/Error.sharp' => file_get_contents("$library/Error.sharp"),
     'app/Console/Quiet.sharp' => $program('Quiet', 'void', '        this.environment.arguments().count();'),
     'app/Console/Done.sharp' => $program('Done', 'ExitCode', '        return ExitCode.success;'),
     'app/Console/ImportError.sharp' => "namespace App.Console;\n\nimport Sharp.Error;\n\ninternal class ImportError : Error\n{\n    public ImportError(public string message { get; }) { }\n}\n",

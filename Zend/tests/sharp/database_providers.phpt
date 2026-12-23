@@ -12,7 +12,7 @@ function watching(string $name, string $uses): void
 {
     $library = 'vendor/heyjordanparker/php-sharp-composer';
     $files = [
-        'composer.json' => '{"type": "library", "require": {"heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/library/"]}}',
+        'composer.json' => '{"type": "library", "require": {"heyjordanparker/php-sharp-composer": "*"}, "autoload": {"classmap": ["./", "vendor/heyjordanparker/php-sharp-composer/app/"]}}',
         "$library/composer.json" => '{"name": "heyjordanparker/php-sharp-composer"}',
         'Demo/OrderWatcher.sharp' => file_get_contents(__DIR__ . '/Demo/OrderWatcher.sharp'),
         'Demo/Watching.sharp' => <<<SHARP

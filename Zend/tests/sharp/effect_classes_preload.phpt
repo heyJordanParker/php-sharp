@@ -21,11 +21,11 @@ if (!class_exists(Sharp\Time\Clock::class, false)) {
     require TESTS . '/vendor/composer/ClassLoader.php';
     $package = TESTS . '/vendor/heyjordanparker/php-sharp-composer';
     $loader = new Composer\Autoload\ClassLoader(TESTS . '/vendor');
-    $loader->setPsr4('Sharp\\', "$package/library/Sharp");
+    $loader->setPsr4('Sharp\\', "$package/app");
     $loader->register();
     require "$package/autoload.php";
-    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/library/Sharp", FilesystemIterator::SKIP_DOTS)) as $file) {
-        $name = substr($file->getPathname(), strlen("$package/library/Sharp/"), -strlen('.sharp'));
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$package/app", FilesystemIterator::SKIP_DOTS)) as $file) {
+        $name = substr($file->getPathname(), strlen("$package/app/"), -strlen('.sharp'));
         if (!str_starts_with($name, 'Analysis/') && !str_starts_with($name, 'Psr/')) {
             class_exists('Sharp\\' . strtr($name, '/', '\\'));
         }

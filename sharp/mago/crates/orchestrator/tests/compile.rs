@@ -65,7 +65,7 @@ fn prelude() -> (CodebaseMetadata, SymbolReferences) {
 /// The standard library's `Sharp\System\Environment`, the abstract effect class of the effect `Environment`, at
 /// the library's path, with its `currentDirectory`.
 const ENVIRONMENT: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/System/Environment.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/System/Environment.sharp",
     "namespace Sharp.System;\n\npublic effect abstract class Environment\n{\n    public abstract string currentDirectory();\n}\n",
 );
 
@@ -831,7 +831,7 @@ fn a_file_that_names_an_alias_of_its_own_namespace_with_no_import_lists_the_file
 fn a_polyfill_of_a_built_in_function_is_no_input_and_one_of_a_library_function_is() {
     let database = project(&[
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/StringMembers.sharp",
+            "vendor/heyjordanparker/php-sharp-composer/app/Text/StringMembers.sharp",
             "namespace Sharp.Text;\n\npublic static class StringMembers\n{\n    extension(string text)\n    {\n        public bool startsWith(string prefix) => global.str_starts_with(text, prefix);\n    }\n}\n",
         ),
         (
@@ -1026,7 +1026,7 @@ fn an_inherited_member_is_read_from_the_class_that_declares_it() {
 
 const TEXT: &str = "namespace Sharp;\n\nextern global.ucfirst uses none;\n\npublic class Text\n{\n    public static string capitalized(string text) => global.ucfirst(text);\n}\n";
 const TITLE: &str = "namespace App;\n\nimport Sharp.Text;\n\npublic class Title\n{\n    public string of(string name)\n    {\n        return Text.capitalized(name);\n    }\n}\n";
-const TEXT_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text.sharp";
+const TEXT_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/app/Text.sharp";
 
 #[test]
 fn a_caller_inlines_the_library_form_and_a_library_body_edit_changes_its_key() {
@@ -1043,9 +1043,9 @@ fn a_caller_inlines_the_library_form_and_a_library_body_edit_changes_its_key() {
     assert_ne!(compiled_key(title), compiled_key(accepted(&after, "app/Title.sharp")));
 }
 
-const MAP_MEMBERS_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/MapMembers.sharp";
+const MAP_MEMBERS_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/app/MapMembers.sharp";
 const MAP_MEMBERS: &str = "namespace Sharp;\n\nimport Sharp.Internal;\n\nextern Internal.containsKey uses none;\n\npublic static class MapMembers\n{\n    extension<TKey, TValue>(Map<TKey, TValue> map)\n    {\n        public bool has(TKey key) => Internal.containsKey(map, key);\n    }\n}\n";
-const PROBE_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Probe.sharp";
+const PROBE_PATH: &str = "vendor/heyjordanparker/php-sharp-composer/app/Probe.sharp";
 const PROBE: &str = "namespace Sharp;\n\npublic class Probe\n{\n    public bool found(Map<string, string> map, string key) => map.has(key);\n}\n";
 
 /// A standard library file's call of a member whose body is one call of an engine function runs as that call, as a
@@ -1082,8 +1082,8 @@ fn the_library_forms_come_only_from_the_library_files_the_compile_accepts() {
     let words = "namespace Sharp;\n\npublic class Words\n{\n    public static string loud(string text) => global.ucfirst(text);\n\n    public int wrong() => \"one\";\n}\n";
     let quiet = "namespace Sharp;\n\npublic class Quiet\n{\n    public static string low(string text) => global.lcfirst(text);\n}\n";
     let mut database =
-        project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Words.sharp", words)]);
-    let name = "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Quiet.sharp";
+        project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/app/Words.sharp", words)]);
+    let name = "vendor/heyjordanparker/php-sharp-composer/app/Quiet.sharp";
     let mut packaged = File::new(
         Cow::Borrowed(name.as_bytes()),
         FileType::Vendored,
@@ -1103,7 +1103,7 @@ fn the_library_forms_come_only_from_the_library_files_the_compile_accepts() {
         .collect();
     assert_eq!(members, ["Sharp\\Text::capitalized"]);
     assert!(matches!(
-        compiled["vendor/heyjordanparker/php-sharp-composer/library/Sharp/Words.sharp"],
+        compiled["vendor/heyjordanparker/php-sharp-composer/app/Words.sharp"],
         Compilation::Refused(_)
     ));
     assert!(!compiled.contains_key(name));
@@ -1117,7 +1117,7 @@ fn two_compiles_of_the_same_library_write_the_same_codex() {
     let library: Vec<(String, String)> = (0..12)
         .map(|index| {
             (
-                format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
+                format!("vendor/heyjordanparker/php-sharp-composer/app/Part{index}.sharp"),
                 format!(
                     "namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"
                 ),
@@ -1142,7 +1142,7 @@ fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch
     let library: Vec<(String, String)> = (0..13)
         .map(|index| {
             (
-                format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{index}.sharp"),
+                format!("vendor/heyjordanparker/php-sharp-composer/app/Part{index}.sharp"),
                 format!(
                     "namespace Sharp;\n\npublic class Part{index}\n{{\n    public static int value() => {index};\n}}\n"
                 ),
@@ -1170,7 +1170,7 @@ fn an_incremental_compile_of_the_library_writes_the_codex_a_compile_from_scratch
 fn a_library_file_whose_lowering_panics_fails_the_library_forms_with_the_internal_compiler_error() {
     let menu = "namespace Sharp;\n\npublic class Menu\n{\n    public static async void names()\n    {\n        await emit new Menu();\n    }\n}\n";
     let database =
-        project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Menu.sharp", menu)]);
+        project(&[(TEXT_PATH, TEXT), ("vendor/heyjordanparker/php-sharp-composer/app/Menu.sharp", menu)]);
     let mut service = analyzed(&database);
 
     let Err(OrchestratorError::General(message)) = service.standard_library_forms(|_| IssueCollection::default())
@@ -1180,7 +1180,7 @@ fn a_library_file_whose_lowering_panics_fails_the_library_forms_with_the_interna
 
     assert_eq!(
         message,
-        "Internal compiler error: the lowering of vendor/heyjordanparker/php-sharp-composer/library/Sharp/Menu.sharp panicked: internal error: entered unreachable code: the checker refuses an `emit` in a project without a dispatcher"
+        "Internal compiler error: the lowering of vendor/heyjordanparker/php-sharp-composer/app/Menu.sharp panicked: internal error: entered unreachable code: the checker refuses an `emit` in a project without a dispatcher"
     );
 }
 
@@ -1670,7 +1670,7 @@ fn a_body_edit_above_a_too_wide_member_reports_it_on_its_own_line() {
 
 /// A class of the standard library that no project names.
 const SLUG: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Slug.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Text/Slug.sharp",
     "namespace Sharp.Text;\n\npublic class Slug\n{\n    public string text() => \"\";\n}\n",
 );
 
@@ -1722,7 +1722,7 @@ fn decoded(stored: &[(String, Shared<ClassLikeMetadata>)]) -> Vec<&str> {
 
 /// A class of the standard library with a law, which a compile's law walk starts from.
 const RATIO: (&str, &str) = (
-    "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Math/Ratio.sharp",
+    "vendor/heyjordanparker/php-sharp-composer/app/Math/Ratio.sharp",
     "namespace Sharp.Math;\n\npublic class Ratio\n{\n    public static int kept(int a) => a;\n\n    law keeps(int a) => Ratio.kept(a) == a;\n}\n",
 );
 
@@ -2087,7 +2087,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
         Ok(refusals(&translations, errored))
     };
     let library = project(&[(
-        "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part0.sharp",
+        "vendor/heyjordanparker/php-sharp-composer/app/Part0.sharp",
         "namespace Sharp;\n\npublic class Part0\n{\n    public static int value() => 0;\n}\n",
     )]);
     let bytes = analyzed(&library)
@@ -3138,12 +3138,12 @@ fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_serv
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule : App.Shop\n{\n    singleton Mailer = SmtpMailer;\n}\n",
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Test.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Test.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Test.sharp",
+            include_str!("../../../../composer/app/Testing/Test.sharp"),
         ),
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/Testing/Expect.sharp",
-            include_str!("../../../../composer/library/Sharp/Testing/Expect.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/Testing/Expect.sharp",
+            include_str!("../../../../composer/app/Testing/Expect.sharp"),
         ),
         (
             "tests/Shop/PanelTest.sharp",
@@ -4007,7 +4007,7 @@ fn a_compile_after_the_namespace_gains_or_loses_an_extension_that_shadows_a_defa
     };
     let report = "namespace App;\n\npublic class Report\n{\n    public string text(string name) => name.shout();\n}\n";
     let alone = vec![
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Words.sharp", words.to_string()),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Text/Words.sharp", words.to_string()),
         ("app/App/Report.sharp", report.to_string()),
     ];
     let beside = |receiver: &str| {
@@ -4152,11 +4152,11 @@ fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as
     let packaged = "vendor/acme/shapes/src/Report.sharp";
     let database = project(&[
         (
-            "vendor/heyjordanparker/php-sharp-composer/library/Sharp/ListMembers.sharp",
-            include_str!("../../../../composer/library/Sharp/ListMembers.sharp"),
+            "vendor/heyjordanparker/php-sharp-composer/app/ListMembers.sharp",
+            include_str!("../../../../composer/app/ListMembers.sharp"),
         ),
         ("app/App/Listed.sharp", listed),
-        ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Text/Words.sharp", words),
+        ("vendor/heyjordanparker/php-sharp-composer/app/Text/Words.sharp", words),
         ("app/App/Report.sharp", report),
         ("app/App/Plain.sharp", plain),
         ("app/App/Model.php", "<?php\n\nnamespace App;\n\nclass Model\n{\n}\n"),
@@ -4193,7 +4193,7 @@ fn a_file_whose_code_reaches_an_extension_lists_the_sharp_files_of_its_folder_as
 fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
     let part = |number: usize, body: &str| {
         (
-            format!("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Part{number}.sharp"),
+            format!("vendor/heyjordanparker/php-sharp-composer/app/Part{number}.sharp"),
             format!(
                 "namespace Sharp;\n\npublic class Part{number}\n{{\n    public static int value() => {body};\n}}\n"
             ),
