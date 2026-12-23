@@ -48,6 +48,16 @@ $cart->add($line);
 echo $cart->total();
 ```
 
+## Install
+
+On macOS on Apple silicon, and on glibc Linux on arm64 and x86_64:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/heyJordanParker/php-sharp/master/sharp/mago/scripts/install.sh | bash
+```
+
+It puts the newest release in `~/.local/share/sharp`, with `sharp` linked from `/usr/local/bin`. Run it again to update.
+
 ## Language
 
 - [docs/spec.md](docs/spec.md) states every rule of the language.

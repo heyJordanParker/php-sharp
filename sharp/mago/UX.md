@@ -1,5 +1,9 @@
 # Terminal
 
+## Install PHP#
+Sees: the README's install command prints the release it installs, "Checksum verified", "Installation complete!", and exits 0. A download or checksum that fails prints why, exits 1 and leaves the old install working.
+Goes to: `sharp` in the shell.
+
 ## Create a project
 Sees: `sharp new web shop` or `sharp new console cli` prints "Created shop." or "Created cli.", and exits 0.
 Goes to: the new project's folder.

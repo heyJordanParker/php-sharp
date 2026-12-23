@@ -3,7 +3,9 @@
 set -euo pipefail
 
 REPO="heyJordanParker/php-sharp"
-BIN_NAME="mago"
+BIN_NAME="sharp"
+INSTALL_ROOT="$HOME/.local/share/sharp"
+STAGING=""
 TMP_DIR=$(mktemp -d)
 NEW_ISSUE="https://github.com/heyJordanParker/php-sharp/issues/new"
 INSTALL_DIR=""
@@ -18,6 +20,9 @@ function separator() {
 
 function cleanup() {
     rm -rf "$TMP_DIR";
+    if [ -n "$STAGING" ]; then
+      rm -rf "$STAGING"
+    fi
 }
 
 trap cleanup EXIT
@@ -31,8 +36,8 @@ function fail() {
   exit 1
 }
 
-blue "Welcome to the Mago Installer!"
-blue "This script will download and install Mago for your system."
+blue "Welcome to the PHP# Installer!"
+blue "This script will download and install sharp for your system."
 echo
 yellow "If you encounter any issues, please open a GitHub issue at ${NEW_ISSUE}."
 
@@ -95,7 +100,7 @@ green "Detecting your system configuration..."
 arch=$(uname -m)
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 
-# A release publishes mago for macOS on Apple silicon and for glibc Linux on arm64 and x86_64, the platforms PHP# runs
+# A release publishes sharp for macOS on Apple silicon and for glibc Linux on arm64 and x86_64, the platforms PHP# runs
 # on. A Linux whose ldd names musl, such as Alpine, has no build, and one without ldd takes the glibc build.
 case "$arch" in
   x86_64 | amd64)
@@ -105,25 +110,25 @@ case "$arch" in
     arch="aarch64"
     ;;
   *)
-    fail "No mago release has a binary for ${arch}: it builds for arm64 and x86_64."
+    fail "No PHP# release has a binary for ${arch}: it builds for arm64 and x86_64."
     ;;
 esac
 
 case "$os" in
   darwin)
     if [ "$arch" != aarch64 ]; then
-      fail "No mago release has a binary for Intel macOS: it builds for macOS on Apple silicon."
+      fail "No PHP# release has a binary for Intel macOS: it builds for macOS on Apple silicon."
     fi
     target_triple="aarch64-apple-darwin"
     ;;
   linux)
     if command -v ldd > /dev/null && ldd --version 2>&1 | grep -q "musl"; then
-      fail "No mago release has a binary for musl Linux, such as Alpine: it builds for glibc Linux."
+      fail "No PHP# release has a binary for musl Linux, such as Alpine: it builds for glibc Linux."
     fi
     target_triple="${arch}-unknown-linux-gnu"
     ;;
   *)
-    fail "No mago release has a binary for ${os}: it builds for macOS and Linux."
+    fail "No PHP# release has a binary for ${os}: it builds for macOS and Linux."
     ;;
 esac
 
@@ -166,7 +171,8 @@ else
     fi
 fi
 
-green "Binary will be installed to: $binary_dir"
+green "PHP# will be installed to: $INSTALL_ROOT"
+green "The sharp command will be in: $binary_dir"
 
 separator
 
@@ -177,7 +183,7 @@ if [ -n "$VERSION" ]; then
   green "Installing specified version: ${latest_tag}"
 else
   # Fetch the latest release tag
-  green "Fetching the latest release of Mago..."
+  green "Fetching the latest release of PHP#..."
   if command -v curl > /dev/null; then
     response=$(curl -s -f "https://api.github.com/repos/${REPO}/releases/latest") || {
       red "Failed to fetch the latest release. Please check your internet connection or try again later."
@@ -205,7 +211,8 @@ separator
 # php-sharp tags a release as v<version>, and its assets carry the bare version
 version="${latest_tag#v}"
 file_name="${BIN_NAME}-${version}-${target_triple}"
-file_url="https://github.com/${REPO}/releases/download/v${version}/${file_name}.tar.gz"
+# SHARP_ARCHIVE_URL names the archive to install in place of the release's, with its sums file beside it.
+file_url="${SHARP_ARCHIVE_URL:-https://github.com/${REPO}/releases/download/v${version}/${file_name}.tar.gz}"
 destination="${TMP_DIR}/${file_name}"
 
 green "Downloading ${file_name}..."
@@ -215,13 +222,13 @@ if command -v curl > /dev/null; then
       red "The requested asset (${file_name}.tar.gz) does not exist."
       fail "Open an issue on GitHub at ${NEW_ISSUE} with the detected target: ${target_triple}."
     else
-      red "Failed to download the binary. Please check your internet connection."
+      red "Failed to download the archive. Please check your internet connection."
       fail "Try again later or open an issue on GitHub at ${NEW_ISSUE}."
     fi
   }
 elif command -v wget > /dev/null; then
   wget -q --show-progress "$file_url" -O "${destination}.tar.gz" || {
-    red "Failed to download the binary. Please check your internet connection."
+    red "Failed to download the archive. Please check your internet connection."
     fail "Try again later or open an issue on GitHub at ${NEW_ISSUE}."
   }
 else
@@ -251,7 +258,7 @@ if [ "$VERIFY_MODE" != "never" ]; then
   read -r -a sha256 <<< "$(sha256_tool)"
 
   sums_name="${BIN_NAME}-${version}-sha256sums.txt"
-  sums_url="https://github.com/${REPO}/releases/download/v${version}/${sums_name}"
+  sums_url="${file_url%/*}/${sums_name}"
   green "Verifying ${file_name}.tar.gz against ${sums_name}..."
   if command -v curl > /dev/null; then
     curl -fsSL "$sums_url" -o "${TMP_DIR}/${sums_name}" || fail "Release v${version} publishes no ${sums_name}, so the archive cannot be verified. Pass --no-verify to install it anyway."
@@ -275,17 +282,24 @@ if [ "$VERIFY_MODE" != "never" ]; then
 fi
 
 green "Extracting ${file_name}.tar.gz..."
-if ! tar -xzf "${destination}.tar.gz" -C "$TMP_DIR"; then
-  red "Failed to extract the binary."
+# The archive unpacks beside the old install and then takes its place, so a failure leaves the old one working.
+mkdir -p "${INSTALL_ROOT%/*}"
+STAGING=$(mktemp -d "${INSTALL_ROOT}.XXXXXX")
+mkdir "$STAGING/new"
+if ! tar -xzf "${destination}.tar.gz" -C "$STAGING/new" --strip-components 1 || [ ! -x "$STAGING/new/bin/$BIN_NAME" ]; then
+  red "Failed to extract ${file_name}.tar.gz."
   fail "Please open an issue on GitHub at ${NEW_ISSUE}."
 fi
 green "Extraction complete!"
 
 separator
 
-green "Installing binary to ${binary_dir}..."
-if mv "${destination}/${BIN_NAME}" "${binary_dir}/"; then
-  chmod +x "${binary_dir}/${BIN_NAME}" || fail "Failed to make the binary executable."
+green "Installing to ${INSTALL_ROOT}..."
+if [ -e "$INSTALL_ROOT" ]; then
+  mv "$INSTALL_ROOT" "$STAGING/old"
+fi
+mv "$STAGING/new" "$INSTALL_ROOT"
+if ln -sfn "$INSTALL_ROOT/bin/$BIN_NAME" "${binary_dir}/${BIN_NAME}"; then
   green "Installation complete!"
 
   if ! echo "$PATH" | grep -qE "(^|:)$binary_dir($|:)"; then
@@ -299,11 +313,11 @@ if mv "${destination}/${BIN_NAME}" "${binary_dir}/"; then
       yellow "To make this change permanent, add the following line to your shell configuration file (e.g., ~/.bashrc, ~/.zshrc, or ~/.profile):"
       echo   "  export PATH=${binary_dir}:\$PATH"
       echo
-      yellow "Alternatively, you can move the binary to a directory already in your PATH, such as /usr/local/bin, by running:"
-      echo "  sudo mv ${binary_dir}/${BIN_NAME} /usr/local/bin/"
+      yellow "Alternatively, you can link it from a directory already in your PATH, such as /usr/local/bin, by running:"
+      echo "  sudo ln -s ${INSTALL_ROOT}/bin/${BIN_NAME} /usr/local/bin/${BIN_NAME}"
   fi
 else
-    red "Failed to move the binary to ${binary_dir}."
+    red "Failed to link ${binary_dir}/${BIN_NAME}."
     fail "Please open an issue on GitHub at ${NEW_ISSUE}."
 fi
 
