@@ -23,6 +23,7 @@ pub mod random;
 pub mod string;
 pub mod throw;
 pub mod url;
+pub mod value;
 
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
