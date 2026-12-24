@@ -8,3 +8,4 @@
 - What each word is: the semantic token types of the Language Server Protocol.
 - A method's condition: Ada 2012's `Pre`, shown at each call as SPARK does.
 - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
+- A project's own checks: Roslyn's analyzers. An analyzer gets the program as the compiler read it, an attribute's arguments included, and never runs the program's code.

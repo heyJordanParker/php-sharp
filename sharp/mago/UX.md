@@ -56,6 +56,10 @@ Goes to: the shell.
 Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. A type error prints the file, the line and what was expected, and exits 1. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
 
+## Build a project whose check runs code of the app (not built)
+Sees: `sharp build` stops at the check's line, says that a check reads the app and never runs it, and names what to write in its place. Exits 1.
+Goes to: stays.
+
 ## Format a project
 Sees: `sharp format` prints each pass it runs, ending "All files are already formatted.", and exits 0.
 Goes to: the formatted project.
