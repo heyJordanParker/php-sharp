@@ -6200,7 +6200,8 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a method that is not the program's");
         };
         let names_a_class = |object: &Expression<'_>| {
-            matches!(object, Expression::ConstantAccess(name)
+            matches!(object, Expression::GenericClass(_))
+                || matches!(object, Expression::ConstantAccess(name)
                 if matches!(self.checked.names().binding(&name.name),
                     Some(Binding::Class | Binding::TypeParameter { .. })))
         };
