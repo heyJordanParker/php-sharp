@@ -156,6 +156,57 @@ impl Drop for Reference {
 /// What hashes a `string` key, seeded once for the process.
 static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
 
+const UTF8_VALID: u64 = 1 << 55;
+const UTF8_INVALID: u64 = 1 << 56;
+const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+
+pub trait Chars {
+    fn chars_bytes(&self) -> &[u8];
+
+    fn utf8(&self) -> Option<&str> {
+        std::str::from_utf8(self.chars_bytes()).ok()
+    }
+}
+
+impl Chars for [u8] {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl<const N: usize> Chars for [u8; N] {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Chars for Vec<u8> {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Chars for Text {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn utf8(&self) -> Option<&str> {
+        let kept = &self.bytes().hash;
+        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
+            // SAFETY: the mark is set below, on these bytes, which never change.
+            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
+            UTF8_INVALID => None,
+            _ => {
+                let checked = std::str::from_utf8(self).ok();
+                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
+
+                checked
+            }
+        }
+    }
+}
+
 /// A `string`: bytes in a buffer of its own, or a view into another's.
 #[repr(transparent)]
 #[derive(Clone, Debug)]
@@ -168,7 +219,8 @@ struct Bytes {
     length: usize,
     /// The text whose buffer this one views, and none for a text that owns its buffer.
     of: Option<Text>,
-    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it.
+    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
+    /// say whether the bytes are UTF-8, once that was asked.
     hash: AtomicU64,
 }
 
@@ -211,12 +263,12 @@ impl Text {
     /// The hash of the bytes as a key, worked out once for each text.
     fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
-        let hash = kept.load(Ordering::Relaxed);
+        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
         if hash != 0 {
             return hash;
         }
-        let hash = TEXT_HASHER.hash_one(&**self);
-        kept.store(hash, Ordering::Relaxed);
+        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
+        kept.fetch_or(hash, Ordering::Relaxed);
 
         hash
     }
