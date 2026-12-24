@@ -82,7 +82,7 @@ pub extern "C" fn sharp_array_isset(array: ManuallyDrop<Array>, word: u64, tag: 
 
 /// Whether the array has the key, a null value or not.
 pub(crate) fn sharp_array_has(array: &Array, word: u64, tag: u64) -> bool {
-    array.get(&key(word, tag)).is_some()
+    array.get(&key_of_words(word, tag)).is_some()
 }
 
 /// Sets a key of the array the slot holds, which takes the value and leaves the key to the caller.
