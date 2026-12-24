@@ -1282,6 +1282,7 @@ impl<'program> Front<'program> {
                         Some(checked(body.checked, value))
                     }
                     (None, None) => None,
+                    (None, Some((Type::Mixed, _))) if self.script => Some(mir::Expression::Null(Type::Mixed)),
                     _ => return self.refuse(statement, "This `return`"),
                 };
                 written.push(mir::Statement::Return(value));
@@ -1601,8 +1602,14 @@ impl<'program> Front<'program> {
     fn array_place(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         match array {
             Expression::Variable(Variable::Direct(variable)) => {
-                let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
-                match found.filter(|local| body.locals.get(local.0) == Some(&Type::Array)) {
+                // A script's variable holds a value of any type, and a write makes one that is not there.
+                let found = if self.script {
+                    Some(self.store(body, array, variable.name, (Type::Mixed, None))?)
+                } else {
+                    let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
+                    found.filter(|local| body.locals.get(local.0) == Some(&Type::Array))
+                };
+                match found {
                     Some(local) => Ok(mir::Place::Local(local)),
                     None => self.refuse(array, "A write into what may not be an array"),
                 }
@@ -1927,7 +1934,8 @@ impl<'program> Front<'program> {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
-                let found = body.names.get(variable.name).filter(|_| body.set.contains(variable.name));
+                let set = self.script || body.set.contains(variable.name);
+                let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
                     None => self.refuse(expression, "A variable that may not be set"),
