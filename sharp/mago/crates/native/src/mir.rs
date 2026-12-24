@@ -30,6 +30,9 @@ pub struct Class {
     /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
     /// numbers it, and the class that declares it.
     pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
+    /// function.
+    pub inherited: Vec<(Vec<u8>, FunctionId)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
