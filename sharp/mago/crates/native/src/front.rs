@@ -1174,16 +1174,14 @@ impl<'program> Front<'program, '_> {
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
                 }),
-                Statement::Enum(r#enum)
-                    if r#enum.type_parameters.is_none() && r#enum.r#enum.value.eq_ignore_ascii_case(b"enum") =>
-                {
+                Statement::Enum(r#enum) if r#enum.r#enum.value.eq_ignore_ascii_case(b"enum") => {
                     classes.push(Item {
                         name: &r#enum.name,
                         members: &r#enum.members,
                         inheritance: r#enum.inheritance.as_ref(),
                         kind: Kind::Enum,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
-                        type_parameters: None,
+                        type_parameters: r#enum.type_parameters.as_ref(),
                     });
                 }
                 Statement::Struct(r#struct) if r#struct.backing_type_hint.is_none() => {
@@ -1274,11 +1272,7 @@ impl<'program> Front<'program, '_> {
         })
     }
 
-    fn heritage(
-        &self,
-        inheritance: Option<&Inheritance<'_>>,
-        scope: &[Vec<u8>],
-    ) -> Result<Heritage, Unsupported> {
+    fn heritage(&self, inheritance: Option<&Inheritance<'_>>, scope: &[Vec<u8>]) -> Result<Heritage, Unsupported> {
         let mut named = Vec::new();
         for hint in inheritance.into_iter().flat_map(|inheritance| inheritance.types.iter()) {
             let (name, arguments) = match hint {
@@ -1539,7 +1533,12 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The case `access` names, when it names one.
-    fn case(&self, body: &Body<'_>, access: &PropertyAccess<'_>) -> Option<mir::Expression> {
+    fn case(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Option<mir::Expression> {
         let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
             (access.object, &access.property)
         else {
@@ -1549,7 +1548,7 @@ impl<'program> Front<'program, '_> {
             return None;
         }
         let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-        if let Some((found, template)) = self.data_case(body.tables, &class, case.value) {
+        if let Some((found, template)) = self.data_case(body, expression, &class, case.value) {
             return (!template.methods.iter().any(|method| method.name == CONSTRUCTOR))
                 .then_some(mir::Expression::Case(found.id, 0));
         }
@@ -1559,16 +1558,20 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The class and the declaration of the case `case` of the enum with data `class`, a lowercase name.
+    /// The case of the enum `class` that `case` names, with the type arguments of the value `of` gives.
     fn data_case<'tables>(
         &self,
-        tables: &'tables Tables,
+        body: &Body<'tables>,
+        of: &Expression<'_>,
         class: &[u8],
         case: &[u8],
-    ) -> Option<(&'tables Arc<ClassInfo>, &'tables Declared)> {
+    ) -> Option<(Arc<ClassInfo>, &'tables Declared)> {
         let class = [class, b"\\", &case.to_ascii_lowercase()].concat();
-        let template = tables.templates.get(&class).filter(|template| template.kind == Kind::Union)?;
+        let template = body.tables.templates.get(&class).filter(|template| template.kind == Kind::Union)?;
+        let arguments =
+            if template.type_parameters.is_empty() { Vec::new() } else { self.class_of(body, of)?.arguments };
 
-        Some((tables.classes.get(&Instance { class, arguments: Vec::new() })?, template))
+        Some((self.info(body.tables, &Instance { class, arguments })?, template))
     }
 
     /// The call that works out the computed property `access` reads, when it reads one.
@@ -1665,8 +1668,8 @@ impl<'program> Front<'program, '_> {
         }
         let union = carries_data(class);
         if union {
-            if class.type_parameters.is_some() || class.inheritance.is_some() {
-                return self.refuse(class.name, "A generic enum with data, or one that names an interface,");
+            if class.inheritance.is_some() {
+                return self.refuse(class.name, "An enum with data that names an interface");
             }
             fields.push((b"#tag".to_vec(), Written::Value(Type::Int)));
         }
@@ -1762,6 +1765,7 @@ impl<'program> Front<'program, '_> {
             ClassLikeMember::EnumCase(case) => Some(case),
             _ => None,
         });
+        let type_parameters = names_of(class.type_parameters);
         for (tag, case) in (0..).zip(cases) {
             if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
                 return self.refuse(case, "A case of a machine");
@@ -1777,7 +1781,7 @@ impl<'program> Front<'program, '_> {
                 EnumCaseItem::Data(item) => {
                     let mut parameters = Vec::new();
                     for parameter in &item.parameter_list.parameters {
-                        let written = self.parameter(parameter, &[])?;
+                        let written = self.parameter(parameter, &type_parameters)?;
                         fields.push((variable_name(parameter.variable.name), written.clone()));
                         parameters.push(written);
                     }
@@ -1801,7 +1805,7 @@ impl<'program> Front<'program, '_> {
                 file: self.checked.file().name.to_vec(),
                 key: full.to_ascii_lowercase(),
                 name: full.split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
-                type_parameters: Vec::new(),
+                type_parameters: type_parameters.clone(),
                 fields,
                 statics: Vec::new(),
                 static_constructor: false,
@@ -3287,7 +3291,7 @@ impl<'program> Front<'program, '_> {
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
-                let value = self.case(body, access).or_else(|| match self.static_field(body, access) {
+                let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
                     None => self.constant(expression, access),
@@ -3674,8 +3678,10 @@ impl<'program> Front<'program, '_> {
                     mir::Expression::Or(left, right)
                 }
             }
-            Pattern::Value(Expression::Access(Access::Property(access))) if self.case_named(body, access).is_some() => {
-                let Some((class, tag)) = self.case_named(body, access) else {
+            Pattern::Value(Expression::Access(Access::Property(access)))
+                if self.case_named(body, subject, access).is_some() =>
+            {
+                let Some((class, tag)) = self.case_named(body, subject, access) else {
                     return self.refuse(subject, "This case");
                 };
                 is_case(held, class, tag)
@@ -3702,12 +3708,16 @@ impl<'program> Front<'program, '_> {
             // `Enum.Case(…)` tests the case, then each field it carries.
             Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable: None }) => {
                 let key = self.checked.names().get(name).to_ascii_lowercase();
-                let case = body
-                    .tables
-                    .templates
-                    .get(&key)
-                    .filter(|template| template.kind == Kind::Union)
-                    .zip(body.tables.classes.get(&Instance { class: key, arguments: Vec::new() }));
+                let template = body.tables.templates.get(&key).filter(|template| template.kind == Kind::Union);
+                let case = template.and_then(|template| {
+                    let arguments = if template.type_parameters.is_empty() {
+                        Vec::new()
+                    } else {
+                        self.class_of(body, subject)?.arguments
+                    };
+
+                    Some((template, self.info(body.tables, &Instance { class: key, arguments })?))
+                });
                 let Some((template, class)) = case else {
                     return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
                 };
@@ -3717,7 +3727,7 @@ impl<'program> Front<'program, '_> {
                 let mut test = is_case(held, class.id, *tag);
                 let patterns = fields.iter().flat_map(|fields| fields.fields.iter());
                 for (index, (pattern, (_, written))) in (1..).zip(patterns.zip(template.fields.iter().skip(1))) {
-                    let Some(field) = written.with(&[]) else {
+                    let Some(field) = written.with(&class.arguments) else {
                         return self.refuse(subject, "A case's field of this type");
                     };
                     let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class.id, index);
@@ -3780,7 +3790,7 @@ impl<'program> Front<'program, '_> {
     ) -> Result<mir::Expression, Unsupported> {
         // An enum's case is one object, which is what `==` compares unless the enum declares its own.
         let case = match value {
-            Expression::Access(Access::Property(access)) => self.case(body, access).is_some(),
+            Expression::Access(Access::Property(access)) => self.case(body, value, access).is_some(),
             _ => false,
         };
         let comparable = match kind {
@@ -3796,7 +3806,12 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The class and tag of the case of an enum with data that `access` names, when it names one.
-    fn case_named(&self, body: &Body<'_>, access: &PropertyAccess<'_>) -> Option<(mir::ClassId, i64)> {
+    fn case_named(
+        &self,
+        body: &Body<'_>,
+        subject: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Option<(mir::ClassId, i64)> {
         let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
             (access.object, &access.property)
         else {
@@ -3806,7 +3821,7 @@ impl<'program> Front<'program, '_> {
             return None;
         }
         let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-        let (class, template) = self.data_case(body.tables, &class, case.value)?;
+        let (class, template) = self.data_case(body, subject, &class, case.value)?;
         let (_, tag) = template.cases.first()?;
 
         Some((class.id, (*tag)?))
@@ -4076,10 +4091,10 @@ impl<'program> Front<'program, '_> {
             && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
         {
             let class = self.checked.names().get(&class.name).to_ascii_lowercase();
-            if let Some((case, _)) = self.data_case(tables, &class, name.value) {
+            if let Some((case, _)) = self.data_case(body, expression, &class, name.value) {
                 let instance = Instance {
                     class: [class.as_slice(), b"\\", &name.value.to_ascii_lowercase()].concat(),
-                    arguments: Vec::new(),
+                    arguments: case.arguments.iter().map(|(_, argument)| argument.clone()).collect(),
                 };
                 let Some(constructor) = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new()) else {
                     return self.refuse(expression, "This case");
