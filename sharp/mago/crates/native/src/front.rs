@@ -167,7 +167,7 @@ fn stored(table: mir::Expression, key: mir::Expression, kind: Type, value: Type)
 }
 
 fn empty_set(element: Type) -> mir::Expression {
-    mir::Expression::Table { key: element, counted: false, entries: Vec::new() }
+    mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }
 }
 
 fn is_empty(list: mir::Expression) -> mir::Expression {
@@ -208,6 +208,7 @@ fn clearing(element: Type) -> &'static str {
         mir::Element::Word => "sharp_list_clear_words",
         mir::Element::Byte => "sharp_list_clear_bytes",
         mir::Element::Counted => "sharp_list_clear_references",
+        mir::Element::Mixed => "sharp_list_clear_mixed",
     }
 }
 
@@ -216,6 +217,7 @@ fn removing(element: Type) -> &'static str {
         mir::Element::Word => "sharp_list_remove_at_words",
         mir::Element::Byte => "sharp_list_remove_at_bytes",
         mir::Element::Counted => "sharp_list_remove_at_references",
+        mir::Element::Mixed => "sharp_list_remove_at_mixed",
     }
 }
 
@@ -244,6 +246,7 @@ fn sorting(element: Type, key: Type) -> Option<&'static str> {
         mir::Element::Word => words,
         mir::Element::Byte => bytes,
         mir::Element::Counted => references,
+        mir::Element::Mixed => return None,
     })
 }
 
@@ -287,7 +290,7 @@ impl Written {
             Written::Map(key, value) => {
                 let (key, value) = (key.with(arguments)?, value.with(arguments)?);
 
-                (value.kind() != Type::Mixed).then(|| Concrete::Map(Box::new(key), Box::new(value)))
+                Some(Concrete::Map(Box::new(key), Box::new(value)))
             }
             Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
             Written::Function(returns, parameters) => {
@@ -332,10 +335,8 @@ impl Concrete {
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
-            Concrete::Map(key, value) => {
-                Type::Table { text: key.kind() == Type::Text, counted: value.kind().is_counted() }
-            }
-            Concrete::Set(element) => Type::Table { text: element.kind() == Type::Text, counted: false },
+            Concrete::Map(key, value) => Type::Table { text: key.kind() == Type::Text, values: value.kind().element() },
+            Concrete::Set(element) => Type::Table { text: element.kind() == Type::Text, values: mir::Element::Word },
             Concrete::Function(returns, parameters) => {
                 let parameters = parameters.iter().map(Concrete::kind).collect();
 
@@ -358,15 +359,15 @@ fn class_value(found: &TUnion) -> bool {
 /// The `T?` of `held`.
 fn nullable(held: Concrete) -> Concrete {
     match held {
-        Concrete::Nullable(_) => held,
+        // A value of any type holds null already.
+        Concrete::Nullable(_) | Concrete::Value(Type::Mixed) => held,
         held => Concrete::Nullable(Box::new(held)),
     }
 }
 
 /// The `List` of `element`. A `List` of a `T?` is not compiled yet.
 fn list_of(element: Concrete) -> Option<Concrete> {
-    (!matches!(element, Concrete::Nullable(_)) && element.kind() != Type::Mixed)
-        .then(|| Concrete::List(Box::new(element)))
+    (!matches!(element, Concrete::Nullable(_))).then(|| Concrete::List(Box::new(element)))
 }
 
 /// A class with a type for each of its type parameters, which compiles to a class of its own.
@@ -1027,7 +1028,7 @@ impl Tables {
         };
         let ordered = matches!(given, Type::Int | Type::Float | Type::Text);
         let nothing = || mir::Expression::List(element.element(), Vec::new());
-        let table = |key: Type| mir::Expression::Table { key, counted: element.is_counted(), entries: Vec::new() };
+        let table = |key: Type| mir::Expression::Table { key, values: element.element(), entries: Vec::new() };
         let put = |key: mir::Expression, value: Option<mir::Expression>, kind| {
             mir::Statement::Evaluate(mir::Expression::Put(
                 Box::new(mir::Place::Local(result)),
@@ -1053,8 +1054,8 @@ impl Tables {
             (b"filterElements", true) if given == Type::Bool => {
                 let text = text(element)?;
                 (
-                    Type::Table { text, counted: false },
-                    Some(mir::Expression::Table { key: element, counted: false, entries: Vec::new() }),
+                    Type::Table { text, values: mir::Element::Word },
+                    Some(mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }),
                     Some(vec![found(answer(), put(*read(held), None, element))]),
                     vec![returned(*read(result))],
                 )
@@ -1121,7 +1122,7 @@ impl Tables {
             (b"associateBy", true) => {
                 let text = text(given)?;
                 (
-                    Type::Table { text, counted: element.is_counted() },
+                    Type::Table { text, values: element.element() },
                     Some(table(given)),
                     Some(vec![put(answer(), Some(*read(held)), given)]),
                     vec![returned(*read(result))],
@@ -1150,6 +1151,7 @@ impl Tables {
                     mir::Element::Word => "sharp_list_extend_words",
                     mir::Element::Byte => "sharp_list_extend_bytes",
                     mir::Element::Counted => "sharp_list_extend_references",
+                    mir::Element::Mixed => "sharp_list_extend_mixed",
                 };
                 let place = Box::new(mir::Place::Local(result));
                 let extend = mir::Expression::Mutate(extending, place, vec![answer()], None);
@@ -1185,14 +1187,14 @@ impl Tables {
             (b"toSet", false) => {
                 let text = text(element)?;
                 (
-                    Type::Table { text, counted: false },
-                    Some(mir::Expression::Table { key: element, counted: false, entries: Vec::new() }),
+                    Type::Table { text, values: mir::Element::Word },
+                    Some(mir::Expression::Table { key: element, values: mir::Element::Word, entries: Vec::new() }),
                     Some(vec![put(*read(held), None, element)]),
                     vec![returned(*read(result))],
                 )
             }
             (b"entries", false) => (
-                Type::Table { text: false, counted: element.is_counted() },
+                Type::Table { text: false, values: element.element() },
                 Some(table(Type::Int)),
                 Some(vec![put(*read(index), Some(*read(held)), Type::Int)]),
                 vec![returned(*read(result))],
@@ -1543,7 +1545,7 @@ impl Tables {
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
         let group = Type::List(element.element());
-        let grouped = Type::Table { text, counted: true };
+        let grouped = Type::Table { text, values: mir::Element::Counted };
         let empty = || mir::Expression::List(element.element(), Vec::new());
         let put = |value: mir::Expression| {
             mir::Statement::Evaluate(mir::Expression::Put(
@@ -1577,7 +1579,10 @@ impl Tables {
         };
         let locals = vec![group, kind, grouped, Type::Int, element, given, group];
         let body = vec![
-            mir::Statement::Set(result, mir::Expression::Table { key: given, counted: true, entries: Vec::new() }),
+            mir::Statement::Set(
+                result,
+                mir::Expression::Table { key: given, values: mir::Element::Counted, entries: Vec::new() },
+            ),
             mir::Statement::Set(index, *int(0)),
             each,
             mir::Statement::Return(Some(*read(result))),
@@ -1591,7 +1596,7 @@ impl Tables {
         let [keys, function, map, result, index, held, found] = [0, 1, 2, 3, 4, 5, 6].map(mir::Local);
         let read = |local| Box::new(mir::Expression::Local(local));
         let int = |value| Box::new(mir::Expression::Int(value));
-        let table = Type::Table { text: key == Type::Text, counted: value.is_counted() };
+        let table = Type::Table { text: key == Type::Text, values: value.element() };
         let kept = mir::Statement::If {
             condition: mir::Expression::Invoke(0, Some(Type::Bool), vec![*read(function), *read(found)]),
             then: vec![mir::Statement::Evaluate(mir::Expression::Put(
@@ -1614,7 +1619,7 @@ impl Tables {
             step: vec![mir::Statement::Set(index, next)],
             test_first: true,
         };
-        let entries = mir::Expression::Table { key, counted: value.is_counted(), entries: Vec::new() };
+        let entries = mir::Expression::Table { key, values: value.element(), entries: Vec::new() };
         let locals = vec![Type::List(key.element()), kind, table, table, Type::Int, key, value];
         let body = vec![
             mir::Statement::Set(result, entries),
@@ -3715,7 +3720,7 @@ impl<'program> Front<'program, '_> {
             }
             Some((key, Some(value))) => {
                 let text = key == Type::Text;
-                let map = body.temporary(Type::Table { text, counted: value.is_counted() });
+                let map = body.temporary(Type::Table { text, values: value.element() });
                 before.push(mir::Statement::Set(map, self.expression(body, each.expression)?));
                 if self.holds_null(body, each.expression) {
                     nulls = Some((map, key, value));
@@ -3979,7 +3984,7 @@ impl<'program> Front<'program, '_> {
             step: vec![mir::Statement::Set(index, next)],
             test_first: true,
         };
-        let table = Type::Table { text: key == Type::Text, counted: value.is_counted() };
+        let table = Type::Table { text: key == Type::Text, values: value.element() };
         let locals = vec![Type::List(key.element()), table, list, Type::Int, key];
         let written = vec![
             mir::Statement::Set(result, mir::Expression::List(kind.element(), Vec::new())),
@@ -4452,14 +4457,22 @@ impl<'program> Front<'program, '_> {
         {
             return self.tupled(body, expression, array, kind);
         }
+        // A literal that lands where values of any type are read takes each as one.
+        if let Some(kind) = kind
+            && let Expression::Array(array) = expression.unparenthesized()
+            && !array.elements.is_empty()
+            && let Some(literal) = self.any_literal(body, expression, array, kind)?
+        {
+            return Ok(literal);
+        }
         // An empty literal holds what the place it lands in holds.
-        if let Some(Type::Table { text, counted }) = kind
+        if let Some(Type::Table { text, values }) = kind
             && let Expression::Array(array) = expression.unparenthesized()
             && array.elements.is_empty()
         {
             let key = if text { Type::Text } else { Type::Int };
 
-            return Ok(mir::Expression::Table { key, counted, entries: Vec::new() });
+            return Ok(mir::Expression::Table { key, values, entries: Vec::new() });
         }
         // An empty literal holds what the place it lands in holds.
         if let Some(Type::List(element)) = kind
@@ -5209,9 +5222,9 @@ impl<'program> Front<'program, '_> {
                 _ => return self.refuse(expression, "A literal that spreads"),
             });
         }
-        let counted = value.is_some_and(Type::is_counted);
+        let values = value.map_or(mir::Element::Word, Type::element);
 
-        Ok(mir::Expression::Table { key, counted, entries })
+        Ok(mir::Expression::Table { key, values, entries })
     }
 
     /// The function, what it takes and what it gives of the operator the program declares that `expression` runs on one
@@ -5539,6 +5552,13 @@ impl<'program> Front<'program, '_> {
             let Some(values) = positional.collect::<Option<Vec<_>>>() else {
                 return self.refuse(expression, "A named argument of a method of a `Map` or a `Set`");
             };
+            let member = matches!(
+                name.value,
+                b"count" | b"isEmpty" | b"isNotEmpty" | b"get" | b"set" | b"has" | b"keys" | b"values" | b"remove"
+            );
+            if value == Some(Type::Mixed) && !member {
+                return self.refuse(expression, "This method of a `Map` of `Any?`");
+            }
             let changes = matches!(name.value, b"set" | b"add" | b"remove" | b"getOrPut");
             if changes {
                 if receiver.is_some() {
@@ -5648,7 +5668,7 @@ impl<'program> Front<'program, '_> {
                     mir::Expression::Call(walk, vec![keys, function, *table])
                 }
                 (b"union" | b"intersect" | b"subtract" | b"isSubsetOf", None, [other]) => {
-                    let set = Type::Table { text: key == Type::Text, counted: false };
+                    let set = Type::Table { text: key == Type::Text, values: mir::Element::Word };
                     let other = self.expression_as(body, other, Some(set))?;
                     let keys = |table| mir::Expression::Keys(Box::new(table), key);
                     // A union adds the other set's values to this one. Each other member walks this set's values.
@@ -5744,6 +5764,7 @@ impl<'program> Front<'program, '_> {
                         mir::Element::Word => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
                         mir::Element::Counted => "sharp_list_insert_references",
+                        mir::Element::Mixed => "sharp_list_insert_mixed",
                     };
                     let inserted = mir::Expression::Mutate(
                         symbol,
