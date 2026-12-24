@@ -3,6 +3,15 @@
 use std::cmp::Ordering;
 
 use crate::array;
+use crate::console;
+use crate::file;
+use crate::hash;
+use crate::math;
+use crate::mbstring;
+use crate::mt;
+use crate::pcre;
+use crate::var;
+use crate::version;
 use crate::compiled::order;
 use crate::compiled::owned;
 use crate::format;
@@ -300,4 +309,225 @@ pub extern "C" fn sharp_max(arguments: Array) -> Words {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_min(arguments: Array) -> Words {
     extreme(&arguments, Ordering::Less)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_preg_match(pattern: Text, subject: Text) -> Words {
+    let found = pcre::preg_match(&pattern, &subject, &mut |_| {});
+
+    words(found.map_or(Mixed::Bool(false), |found| Mixed::Int(i64::from(found.is_some()))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_preg_split(pattern: Text, subject: Text) -> Words {
+    let pieces = pcre::preg_split(&pattern, &subject, &mut |_| {});
+
+    words(pieces.map_or(Mixed::Bool(false), |pieces| Mixed::Array(Array::list(pieces.into_iter().map(Mixed::text)))))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_preg_replace(pattern: Text, replacement: Text, subject: Text) -> Words {
+    let replaced = pcre::preg_replace(&pattern, &replacement, &subject, -1, &mut |_| {});
+
+    words(replaced.map_or(Mixed::Null, |(replaced, _)| Mixed::text(&replaced)))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_explode_of(separator: Text, subject: Text, limit: i64) -> Array {
+    let pieces = string::explode(&separator, &subject, limit).unwrap_or_else(|error| panic!("{}", error.0));
+
+    Array::list(pieces.into_iter().map(Mixed::text))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_strpos_from(subject: Text, needle: Text, offset: i64) -> Words {
+    let found = string::strpos(&subject, &needle, offset).unwrap_or_else(|error| panic!("{}", error.0));
+
+    words(found.map_or(Mixed::Bool(false), Mixed::Int))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_strtr(subject: Text, from: Text, to: Text) -> Text {
+    Text::new(string::strtr(&subject, &from, &to))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_dirname(path: Text) -> Text {
+    text(string::dirname(&path, 1).unwrap_or_else(|error| panic!("{}", error.0)))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_dirname_of(path: Text, levels: i64) -> Text {
+    text(string::dirname(&path, levels).unwrap_or_else(|error| panic!("{}", error.0)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_basename(path: Text) -> Text {
+    text(string::basename(&path, b""))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_basename_of(path: Text, suffix: Text) -> Text {
+    text(string::basename(&path, &suffix))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_file(path: Text) -> bool {
+    file::is_file(&path)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_getcwd() -> Words {
+    words(file::getcwd().map_or(Mixed::Bool(false), |path| Mixed::text(&path)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_floor(value: f64) -> f64 {
+    math::floor(value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_finite(value: f64) -> bool {
+    math::is_finite(value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_infinite(value: f64) -> bool {
+    math::is_infinite(value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_sum(array: Array) -> Words {
+    words(array::array_sum(&array, &mut |_| {}))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_key_first(array: Array) -> Words {
+    words(array::array_key_first(&array))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_is_list(array: Array) -> bool {
+    array::array_is_list(&array)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_unique(array: Array) -> Array {
+    array::array_unique(&array, &mut |_| {})
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_combine(keys: Array, values: Array) -> Array {
+    array::array_combine(&keys, &values, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_fill(start: i64, count: i64, word: u64, tag: u64) -> Array {
+    array::array_fill(start, count, &owned(word, tag)).unwrap_or_else(|error| panic!("{}", error.0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_gettype(word: u64, tag: u64) -> Text {
+    text(owned(word, tag).gettype())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_md5(data: Text) -> Text {
+    Text::new(hash::md5(&data, false))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_version_compare(first: Text, second: Text) -> i64 {
+    version::version_compare(&first, &second)
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mb_strlen(subject: Text) -> i64 {
+    mbstring::mb_strlen(&subject, None, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0))
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mb_strtolower(subject: Text) -> Text {
+    Text::new(mbstring::mb_strtolower(&subject, None, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mt_rand() -> i64 {
+    mt::mt_rand()
+}
+
+/// # Panics
+///
+/// Panics where PHP throws a `ValueError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mt_rand_between(least: i64, most: i64) -> i64 {
+    mt::mt_rand_between(least, most).unwrap_or_else(|error| panic!("{}", error.0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_serialize(word: u64, tag: u64) -> Text {
+    Text::new(var::serialize(&owned(word, tag)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_var_export(word: u64, tag: u64, returned: bool) -> Words {
+    let written = var::var_export(&owned(word, tag), returned);
+
+    words(written.map_or(Mixed::Null, |written| Mixed::text(&written)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_start() -> bool {
+    console::ob_start();
+
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_get_level() -> i64 {
+    console::ob_get_level()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_get_contents() -> Words {
+    words(console::ob_get_contents().map_or(Mixed::Bool(false), |written| Mixed::text(&written)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_get_clean() -> Words {
+    words(console::ob_get_clean().map_or(Mixed::Bool(false), |written| Mixed::text(&written)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_end_clean() -> bool {
+    console::ob_end_clean(&mut |_| {})
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ob_end_flush() -> bool {
+    console::ob_end_flush(&mut |_| {})
 }
