@@ -1920,5 +1920,122 @@ true false false true
 OUTPUT
 echo "The native program's tuples ran as expected."
 
+# The methods of `string` and `List`, which the standard library writes in PHP#, and a program's own extension.
+mkdir -p "$project/members/app"
+cd "$project/members"
+printf '[workspace]\nname = "app/members"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+static class Extra
+{
+    extension(int number)
+    {
+        public int twice() => number * 2;
+    }
+}
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private string text() => "  Héllo, Wörld, héllo  ";
+
+    private List<int> numbers() => [3, 1, 2, 3, 1];
+
+    private string join(List<int> items) => items.map(x => `${x}`).join(" ");
+
+    public void main()
+    {
+        const s = this.text();
+        const t = s.trim();
+        this.console.writeLine(`${s.length()} ${t.length()} ${s.isEmpty()} ${t.substring(1, 4)}`);
+        this.console.writeLine(`${t.indexOf("llo") ?? -1} ${t.lastIndexOf("llo") ?? -1} ${t.indexOf("zz") ?? -1}`);
+        this.console.writeLine(`${t.indexOf("WÖRLD", 0, true) ?? -1} ${t.contains("HÉLLO", true)} ${t.startsWith("h")}`);
+        this.console.writeLine(`${t.compareTo(s)} ${t.compareTo(t)} ${t.equals(s.trim(), true)} ${t.endsWith("llo")}`);
+        this.console.writeLine(`${t.titlecase()} ${t.uppercase()} ${t.lowercase()} ${t.decapitalized()}`);
+        this.console.writeLine(`[${s.trimStart()}] [${s.trimEnd()}] [${t.trim("Ho")}]`);
+        this.console.writeLine(`${t.removePrefix("Hé")} ${t.removeSuffix("llo")} ${t.padStart(24, "*")}`);
+        this.console.writeLine(`${t.padEnd(24, "é")} ${t.repeat(2)} ${t.replace("l", "L", 2)}`);
+        this.console.writeLine(`${t.replace("", "-")} ${t.replace(",", ";")}`);
+        this.console.writeLine(t.split(", ").join("|"));
+        this.console.writeLine(t.split(", ", 2).join("|"));
+        this.console.writeLine(t.split("", 4).join("|"));
+        this.console.writeLine(`a\r\nb\nc`.lines().join("|"));
+        this.console.writeLine(t.characters().join("."));
+        this.console.writeLine(this.join(t.codePoints()));
+        this.console.writeLine(t.split(", ").toCsv());
+        this.console.writeLine(`${t.isLetter()} ${"Hé".isLetter()} ${"12".isDigit()} ${"a1".isLetterOrDigit()}`);
+        this.console.writeLine(`${" ".isWhitespace()} ${"AB".isUppercase()} ${"ab".isLowercase()} ${"".isLetter()}`);
+        try {
+            this.console.writeLine(t.substring(9, 2));
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            this.console.writeLine(t.padStart(30, ""));
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        const n = this.numbers();
+        this.console.writeLine(`${this.join(n.slice(1, 3))} ${this.join(n.distinct())} ${this.join(n.reversed())}`);
+        for (const run of n.chunked(2)) {
+            this.console.writeLine(this.join(run));
+        }
+        this.console.writeLine(`${n.windowed(4).count()} ${n.all(x => x > 0)} ${n.fold(10, (sum, x) => sum + x)}`);
+        this.console.writeLine(`${n.indexOfFirst(x => x == 2) ?? -1} ${n.binarySearch(x => x <=> 3) ?? -1}`);
+        for (const [number, letter] of n.zip(["a", "b"])) {
+            this.console.writeLine(`${number}${letter}`);
+        }
+        const [big, small] = n.partition(x => x > 1);
+        this.console.writeLine(`${this.join(big)} / ${this.join(small)} ${[1, 2, 5].partitionPoint(x => x < 3)}`);
+        List<int> changed = this.numbers();
+        this.console.writeLine(`${changed.set(0, 9)} ${changed.removeAll(x => x == 1)} ${changed.removeAll(x => x == 7)}`);
+        this.console.writeLine(this.join(changed.toList()));
+        this.console.writeLine(`${changed.count().twice()}`);
+    }
+}
+SHARP
+"$sharp" --colors never debug native members --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./members > members.out
+diff - members.out <<'OUTPUT'
+23 19 false éll
+2 16 -1
+7 true false
+1 0 true true
+Héllo, Wörld, Héllo HÉLLO, WÖRLD, HÉLLO héllo, wörld, héllo héllo, Wörld, héllo
+[Héllo, Wörld, héllo  ] [  Héllo, Wörld, héllo] [éllo, Wörld, héll]
+llo, Wörld, héllo Héllo, Wörld, hé *****Héllo, Wörld, héllo
+Héllo, Wörld, hélloééééé Héllo, Wörld, hélloHéllo, Wörld, héllo HéLLo, Wörld, héllo
+-H-é-l-l-o-,- -W-ö-r-l-d-,- -h-é-l-l-o- Héllo; Wörld; héllo
+Héllo|Wörld|héllo
+Héllo|Wörld, héllo
+|H|é|llo, Wörld, héllo
+a|b|c
+H.é.l.l.o.,. .W.ö.r.l.d.,. .h.é.l.l.o
+72 233 108 108 111 44 32 87 246 114 108 100 44 32 104 233 108 108 111
+Héllo,Wörld,héllo
+false true true true
+true true true false
+`substring` takes a range inside the text, and the range is outside it.
+`padStart` needs text to pad with, and it is empty.
+1 2 3 1 2 1 3 2 1 3
+3 1
+2 3
+1
+2 true 20
+2 3
+3a
+1b
+3 2 3 / 1 1 2
+3 true false
+9 2 3
+6
+OUTPUT
+echo "The native program's members ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
