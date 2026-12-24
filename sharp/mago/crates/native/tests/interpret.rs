@@ -448,3 +448,62 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn a_text_makes_and_calls_what_another_text_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    let declaring = b"
+class Tally
+{
+    private int $total;
+    public function __construct(int $start) { $this->total = $start; }
+    public function add(int $by): int { $this->total += $by; return $this->total; }
+}
+";
+    mago_native::eval::run(declaring, &mut output)?;
+    let returned = mago_native::eval::run(b"$tally = new Tally(40); return $tally->add(2);", &mut output)?;
+
+    assert!(matches!(returned, sharp_runtime::mixed::Mixed::Int(42)));
+
+    Ok(())
+}
+
+/// Compiled code calls the methods of an object a text made of its own class, and the text makes a compiled class.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_calls_the_class_a_text_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    public function __construct(private int $n)
+    {
+    }
+
+    public function label(int $by): int
+    {
+        return $this->n * $by;
+    }
+}
+
+class Made
+{
+    public static function run(int $n): int
+    {
+        $text = 'class Tripled { public function of($base) { return $base->label(3); } } return new Tripled();';
+        $tripled = eval($text);
+        $base = eval('return new Base(7);');
+        (new Base($n))->label(1);
+        return (int) $tripled->of($base) * $n;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "42\n");
+
+    Ok(())
+}
