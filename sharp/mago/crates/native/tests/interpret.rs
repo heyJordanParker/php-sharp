@@ -270,10 +270,12 @@ fn compiled_php_runs_the_text_it_evals() -> Result<(), Box<dyn std::error::Error
 
 class Made
 {
-    public static function run(int $n): int
+    public static function run(string $view): int
     {
-        $code = 'echo ' . $n . ' * 6, PHP_EOL; return ' . $n . ' + 1;';
-        return (int) eval($code);
+        $code = 'echo 7 * 6, PHP_EOL; return 7;';
+        $rows = (int) require $view;
+        require_once $view;
+        return (int) eval($code) + $rows;
     }
 }
 ";
@@ -282,7 +284,14 @@ class Made
     let folder = tempfile::tempdir()?;
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
-    let call = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    // Written after the build would be: the program reads it when it runs.
+    let view = folder.path().join("view.php");
+    std::fs::write(
+        &view,
+        "<ul>\n<?php for ($i = 0; $i < 2; $i++): ?>\n<li><?= $i ?></li>\n<?php endfor; ?>\n</ul>\n<?php return 2;",
+    )?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
     let main = Function {
         name: b"App\\Commands::main".to_vec(),
         parameters: 0,
@@ -298,7 +307,8 @@ class Made
     mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
     let output = mago_database::process::output(&mut Command::new(&executable))?;
 
-    assert_eq!(String::from_utf8(output.stdout)?, "42\n8\n");
+    let view = "<ul>\n<li>0</li>\n<li>1</li>\n</ul>\n";
+    assert_eq!(String::from_utf8(output.stdout)?, format!("{view}42\n9\n"));
 
     Ok(())
 }
