@@ -1289,7 +1289,7 @@ fn all_valid(array: &Array, encoding: &Encoding) -> bool {
         }) && match &value {
             Mixed::String(text) => valid(text, encoding),
             Mixed::Array(deeper) => all_valid(deeper, encoding),
-            Mixed::Object(_) => false,
+            Mixed::Object(_) | Mixed::Resource(_) => false,
             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => true,
         }
     })
@@ -1650,7 +1650,7 @@ fn converted_all(array: &Array, to: &Encoding, from: &[&'static Encoding], warn:
                 None => continue,
             },
             Mixed::Array(deeper) => Mixed::Array(converted_all(&deeper, to, from, warn)),
-            Mixed::Object(_) => {
+            Mixed::Object(_) | Mixed::Resource(_) => {
                 warn("mb_convert_encoding(): Object is not supported");
                 continue;
             }
