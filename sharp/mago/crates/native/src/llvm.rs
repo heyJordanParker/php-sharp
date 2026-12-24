@@ -45,6 +45,7 @@ use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::Local;
 use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -198,6 +199,7 @@ struct Runtime<'context> {
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
+    arrays: Arrays<'context>,
 }
 
 fn emit<'context>(
@@ -239,6 +241,7 @@ fn emit<'context>(
         adds,
         joins,
         tables: Tables::new(context, module),
+        arrays: Arrays::new(context, module),
         record: module.add_function(
             "sharp_record",
             nothing.fn_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false),
@@ -548,6 +551,45 @@ impl<'context> Tables<'context> {
             clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
             keys: declare("sharp_table_keys", object.fn_type(&[pointer, flag], false)),
             values: declare("sharp_table_values", object.fn_type(&[pointer, integer], false)),
+        }
+    }
+}
+
+/// What sharp/runtime's `compiled` answers. A value of any type goes in and comes out as its two words.
+#[derive(Clone, Copy)]
+struct Arrays<'context> {
+    new: FunctionValue<'context>,
+    get: FunctionValue<'context>,
+    isset: FunctionValue<'context>,
+    set: FunctionValue<'context>,
+    push: FunctionValue<'context>,
+    increment: FunctionValue<'context>,
+    next: FunctionValue<'context>,
+    int: FunctionValue<'context>,
+    text: FunctionValue<'context>,
+}
+
+impl<'context> Arrays<'context> {
+    fn new(context: &'context Context, module: &Module<'context>) -> Self {
+        let pointer = BasicMetadataTypeEnum::from(context.ptr_type(AddressSpace::default()));
+        let word = BasicMetadataTypeEnum::from(context.i64_type());
+        let object = context.ptr_type(AddressSpace::default());
+        let nothing = context.void_type();
+        let declare = |name: &str, signature| module.add_function(name, signature, None);
+
+        Self {
+            new: declare("sharp_array_new", object.fn_type(&[], false)),
+            get: declare("sharp_array_get", nothing.fn_type(&[pointer, word, word, pointer], false)),
+            isset: declare("sharp_array_isset", context.bool_type().fn_type(&[pointer, word, word], false)),
+            set: declare("sharp_array_set", nothing.fn_type(&[pointer, word, word, word, word], false)),
+            push: declare("sharp_array_push", nothing.fn_type(&[pointer, word, word], false)),
+            increment: declare("sharp_array_increment", nothing.fn_type(&[pointer, word, word], false)),
+            next: declare(
+                "sharp_array_next",
+                context.bool_type().fn_type(&[pointer, pointer, pointer, pointer], false),
+            ),
+            int: declare("sharp_mixed_int", context.i64_type().fn_type(&[word, word], false)),
+            text: declare("sharp_mixed_text", object.fn_type(&[word, word], false)),
         }
     }
 }
@@ -982,6 +1024,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(value)?;
             }
             Statement::Append(place, value) => self.append(place, value)?,
+            Statement::ArraySet(local, key, value) => self.array_set(*local, key, value)?,
+            Statement::ArrayPush(local, value) => self.array_push(*local, value)?,
+            Statement::ArrayIncrement(local, key) => self.array_increment(*local, key)?,
+            Statement::ForEach { array, key, value, body } => self.for_each(*array, *key, *value, body)?,
             Statement::Clear(place) => {
                 let (object, slot) = self.place(place)?;
                 self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
@@ -1936,6 +1982,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
             Expression::Text(text) => self.literal(text).into(),
+            Expression::ArrayOf(values) => self.array_of(values)?,
+            Expression::ArrayGet(array, key) => self.array_get(array, key)?,
+            Expression::ArrayIsset(array, key) => self.array_isset(array, key)?,
+            Expression::ArrayCount(array) => {
+                let array = self.value(array)?;
+                let length = self.size(array.into_pointer_value())?;
+                self.release(array)?;
+                length.into()
+            }
+            Expression::TextLength(text) => {
+                let text = self.value(text)?;
+                let [_, length] = self.held_text(text.into_pointer_value())?;
+                self.release(text)?;
+                length.into_int_value().into()
+            }
+            Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
+            Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2246,6 +2309,33 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// The object a value holds: a reference itself, and the one a value of any type is when its tag says so, or null.
+    fn counted(&self, value: BasicValueEnum<'context>) -> Result<Option<PointerValue<'context>>, Failure> {
+        if let BasicValueEnum::PointerValue(object) = value {
+            return Ok(Some(object));
+        }
+        if !is_mixed(value) {
+            return Ok(None);
+        }
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let [word, tag] = self.words(value)?;
+        let counted =
+            self.builder.build_int_compare(IntPredicate::UGE, tag, integer.const_int(COUNTED_TAG, false), "")?;
+        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
+
+        Ok(Some(self.builder.build_select(counted, object, pointer.const_null(), "")?.into_pointer_value()))
+    }
+
+    /// The two words of a value of any type.
+    fn words(&self, value: BasicValueEnum<'context>) -> Result<[IntValue<'context>; 2], Failure> {
+        let held = value.into_struct_value();
+        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+
+        Ok([word, tag])
+    }
+
     /// Writes `value`, whose holder the slot becomes, and releases the object the slot held.
     fn store(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
         let held = if value.is_pointer_value() || is_mixed(value) {
@@ -2270,6 +2360,182 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let held = self.builder.build_load(kind, *local, "")?;
             self.release(held)?;
         }
+
+        Ok(())
+    }
+
+    /// Room for one value of any type that the runtime writes.
+    fn out(&self) -> Result<PointerValue<'context>, Failure> {
+        let entry = self.function.get_first_basic_block().ok_or(Failure::new("a function has no entry"))?;
+        let builder = self.context.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => builder.position_before(&first),
+            None => builder.position_at_end(entry),
+        }
+
+        Ok(builder.build_alloca(value_type(self.context, Type::Mixed), "out")?)
+    }
+
+    fn array_of(&mut self, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let slot = self.builder.build_alloca(self.context.ptr_type(AddressSpace::default()), "array")?;
+        let array = self.called(self.runtime.arrays.new, &[])?;
+        self.builder.build_store(slot, array)?;
+        let mark = self.kept.len();
+        self.keep(array);
+        for value in values {
+            let value = self.value(value)?;
+            let [word, tag] = self.words(value)?;
+            self.builder.build_call(self.runtime.arrays.push, &[slot.into(), word.into(), tag.into()], "")?;
+        }
+        self.kept.truncate(mark);
+
+        Ok(array)
+    }
+
+    /// The array and the key of a read, each released once the runtime has answered.
+    fn entry(
+        &mut self,
+        array: &'body Expression,
+        key: &'body Expression,
+    ) -> Result<(BasicValueEnum<'context>, BasicValueEnum<'context>), Failure> {
+        let array = self.value(array)?;
+        let mark = self.kept.len();
+        self.keep(array);
+        let key = self.value(key)?;
+        self.kept.truncate(mark);
+
+        Ok((array, key))
+    }
+
+    fn array_get(
+        &mut self,
+        array: &'body Expression,
+        key: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (array, key) = self.entry(array, key)?;
+        let [word, tag] = self.words(key)?;
+        let out = self.out()?;
+        self.builder.build_call(self.runtime.arrays.get, &[array.into(), word.into(), tag.into(), out.into()], "")?;
+        let value = self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?;
+        self.release(key)?;
+        self.release(array)?;
+
+        Ok(value)
+    }
+
+    fn array_isset(
+        &mut self,
+        array: &'body Expression,
+        key: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (array, key) = self.entry(array, key)?;
+        let [word, tag] = self.words(key)?;
+        let found = self.called(self.runtime.arrays.isset, &[array.into(), word.into(), tag.into()])?;
+        self.release(key)?;
+        self.release(array)?;
+
+        Ok(found)
+    }
+
+    fn array_set(&mut self, local: Local, key: &'body Expression, value: &'body Expression) -> Result<(), Failure> {
+        let key = self.value(key)?;
+        let mark = self.kept.len();
+        self.keep(key);
+        let value = self.value(value)?;
+        self.kept.truncate(mark);
+        let [word, tag] = self.words(key)?;
+        let [value_word, value_tag] = self.words(value)?;
+        let arguments = [self.locals[local.0].into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
+        self.builder.build_call(self.runtime.arrays.set, &arguments, "")?;
+        self.release(key)
+    }
+
+    fn array_push(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let arguments = [self.locals[local.0].into(), word.into(), tag.into()];
+        self.builder.build_call(self.runtime.arrays.push, &arguments, "")?;
+
+        Ok(())
+    }
+
+    fn array_increment(&mut self, local: Local, key: &'body Expression) -> Result<(), Failure> {
+        let key = self.value(key)?;
+        let [word, tag] = self.words(key)?;
+        let arguments = [self.locals[local.0].into(), word.into(), tag.into()];
+        self.builder.build_call(self.runtime.arrays.increment, &arguments, "")?;
+        self.release(key)
+    }
+
+    /// A value of the type as one of any type, which takes its holder.
+    fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let value = self.value(value)?;
+        let (word, tag) = match kind {
+            Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
+            Type::Int => (value.into_int_value(), 2),
+            Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
+            Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
+            Type::Array => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 1),
+            Type::Mixed => return Ok(value),
+            _ => return Err(Failure::new("a value of this type is no PHP value")),
+        };
+        let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
+        let held = self.builder.build_insert_value(empty, word, 0, "")?;
+        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
+
+        Ok(held.into_struct_value().into())
+    }
+
+    fn cast(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let function = match kind {
+            Type::Int => self.runtime.arrays.int,
+            Type::Text => self.runtime.arrays.text,
+            _ => return Err(Failure::new("a cast to this type")),
+        };
+        let cast = self.called(function, &[word.into(), tag.into()])?;
+        self.release(value)?;
+
+        Ok(cast)
+    }
+
+    fn for_each(
+        &mut self,
+        array: Local,
+        key: Option<Local>,
+        value: Local,
+        body: &'body [Statement],
+    ) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mixed = value_type(self.context, Type::Mixed);
+        let position = self.builder.build_alloca(integer, "position")?;
+        self.builder.build_store(position, integer.const_zero())?;
+        let (key_out, value_out) = (self.out()?, self.out()?);
+        let (test, turn, after) = (self.block("each"), self.block("turn"), self.block("done"));
+        self.builder.build_unconditional_branch(test)?;
+        self.builder.position_at_end(test);
+        let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
+        let arguments = [held.into(), position.into(), key_out.into(), value_out.into()];
+        let more = self.called(self.runtime.arrays.next, &arguments)?.into_int_value();
+        self.builder.build_conditional_branch(more, turn, after)?;
+        self.builder.position_at_end(turn);
+        let read = self.builder.build_load(mixed, key_out, "")?;
+        match key {
+            Some(local) => self.store(self.locals[local.0], read)?,
+            None => self.release(read)?,
+        }
+        let read = self.builder.build_load(mixed, value_out, "")?;
+        self.store(self.locals[value.0], read)?;
+        self.scopes.push(Scope::Loop { next: test, after });
+        let goes_on = self.statements(body)?;
+        self.scopes.pop();
+        if goes_on {
+            self.builder.build_unconditional_branch(test)?;
+        }
+        self.builder.position_at_end(after);
 
         Ok(())
     }
