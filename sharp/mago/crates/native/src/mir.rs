@@ -14,6 +14,13 @@ pub struct Program {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassId(pub usize);
 
+/// The value a case of an enum holds in a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaseValue {
+    Int(i64),
+    Text(Vec<u8>),
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Class {
@@ -22,7 +29,7 @@ pub struct Class {
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
-    pub cases: Vec<Vec<i64>>,
+    pub cases: Vec<Vec<CaseValue>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
