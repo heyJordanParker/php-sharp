@@ -1,5 +1,6 @@
 //! What starts the next build of `sharp build --watch` and `sharp watch`, as `dotnet watch` takes its files from the
-//! project's evaluation: the paths the last build read, which its records hold, and each new source file.
+//! project's evaluation: the paths the last build read, which its records hold, and each new source file. The standard
+//! library beside `sharp` is left out, since it changes only when `sharp` does, and a watch keeps running its own.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -33,6 +34,7 @@ use crate::commands::compile::status_of;
 use crate::commands::compile::whole_workspace;
 use crate::commands::packages;
 use crate::config::Configuration;
+use crate::config::standard_library_folder;
 use crate::error::Error;
 use crate::extensions::is_code_file;
 use crate::utils::temp_file_in;
@@ -172,13 +174,16 @@ impl Changes {
         self.read = last.build.iter().map(|path| real(path)).chain(self.hosts_read.iter().cloned()).collect();
         self.read.extend(self.settings.iter().map(|(path, _)| path.clone()));
 
+        let library = standard_library_folder();
         let folders: BTreeSet<PathBuf> = self
             .read
             .iter()
+            .filter(|path| !library.as_ref().is_some_and(|library| path.starts_with(library)))
             .filter(|path| !std::iter::once(&self.root).chain(&self.neighbors).any(|folder| path.starts_with(folder)))
             .filter_map(|path| path.ancestors().skip(1).find(|folder| folder.is_dir()))
             .map(Path::to_path_buf)
             .collect();
+        tracing::debug!("The build read outside the project, in the folders {folders:?}.");
         if folders == self.outside {
             return;
         }
