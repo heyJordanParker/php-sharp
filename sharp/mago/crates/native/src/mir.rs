@@ -373,6 +373,9 @@ pub enum Expression {
     Unwrap(Box<Expression>),
     /// Whether a `T?` is null.
     IsNull(Box<Expression>),
+    /// A `List`, `Map` or `Set` as a value of any type: the PHP array of the shape, as sharp/runtime's `sharp_box`
+    /// reads it.
+    Collected(Vec<u8>, Box<Expression>),
     /// Whether a value of any type is a value of the type: a `bool`, an `int`, a `float` or a `string`.
     IsKind(Type, Box<Expression>),
     /// Whether a value of any type is an object of one of the classes.
