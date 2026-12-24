@@ -170,6 +170,11 @@ struct Runtime<'context> {
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
+    paused: FunctionValue<'context>,
+    resumed: FunctionValue<'context>,
+    pending_throw: FunctionValue<'context>,
+    pending_take: FunctionValue<'context>,
+    paused_end: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
@@ -239,6 +244,11 @@ fn emit<'context>(
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
+        paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
+        resumed: module.add_function("sharp_resumed", nothing.fn_type(&[pointer.into()], false), None),
+        pending_throw: module.add_function("sharp_pending_throw", nothing.fn_type(&[pointer.into()], false), None),
+        pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
+        paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
         free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
@@ -317,6 +327,8 @@ fn emit<'context>(
         }
     }
     let exception = ExceptionLayout::new(context, module, &counting)?;
+    // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
+    let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
             context,
@@ -338,12 +350,16 @@ fn emit<'context>(
             literal,
             coroutine: None,
             served: settings.is_some(),
+            closes,
+            closing: false,
         };
         writer.write(function)?;
     }
 
     if let Some(settings) = settings {
-        return web::main(context, module, functions[program.main.0], settings);
+        let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
+
+        return web::main(context, module, functions[program.main.0], settings, ends);
     }
 
     let status = context.i32_type();
@@ -369,6 +385,19 @@ fn emit<'context>(
     builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
     builder.build_unreachable()?;
     builder.position_at_end(returns);
+    if closes {
+        // What is still paused runs its `finally` as the program ends.
+        builder.build_call(runtime.paused_end, &[], "")?;
+        let thrown = builder.build_call(runtime.pending_take, &[], "")?.try_as_basic_value().basic();
+        let thrown = thrown.ok_or(Failure::new("nothing says what is pending"))?.into_pointer_value();
+        let (ends, fine) = (context.append_basic_block(main, "throws"), context.append_basic_block(main, "ends"));
+        let none = builder.build_is_null(thrown, "")?;
+        builder.build_conditional_branch(none, fine, ends)?;
+        builder.position_at_end(ends);
+        builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
+        builder.build_unreachable()?;
+        builder.position_at_end(fine);
+    }
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
@@ -376,6 +405,18 @@ fn emit<'context>(
     builder.build_return(Some(&code))?;
 
     Ok(())
+}
+
+/// Whether a `try` among the statements has a `finally`.
+fn has_finally(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::Try { body, catches, finally } => {
+            !finally.is_empty() || has_finally(body) || catches.iter().any(|catch| has_finally(&catch.body))
+        }
+        Statement::If { then, otherwise, .. } => has_finally(then) || has_finally(otherwise),
+        Statement::Loop { body, .. } => has_finally(body),
+        _ => false,
+    })
 }
 
 /// A function gives its value and the exception it threw, which is null when it returned. A `void` one gives the
@@ -729,6 +770,10 @@ struct Writer<'context, 'program, 'body> {
     coroutine: Option<coroutine::Frame<'context>>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
+    /// Whether a release can run a `finally`, whose throw the next statement takes on.
+    closes: bool,
+    /// Whether the statements being written run as their paused body is closed.
+    closing: bool,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -859,6 +904,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for statement in statements {
             if !self.statement(statement)? {
                 return Ok(false);
+            }
+            if self.closes && !self.closing {
+                let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
+                self.rethrow(thrown)?;
             }
         }
 
