@@ -670,6 +670,33 @@ impl Array {
         true
     }
 
+    /// Writes what `change` makes of the key's value when it is set, and says whether it was.
+    pub(crate) fn change(&mut self, key: &Key, change: impl FnOnce(&Mixed) -> Mixed) -> bool {
+        let slot = match self.own() {
+            Store::Table(table) => table.find_mut(key),
+            Store::List(values) => {
+                let Key::Word(word) = key else {
+                    return false;
+                };
+                let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at)) else {
+                    return false;
+                };
+                if matches!(held, Mixed::Null) {
+                    return false;
+                }
+                *held = change(held);
+                return true;
+            }
+        };
+        let Some(slot) = slot.filter(|slot| slot[1] != NULL) else {
+            return false;
+        };
+        let changed = change(&borrowed(slot)).into_slot();
+        give_up(std::mem::replace(slot, changed));
+
+        true
+    }
+
     /// The first entry at or after `position`, and the position after it.
     #[must_use]
     pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
