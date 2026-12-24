@@ -306,6 +306,8 @@ pub struct Declared {
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
     cases: Vec<(Vec<u8>, Option<i64>)>,
+    /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
+    constants: Vec<(Vec<u8>, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1311,6 +1313,7 @@ impl<'program> Front<'program, '_> {
             is_interface: true,
             kind: Kind::Class,
             cases: Vec::new(),
+            constants: Vec::new(),
         })
     }
 
@@ -1705,7 +1708,12 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The value of a constant read through its class's name, which the checker gives as the type of the read.
-    fn constant(&self, expression: &Expression<'_>, access: &PropertyAccess<'_>) -> Option<mir::Expression> {
+    fn constant(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Option<mir::Expression> {
         let Expression::ConstantAccess(name) = access.object else {
             return None;
         };
@@ -1722,10 +1730,20 @@ impl<'program> Front<'program, '_> {
             .map(mir::Expression::Int)
             .or_else(|| found.get_single_literal_float_value().map(mir::Expression::Float))
             .or_else(|| found.get_single_literal_string_value().map(|text| mir::Expression::Text(text.to_vec())))
+            .or_else(|| {
+                let ClassLikeMemberSelector::Identifier(read) = &access.property else {
+                    return None;
+                };
+                let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                let constants = &body.tables.templates.get(&class)?.constants;
+
+                constants.iter().find(|(held, _)| held == read.value).map(|(_, value)| mir::Expression::Float(*value))
+            })
     }
 
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
+        let mut constants = Vec::new();
         let mut statics = Vec::new();
         let mut static_constructor = false;
         let mut methods = Vec::new();
@@ -1808,7 +1826,14 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
                 // A law is proven when the program is checked, and a constant's value stands where it is read, so neither
                 // runs code.
-                ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
+                ClassLikeMember::Law(_) => {}
+                ClassLikeMember::Constant(constant) => {
+                    for item in &constant.items {
+                        if let Some(value) = platform_float(item.value) {
+                            constants.push((item.name.value.to_vec(), value));
+                        }
+                    }
+                }
                 ClassLikeMember::Operator(operator) => {
                     methods.push(self.declared_operator(operator, &type_parameters)?)
                 }
@@ -1842,6 +1867,7 @@ impl<'program> Front<'program, '_> {
             is_interface: false,
             kind: if union { Kind::Union } else { class.kind },
             cases,
+            constants: Vec::new(),
         })
     }
 
@@ -1909,6 +1935,7 @@ impl<'program> Front<'program, '_> {
                 is_interface: false,
                 kind: Kind::Union,
                 cases,
+                constants: Vec::new(),
             });
         }
 
@@ -3455,7 +3482,7 @@ impl<'program> Front<'program, '_> {
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
-                    None => self.constant(expression, access),
+                    None => self.constant(body, expression, access),
                 });
                 match value {
                     Some(found) => found,
@@ -4831,6 +4858,23 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
     shape.insert(0, prefix);
 
     Some(shape)
+}
+
+/// The value of `global.M_PI` or `global.M_E`, which `Math` gives its constants, to the last bit of a `float`.
+fn platform_float(value: &Expression<'_>) -> Option<f64> {
+    let Expression::Access(Access::Property(access)) = value else {
+        return None;
+    };
+    let (Expression::ConstantAccess(global), ClassLikeMemberSelector::Identifier(name)) =
+        (access.object, &access.property)
+    else {
+        return None;
+    };
+    match (global.name.value(), name.value) {
+        (b"global", b"M_PI") => Some(std::f64::consts::PI),
+        (b"global", b"M_E") => Some(std::f64::consts::E),
+        _ => None,
+    }
 }
 
 /// The other side of a `==` or a `!=` with `null`, and whether it is a `!=`.
