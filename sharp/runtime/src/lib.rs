@@ -11,7 +11,7 @@ pub mod base64;
 pub mod bcmath;
 pub mod clock;
 pub mod console;
-mod ctype;
+pub mod ctype;
 mod email;
 pub mod file;
 pub mod filter;
