@@ -897,7 +897,7 @@ fn run_frames(
                 }
                 Instruction::Spread { array, values } => {
                     let values = value!(values).clone();
-                    if !matches!(values, Mixed::Array(_)) {
+                    if !matches!(values, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) {
                         return Err(Fault::Form);
                     }
                     compiled::spread(array_mut(&mut value!(array))?, &values);
