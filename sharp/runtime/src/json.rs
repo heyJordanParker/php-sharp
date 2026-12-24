@@ -82,7 +82,7 @@ impl Encoder {
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => self.array(array)?,
-            Mixed::Object(_) => panic!("encoding an object needs its class's properties"),
+            Mixed::Object(_) => object(),
         }
 
         Ok(())
@@ -231,6 +231,10 @@ impl Encoder {
             self.out.push(digits[usize::from((unit >> shift) & 0xF)]);
         }
     }
+}
+
+fn object() -> ! {
+    panic!("encoding an object needs its class's properties")
 }
 
 /// The bytes a JSON string holds as they are under every flag.
