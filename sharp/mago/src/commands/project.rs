@@ -442,8 +442,19 @@ const TEST_RUNNER: &str = include_str!("tests.php");
 /// folder pairs.
 const TEST_FOLDERS: &str = "SHARP_TEST_FOLDERS";
 
-/// The environment variable that hands the runner the tests to leave out, as a JSON list of `Class::method`.
+/// The environment variable that hands the runner the path of the file naming the tests to leave out, as a JSON list
+/// of `Class::method`. A large project's list is longer than the system lets one variable be.
 const TEST_SKIPPED: &str = "SHARP_TEST_SKIPPED";
+
+/// The file of one run's left-out tests, removed when the run ends.
+struct SkippedFile(PathBuf);
+
+impl Drop for SkippedFile {
+    fn drop(&mut self) {
+        // A file that stays behind is one the next build removes.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// Where and how one `sharp test` runs its tests.
 struct TestRun<'run> {
@@ -483,9 +494,21 @@ impl TestRun<'_> {
 
             return ExitCode::FAILURE;
         }
+        // Each run has its own file, so two runs of one project don't read each other's.
+        let skipped_file = SkippedFile(root.join(format!(".sharp/skipped-{}.json", std::process::id())));
+        if let Err(error) = std::fs::write(&skipped_file.0, &left_out) {
+            eprintln!("error: sharp can't write {}: {error}.", skipped_file.0.display());
+
+            return ExitCode::FAILURE;
+        }
         let started = std::time::Instant::now();
         let mut listing = install.program();
-        listing.current_dir(root).env(TEST_FOLDERS, test_folders).env(TEST_SKIPPED, &left_out).arg(&runner).arg("list");
+        listing
+            .current_dir(root)
+            .env(TEST_FOLDERS, test_folders)
+            .env(TEST_SKIPPED, &skipped_file.0)
+            .arg(&runner)
+            .arg("list");
         if let Some(filter) = filter {
             listing.arg(filter);
         }
@@ -510,13 +533,13 @@ impl TestRun<'_> {
         let ended: Mutex<Vec<String>> = Mutex::new(vec![String::new(); workers]);
         std::thread::scope(|scope| {
             for share in 0..workers {
-                let (failures, ended, runner, left_out) = (&failures, &ended, &runner, &left_out);
+                let (failures, ended, runner, skipped_file) = (&failures, &ended, &runner, &skipped_file.0);
                 scope.spawn(move || {
                     let mut command = install.program();
                     command
                         .current_dir(root)
                         .env(TEST_FOLDERS, test_folders)
-                        .env(TEST_SKIPPED, left_out)
+                        .env(TEST_SKIPPED, skipped_file)
                         .arg(runner)
                         .args(["run", &share.to_string(), &workers.to_string()]);
                     if let Some(filter) = filter {

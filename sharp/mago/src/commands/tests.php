@@ -37,8 +37,8 @@ function test_classes(string $root): array
 function test_cases(string $root, string $filter): array
 {
     $cases = [];
-    // The command that starts the runner names the tests no edit since they passed can reach.
-    $skipped = array_flip(json_decode(getenv('SHARP_TEST_SKIPPED') ?: '[]', true));
+    // The command that starts the runner names, in a file, the tests no edit since they passed can reach.
+    $skipped = array_flip(json_decode(file_get_contents(getenv('SHARP_TEST_SKIPPED')), true));
     foreach (test_classes($root) as $names) {
         $reflection = null;
         foreach ($names as $name) {
