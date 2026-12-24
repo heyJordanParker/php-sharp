@@ -11,6 +11,7 @@ mod hash;
 mod json;
 mod html;
 mod math;
+mod mbstring;
 mod number;
 mod pack;
 mod pcre;

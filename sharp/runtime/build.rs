@@ -115,6 +115,7 @@ fn main() {
     }
     build.compile("sharp_pcre2");
     entity_tables();
+    multibyte();
 }
 
 /// PHP's entity tables, ext/standard/html_tables.h, which src/html_tables.c reads for `html`.
@@ -122,4 +123,28 @@ fn entity_tables() {
     println!("cargo::rerun-if-changed=../../ext/standard/html_tables.h");
     println!("cargo::rerun-if-changed=src/html_tables.c");
     cc::Build::new().include("../../ext/standard").file("src/html_tables.c").warnings(false).compile("sharp_html");
+}
+
+/// PHP's libmbfl, ext/mbstring/libmbfl, and its case conversion, over the headers of src/mbfl/include in place of the
+/// engine's.
+fn multibyte() {
+    let folder = "../../ext/mbstring";
+    println!("cargo::rerun-if-changed={folder}");
+    println!("cargo::rerun-if-changed=src/mbfl");
+    let mut build = cc::Build::new();
+    build.include("src/mbfl/include").include(folder).include(format!("{folder}/libmbfl"));
+    build.include(format!("{folder}/libmbfl/mbfl")).warnings(false).define("HAVE_STRICMP", "1");
+    build.define("HAVE_STRCASECMP", "1");
+    for group in ["mbfl", "filters", "nls"] {
+        let mut sources: Vec<_> = std::fs::read_dir(format!("{folder}/libmbfl/{group}"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+            .collect();
+        sources.sort();
+        build.files(sources);
+    }
+    build.file("src/mbfl/case.c").file("src/mbfl/convert.c").compile("sharp_mbfl");
 }
