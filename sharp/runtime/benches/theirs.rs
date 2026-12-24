@@ -800,4 +800,39 @@ fn main() {
             copy
         });
     }
+    stored();
+}
+
+fn stored() {
+    for (size, count) in [("short", 8i64), ("long", 1000)] {
+        let numbers: Vec<i64> = (0..count).collect();
+        let words: Vec<String> = (0..count).map(|at| format!("it's {at}")).collect();
+        let text = b"abcdefgh".repeat(count as usize);
+        case("array_sum", size, None, || black_box(&numbers).iter().try_fold(0i64, |sum, one| sum.checked_add(*one)));
+        case("md5", size, None, || {
+            let digest = <md5::Md5 as md5::Digest>::digest(black_box(&text));
+            digest.iter().fold(String::with_capacity(32), |mut hex, byte| {
+                write!(hex, "{byte:02x}").unwrap();
+                hex
+            })
+        });
+        case("serialize", size, None, || {
+            let words = black_box(&words);
+            let mut written = String::new();
+            write!(written, "a:{}:{{", words.len()).unwrap();
+            for (at, word) in words.iter().enumerate() {
+                write!(written, "i:{at};s:{}:\"{word}\";", word.len()).unwrap();
+            }
+            written.push('}');
+            written
+        });
+        case("var_export", size, None, || {
+            let mut written = String::from("array (\n");
+            for (at, word) in black_box(&words).iter().enumerate() {
+                writeln!(written, "  {at} => '{}',", word.replace('\'', "\\'")).unwrap();
+            }
+            written.push(')');
+            written
+        });
+    }
 }
