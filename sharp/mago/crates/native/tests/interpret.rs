@@ -193,3 +193,27 @@ class Tally
 
     Ok(())
 }
+
+#[test]
+fn text_given_to_eval_prints_php_s_output() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$sum = 0;
+for ($i = 1; $i <= 4; $i++) {
+    $sum += $i;
+    echo $i, ';';
+}
+$word = 'sum';
+$word .= ' is ';
+if ($sum > 5) {
+    echo $word . $sum, PHP_EOL;
+}
+$word = 7;
+echo $word * 3;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "1;2;3;4;sum is 10\n21");
+
+    Ok(())
+}
