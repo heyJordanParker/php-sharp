@@ -10,6 +10,7 @@ use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::ModuleKind;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
+use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -20,6 +21,7 @@ use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
@@ -93,6 +95,8 @@ enum Written {
     Value(Type),
     Class(Vec<u8>, Vec<Written>),
     List(Box<Written>),
+    Map(Box<Written>, Box<Written>),
+    Set(Box<Written>),
     Nullable(Box<Written>),
     Parameter(Vec<u8>),
 }
@@ -108,6 +112,10 @@ impl Written {
                 Some(Concrete::Object(Instance { class: class.clone(), arguments }))
             }
             Written::List(element) => list_of(element.with(arguments)?),
+            Written::Map(key, value) => {
+                Some(Concrete::Map(Box::new(key.with(arguments)?), Box::new(value.with(arguments)?)))
+            }
+            Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
@@ -122,6 +130,8 @@ enum Concrete {
     Value(Type),
     Object(Instance),
     List(Box<Concrete>),
+    Map(Box<Concrete>, Box<Concrete>),
+    Set(Box<Concrete>),
     Nullable(Box<Concrete>),
 }
 
@@ -131,6 +141,10 @@ impl Concrete {
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
+            Concrete::Map(key, value) => {
+                Type::Table { text: key.kind() == Type::Text, counted: value.kind().is_counted() }
+            }
+            Concrete::Set(element) => Type::Table { text: element.kind() == Type::Text, counted: false },
             Concrete::Nullable(held) => held.kind().maybe(),
         }
     }
@@ -459,8 +473,8 @@ impl Tables {
                     .iter()
                     .map(|field| match field {
                         Concrete::Value(kind) => Some((*kind, None)),
-                        // A list's `==` compares its elements, which is not compiled yet.
-                        Concrete::List(_) => None,
+                        // A collection's `==` compares its elements, which is not compiled yet.
+                        Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) => None,
                         Concrete::Nullable(held) => match held.as_ref() {
                             Concrete::Value(kind) => Some((kind.maybe(), None)),
                             Concrete::Object(held)
@@ -817,6 +831,28 @@ impl<'program> Front<'program, '_> {
 
             return list_of(element);
         }
+        if let [TAtomic::Array(TArray::Set(element))] = found.types.as_ref() {
+            return Some(Concrete::Set(Box::new(Self::concrete(element, arguments)?)));
+        }
+        // A literal's type gives each key and value apart.
+        if let [TAtomic::Array(TArray::Keyed(map))] = found.types.as_ref() {
+            let one = |types: Vec<&TUnion>| {
+                let mut types = types.into_iter().map(|found| Self::concrete(found, arguments));
+                let first = types.next()??;
+                types.all(|other| other.as_ref() == Some(&first)).then_some(first)
+            };
+            let (key, value) = match (&map.parameters, &map.known_items) {
+                (Some((key, value)), None) => (Self::concrete(key, arguments)?, Self::concrete(value, arguments)?),
+                (None, Some(items)) => {
+                    let keys: Vec<TUnion> = items.keys().map(ArrayKey::to_union).collect();
+
+                    (one(keys.iter().collect())?, one(items.values().map(|(_, value)| value).collect())?)
+                }
+                _ => return None,
+            };
+
+            return Some(Concrete::Map(Box::new(key), Box::new(value)));
+        }
         if let Some(object) = found.get_single_named_object() {
             let types = object
                 .type_parameters
@@ -1089,6 +1125,21 @@ impl<'program> Front<'program, '_> {
                     None => return self.refuse(hint, "A `List` with no element type"),
                 }
             }
+            Hint::Generic(generic) if generic.name.value == b"Map" && generic.type_arguments.arguments.len() == 2 => {
+                let mut arguments = generic.type_arguments.arguments.iter();
+                match (arguments.next(), arguments.next()) {
+                    (Some(key), Some(value)) => {
+                        Written::Map(Box::new(self.written(key, scope)?), Box::new(self.written(value, scope)?))
+                    }
+                    _ => return self.refuse(hint, "A `Map` with no key and value types"),
+                }
+            }
+            Hint::Generic(generic) if generic.name.value == b"Set" && generic.type_arguments.arguments.len() == 1 => {
+                match generic.type_arguments.arguments.iter().next() {
+                    Some(element) => Written::Set(Box::new(self.written(element, scope)?)),
+                    None => return self.refuse(hint, "A `Set` with no element type"),
+                }
+            }
             Hint::Generic(generic)
                 if !generic.is_iterable()
                     && generic.case.is_none()
@@ -1356,9 +1407,8 @@ impl<'program> Front<'program, '_> {
         };
         let records = body.tables.records.as_ref();
         let target = self.checked.types().call_target(expression);
-        let names = records
-            .zip(target)
-            .is_some_and(|(records, target)| target.class.as_bytes().eq_ignore_ascii_case(records));
+        let names =
+            records.zip(target).is_some_and(|(records, target)| target.class.as_bytes().eq_ignore_ascii_case(records));
         if !names || !matches!(method, ClassLikeMemberSelector::Identifier(name) if name.value == b"value") {
             return Ok(None);
         }
@@ -1586,7 +1636,8 @@ impl<'program> Front<'program, '_> {
         Ok(())
     }
 
-    /// A `for … of` over a `List`: a loop over the list as it stood when the loop began, which a write in it copies.
+    /// A `for … of` over a `List`, a `Set` or a `Map`: a loop over the elements, or the keys and values, as they stood
+    /// when the loop began, which a write in it copies.
     fn each(
         &self,
         body: &mut Body<'_>,
@@ -1596,35 +1647,116 @@ impl<'program> Front<'program, '_> {
         if each.label.is_some() {
             return self.refuse(each.expression, "A loop with a label");
         }
-        let ForOfTarget::Value(target) = &each.target else {
-            return self.refuse(each.expression, "A loop that unpacks its elements");
-        };
-        let element = self.element_of(body, each.expression)?;
-        let kind = match target.hint {
-            Some(hint) => self.value_type(body, hint)?,
-            None => element,
-        };
-        if kind != element {
-            return self.refuse(each.expression, "A loop variable of another type than the elements");
-        }
-        let list = self.expression(body, each.expression)?;
-        body.scopes.push(HashMap::default());
-        let held = body.temporary(Type::List(element.element()));
-        let index = body.temporary(Type::Int);
-        let item = body.declare(target.name.value, element);
-        written.push(mir::Statement::Set(held, list));
-        written.push(mir::Statement::Set(index, mir::Expression::Int(0)));
+        let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
-        let count = Box::new(mir::Expression::Count(read(held)));
-        let condition = mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count);
+        body.scopes.push(HashMap::default());
+        // What each turn reads from: the local each element lands in, and the list that holds it.
+        let mut lists = Vec::new();
+        let mut before = Vec::new();
+        match (&each.target, table) {
+            (ForOfTarget::Value(target), table) => {
+                let (element, list) = match table {
+                    Some((key, None)) => {
+                        let set = self.expression(body, each.expression)?;
+
+                        (key, mir::Expression::Keys(Box::new(set), key))
+                    }
+                    Some(_) => return self.refuse(each.expression, "A loop over a `Map`'s entries as tuples"),
+                    None => {
+                        let element = self.element_of(body, each.expression)?;
+
+                        (element, self.expression(body, each.expression)?)
+                    }
+                };
+                lists.push((target, element, list));
+            }
+            (ForOfTarget::Unpack(target), Some((key, Some(value)))) => {
+                let text = key == Type::Text;
+                let map = body.temporary(Type::Table { text, counted: value.is_counted() });
+                before.push(mir::Statement::Set(map, self.expression(body, each.expression)?));
+                lists.push((&target.first, key, mir::Expression::Keys(read(map), key)));
+                lists.push((&target.second, value, mir::Expression::Values(read(map), value)));
+            }
+            _ => return self.refuse(each.expression, "A loop that unpacks its elements"),
+        }
+        let index = body.temporary(Type::Int);
+        let mut turn = Vec::new();
+        let mut count = None;
+        for (target, element, list) in lists {
+            let kind = match target.hint {
+                Some(hint) => self.value_type(body, hint)?,
+                None => element,
+            };
+            if kind != element {
+                return self.refuse(each.expression, "A loop variable of another type than the elements");
+            }
+            let held = body.temporary(Type::List(element.element()));
+            let item = body.declare(target.name.value, element);
+            before.push(mir::Statement::Set(held, list));
+            count.get_or_insert_with(|| mir::Expression::Count(read(held)));
+            turn.push(mir::Statement::Set(item, mir::Expression::Index(read(held), read(index), element)));
+        }
+        let Some(count) = count else {
+            return self.refuse(each.expression, "A loop over nothing");
+        };
+        written.append(&mut before);
+        written.push(mir::Statement::Set(index, mir::Expression::Int(0)));
+        let condition = mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), Box::new(count));
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
         let step = vec![mir::Statement::Evaluate(mir::Expression::Assign(index, Box::new(next)))];
-        let mut turn = vec![mir::Statement::Set(item, mir::Expression::Index(read(held), read(index), element))];
         turn.append(&mut self.statements(body, std::slice::from_ref(each.body))?);
         body.scopes.pop();
         written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
         Ok(())
+    }
+
+    /// The types of the keys and, for a `Map`, the values of the `Map` or `Set` `expression` gives, or none when it
+    /// gives neither.
+    fn table_of(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<(Type, Option<Type>)>, Unsupported> {
+        // `this` and a class's name are no collection, and the checker gives a class's name no type.
+        if let Expression::ConstantAccess(name) = expression.unparenthesized()
+            && matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class))
+        {
+            return Ok(None);
+        }
+        let found = match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
+            Some(Concrete::Nullable(held)) => Some(*held),
+            found => found,
+        };
+
+        match found {
+            Some(found) => self.table_types(body.tables, &found, expression),
+            None => Ok(None),
+        }
+    }
+
+    fn table_types(
+        &self,
+        tables: &Tables,
+        found: &Concrete,
+        at: &Expression<'_>,
+    ) -> Result<Option<(Type, Option<Type>)>, Unsupported> {
+        let (key, value) = match found {
+            Concrete::Map(key, value) => (key, Some(value.kind())),
+            Concrete::Set(element) => (element, None),
+            _ => return Ok(None),
+        };
+        // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
+        let keys = match key.as_ref() {
+            Concrete::Value(Type::Int | Type::Text) => true,
+            Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum),
+            _ => false,
+        };
+        if !keys {
+            return self.refuse(at, "A key other than an `int`, a `string` or an enum's case");
+        }
+
+        Ok(Some((key.kind(), value)))
     }
 
     /// The local or the field that holds the `List` `expression` reads.
@@ -1715,6 +1847,27 @@ impl<'program> Front<'program, '_> {
             let place = self.place(body, call.object)?;
 
             return Ok(mir::Statement::Append(place, self.expression_as(body, value.value, Some(element))?));
+        }
+
+        if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
+            && let ClassLikeMemberSelector::Identifier(name) = &call.method
+            && name.value == b"clear"
+            && call.argument_list.arguments.is_empty()
+            && matches!(self.table_of(body, call.object)?, Some((_, None)))
+        {
+            return Ok(mir::Statement::Clear(self.place(body, call.object)?));
+        }
+
+        if let Expression::Assignment(assignment) = expression.unparenthesized()
+            && assignment.operator.is_assign()
+            && let Expression::ArrayAccess(access) = assignment.lhs.unparenthesized()
+            && let Some((key, Some(value))) = self.table_of(body, access.array)?
+        {
+            let place = Box::new(self.place(body, access.array)?);
+            let held = Box::new(self.expression_as(body, access.index, Some(key))?);
+            let written = Box::new(self.expression_as(body, assignment.rhs, Some(value))?);
+
+            return Ok(mir::Statement::Evaluate(mir::Expression::Put(place, held, Some(written), key)));
         }
 
         if let Some(recorded) = self.recorded(body, expression)? {
@@ -1982,6 +2135,15 @@ impl<'program> Front<'program, '_> {
         kind: Option<Type>,
     ) -> Result<mir::Expression, Unsupported> {
         // An empty literal holds what the place it lands in holds.
+        if let Some(Type::Table { text, counted }) = kind
+            && let Expression::Array(array) = expression.unparenthesized()
+            && array.elements.is_empty()
+        {
+            let key = if text { Type::Text } else { Type::Int };
+
+            return Ok(mir::Expression::Table { key, counted, entries: Vec::new() });
+        }
+        // An empty literal holds what the place it lands in holds.
         if let Some(Type::List(element)) = kind
             && let Expression::Array(array) = expression.unparenthesized()
             && array.elements.is_empty()
@@ -2238,6 +2400,9 @@ impl<'program> Front<'program, '_> {
                     Box::new(self.expression_as(body, conditional.r#else, Some(kind))?),
                 )
             }
+            Expression::Array(array) if self.table_of(body, expression)?.is_some() => {
+                self.table_literal(body, expression, array)?
+            }
             Expression::Array(array) if array.colon.is_none() => {
                 let element = self.element_of(body, expression)?;
                 let mut values = Vec::new();
@@ -2248,6 +2413,14 @@ impl<'program> Front<'program, '_> {
                     values.push(self.expression_as(body, value.value, Some(element))?);
                 }
                 mir::Expression::List(element.element(), values)
+            }
+            Expression::ArrayAccess(access) if self.table_of(body, access.array)?.is_some() => {
+                let Some((key, Some(value))) = self.table_of(body, access.array)? else {
+                    return self.refuse(expression, "A read of a `Set` by index");
+                };
+                let map = self.expression(body, access.array)?;
+                let index = self.expression_as(body, access.index, Some(key))?;
+                mir::Expression::Lookup(Box::new(map), Box::new(index), key, value)
             }
             Expression::ArrayAccess(access) => {
                 let element = self.element_of(body, access.array)?;
@@ -2266,6 +2439,33 @@ impl<'program> Front<'program, '_> {
             }
             _ => return self.refuse(expression, "This expression"),
         })
+    }
+
+    /// A new `Map` or `Set` of the literal's entries.
+    fn table_literal(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        array: &Array<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        // An empty literal has no type of its own, and the checker gives the place it lands in one.
+        let Some((key, value)) = self.table_of(body, expression)? else {
+            return self.refuse(expression, "A `Map` or `Set` literal whose types the checker does not give");
+        };
+        let mut entries = Vec::new();
+        for element in array.elements.iter() {
+            entries.push(match (element, value) {
+                (ArrayElement::KeyValue(element), Some(value)) => (
+                    self.expression_as(body, element.key, Some(key))?,
+                    Some(self.expression_as(body, element.value, Some(value))?),
+                ),
+                (ArrayElement::Value(element), None) => (self.expression_as(body, element.value, Some(key))?, None),
+                _ => return self.refuse(expression, "A literal that spreads"),
+            });
+        }
+        let counted = value.is_some_and(Type::is_counted);
+
+        Ok(mir::Expression::Table { key, counted, entries })
     }
 
     /// `object`, once each value is written to the field it names.
@@ -2312,6 +2512,9 @@ impl<'program> Front<'program, '_> {
                 Ok((Target::Field(object, class, index), kind, read))
             }
             Expression::ArrayAccess(access) => {
+                if self.table_of(body, access.array)?.is_some() {
+                    return self.refuse(target, "A compound write of a `Map`'s value");
+                }
                 let element = self.element_of(body, access.array)?;
                 // A write that reads the element first works out the list's object and the index once.
                 let (place, list) = match self.place(body, access.array)? {
@@ -2431,6 +2634,71 @@ impl<'program> Front<'program, '_> {
         };
         let tables = body.tables;
         let safely = receiver.is_some();
+        if let Some(object) = object
+            && let Some((key, value)) = self.table_of(body, object)?
+        {
+            let values: Vec<&Argument<'_>> = arguments.arguments.iter().collect();
+            let positional = values.iter().map(|argument| match argument {
+                Argument::Positional(argument) => Some(argument.value),
+                _ => None,
+            });
+            let Some(values) = positional.collect::<Option<Vec<_>>>() else {
+                return self.refuse(expression, "A named argument of a method of a `Map` or a `Set`");
+            };
+            let changes = matches!(name.value, b"set" | b"add" | b"remove");
+            if changes {
+                if receiver.is_some() {
+                    return self.refuse(expression, "A change after `?.`");
+                }
+                let place = Box::new(self.place(body, object)?);
+                let held = match values.first() {
+                    Some(held) => Box::new(self.expression_as(body, held, Some(key))?),
+                    None => return self.refuse(expression, "A change with no argument"),
+                };
+
+                return Ok(match (name.value, value, values.get(1)) {
+                    (b"set", Some(value), Some(written)) => {
+                        let written = self.expression_as(body, written, Some(value))?;
+                        mir::Expression::Put(place, held, Some(Box::new(written)), key)
+                    }
+                    (b"add", None, None) => mir::Expression::Put(place, held, None, key),
+                    (b"remove", _, None) => mir::Expression::Remove(place, held, key),
+                    _ => return self.refuse(expression, "This method of a `Map` or a `Set`"),
+                });
+            }
+            let table = Box::new(match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            });
+            let size = mir::Expression::Size;
+            let zero = Box::new(mir::Expression::Int(0));
+
+            return Ok(match (name.value, value, values.as_slice()) {
+                (b"count", _, []) => size(table),
+                (b"isEmpty", _, []) => {
+                    mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(size(table)), zero)
+                }
+                (b"isNotEmpty", _, []) => {
+                    mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(size(table)), zero)
+                }
+                (b"get", Some(value), [held]) => {
+                    let held = self.expression_as(body, held, Some(key))?;
+                    mir::Expression::Lookup(table, Box::new(held), key, value)
+                }
+                (b"has", Some(_), [held]) | (b"contains", None, [held]) => {
+                    mir::Expression::Has(table, Box::new(self.expression_as(body, held, Some(key))?), key)
+                }
+                (b"keys", Some(_), []) | (b"toList", None, []) => mir::Expression::Keys(table, key),
+                // No `List` holds a `T?` yet.
+                (b"values", Some(value), [])
+                    if matches!(self.type_of(body, expression), Ok(Type::List(element)) if element == value.element())
+                        && !value.is_maybe() =>
+                {
+                    mir::Expression::Values(table, value)
+                }
+                _ => return self.refuse(expression, "This method of a `Map` or a `Set`"),
+            });
+        }
         if let Some(object) = object
             && self.is_list(body, object)
         {
@@ -2606,6 +2874,14 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
         Concrete::Value(_) | Concrete::Object(_) => return None,
         Concrete::List(element) => (b'L', element),
+        Concrete::Set(element) => (b'S', element),
+        Concrete::Map(key, value) => {
+            let mut shape = b"M".to_vec();
+            shape.append(&mut shape_of(key)?);
+            shape.append(&mut shape_of(value)?);
+
+            return Some(shape);
+        }
         Concrete::Nullable(held) => (b'?', held),
     };
     let mut shape = shape_of(held)?;

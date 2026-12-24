@@ -144,6 +144,7 @@ public class Commands
         this.spell();
         this.collect();
         this.absent();
+        this.lookups();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -248,6 +249,40 @@ public class Commands
             return null;
         }
         return n / 2;
+    }
+
+    private void lookups()
+    {
+        Map<string, int> prices = ["basic": 900, "pro": 2900];
+        Map<string, int> before = prices;
+        prices["team"] = 4900;
+        prices.set("pro", 3000);
+        bool removed = prices.remove("basic");
+        bool again = prices.remove("basic");
+        this.console.writeLine(`${prices.count()} ${before.count()} ${before["pro"] ?? 0} ${prices["pro"] ?? 0}`);
+        this.console.writeLine(`${removed} ${again} ${prices.has("team")} ${prices.get("basic") == null}`);
+        for (const [plan, price] of prices) {
+            this.console.writeLine(`${plan} ${price}`);
+        }
+        Map<int, List<string>> names = [:];
+        for (int i = 0; i < 100; i++) {
+            names[i] = [`n${i}`];
+        }
+        for (int i = 0; i < 99; i++) {
+            names.remove(i);
+        }
+        List<string> last = names[99] ?? [];
+        this.console.writeLine(`${names.count()} ${last[0]} ${names.keys()[0]} ${names.isNotEmpty()}`);
+        Set<string> tags = ["vip", "new", "vip"];
+        bool added = tags.add("old");
+        bool known = tags.add("vip");
+        tags.remove("new");
+        for (const tag of tags) {
+            this.console.writeLine(tag);
+        }
+        this.console.writeLine(`${tags.count()} ${added} ${known} ${tags.contains("new")}`);
+        tags.clear();
+        this.console.writeLine(`${tags.isEmpty()} ${prices.values()[0]}`);
     }
 
     private void absent()
@@ -517,6 +552,15 @@ label -1 here kept
 unnamed
 Ada
 true true true
+3 2 2900 3000
+true false true true
+pro 3000
+team 4900
+1 n99 99 true
+vip
+old
+2 true false false
+true 3000
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero

@@ -5,8 +5,10 @@ use std::mem::ManuallyDrop;
 
 use crate::console;
 use crate::number::float_text;
+use crate::value::Key;
 use crate::value::List;
 use crate::value::Reference;
+use crate::value::Table;
 use crate::value::Text;
 
 /// Writes the value of an example's line to standard output, as a record.
@@ -64,7 +66,8 @@ unsafe fn read<T>(at: *const u8) -> T {
 
 /// Writes what `var_export` writes for the value of the shape, `indent` deep in arrays, and gives its PHP type.
 ///
-/// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `L` then the elements' shape, or `?` then the shape of the `T`.
+/// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `L` then the elements' shape, `S` then the elements' shape, `M`
+/// then the keys' shape and the values', or `?` then the shape of the `T`.
 ///
 /// # Safety
 ///
@@ -145,12 +148,77 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
                 unsafe { export(at, element, indent + 2, out) };
                 out.extend_from_slice(b",\n");
             }
-            out.resize(out.len() + indent, b' ');
-            out.push(b')');
-            "array"
+            closed(indent, out)
+        }
+        [b'S', element @ ..] => {
+            // SAFETY: a `Set` is a `Table`.
+            let table = unsafe { read::<ManuallyDrop<Table>>(value) };
+            out.extend_from_slice(b"array (\n");
+            for (index, (key, _)) in table.iter().enumerate() {
+                entry(&index.to_string().into_bytes(), indent, out);
+                // SAFETY: a key is held as the element's shape says.
+                unsafe { export_key(key, element, indent + 2, out) };
+                out.extend_from_slice(b",\n");
+            }
+            closed(indent, out)
+        }
+        [b'M', key_shape, held @ ..] => {
+            // SAFETY: a `Map` is a `Table`.
+            let table = unsafe { read::<ManuallyDrop<Table>>(value) };
+            out.extend_from_slice(b"array (\n");
+            for (key, slot) in table.iter() {
+                let mut name = Vec::new();
+                // SAFETY: a key is held as its shape says.
+                unsafe { export_key(key, std::slice::from_ref(key_shape), 0, &mut name) };
+                // PHP's array holds a `string` that is a decimal `int` as that `int`.
+                if let Key::Text(text) = key
+                    && std::str::from_utf8(text)
+                        .ok()
+                        .and_then(|text| text.parse::<i64>().ok())
+                        .is_some_and(|number| number.to_string().as_bytes() == &**text)
+                {
+                    name = text.to_vec();
+                }
+                entry(&name, indent, out);
+                if matches!(held.first(), Some(b'L' | b'S' | b'M')) {
+                    out.push(b'\n');
+                    out.resize(out.len() + indent + 2, b' ');
+                }
+                // SAFETY: a slot holds a value of the shape.
+                unsafe { export(slot.as_ptr().cast(), held, indent + 2, out) };
+                out.extend_from_slice(b",\n");
+            }
+            closed(indent, out)
         }
         _ => null(out),
     }
+}
+
+/// Starts an array's entry under the key as PHP writes it.
+fn entry(key: &[u8], indent: usize, out: &mut Vec<u8>) {
+    out.resize(out.len() + indent + 2, b' ');
+    out.extend_from_slice(key);
+    out.extend_from_slice(b" => ");
+}
+
+fn closed(indent: usize, out: &mut Vec<u8>) -> &'static str {
+    out.resize(out.len() + indent, b' ');
+    out.push(b')');
+    "array"
+}
+
+/// Writes a key of a `Map`, or an element of a `Set`, of the shape.
+///
+/// # Safety
+///
+/// The key is held as the shape says.
+unsafe fn export_key(key: &Key, shape: &[u8], indent: usize, out: &mut Vec<u8>) {
+    let held = match key {
+        Key::Word(word) => std::ptr::from_ref(word).cast::<u8>(),
+        Key::Text(text) => std::ptr::from_ref(text).cast(),
+    };
+    // SAFETY: the caller's contract above.
+    unsafe { export(held, shape, indent, out) };
 }
 
 /// Where the list at `value` holds its elements, how many it has, and the bytes each takes.
