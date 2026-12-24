@@ -2,7 +2,7 @@
 
 A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has five pages: sign-in, the list, one order, the packing page, and help.
 
-The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks and `isMine`, which only a mark names. The pages in the browser, the components and the test are what the design adds.
+The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks. The pages in the browser, the components and the test are what the design adds.
 
 ## The server
 
@@ -23,7 +23,7 @@ public class OrderDesk
 {
     public OrderDesk(private Database database, private CurrentStaff staff) {}
 
-    [Query(refreshOn: [typeof(OrdersChanged)], when: nameof(OrderDesk.isMine))]
+    [Query]
     internal async List<Order> matching(string search)
     {
         const rows = await this.database.query(
@@ -34,7 +34,7 @@ public class OrderDesk
         return rows.map(row => Order.parse(row).unwrap());
     }
 
-    [Query(refreshOn: [typeof(OrdersChanged)], when: nameof(OrderDesk.isMine))]
+    [Query]
     internal async Order? find(int id)
     {
         const rows = await this.database.query(
@@ -45,9 +45,6 @@ public class OrderDesk
         return rows.map(row => Order.parse(row).unwrap()).firstOrNull(order => true);
     }
 
-    // Whether a change concerns the visitor of an open page.
-    private async bool isMine(OrdersChanged changed) => changed.staff == await this.staff.name();
-
     [Command]
     internal async void add(NewOrder order)
     {
@@ -55,7 +52,6 @@ public class OrderDesk
             "insert into orders (staff, customer, amount, paid) values (?, ?, ?, 0)",
             [await this.staff.name(), order.customer.value, order.amount.value],
         );
-        await emit new OrdersChanged(await this.staff.name());
     }
 
     [Command]
@@ -65,17 +61,8 @@ public class OrderDesk
             "update orders set paid = 1 where staff = ? and id = ?",
             [await this.staff.name(), id],
         );
-        await emit new OrdersChanged(await this.staff.name());
     }
 }
-```
-
-```csharp
-// app/Orders/OrdersChanged.sharp
-namespace App.Orders;
-
-// Whose orders changed.
-internal event OrdersChanged(string staff);
 ```
 
 ```csharp
@@ -539,43 +526,13 @@ It opens without a reload too, as every page of this app does. The count in the 
 
 `app/Web.css` holds `@import "tailwindcss";` and the shop's colors.
 
-## The test
+## The clicks that prove it
 
-```csharp
-// tests/Orders/OrdersPageTests.sharp
-namespace Tests.Orders;
+PHP#'s own checks run these in a headless Chrome:
 
-import App.Web;
-import Sharp.Testing.Expect;
-import Sharp.Testing.Test;
-import Sharp.Testing.TestBrowser;
-
-public class OrdersPageTests
-{
-    [Test]
-    public async void anAddedOrderCanBePickedPaidAndOpened()
-    {
-        const page = await new TestBrowser<Web>().open("/");
-
-        await page.field("Your name").fill("Mia");
-        await page.button("Sign in").click();
-        await page.button("Add an order").click();
-        await page.field("Customer").fill("Ada");
-        await page.field("Amount in cents").fill("1200");
-        await page.button("Add").click();
-        await page.field("Pick order 1").click();
-        await page.button("Mark as paid").click();
-        await page.link("Help").click();
-        Expect.that(await page.text("1 picked").isVisible());
-
-        await page.link("Pack").click();
-        Expect.that(await page.text("Order 1").isVisible());
-
-        await page.back();
-        await page.link("Orders").click();
-        await page.link("Ada").click();
-        Expect.that(await page.text("1200 cents, paid").isVisible());
-        Expect.that(await page.text("1 picked").isVisible());
-    }
-}
+```text
+sign in as Mia, add an order for Ada over 1200 cents
+pick it, mark it as paid, open Help      -> "1 picked" still shows
+open Pack                                -> "Order 1" shows
+go back, open Orders, open Ada's order   -> "1200 cents, paid" and "1 picked" show
 ```
