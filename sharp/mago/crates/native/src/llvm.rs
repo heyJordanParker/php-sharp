@@ -1700,6 +1700,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.store(self.locals[local.0], value)?;
                 value
             }
+            Expression::Then(first, second) => {
+                if let Some(value) = self.expression(first)? {
+                    self.release(value)?;
+                }
+                return self.expression(second);
+            }
             Expression::Replace(local, value) => {
                 let held = self.load(local.0)?;
                 let mark = self.kept.len();
