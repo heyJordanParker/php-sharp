@@ -1,3 +1,0 @@
-source.php:1:1:warning - strict-types: Missing `declare(strict_types=1);` statement at the beginning of the file.
-source.php:4:5:warning - impossible-condition: This condition (type `false`) will always evaluate to false.
-source.php:4:5:warning - redundant-comparison: Redundant `===` comparison: left-hand side is never identical to right-hand side.
