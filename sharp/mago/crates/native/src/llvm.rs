@@ -186,6 +186,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         free: module.add_function("free", nothing.fn_type(&[pointer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
+        exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
         text_equals: module.add_function(
             "sharp_text_equals",
             context.bool_type().fn_type(&[pointer.into(), pointer.into()], false),
@@ -232,11 +233,11 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         for values in &class.cases {
             let count = context.i64_type().const_int(1 << 62, false);
             let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
-            fields.extend(
-                values
-                    .iter()
-                    .map(|value| BasicValueEnum::from(context.i64_type().const_int(value.cast_unsigned(), false))),
-            );
+            // A field the case gives no value, as each of a class's statics, starts as zero or null.
+            fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
+                Some(value) => context.i64_type().const_int(value.cast_unsigned(), false).into(),
+                None => value_type(context, *kind).const_zero(),
+            }));
             let case = module.add_global(layout.object, None, "case");
             case.set_initializer(&layout.object.const_named_struct(&fields));
             case.set_linkage(Linkage::Private);
@@ -1710,6 +1711,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Exception(kind, message) => {
                 let message = self.value(message)?.into_pointer_value();
                 self.thrown(*kind, message)?.into()
+            }
+            Expression::Statics(class) => {
+                self.classes[class.0].cases.first().copied().ok_or(Failure::new("a class with no statics"))?.into()
+            }
+            Expression::ExceptionClass(exception) => {
+                let exception = self.value(exception)?;
+                let name = self
+                    .builder
+                    .build_call(self.runtime.exception_class, &[exception.into()], "")?
+                    .try_as_basic_value()
+                    .basic()
+                    .ok_or(Failure::new("an exception's class has no name"))?;
+                self.release(exception)?;
+                name
             }
             Expression::ExceptionMessage(exception) => {
                 let exception = self.value(exception)?;

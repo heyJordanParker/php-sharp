@@ -215,6 +215,8 @@ pub struct Declared {
     name: Vec<u8>,
     type_parameters: Vec<Vec<u8>>,
     fields: Vec<(Vec<u8>, Written)>,
+    statics: Vec<(Vec<u8>, Written)>,
+    static_constructor: bool,
     methods: Vec<DeclaredMethod>,
     implements: Vec<Vec<u8>>,
     /// The exception type of `Sharp` the class extends.
@@ -264,7 +266,26 @@ struct ClassInfo {
     fields: HashMap<Vec<u8>, (usize, Type)>,
     /// The type of each of the class's type parameters.
     arguments: Vec<(Vec<u8>, Concrete)>,
+    statics: Option<Statics>,
 }
+
+/// The statics of a class, the fields of one object the program holds.
+#[derive(Debug)]
+struct Statics {
+    class: mir::ClassId,
+    /// The function that sets the statics up on their first use, and gives their object.
+    function: mir::FunctionId,
+    /// The function of the static constructor.
+    constructor: Option<mir::FunctionId>,
+    /// Each static's place, after [`STARTED`] and [`FAILURE`].
+    fields: HashMap<Vec<u8>, (usize, Type)>,
+}
+
+/// The field of a class's statics that says their first use has begun.
+const STARTED: usize = 0;
+
+/// The field of a class's statics that holds why each later use throws, once its static constructor threw.
+const FAILURE: usize = 1;
 
 /// An interface method: its place in a class's table, and what it takes and gives.
 #[derive(Debug)]
@@ -299,7 +320,7 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
     }
     let cases = template.cases.iter().enumerate().map(|(index, (name, _))| (name.clone(), index)).collect();
 
-    Some(ClassInfo { id, kind: template.kind, cases, fields, arguments })
+    Some(ClassInfo { id, kind: template.kind, cases, fields, arguments, statics: None })
 }
 
 /// What `method` takes and gives with `arguments` for the type parameters it reads.
@@ -369,18 +390,25 @@ impl Tables {
         let mut structs = Vec::new();
         let mut start = None;
         let mut next = 0;
+        let count = instances.len();
+        let mut statics_layouts = Vec::new();
         for (index, instance) in instances.into_iter().enumerate() {
             let template = templates.get(&instance.class).ok_or_else(|| unknown(&instance.class))?;
             let id = mir::ClassId(index);
             let arguments =
                 bound(&template.type_parameters, &instance.arguments).ok_or_else(|| unknown(&template.name))?;
-            let info = class_info(template, arguments.clone(), id).ok_or_else(|| unknown(&template.name))?;
+            let mut info = class_info(template, arguments.clone(), id).ok_or_else(|| unknown(&template.name))?;
             let held: Vec<Concrete> = template
                 .fields
                 .iter()
                 .map(|(name, written)| written.with(&arguments).ok_or_else(|| unknown(name)))
                 .collect::<Result<_, _>>()?;
-            for field in &held {
+            let shared: Vec<Concrete> = template
+                .statics
+                .iter()
+                .map(|(name, written)| written.with(&arguments).ok_or_else(|| unknown(name)))
+                .collect::<Result<_, _>>()?;
+            for field in held.iter().chain(&shared) {
                 if let Concrete::Object(held) = field
                     && !templates.contains_key(&held.class)
                     && !interfaces.contains(&held.class)
@@ -462,9 +490,31 @@ impl Tables {
                 };
                 layout.methods[slot.index] = Some(method.id);
             }
+            if !shared.is_empty() {
+                let mut kinds = vec![Type::Bool, Type::Text];
+                let mut fields = HashMap::default();
+                for ((name, _), held) in template.statics.iter().zip(&shared) {
+                    fields.insert(name.clone(), (kinds.len(), held.kind()));
+                    kinds.push(held.kind());
+                }
+                let class = mir::ClassId(count + statics_layouts.len());
+                let function = mir::FunctionId(next);
+                next += 1;
+                let constructor = template.static_constructor.then(|| mir::FunctionId(next));
+                next += usize::from(template.static_constructor);
+                statics_layouts.push(mir::Class {
+                    name: [template.name.as_slice(), b"::statics"].concat(),
+                    fields: kinds,
+                    methods: vec![None; slots.len()],
+                    cases: vec![Vec::new()],
+                    exception: None,
+                });
+                info.statics = Some(Statics { class, function, constructor, fields });
+            }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
         }
+        layouts.append(&mut statics_layouts);
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         let mut equality_functions = Vec::new();
@@ -633,7 +683,10 @@ pub fn lower(
         let mut instances: Vec<(&Instance, &Arc<ClassInfo>)> =
             tables.classes.iter().filter(|(instance, _)| instance.class == key).collect();
         instances.sort_by_key(|(_, info)| info.id.0);
-        for (instance, _) in instances {
+        for (instance, info) in instances {
+            if let Some(statics) = &info.statics {
+                functions.extend(front.statics(tables, class, instance, info, statics)?);
+            }
             let mut copies: Vec<(&Vec<u8>, &Arc<Signature>)> = tables
                 .signatures
                 .iter()
@@ -1012,6 +1065,8 @@ impl<'program> Front<'program, '_> {
 
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
+        let mut statics = Vec::new();
+        let mut static_constructor = false;
         let mut methods = Vec::new();
         let mut cases = Vec::new();
         match class.backing {
@@ -1032,7 +1087,17 @@ impl<'program> Front<'program, '_> {
             match member {
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
-                    fields.push((name, self.written(hint, &type_parameters)?));
+                    let field = (name, self.written(hint, &type_parameters)?);
+                    if !is_static_property(property) {
+                        fields.push(field);
+                    } else if type_parameters.is_empty() {
+                        statics.push(field);
+                    } else {
+                        return self.refuse(property, "A static field of a generic class");
+                    }
+                }
+                ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
+                    static_constructor = true;
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value => {
                     for parameter in &method.parameter_list.parameters {
@@ -1075,9 +1140,12 @@ impl<'program> Front<'program, '_> {
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
             key: self.key(class),
-            name: class.name.value.to_vec(),
+            // The name PHP# writes, with its namespace.
+            name: self.checked.names().get(class.name).split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
             type_parameters,
             fields,
+            statics,
+            static_constructor,
             methods,
             implements,
             exception,
@@ -1139,9 +1207,6 @@ impl<'program> Front<'program, '_> {
             }
             _ => return self.refuse(property, "A property that runs code"),
         };
-        if modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))) {
-            return self.refuse(property, "A static field");
-        }
         let Some(hint) = hint else {
             return self.refuse(property, "A field with no type");
         };
@@ -1251,7 +1316,9 @@ impl<'program> Front<'program, '_> {
         signature: &Signature,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let declared = class.members.iter().find_map(|member| match member {
-            ClassLikeMember::Method(method) if method.name.value == class.name.value => Some(method),
+            ClassLikeMember::Method(method) if method.name.value == class.name.value && !is_static(method) => {
+                Some(method)
+            }
             _ => None,
         });
         let parameters = declared.map(|method| &method.parameter_list.parameters);
@@ -1274,7 +1341,9 @@ impl<'program> Front<'program, '_> {
         let parameter_count = body.locals.len();
         let mut statements = Vec::new();
         for member in class.members {
-            if let ClassLikeMember::Property(property) = member {
+            if let ClassLikeMember::Property(property) = member
+                && !is_static_property(property)
+            {
                 let (name, _, value) = self.property(property)?;
                 if let Some(value) = value {
                     let (object, id, index, kind) = self.field_of_this(&body, &name, property)?;
@@ -1324,6 +1393,144 @@ impl<'program> Front<'program, '_> {
             signature.id,
             mir::Function { name, parameters: parameter_count, locals: body.locals, returns: None, body: statements },
         ))
+    }
+
+    /// The function that sets a class's statics up on their first use and gives their object, and the function of its
+    /// static constructor.
+    fn statics(
+        &self,
+        tables: &Tables,
+        class: Item<'program>,
+        instance: &Instance,
+        info: &ClassInfo,
+        statics: &Statics,
+    ) -> Result<Vec<(mir::FunctionId, mir::Function)>, Unsupported> {
+        let mut body = Body {
+            tables,
+            this: None,
+            arguments: &info.arguments,
+            locals: Vec::new(),
+            scopes: vec![HashMap::default()],
+            returns: Some(Type::Object),
+        };
+        let object = || Box::new(mir::Expression::Statics(statics.class));
+        let read = |index| mir::Expression::Field(object(), statics.class, index);
+        let write = |index, value| {
+            mir::Statement::Evaluate(mir::Expression::SetField(object(), statics.class, index, Box::new(value)))
+        };
+        let mut initial = vec![write(STARTED, mir::Expression::Bool(true))];
+        let mut constructor = None;
+        for member in class.members {
+            match member {
+                ClassLikeMember::Property(property) if is_static_property(property) => {
+                    let (name, _, value) = self.property(property)?;
+                    let (Some(value), Some((index, kind))) = (value, statics.fields.get(&name).copied()) else {
+                        return self.refuse(property, "A static field with no initial value");
+                    };
+                    // A static constructor's class keeps the failure. Without one, only a value that can't throw is
+                    // compiled.
+                    if statics.constructor.is_none() && !cannot_throw(value) {
+                        return self
+                            .refuse(value, "A static's first value that runs code, with no static constructor,");
+                    }
+                    initial.push(write(index, self.expression_as(&mut body, value, Some(kind))?));
+                }
+                ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
+                    constructor = Some(method);
+                }
+                _ => {}
+            }
+        }
+        let name = |part: &[u8]| [class.name.value, b"::", part].concat();
+        let mut functions = Vec::new();
+        if let (Some(method), Some(id)) = (constructor, statics.constructor) {
+            initial.push(mir::Statement::Evaluate(mir::Expression::Call(id, Vec::new())));
+            let thrown = body.temporary(Type::Object);
+            let caught = || Box::new(mir::Expression::Local(thrown));
+            let start = [
+                b"The static constructor of ".as_slice(),
+                &self.checked.names().get(class.name).split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
+                b" threw ",
+            ]
+            .concat();
+            let failure = mir::Expression::Join(vec![
+                mir::Expression::Text(start),
+                mir::Expression::ExceptionClass(caught()),
+                mir::Expression::Text(b": ".to_vec()),
+                mir::Expression::ExceptionMessage(caught()),
+            ]);
+            let kept = mir::Catch {
+                types: Vec::new(),
+                local: Some(thrown),
+                body: vec![write(FAILURE, failure), mir::Statement::Throw(mir::Expression::Local(thrown))],
+            };
+            initial = vec![mir::Statement::Try { body: initial, catches: vec![kept], finally: Vec::new() }];
+
+            let mut ran = Body {
+                tables,
+                this: None,
+                arguments: &info.arguments,
+                locals: Vec::new(),
+                scopes: vec![HashMap::default()],
+                returns: None,
+            };
+            let MethodBody::Concrete(block) = &method.body else {
+                return self.refuse(method, "A static constructor with no body");
+            };
+            let statements = self.statements(&mut ran, block.statements.as_slice())?;
+            functions.push((
+                id,
+                mir::Function {
+                    name: name(b"static"),
+                    parameters: 0,
+                    locals: ran.locals,
+                    returns: None,
+                    body: statements,
+                },
+            ));
+        }
+        let failed = mir::Statement::If {
+            condition: mir::Expression::IsNull(Box::new(read(FAILURE))),
+            then: Vec::new(),
+            otherwise: vec![mir::Statement::Throw(mir::Expression::Exception(
+                mir::Exception::InvalidOperation,
+                Box::new(read(FAILURE)),
+            ))],
+        };
+        let used = mir::Statement::If { condition: read(STARTED), then: vec![failed], otherwise: initial };
+        functions.push((
+            statics.function,
+            mir::Function {
+                name: name(b"statics"),
+                parameters: 0,
+                locals: body.locals,
+                returns: Some(Type::Object),
+                body: vec![used, mir::Statement::Return(Some(mir::Expression::Statics(statics.class)))],
+            },
+        ));
+
+        Ok(functions)
+    }
+
+    /// The object, class, index and type of the static `access` names, when it names one.
+    fn static_field(
+        &self,
+        body: &Body<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Option<(mir::Expression, mir::ClassId, usize, Type)> {
+        let (Expression::ConstantAccess(class), ClassLikeMemberSelector::Identifier(name)) =
+            (access.object, &access.property)
+        else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&class.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+        let statics = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?.statics.as_ref()?;
+        let (index, kind) = statics.fields.get(name.value).copied()?;
+
+        Some((mir::Expression::Call(statics.function, Vec::new()), statics.class, index, kind))
     }
 
     /// The body of one of the class's functions, holding its object when it has one.
@@ -1400,6 +1607,9 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return self.refuse(access.object, "A computed member name");
         };
+        if let Some(found) = self.static_field(body, access) {
+            return Ok(found);
+        }
         let (class, index, kind) = self.member(body, access.object, name.value)?;
         let object = self.expression(body, access.object)?;
 
@@ -2288,7 +2498,12 @@ impl<'program> Front<'program, '_> {
                 self.safe_property(body, expression, access.object, &access.property)?
             }
             Expression::Access(Access::Property(access)) => {
-                match self.case(body, access).or_else(|| self.constant(expression, access)) {
+                let value = self.case(body, access).or_else(|| match self.static_field(body, access) {
+                    // The checker may know what a static holds here, which another write can change.
+                    Some(_) => None,
+                    None => self.constant(expression, access),
+                });
+                match value {
                     Some(found) => found,
                     None => {
                         let (object, class, index, kind) = self.field(body, access)?;
@@ -3075,6 +3290,35 @@ struct Runs<'program> {
     name: &'program [u8],
     parameters: &'program FunctionLikeParameterList<'program>,
     body: &'program MethodBody<'program>,
+}
+
+fn is_static(method: &Method<'_>) -> bool {
+    method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_)))
+}
+
+fn is_static_property(property: &Property<'_>) -> bool {
+    let modifiers = match property {
+        Property::Plain(plain) => &plain.modifiers,
+        Property::Hooked(hooked) => &hooked.modifiers,
+    };
+
+    modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_)))
+}
+
+/// Whether working out `value` can't throw: it writes its values itself.
+fn cannot_throw(value: &Expression<'_>) -> bool {
+    match value.unparenthesized() {
+        Expression::Literal(_) => true,
+        Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) => {
+            matches!(unary.operand, Expression::Literal(_))
+        }
+        Expression::Array(array) => array.elements.iter().all(|element| match element {
+            ArrayElement::Value(element) => cannot_throw(element.value),
+            ArrayElement::KeyValue(element) => cannot_throw(element.key) && cannot_throw(element.value),
+            _ => false,
+        }),
+        _ => false,
+    }
 }
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
