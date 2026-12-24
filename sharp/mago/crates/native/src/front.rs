@@ -1867,7 +1867,7 @@ impl<'program> Front<'program, '_> {
             is_interface: false,
             kind: if union { Kind::Union } else { class.kind },
             cases,
-            constants: Vec::new(),
+            constants,
         })
     }
 
