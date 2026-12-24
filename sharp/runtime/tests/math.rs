@@ -80,7 +80,7 @@ fn intdiv_and_log_throw_what_php_throws() {
     assert_eq!(intdiv(i64::MIN, -1), Err(DivisionError::Overflow));
     assert_eq!(log(8.0, Some(2.0)), Ok(3.0));
     assert!(log(8.0, Some(1.0)).is_ok_and(f64::is_nan));
-    assert!(log(8.0, Some(0.0)).is_err());
+    assert_eq!(log(8.0, Some(0.0)), Err(ValueError("log(): Argument #2 ($base) must be greater than 0")));
 }
 
 #[test]
@@ -104,6 +104,7 @@ fn base_convert_reads_and_writes_any_base_as_php_does() {
 fn random_int_answers_within_its_bounds() {
     assert!((0..100).all(|_| random_int(-2, 2).is_ok_and(|value| (-2..=2).contains(&value))));
     assert_eq!(random_int(7, 7), Ok(7));
-    assert!(random_int(i64::MIN, i64::MAX).is_ok());
-    assert!(random_int(2, 1).is_err());
+    assert_ne!(random_int(i64::MIN, i64::MAX), random_int(i64::MIN, i64::MAX));
+    let refused = ValueError("random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)");
+    assert_eq!(random_int(2, 1), Err(refused));
 }
