@@ -107,7 +107,9 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object | Type::Text | Type::List(_) => context.ptr_type(AddressSpace::default()).into(),
+        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } => {
+            context.ptr_type(AddressSpace::default()).into()
+        }
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
                 Type::MaybeInt => context.i64_type().into(),
@@ -138,6 +140,7 @@ struct Runtime<'context> {
     sets: [FunctionValue<'context>; 3],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
+    tables: Tables<'context>,
 }
 
 fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
@@ -167,6 +170,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         sets,
         lists,
         adds,
+        tables: Tables::new(context, module),
         record: module.add_function(
             "sharp_record",
             nothing.fn_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false),
@@ -394,6 +398,39 @@ enum Scope<'context, 'body> {
     /// A throw goes to `handler`, which reads the exception from `thrown`, and releases the objects kept after the
     /// first `kept`. Leaving runs `finally`.
     Try { handler: BasicBlock<'context>, thrown: PointerValue<'context>, kept: usize, finally: &'body [Statement] },
+}
+
+/// sharp/runtime's functions on a `Map` or a `Set`.
+#[derive(Clone, Copy)]
+struct Tables<'context> {
+    new: FunctionValue<'context>,
+    find: FunctionValue<'context>,
+    put: FunctionValue<'context>,
+    remove: FunctionValue<'context>,
+    clear: FunctionValue<'context>,
+    keys: FunctionValue<'context>,
+    values: FunctionValue<'context>,
+}
+
+impl<'context> Tables<'context> {
+    fn new(context: &'context Context, module: &Module<'context>) -> Self {
+        let pointer = BasicMetadataTypeEnum::from(context.ptr_type(AddressSpace::default()));
+        let integer = BasicMetadataTypeEnum::from(context.i64_type());
+        let flag = BasicMetadataTypeEnum::from(context.bool_type());
+        let object = context.ptr_type(AddressSpace::default());
+        let truth = context.bool_type();
+        let declare = |name: &str, signature| module.add_function(name, signature, None);
+
+        Self {
+            new: declare("sharp_table_new", object.fn_type(&[pointer, pointer, integer, flag, flag], false)),
+            find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
+            put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
+            remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
+            clear: declare("sharp_table_clear", context.void_type().fn_type(&[pointer], false)),
+            keys: declare("sharp_table_keys", object.fn_type(&[pointer, flag], false)),
+            values: declare("sharp_table_values", object.fn_type(&[pointer, integer], false)),
+        }
+    }
 }
 
 /// An object starts with its count and its class's table, whose first function frees it, then holds one slot for each field.
@@ -711,6 +748,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(value)?;
             }
             Statement::Append(place, value) => self.append(place, value)?,
+            Statement::Clear(place) => {
+                let (object, slot) = self.place(place)?;
+                self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
+                if let Some(object) = object {
+                    self.release(object)?;
+                }
+            }
             Statement::Message(exception, message) => {
                 let exception = self.value(exception)?;
                 let mark = self.kept.len();
@@ -1183,6 +1227,212 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         })
     }
 
+    fn is_text(&self, key: Type) -> IntValue<'context> {
+        self.context.bool_type().const_int(u64::from(key == Type::Text), false)
+    }
+
+    /// The one word the runtime takes a key as.
+    fn word(&self, key: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
+        Ok(match key {
+            BasicValueEnum::PointerValue(object) => {
+                self.builder.build_ptr_to_int(object, self.context.i64_type(), "")?
+            }
+            key => key.into_int_value(),
+        })
+    }
+
+    /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
+    fn slot_type(&self) -> BasicTypeEnum<'context> {
+        self.context.i64_type().array_type(2).into()
+    }
+
+    fn table(
+        &mut self,
+        key: Type,
+        counted: bool,
+        entries: &'body [(Expression, Option<Expression>)],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let mark = self.kept.len();
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        for (held, value) in entries {
+            let held = self.value(held)?;
+            self.keep(held);
+            keys.push(self.word(held)?.into());
+            if let Some(value) = value {
+                let value = self.value(value)?;
+                self.keep(value);
+                values.push(value);
+            }
+        }
+        self.kept.truncate(mark);
+        let count = self.context.i64_type().const_int(keys.len() as u64, false);
+        let keys = self.array(self.context.i64_type().into(), &keys)?;
+        let values = if values.is_empty() {
+            pointer.const_null()
+        } else {
+            let slots = self.array(self.slot_type(), &vec![self.slot_type().const_zero(); values.len()])?;
+            for (index, value) in values.into_iter().enumerate() {
+                let position = self.context.i64_type().const_int(index as u64, false);
+                // SAFETY: the array holds a slot for each value.
+                let slot = unsafe { self.builder.build_gep(self.slot_type(), slots, &[position], "")? };
+                self.builder.build_store(slot, value)?;
+            }
+            slots
+        };
+        let counted = self.context.bool_type().const_int(u64::from(counted), false);
+        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), counted.into()];
+
+        // The table becomes the holder of each key and value.
+        self.called(self.runtime.tables.new, &arguments)
+    }
+
+    /// The `Map` or `Set`, the key's word and the key, which is kept while the key is worked out.
+    fn keyed(
+        &mut self,
+        table: &'body Expression,
+        key: &'body Expression,
+    ) -> Result<(BasicValueEnum<'context>, IntValue<'context>, BasicValueEnum<'context>), Failure> {
+        let table = self.value(table)?;
+        let mark = self.kept.len();
+        self.keep(table);
+        let key = self.value(key)?;
+        self.kept.truncate(mark);
+
+        Ok((table, self.word(key)?, key))
+    }
+
+    /// The slot of the key's value, or null.
+    fn found(
+        &self,
+        table: BasicValueEnum<'context>,
+        key: IntValue<'context>,
+        kind: Type,
+    ) -> Result<PointerValue<'context>, Failure> {
+        let arguments = [table.into(), key.into(), self.is_text(kind).into()];
+
+        Ok(self.called(self.runtime.tables.find, &arguments)?.into_pointer_value())
+    }
+
+    fn lookup(
+        &mut self,
+        table: &'body Expression,
+        key: &'body Expression,
+        kind: Type,
+        value: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (table, word, key) = self.keyed(table, key)?;
+        let slot = self.found(table, word, kind)?;
+        self.release(key)?;
+        let held = value_type(self.context, value);
+        let missing = self.builder.build_is_null(slot, "")?;
+        let before = self.current()?;
+        let (found, after) = (self.block("found"), self.block("after"));
+        self.builder.build_conditional_branch(missing, after, found)?;
+        self.builder.position_at_end(found);
+        let mut read = self.builder.build_load(held, slot, "")?;
+        self.retain(read)?;
+        if !read.is_pointer_value() && !value.is_maybe() {
+            read = self.some(read)?;
+        }
+        let found_end = self.current()?;
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let phi = self.builder.build_phi(read.get_type(), "")?;
+        let nothing = read.get_type().const_zero();
+        phi.add_incoming(&[(&read, found_end), (&nothing, before)]);
+        self.release(table)?;
+
+        Ok(phi.as_basic_value())
+    }
+
+    fn has(
+        &mut self,
+        table: &'body Expression,
+        key: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (table, word, key) = self.keyed(table, key)?;
+        let slot = self.found(table, word, kind)?;
+        self.release(key)?;
+        self.release(table)?;
+
+        Ok(self.builder.build_is_not_null(slot, "")?.into())
+    }
+
+    fn put(
+        &mut self,
+        place: &'body Place,
+        key: &'body Expression,
+        value: Option<&'body Expression>,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let key = self.value(key)?;
+        self.keep(key);
+        // The value is worked out first, so the table copies itself when the value holds it.
+        let value = value.map(|value| self.value(value)).transpose()?;
+        self.kept.truncate(mark);
+        let held = match value {
+            Some(value) => {
+                // The table holds the value, and so does what reads the assignment.
+                self.retain(value)?;
+                let held = self.array(self.slot_type(), &[self.slot_type().const_zero()])?;
+                self.builder.build_store(held, self.slot_type().const_zero())?;
+                self.builder.build_store(held, value)?;
+                held
+            }
+            None => self.context.ptr_type(AddressSpace::default()).const_null(),
+        };
+        let word = self.word(key)?;
+        let arguments = [slot.into(), word.into(), self.is_text(kind).into(), held.into()];
+        let new = self.called(self.runtime.tables.put, &arguments)?;
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(value.unwrap_or(new))
+    }
+
+    fn remove(
+        &mut self,
+        place: &'body Place,
+        key: &'body Expression,
+        kind: Type,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let key = self.value(key)?;
+        self.kept.truncate(mark);
+        let word = self.word(key)?;
+        let arguments = [slot.into(), word.into(), self.is_text(kind).into()];
+        let had = self.called(self.runtime.tables.remove, &arguments)?;
+        self.release(key)?;
+        if let Some(object) = object {
+            self.release(object)?;
+        }
+
+        Ok(had)
+    }
+
+    /// How many entries the `Map` or `Set` object holds, the first word of what follows its header.
+    fn size(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let layout = self.context.struct_type(&[integer.into(), pointer.into(), integer.into()], false);
+        let length = self.builder.build_struct_gep(layout, object, 2, "")?;
+
+        Ok(self.builder.build_load(integer, length, "")?.into_int_value())
+    }
+
     /// The runtime's form of a value a list takes: how the list holds it, and a `float` as its bits.
     fn element(&self, value: BasicValueEnum<'context>) -> Result<(Element, BasicValueEnum<'context>), Failure> {
         Ok(match value {
@@ -1389,6 +1639,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
+            Expression::Table { key, counted, entries } => self.table(*key, *counted, entries)?,
+            Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
+            Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
+            Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
+            Expression::Remove(place, key, kind) => self.remove(place, key, *kind)?,
+            Expression::Size(table) => {
+                let table = self.value(table)?;
+                let length = self.size(table.into_pointer_value())?;
+                self.release(table)?;
+                length.into()
+            }
+            Expression::Keys(table, kind) => {
+                let table = self.value(table)?;
+                let text = self.is_text(*kind);
+                let keys = self.called(self.runtime.tables.keys, &[table.into(), text.into()])?;
+                self.release(table)?;
+                keys
+            }
+            Expression::Values(table, kind) => {
+                let table = self.value(table)?;
+                let size = self.context.i64_type().const_int(if *kind == Type::Bool { 1 } else { 8 }, false);
+                let values = self.called(self.runtime.tables.values, &[table.into(), size.into()])?;
+                self.release(table)?;
+                values
+            }
             Expression::Null(kind) => value_type(self.context, *kind).const_zero(),
             Expression::Some(value) => {
                 let value = self.value(value)?;
@@ -1510,7 +1785,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) => return Err(Failure::new("an operator on two lists")),
+                    Type::List(_) | Type::Table { .. } => return Err(Failure::new("an operator on two collections")),
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
