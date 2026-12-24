@@ -275,24 +275,34 @@ const PLAIN: [bool; 256] = {
 ///
 /// Returns the error where PHP returns null with `json_last_error` set.
 pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
-    let mut decoder = Decoder { json, at: 0, depth, level: 0 };
-    let value = decoder.value()?;
-    decoder.space()?;
-    if decoder.at < json.len() {
-        return Err(decoder.unexpected());
-    }
-
-    Ok(value)
+    Decoder::<true> { json, at: 0, depth, level: 0 }.document()
 }
 
-struct Decoder<'json> {
+/// PHP's `json_validate` of `json`, nested no deeper than `depth`.
+#[must_use]
+pub fn json_validate(json: &[u8], depth: usize) -> bool {
+    Decoder::<false> { json, at: 0, depth, level: 0 }.document().is_ok()
+}
+
+/// A decoder that keeps no value only checks the document, and answers null.
+struct Decoder<'json, const KEEP: bool> {
     json: &'json [u8],
     at: usize,
     depth: usize,
     level: usize,
 }
 
-impl Decoder<'_> {
+impl<const KEEP: bool> Decoder<'_, KEEP> {
+    fn document(&mut self) -> Result<Mixed, JsonError> {
+        let value = self.value()?;
+        self.space()?;
+        if self.at < self.json.len() {
+            return Err(self.unexpected());
+        }
+
+        Ok(value)
+    }
+
     fn space(&mut self) -> Result<(), JsonError> {
         while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.json.get(self.at) {
             self.at += 1;
@@ -346,7 +356,11 @@ impl Decoder<'_> {
     fn value(&mut self) -> Result<Mixed, JsonError> {
         self.space()?;
         match self.json.get(self.at) {
-            Some(b'"') => Ok(Mixed::String(Text::new(self.string()?))),
+            Some(b'"') => {
+                let bytes = self.string()?;
+
+                Ok(if KEEP { Mixed::String(Text::new(bytes)) } else { Mixed::Null })
+            }
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b'[') => self.list(),
             Some(b'{') => self.object(),
@@ -375,10 +389,13 @@ impl Decoder<'_> {
 
     fn list(&mut self) -> Result<Mixed, JsonError> {
         self.enter()?;
-        let mut array = Array::new();
+        let mut array = KEEP.then(Array::new);
         if !self.takes(b']')? {
             loop {
-                array.push(self.value()?);
+                let value = self.value()?;
+                if let Some(array) = &mut array {
+                    array.push(value);
+                }
                 if !self.takes(b',')? {
                     self.expect(b']')?;
                     break;
@@ -387,21 +404,24 @@ impl Decoder<'_> {
         }
         self.level -= 1;
 
-        Ok(Mixed::Array(array))
+        Ok(array.map_or(Mixed::Null, Mixed::Array))
     }
 
     fn object(&mut self) -> Result<Mixed, JsonError> {
         self.enter()?;
-        let mut array = Array::new();
+        let mut array = KEEP.then(Array::new);
         if !self.takes(b'}')? {
             loop {
                 self.space()?;
                 if self.json.get(self.at) != Some(&b'"') {
                     return Err(self.unexpected());
                 }
-                let key = key_of(&Text::new(self.string()?));
+                let key = self.string()?;
                 self.expect(b':')?;
-                array.insert(key, self.value()?);
+                let value = self.value()?;
+                if let Some(array) = &mut array {
+                    array.insert(key_of(&Text::new(key)), value);
+                }
                 if !self.takes(b',')? {
                     self.expect(b'}')?;
                     break;
@@ -410,7 +430,7 @@ impl Decoder<'_> {
         }
         self.level -= 1;
 
-        Ok(Mixed::Array(array))
+        Ok(array.map_or(Mixed::Null, Mixed::Array))
     }
 
     fn digits(&mut self) -> usize {
@@ -444,6 +464,9 @@ impl Decoder<'_> {
                 float = true;
             }
         }
+        if !KEEP {
+            return Ok(Mixed::Null);
+        }
         let written = std::str::from_utf8(&self.json[from..self.at]).map_err(|_| JsonError::Syntax)?;
         if !float && let Ok(int) = written.parse() {
             return Ok(Mixed::Int(int));
@@ -475,6 +498,9 @@ impl Decoder<'_> {
         }
         let rest = &self.json[written..self.at];
         self.at += 1;
+        if !KEEP {
+            return Ok(Vec::new());
+        }
         if out.is_empty() {
             return Ok(rest.to_vec());
         }

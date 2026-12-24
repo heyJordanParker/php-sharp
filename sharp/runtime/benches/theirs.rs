@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::net::IpAddr;
 use std::path::Path;
@@ -24,6 +26,7 @@ use percent_encoding::AsciiSet;
 use percent_encoding::NON_ALPHANUMERIC;
 use percent_encoding::percent_decode;
 use percent_encoding::percent_encode;
+use serde::de::IgnoredAny;
 use sha2::Digest;
 use sha2::Sha256;
 // Linking sharp-runtime gives the twins its allocator, so they allocate as fast as ours.
@@ -173,6 +176,36 @@ fn entry(format: &str) -> (u8, usize) {
     (code.as_bytes()[0], count)
 }
 
+/// The functions of a file, on one of 18 bytes and one of 4 kB.
+fn file_cases() {
+    for (size, data) in [("short", SHORT.to_vec()), ("long", measure::long())] {
+        let path = format!("/tmp/sharp-runtime-bench-{size}");
+        let other = format!("{path}.copy");
+        answered!("file_put_contents", size, |v| text(v.unwrap()), {
+            std::fs::write(&path, black_box(&data)).map(|()| data.len())
+        });
+        answered!("file_get_contents", size, |v| v.unwrap(), std::fs::read(black_box(&path)));
+        answered!("file_exists", size, |v| flag(v).to_vec(), Path::new(black_box(&path)).exists());
+        answered!("is_readable", size, |v| flag(v).to_vec(), File::open(black_box(&path)).is_ok());
+        answered!("is_writable", size, |v| flag(v).to_vec(), {
+            OpenOptions::new().write(true).open(black_box(&path)).is_ok()
+        });
+        answered!("realpath", size, |v| v.unwrap(), {
+            std::fs::canonicalize(black_box(&path)).map(|found| found.into_os_string().into_encoded_bytes())
+        });
+        answered!("copy", size, |v| flag(v).to_vec(), std::fs::copy(black_box(&path), &other).is_ok());
+        let mut made = 0u64;
+        case("tempnam", size, None, || {
+            made += 1;
+            let name = format!("/tmp/sharp-{}-{made}", std::process::id());
+            File::create_new(&name).and_then(|_| std::fs::remove_file(&name))
+        });
+        for made in [path, other] {
+            drop(std::fs::remove_file(made));
+        }
+    }
+}
+
 fn json_cases() {
     let record = r#"{"name":"Hello, PHP# world!","id":42,"tags":["a","b"],"ratio":0.5,"ok":true}"#;
     for (size, text) in [("short", record.to_owned()), ("long", format!("[{}]", vec![record; 100].join(",")))] {
@@ -181,6 +214,9 @@ fn json_cases() {
         };
         answered!("json_encode", size, |v| v.unwrap().into_bytes(), serde_json::to_string(black_box(&value)));
         case("json_decode", size, None, || serde_json::from_str::<serde_json::Value>(black_box(&text)));
+        answered!("json_validate", size, |v| flag(v).to_vec(), {
+            serde_json::from_str::<IgnoredAny>(black_box(&text)).is_ok()
+        });
     }
 }
 
@@ -250,6 +286,7 @@ fn stream_cases() {
 
 fn main() {
     stream_cases();
+    file_cases();
     text_cases();
     date_cases();
     json_cases();
