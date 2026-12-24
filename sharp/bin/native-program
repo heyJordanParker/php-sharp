@@ -2899,5 +2899,54 @@ false true
 OUTPUT
 echo "The native program's named arguments ran as expected."
 
+# A list literal of cases of one enum with data is a `List` of the enum, and the names after a `match` stay.
+cd "$project"
+"$sharp" new console variants-app
+cd variants-app
+cat > app/Signal.sharp <<'SHARP'
+namespace App;
+
+internal enum Signal
+{
+    case Paid(string id, int cents);
+    case Pending;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const signals = [Signal.Paid("b2", 1), Signal.Pending, Signal.Paid("c3", 2)];
+        for (const signal of signals) {
+            this.console.writeLine(match (signal) {
+                Signal.Paid(string id, int cents) => `${id} ${cents}`,
+                Signal.Pending => "pending",
+            });
+        }
+        List<Signal> more = [Signal.Pending];
+        more.add(Signal.Paid("d4", 3));
+        this.console.writeLine(`${more.count()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/variants" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/variants" > variants.out
+diff - variants.out <<'OUTPUT'
+b2 1
+pending
+c3 2
+2
+OUTPUT
+echo "The native program's list of cases ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
