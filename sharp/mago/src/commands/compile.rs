@@ -3029,8 +3029,10 @@ fn compiled_unless_overtaken(
         let keeps_trees = is_standard_library_package(&root);
         let write = |file: &File, bytes: Vec<u8>| -> Result<Written, DatabaseError> {
             // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
-            // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
-            let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
+            // writes it for the build of the engine it runs on. A library file a project compiles itself has its code,
+            // and so does a test of the library, which the engine build doesn't hold.
+            let is_shipped = file.is_standard_library && file.folder_namespace != Some(FolderNamespace::Test);
+            let bytes = if keeps_trees && is_shipped { bytes } else { with_code(file, bytes, &root)? };
             if let (Some(compiled), Some(generation)) =
                 (compiled_path_of(&current, &root, &sources, file)?, &generation)
             {
