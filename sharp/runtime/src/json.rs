@@ -92,6 +92,19 @@ impl Encoder {
         if !float.is_finite() {
             return Err(JsonError::InfOrNan);
         }
+        // In this range the shortest digits are the plain decimal PHP writes.
+        if (1e-4..1e15).contains(&float.abs()) {
+            let mut buffer = ryu::Buffer::new();
+            let written = buffer.format_finite(float).as_bytes();
+            let kept = if self.flags & PRESERVE_ZERO_FRACTION == 0 {
+                written.strip_suffix(b".0").unwrap_or(written)
+            } else {
+                written
+            };
+            self.out.extend_from_slice(kept);
+
+            return Ok(());
+        }
         let written = number::float_text(float, None);
         let whole = !written.contains(&b'.');
         match written.iter().position(|&byte| byte == b'E') {
@@ -113,7 +126,7 @@ impl Encoder {
 
     fn array(&mut self, array: &Array) -> Result<(), JsonError> {
         let list = self.flags & FORCE_OBJECT == 0
-            && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+            && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
@@ -125,13 +138,13 @@ impl Encoder {
             return Ok(());
         }
         self.level += 1;
-        for (position, (key, value)) in array.iter().enumerate() {
+        for (position, (key, value)) in array.entries().enumerate() {
             if position > 0 {
                 self.out.push(b',');
             }
             self.line();
             if !list {
-                match &key {
+                match key {
                     Key::Word(word) => {
                         self.out.push(b'"');
                         self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
@@ -161,6 +174,13 @@ impl Encoder {
     }
 
     fn string(&mut self, text: &[u8]) -> Result<(), JsonError> {
+        if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
+            self.out.push(b'"');
+            self.out.extend_from_slice(text);
+            self.out.push(b'"');
+
+            return Ok(());
+        }
         let text = std::str::from_utf8(text).map_err(|_| JsonError::Utf8)?.as_bytes();
         self.out.push(b'"');
         let mut written = 0;
