@@ -421,3 +421,48 @@ pub fn counting_cache(folder: &Path) -> PathBuf {
 
     cache_with_runner(folder, &format!("tee '{}/'$$ | \"$real\" \"$@\"", started.display()))
 }
+
+/// One edit of a project: each file it writes, by its name, and its new code, or none to delete the file.
+pub type Edit = Vec<(&'static str, Option<String>)>;
+
+/// Builds each of `projects`, by its files and its edits, all at the same time. After each edit, a build over the last
+/// build's answers must give the errors and the compiled files of a first build, byte for byte.
+pub fn each_edit_builds_as_a_first_build(projects: &[(Vec<(&'static str, String)>, Vec<Edit>)]) {
+    std::thread::scope(|scope| {
+        for (files, edits) in projects {
+            scope.spawn(move || {
+                let given: Vec<(&str, &str)> = files.iter().map(|(name, code)| (*name, code.as_str())).collect();
+                let directory = lawful_project(&given);
+                let root = directory.path();
+                let build = || {
+                    let output = process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap();
+                    // The extension list's scan records the status of each folder, which differs between two compiles.
+                    let mut compiled = generation_files(&newest_generation(root));
+                    compiled.retain(|(name, _)| name != Path::new("extension-scan"));
+
+                    (issue_lines(&output), compiled)
+                };
+                build();
+
+                for edit in edits {
+                    for (name, contents) in edit {
+                        match contents {
+                            Some(contents) => write(root, name, contents),
+                            None => std::fs::remove_file(root.join(name)).unwrap(),
+                        }
+                    }
+                    let name = edit[0].0;
+                    let (errors, compiled) = build();
+                    // The next edit is saved over this build's answers, not over the first build's.
+                    std::fs::rename(root.join(".sharp"), root.join(".sharp-saved")).unwrap();
+                    let (expected_errors, expected_files) = build();
+                    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+                    std::fs::rename(root.join(".sharp-saved"), root.join(".sharp")).unwrap();
+
+                    assert_eq!(errors, expected_errors, "the errors after an edit of {name}");
+                    assert!(compiled == expected_files, "the compiled files after an edit of {name}");
+                }
+            });
+        }
+    });
+}

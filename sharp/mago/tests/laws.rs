@@ -27,6 +27,7 @@ use common::compiling::compile_without_lean;
 use common::compiling::compiled;
 #[cfg(unix)]
 use common::compiling::counting_cache;
+use common::compiling::each_edit_builds_as_a_first_build;
 use common::compiling::files_under;
 use common::compiling::generation_file;
 use common::compiling::issue_lines;
@@ -5010,4 +5011,23 @@ fn a_named_build_of_only_php_sharp_files_prints_no_lint_skip() {
 
     assert!(named.status.success(), "{}", printed(&named));
     assert!(!printed(&named).contains("mago lint checks plain PHP"), "{}", printed(&named));
+}
+
+/// A build over the last build's answers proves or refuses each law as a first build does, after a law changes and
+/// after a file declares what a law named before any file declared it.
+#[test]
+fn an_edit_of_a_law_and_a_declaration_a_law_named_build_as_a_first_build_does() {
+    let number = "namespace App;\n\npublic class Number\n{\n    public static int value(int extra) => extra + 1;\n}\n";
+    let sum = "namespace App;\n\npublic class Sum\n{\n    public static int of(int left) => Number.value(left) - \
+               Number.value(left);\n\n    law cancels(int left) => Sum.of(left) == 0;\n}\n";
+    let proves = "namespace App;\n\npublic class Proves\n{\n    law holds(int x) => Proved.value() == 1;\n}\n";
+    let proved = "namespace App;\n\npublic class Proved\n{\n    public static int value() => 1;\n}\n";
+
+    each_edit_builds_as_a_first_build(&[
+        (
+            vec![("app/Number.sharp", number.to_owned()), ("app/Sum.sharp", sum.to_owned())],
+            vec![vec![("app/Sum.sharp", Some(sum.replace("== 0", "== 1")))]],
+        ),
+        (vec![("app/Proves.sharp", proves.to_owned())], vec![vec![("app/Proved.sharp", Some(proved.to_owned()))]]),
+    ]);
 }
