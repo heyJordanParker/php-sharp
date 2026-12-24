@@ -382,10 +382,22 @@ fn emit<'context>(
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
         let mut methods = Vec::new();
         for wrapper in &wrappers {
-            let value = declared::declared(context, module, &wrapper.function);
-            writer(value).write(&wrapper.function)?;
-            let taken = &wrapper.function.locals[..wrapper.function.parameters];
-            methods.push((wrapper, declared::called(context, module, value, taken)?));
+            let mut values = Vec::new();
+            for function in &wrapper.functions {
+                let value = declared::declared(context, module, function);
+                writer(value).write(function)?;
+                values.push(value);
+            }
+            let Some(all) = wrapper.functions.last() else {
+                continue;
+            };
+            let taken = &all.locals[..all.parameters];
+            let signature = wrapper.signature.as_ref().map(|signature| {
+                let first = taken.len() + 1 - signature.split(|byte| *byte == b'\n').count();
+
+                (names.literal(signature), first)
+            });
+            methods.push((wrapper, declared::called(context, module, &values, signature, taken)?));
         }
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
