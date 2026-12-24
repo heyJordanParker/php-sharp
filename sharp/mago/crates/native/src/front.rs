@@ -4503,6 +4503,17 @@ impl<'program> Front<'program, '_> {
                     let index = Box::new(self.expression(body, index.value)?);
                     mir::Expression::Find(list, index, element)
                 }
+                (b"contains", Some(Argument::Positional(value)), None) => {
+                    let symbol = match element {
+                        Type::Int => "sharp_list_has_int",
+                        Type::Float => "sharp_list_has_float",
+                        Type::Bool => "sharp_list_has_bool",
+                        Type::Text => "sharp_list_has_text",
+                        _ => return self.refuse(expression, "`contains` of a `List` of these values"),
+                    };
+                    let value = self.expression_as(body, value.value, Some(element))?;
+                    mir::Expression::Runtime(symbol, Type::Bool, vec![*list, value])
+                }
                 _ => return self.refuse(expression, "This method of a `List`"),
             });
         }
