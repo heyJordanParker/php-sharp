@@ -173,10 +173,26 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
     $given = ['text' => $text, 'value' => json_decode($text, true)];
     run('json_encode', $size, 'json_encode($value)', $given, $same);
     run('json_decode', $size, 'json_decode($text, true)', $given, static fn (array $value): string => json_encode($value));
+    run('json_validate', $size, 'json_validate($text)', $given, $flag);
 }
 
 foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {
     run('gmdate', $size, 'gmdate($format, 1798113600)', ['format' => $format], $same);
+}
+
+foreach (['short' => $short, 'long' => $long] as $size => $data) {
+    $path = "/tmp/sharp-runtime-bench-$size";
+    $given = ['path' => $path, 'data' => $data];
+    run('file_put_contents', $size, 'file_put_contents($path, $data)', $given, $same);
+    run('file_get_contents', $size, 'file_get_contents($path)', $given, $same);
+    run('file_exists', $size, 'clearstatcache() ?? file_exists($path)', $given, $flag);
+    run('is_readable', $size, 'clearstatcache() ?? is_readable($path)', $given, $flag);
+    run('is_writable', $size, 'clearstatcache() ?? is_writable($path)', $given, $flag);
+    run('realpath', $size, 'clearstatcache(true) ?? realpath($path)', $given, $same);
+    run('copy', $size, 'copy($path, "$path.copy")', $given, $flag);
+    run('tempnam', $size, "unlink(tempnam('/tmp', 'sharp'))");
+    unlink($path);
+    unlink("$path.copy");
 }
 
 $record = 'name,"Hello, PHP#",42';
