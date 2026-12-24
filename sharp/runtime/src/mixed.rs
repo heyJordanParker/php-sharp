@@ -650,7 +650,7 @@ impl Array {
         let count = picked.count_ones() as usize;
         // The first `count` of them are a list still.
         if picked.checked_shr(count as u32).unwrap_or(0) == 0 {
-            return Self::from(values[..count].to_vec());
+            return Self::copy_of(&values[..count]);
         }
         let mut table = Keyed::of_mixed();
         table.fill(std::iter::repeat_n((), count).map(|()| {
