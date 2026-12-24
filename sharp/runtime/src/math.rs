@@ -35,7 +35,10 @@ pub fn is_finite(value: f64) -> bool {
 ///
 /// Returns PHP's `ValueError` for an empty array.
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
-    furthest(values, i64::max).ok_or(ValueError("max(): Argument #1 ($value) must contain at least one element"))
+    // A few values go one by one, which the groups of eight only delay.
+    let kept = if values.len() < 16 { values.iter().copied().max() } else { furthest(values, i64::max) };
+
+    kept.ok_or(ValueError("max(): Argument #1 ($value) must contain at least one element"))
 }
 
 /// PHP's `min` of an array of ints.
@@ -44,17 +47,16 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 ///
 /// Returns PHP's `ValueError` for an empty array.
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
-    furthest(values, i64::min).ok_or(ValueError("min(): Argument #1 ($value) must contain at least one element"))
+    // A few values go one by one, which the groups of eight only delay.
+    let kept = if values.len() < 16 { values.iter().copied().min() } else { furthest(values, i64::min) };
+
+    kept.ok_or(ValueError("min(): Argument #1 ($value) must contain at least one element"))
 }
 
 /// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
 /// on the one before it.
 #[inline]
 fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
-    // A few values are compared one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().reduce(pick);
-    }
     let (rows, rest) = values.as_chunks::<8>();
     let (first, rows) = rows.split_first()?;
     let mut kept = *first;

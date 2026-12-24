@@ -366,6 +366,7 @@ const COMPARED_PAIRS: usize = 8;
 
 /// `strtr` of a few pairs, which compares 16 bytes at a time with each. The compiler does that in vectors on every
 /// processor, where a table takes one byte at a time.
+#[inline(never)]
 fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let changed_byte = |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
     let mut changed = Vec::with_capacity(text.len());
