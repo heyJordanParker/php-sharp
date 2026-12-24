@@ -4309,7 +4309,7 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(expression, "A call of a base method");
             };
             let mut values = if taken.is_static { Vec::new() } else { vec![this] };
-            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters)?);
+            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters, taken.variadic)?);
 
             return Ok(mir::Expression::Call(taken.id, values));
         }
