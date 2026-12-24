@@ -151,12 +151,12 @@ pub extern "C" fn sharp_php_str_ends_with(subject: Text, suffix: Text) -> bool {
 ///
 /// Panics where PHP throws a `ValueError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_str_repeat(subject: Text, times: i64) -> Text {
+pub extern "C" fn sharp_php_str_repeat(subject: Text, times: i64) -> Text {
     Text::new(string::str_repeat(&subject, times).unwrap_or_else(|error| panic!("{}", error.0)))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_substr(subject: Text, from: i64) -> Text {
+pub extern "C" fn sharp_php_substr(subject: Text, from: i64) -> Text {
     text(string::substr(&subject, from, None))
 }
 
@@ -181,7 +181,7 @@ pub extern "C" fn sharp_strrpos(subject: Text, needle: Text) -> Words {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_str_replace(
+pub extern "C" fn sharp_php_str_replace(
     search_word: u64,
     search_tag: u64,
     replace_word: u64,
@@ -203,7 +203,7 @@ pub extern "C" fn sharp_str_replace(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_implode(separator: Text, pieces: Array) -> Text {
+pub extern "C" fn sharp_php_implode(separator: Text, pieces: Array) -> Text {
     Text::new(array::implode(&separator, &pieces, &mut |_| {}))
 }
 
@@ -211,7 +211,7 @@ pub extern "C" fn sharp_implode(separator: Text, pieces: Array) -> Text {
 ///
 /// Panics where PHP throws a `ValueError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_explode(separator: Text, subject: Text) -> Array {
+pub extern "C" fn sharp_php_explode(separator: Text, subject: Text) -> Array {
     let pieces = string::explode(&separator, &subject, i64::MAX).unwrap_or_else(|error| panic!("{}", error.0));
 
     Array::list(pieces.into_iter().map(Mixed::text))
@@ -350,14 +350,14 @@ pub extern "C" fn sharp_php_min(arguments: Array) -> Words {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_preg_match(pattern: Text, subject: Text) -> Words {
+pub extern "C" fn sharp_php_preg_match(pattern: Text, subject: Text) -> Words {
     let found = pcre::preg_match(&pattern, &subject, &mut |_| {});
 
     words(found.map_or(Mixed::Bool(false), |found| Mixed::Int(i64::from(found.is_some()))))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_preg_split(pattern: Text, subject: Text) -> Words {
+pub extern "C" fn sharp_php_preg_split(pattern: Text, subject: Text) -> Words {
     let pieces = pcre::preg_split(&pattern, &subject, &mut |_| {});
 
     words(pieces.map_or(Mixed::Bool(false), |pieces| Mixed::Array(Array::list(pieces.into_iter().map(Mixed::text)))))
@@ -491,7 +491,7 @@ pub extern "C" fn sharp_version_compare(first: Text, second: Text) -> i64 {
 ///
 /// Panics where PHP throws a `ValueError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_mb_strlen(subject: Text) -> i64 {
+pub extern "C" fn sharp_php_mb_strlen(subject: Text) -> i64 {
     mbstring::mb_strlen(&subject, None, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0))
 }
 
