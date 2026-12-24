@@ -217,7 +217,7 @@ fn number(value: &Mixed) -> Number {
         Mixed::String(text) => {
             number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
         }
-        Mixed::Array(_) | Mixed::Object(_) => panic!("Unsupported operand types"),
+        Mixed::Array(_) | Mixed::Object(_) | Mixed::Resource(_) => panic!("Unsupported operand types"),
     }
 }
 
@@ -369,6 +369,7 @@ pub fn check(value: Mixed, mask: u64) -> Mixed {
         Mixed::String(_) => STRING,
         Mixed::Array(_) => ARRAY,
         Mixed::Object(_) => OBJECT,
+        Mixed::Resource(_) => 0,
     };
     if takes(own) {
         return value;
