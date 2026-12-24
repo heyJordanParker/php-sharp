@@ -122,6 +122,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
+        b"jsonEncode" => Some(Builtin {
+            symbol: "sharp_json_encode",
+            parameters: &[Type::Mixed, Type::Int, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
         _ => None,
     }
 }
@@ -136,6 +142,13 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"MB_CASE_FOLD_SIMPLE" => Expression::Int(7),
         b"STR_PAD_LEFT" => Expression::Int(0),
         b"STR_PAD_RIGHT" => Expression::Int(1),
+        b"JSON_HEX_TAG" => Expression::Int(1),
+        b"JSON_HEX_AMP" => Expression::Int(2),
+        b"JSON_HEX_APOS" => Expression::Int(4),
+        b"JSON_HEX_QUOT" => Expression::Int(8),
+        b"JSON_UNESCAPED_SLASHES" => Expression::Int(64),
+        b"JSON_UNESCAPED_UNICODE" => Expression::Int(256),
+        b"JSON_PRESERVE_ZERO_FRACTION" => Expression::Int(1024),
         _ => return None,
     })
 }
