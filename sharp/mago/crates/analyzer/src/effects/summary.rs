@@ -1356,7 +1356,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 CallTarget::Property { class, property } => self.property_call(class, property, span),
                 CallTarget::Element { position } => self.element_call(receiver, position, span),
                 CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Closure(_), .. }
-                | CallTarget::MagicMethod { .. } => {}
+                | CallTarget::MagicMethod { .. }
+                | CallTarget::Member { .. }
+                | CallTarget::Unknown { .. } => {}
             }
         }
     }

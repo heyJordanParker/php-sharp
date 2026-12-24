@@ -146,6 +146,22 @@ Goes to: the shell.
 Sees: `sharp debug outline app/Commands.sharp` prints each class and member with its line, and exits 0.
 Goes to: the shell.
 
+## Look up a declaration
+Sees: `sharp show Order.total` prints its file and line, its comment and its signature, then each use with its file, line and text, and exits 0. A class also prints its members. A namespace prints its types.
+Goes to: the shell.
+
+## Look up a declaration with more than 50 uses
+Sees: `sharp show List` prints its members, then "5,507 uses in 812 files. List them with `sharp show List --uses`.", and exits 0.
+Goes to: the shell.
+
+## Look up a declaration while the project has errors
+Sees: after the uses, "1 more place may use it, because its type is unknown:" or "because its file doesn't parse:", and each such place with its file, line and text. It exits 0.
+Goes to: the shell.
+
+## Look up a name that is taken twice, or by nothing
+Sees: a name two declarations end in prints both full names. An unknown name prints the nearest ones. Both exit 1.
+Goes to: the shell.
+
 ## Draw a machine
 Sees: `sharp debug machine App.New.Door` prints a Mermaid state diagram, and exits 0.
 Goes to: the shell.

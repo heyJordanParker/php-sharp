@@ -46,6 +46,7 @@ use crate::commands::remove::RemoveCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
 use crate::commands::run::RunCommand;
+use crate::commands::show::ShowCommand;
 use crate::commands::task::TaskCommand;
 use crate::commands::update::UpdateCommand;
 use crate::commands::watch::WatchCommand;
@@ -261,6 +262,12 @@ pub enum SharpCommand {
     /// **Usage**: `sharp why <name>`
     #[command(name = "why")]
     Why(WhyCommand),
+
+    /// Show a declaration and every use of it.
+    ///
+    /// **Usage**: `sharp show <name>`
+    #[command(name = "show")]
+    Show(ShowCommand),
 }
 
 /// The checks that show what the checker sees.

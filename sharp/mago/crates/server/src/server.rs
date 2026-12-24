@@ -8,6 +8,7 @@ use mago_hash::HashSet;
 
 use mago_analyzer::analysis_result::AnalysisResult;
 use mago_analyzer::artifacts::AnalysisArtifacts;
+use mago_analyzer::artifacts::CallTarget;
 use mago_analyzer::effects::Effects;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_codex::metadata::CodebaseMetadata;
@@ -177,6 +178,23 @@ impl Server {
     #[must_use]
     pub fn codebase(&self) -> &CodebaseMetadata {
         self.service.codebase()
+    }
+
+    /// What each PHP# call of the file `file_id` runs, by the call's range in order, as the last analysis resolved it.
+    pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
+        self.service.call_targets(file_id)
+    }
+
+    /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
+    #[must_use]
+    pub fn name_references(&self, file_id: FileId, name: &[u8]) -> Vec<(u32, u32)> {
+        self.service.name_references(file_id, name)
+    }
+
+    /// Whether the last analysis of the file `file_id` found that it doesn't parse.
+    #[must_use]
+    pub fn parse_failed(&self, file_id: FileId) -> bool {
+        self.service.parse_failed(file_id)
     }
 
     /// The files the last pass analyzed.
