@@ -5,6 +5,7 @@ use std::fmt::Write;
 mod array;
 mod base64;
 mod bcmath;
+mod builtin;
 mod copies;
 mod csv;
 mod cycles;
