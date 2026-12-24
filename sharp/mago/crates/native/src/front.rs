@@ -3613,6 +3613,14 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(builtin.kind());
         }
+        // `??` of such a result is never that `false`.
+        if let Expression::Binary(binary) = expression.unparenthesized()
+            && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
+            && let Expression::As(converted) = binary.lhs.unparenthesized()
+            && let Some(builtin) = builtin_of(converted.value)
+        {
+            return Ok(builtin.returns);
+        }
         match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
             None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
@@ -6143,6 +6151,7 @@ impl<'program> Front<'program, '_> {
                         | b"all"
                         | b"fold"
                         | b"toCsv"
+                        | b"toBytes"
                 )
         })
     }
