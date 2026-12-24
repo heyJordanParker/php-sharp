@@ -87,6 +87,11 @@ impl Reference {
         self.header().holders.get()
     }
 
+    /// Where the object is, which compiled code lays out.
+    pub(crate) fn object(&self) -> *const u8 {
+        self.0.as_ptr().cast()
+    }
+
     fn header(&self) -> &Header {
         // SAFETY: the object lives while it has a holder, as `self` is.
         unsafe { self.0.as_ref() }
