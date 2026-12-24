@@ -80,6 +80,11 @@ pub extern "C" fn sharp_array_isset(array: ManuallyDrop<Array>, word: u64, tag: 
     with_words(word, tag, |key| array.is_set(key))
 }
 
+/// Whether the array has the key, a null value or not.
+pub(crate) fn sharp_array_has(array: &Array, word: u64, tag: u64) -> bool {
+    array.get(&key(word, tag)).is_some()
+}
+
 /// Sets a key of the array the slot holds, which takes the value and leaves the key to the caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_set(array: &mut Array, word: u64, tag: u64, value_word: u64, value_tag: u64) {
@@ -429,7 +434,9 @@ fn number(value: &Mixed) -> Number {
         Mixed::Bool(value) => Number::Int(i64::from(*value)),
         Mixed::Int(value) => Number::Int(*value),
         Mixed::Float(value) => Number::Float(*value),
-        Mixed::String(text) => number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string")),
+        Mixed::String(text) => {
+            number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
+        }
         Mixed::Array(_) | Mixed::Object(_) => panic!("Unsupported operand types"),
     }
 }
@@ -491,7 +498,7 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 /// # Panics
 ///
 /// Panics for two arrays or two objects, which this does not order yet.
-fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
+pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
     match (one, two) {
         (Mixed::String(one), Mixed::String(two)) => numeric_order(one, two).or_else(|| Some((**one).cmp(&**two))),
         (Mixed::Null, Mixed::String(two)) => Some([].as_slice().cmp(&**two)),
@@ -588,9 +595,7 @@ pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Sl
         Mixed::Int(_) | Mixed::Float(_) | Mixed::Bool(_) if weak && takes(STRING) => {
             Some(Mixed::String(Text::new(text_of(&value, &mut |_| {}))))
         }
-        Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => {
-            Some(Mixed::Bool(value.to_bool()))
-        }
+        Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => Some(Mixed::Bool(value.to_bool())),
         _ => None,
     };
     *out = read.unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take")).into_slot();
