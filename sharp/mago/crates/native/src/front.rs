@@ -1744,14 +1744,18 @@ impl<'program> Front<'program, '_> {
                         constructor.parameters.push(written);
                     }
                 }
-                ClassLikeMember::Method(method) => {
-                    let declared = self.declared_method(method, &type_parameters)?;
-                    // An interface's slot takes each argument as written, so it has no `...`.
-                    if declared.variadic && class.inheritance.is_some() {
-                        return self.refuse(method, "A `...` method of a class that names an interface");
+                ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
+                    Ok(declared) => {
+                        // An interface's slot takes each argument as written, so it has no `...`.
+                        if declared.variadic && class.inheritance.is_some() {
+                            return self.refuse(method, "A `...` method of a class that names an interface");
+                        }
+                        methods.push(declared);
                     }
-                    methods.push(declared);
-                }
+                    // A library method that is not compiled yet is left out, and a call of it is refused.
+                    Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                    Err(unsupported) => return Err(unsupported),
+                },
                 // Each case of an enum with data is a class of its own.
                 ClassLikeMember::EnumCase(_) if union => {}
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
