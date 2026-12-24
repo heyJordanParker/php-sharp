@@ -17,10 +17,19 @@ workspace = true
 [features]
 # LLVM and lld, which sharp/llvm/build installs and LLVM_SYS_231_PREFIX names. No released binary takes it.
 llvm = ["dep:inkwell", "dep:cc"]
+# The interpreter, which holds PHP's values as sharp/runtime does. No `mago` takes it: the runtime is the native
+# program's own, with an allocator of its own.
+interpret = ["dep:sharp-runtime"]
 
 [[test]]
 name = "native"
 path = "tests/main.rs"
+
+# The interpreter needs no LLVM, so its tests are a binary of their own.
+[[test]]
+name = "interpret"
+path = "tests/interpret.rs"
+required-features = ["interpret"]
 
 [dependencies]
 inkwell = { version = "0.11", default-features = false, features = [
@@ -39,6 +48,8 @@ mago-sharp-bridge = { workspace = true }
 mago-span = { workspace = true }
 mago-syntax = { workspace = true }
 mago-word = { workspace = true }
+# `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
+sharp-runtime = { path = "../../../runtime", optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]
