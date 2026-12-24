@@ -51,6 +51,7 @@ diffy = { workspace = true }
 itoa = { workspace = true }
 ryu = { workspace = true }
 memchr = { workspace = true }
+rayon = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
