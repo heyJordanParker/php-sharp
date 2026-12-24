@@ -5212,9 +5212,6 @@ impl<'program> Front<'program, '_> {
             Expression::Closure(lambda) => (&lambda.parameter_list, Err(&lambda.body), lambda.r#async.is_some()),
             _ => return self.refuse(expression, "This lambda"),
         };
-        if is_async {
-            return self.refuse(expression, "An `async` lambda");
-        }
         let kind = match expected {
             Some(kind) => kind,
             None => self.type_of(body, expression)?,
@@ -5225,6 +5222,19 @@ impl<'program> Front<'program, '_> {
         if parameter_list.parameters.len() != taken.len() {
             return self.refuse(expression, "A lambda that leaves parameters out");
         }
+        // An `async` lambda gives its `Async`, and its body returns what that gives.
+        let returns = if is_async {
+            let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
+            let Some(Concrete::Function(Some(found), _)) = found else {
+                return self.refuse(expression, "An `async` lambda of a type that is no function");
+            };
+            let Concrete::Async(gives) = *found else {
+                return self.refuse(expression, "An `async` lambda that gives no `Async`");
+            };
+            gives.as_deref().map(Concrete::kind)
+        } else {
+            returns
+        };
 
         let mut captured = Vec::new();
         for (name, local) in self.checked.names().captures(&expression.span()) {
@@ -5303,7 +5313,7 @@ impl<'program> Front<'program, '_> {
                 parameters,
                 locals: inner.locals,
                 returns,
-                asynchronous: false,
+                asynchronous: is_async,
                 body: statements,
             },
         );
