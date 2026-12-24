@@ -1720,7 +1720,12 @@ impl<'program> Front<'program, '_> {
                         constructor.parameters.push(written);
                     }
                 }
-                ClassLikeMember::Method(method) => methods.push(self.declared_method(method, &type_parameters)?),
+                ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
+                    Ok(declared) => methods.push(declared),
+                    // A library method that is not compiled yet is left out, and a call of it is refused.
+                    Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                    Err(unsupported) => return Err(unsupported),
+                },
                 // Each case of an enum with data is a class of its own.
                 ClassLikeMember::EnumCase(_) if union => {}
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
