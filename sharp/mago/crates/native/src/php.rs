@@ -7,13 +7,17 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Foreach;
+use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Literal;
@@ -30,7 +34,7 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
-/// The functions of the static method `method` of the class `class` of the PHP file.
+/// The functions of the static method `method` of the class `class` of the PHP files, each a name and its source.
 ///
 /// Each static method of the class it calls is one too. The method is the first of them, at `first`, and the others
 /// follow it.
@@ -39,41 +43,49 @@ use crate::mir::Type;
 ///
 /// Returns the first construct that is not compiled yet.
 pub fn lower(
-    file: &str,
-    source: &[u8],
+    sources: &[(&str, &[u8])],
     class: &[u8],
     method: &[u8],
     first: usize,
 ) -> Result<Vec<mir::Function>, Unsupported> {
     let arena = LocalArena::new();
-    let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
-    if program.has_errors() {
-        return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
+    let mut methods = Vec::new();
+    for (file, source) in sources {
+        let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
+        if program.has_errors() {
+            return Err(Unsupported { file: (*file).to_owned(), offset: 0, construct: "A file that does not parse" });
+        }
+        find(program.statements.as_slice(), file, &mut methods);
     }
 
-    let mut methods = Vec::new();
-    find(program.statements.as_slice(), class, &mut methods);
-    let mut front = Front { file, class, methods, called: vec![method.to_vec()], first };
+    let called = vec![(class.to_vec(), method.to_vec())];
+    let mut front = Front { file: "", class: Vec::new(), methods, called, first };
     let mut functions = Vec::new();
-    while let Some(name) = front.called.get(functions.len()).cloned() {
-        functions.push(front.function(&name)?);
+    while let Some((class, name)) = front.called.get(functions.len()).cloned() {
+        functions.push(front.function(&class, &name)?);
     }
 
     Ok(functions)
 }
 
-/// The methods of the class named `class`.
+struct Declared<'program> {
+    file: &'program str,
+    class: &'program [u8],
+    method: &'program Method<'program>,
+}
+
+/// The methods of each class.
 fn find<'program>(
     statements: &'program [Statement<'program>],
-    class: &[u8],
-    found: &mut Vec<&'program Method<'program>>,
+    file: &'program str,
+    found: &mut Vec<Declared<'program>>,
 ) {
     for statement in statements {
         match statement {
-            Statement::Namespace(namespace) => find(namespace.statements().as_slice(), class, found),
-            Statement::Class(declared) if declared.name.value.eq_ignore_ascii_case(class) => {
-                found.extend(declared.members.iter().filter_map(|member| match member {
-                    ClassLikeMember::Method(method) => Some(method),
+            Statement::Namespace(namespace) => find(namespace.statements().as_slice(), file, found),
+            Statement::Class(class) => {
+                found.extend(class.members.iter().filter_map(|member| match member {
+                    ClassLikeMember::Method(method) => Some(Declared { file, class: class.name.value, method }),
                     _ => None,
                 }));
             }
@@ -83,11 +95,12 @@ fn find<'program>(
 }
 
 struct Front<'program> {
+    /// The file and the class of the function being written.
     file: &'program str,
-    class: &'program [u8],
-    methods: Vec<&'program Method<'program>>,
-    /// The methods the functions call, in the order their ids are taken.
-    called: Vec<Vec<u8>>,
+    class: Vec<u8>,
+    methods: Vec<Declared<'program>>,
+    /// The classes and methods the functions call, in the order their ids are taken.
+    called: Vec<(Vec<u8>, Vec<u8>)>,
     first: usize,
 }
 
@@ -112,15 +125,19 @@ impl<'program> Front<'program> {
             Some(Hint::Integer(_)) => Ok(Type::Int),
             Some(Hint::Float(_)) => Ok(Type::Float),
             Some(Hint::Bool(_)) => Ok(Type::Bool),
+            Some(Hint::String(_)) => Ok(Type::Text),
+            Some(Hint::Array(_)) => Ok(Type::Array),
             _ => self.refuse(node, "A parameter or a return of this type"),
         }
     }
 
-    /// The static method named `name`.
-    fn method(&self, name: &[u8]) -> Result<&'program Method<'program>, Unsupported> {
-        let found = self.methods.iter().copied().find(|method| method.name.value.eq_ignore_ascii_case(name));
+    /// The static method named `name` of the class.
+    fn method(&self, class: &[u8], name: &[u8]) -> Result<&Declared<'program>, Unsupported> {
+        let found = self.methods.iter().find(|declared| {
+            declared.class.eq_ignore_ascii_case(class) && declared.method.name.value.eq_ignore_ascii_case(name)
+        });
         match found {
-            Some(method) if method.modifiers.iter().any(Modifier::is_static) => Ok(method),
+            Some(declared) if declared.method.modifiers.iter().any(Modifier::is_static) => Ok(declared),
             _ => Err(Unsupported { file: self.file.to_owned(), offset: 0, construct: "A call of no static method" }),
         }
     }
@@ -144,8 +161,11 @@ impl<'program> Front<'program> {
         Ok((parameters, returns))
     }
 
-    fn function(&mut self, name: &[u8]) -> Result<mir::Function, Unsupported> {
-        let method = self.method(name)?;
+    fn function(&mut self, class: &[u8], name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let declared = self.method(class, name)?;
+        let (file, class, method) = (declared.file, declared.class, declared.method);
+        self.file = file;
+        self.class = class.to_vec();
         let (parameters, returns) = self.signature(method)?;
         let mut body = Body { locals: Vec::new(), names: HashMap::default(), set: HashSet::default(), returns };
         for (parameter, kind) in method.parameter_list.parameters.iter().zip(&parameters) {
@@ -158,7 +178,7 @@ impl<'program> Front<'program> {
         if !matches!(statements.last(), Some(mir::Statement::Return(Some(_)))) {
             return self.refuse(method, "A method whose last statement is no `return`");
         }
-        let mut name = self.class.to_vec();
+        let mut name = self.class.clone();
         name.extend_from_slice(b"::");
         name.extend_from_slice(method.name.value);
 
@@ -272,12 +292,68 @@ impl<'program> Front<'program> {
                 body.set = before;
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
             }
+            Statement::Foreach(each) => self.each(body, each, written)?,
             Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break),
             Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue),
             _ => return self.refuse(statement, "This statement"),
         }
 
         Ok(())
+    }
+
+    /// A `foreach` over an array, which a local holds as it was when the loop began.
+    fn each(
+        &mut self,
+        body: &mut Body,
+        each: &Foreach<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        let array = self.value_of(body, each.expression, Type::Array)?;
+        let held = mir::Local(body.locals.len());
+        body.locals.push(Type::Array);
+        written.push(mir::Statement::Set(held, array));
+        let before = body.set.clone();
+        let (key, value) = match &each.target {
+            ForeachTarget::Value(target) => (None, target.value),
+            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
+        };
+        let mut element = |front: &Self, target: &Expression<'_>| {
+            let Expression::Variable(Variable::Direct(variable)) = target else {
+                return front.refuse(target, "A `foreach` into anything but a variable");
+            };
+
+            front.store(body, target, variable.name, Type::Mixed)
+        };
+        let key = key.map(|key| element(self, key)).transpose()?;
+        let value = element(self, value)?;
+        let turn = self.statements(body, each.body.statements())?;
+        body.set = before;
+        written.push(mir::Statement::ForEach { array: held, key, value, body: turn });
+
+        Ok(())
+    }
+
+    /// A write to a key of an array, or to its end.
+    fn write_entry(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+    ) -> Result<(mir::Local, Option<mir::Expression>), Unsupported> {
+        let (array, index) = match target {
+            Expression::ArrayAccess(access) => (access.array, Some(access.index)),
+            Expression::ArrayAppend(append) => (append.array, None),
+            _ => return self.refuse(target, "A write to anything but a variable or an array"),
+        };
+        let Expression::Variable(Variable::Direct(variable)) = array else {
+            return self.refuse(array, "A write into an array that no variable holds");
+        };
+        let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
+        let Some(local) = found.filter(|local| body.locals.get(local.0) == Some(&Type::Array)) else {
+            return self.refuse(array, "A write into what may not be an array");
+        };
+        let key = index.map(|index| self.value_of(body, index, Type::Mixed)).transpose()?;
+
+        Ok((local, key))
     }
 
     /// An assignment, an increment or a decrement, which a statement runs for what it writes.
@@ -292,6 +368,16 @@ impl<'program> Front<'program> {
                     AssignmentOperator::Modulo(_) => Some(mir::Binary::Remainder),
                     _ => return self.refuse(expression, "This assignment"),
                 };
+                if matches!(assignment.lhs, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) {
+                    if operator.is_some() {
+                        return self.refuse(expression, "This assignment to an array's entry");
+                    }
+                    let value = self.value_of(body, assignment.rhs, Type::Mixed)?;
+                    return Ok(match self.write_entry(body, assignment.lhs)? {
+                        (array, Some(key)) => mir::Statement::ArraySet(array, key, value),
+                        (array, None) => mir::Statement::ArrayPush(array, value),
+                    });
+                }
                 (assignment.lhs, operator, Some(self.value(body, assignment.rhs)?))
             }
             Expression::UnaryPostfix(unary) => match unary.operator {
@@ -305,6 +391,12 @@ impl<'program> Front<'program> {
             },
             _ => return self.refuse(expression, "A statement of this expression"),
         };
+        if let (Expression::ArrayAccess(_), Some(mir::Binary::Add), None) = (target, operator, &value) {
+            return match self.write_entry(body, target)? {
+                (array, Some(key)) => Ok(mir::Statement::ArrayIncrement(array, key)),
+                (_, None) => self.refuse(target, "An increment of no key"),
+            };
+        }
         let Expression::Variable(Variable::Direct(variable)) = target else {
             return self.refuse(target, "A write to anything but a variable");
         };
@@ -332,6 +424,7 @@ impl<'program> Front<'program> {
         match self.value(body, expression)? {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
+            (value, found) if kind == Type::Mixed => Ok(mir::Expression::Boxed(found, Box::new(value))),
             _ => self.refuse(expression, "A value of another type than its place"),
         }
     }
@@ -382,6 +475,26 @@ impl<'program> Front<'program> {
             }
             Expression::Literal(Literal::True(_)) => Ok((mir::Expression::Bool(true), Type::Bool)),
             Expression::Literal(Literal::False(_)) => Ok((mir::Expression::Bool(false), Type::Bool)),
+            Expression::Literal(Literal::String(string)) => match string.value {
+                Some(value) => Ok((mir::Expression::Text(value.to_vec()), Type::Text)),
+                None => self.refuse(expression, "This `string`"),
+            },
+            Expression::Array(array) => self.array_of(body, expression, array.elements.iter()),
+            Expression::LegacyArray(array) => self.array_of(body, expression, array.elements.iter()),
+            Expression::ArrayAccess(access) => {
+                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
+                Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
+            }
+            Expression::Construct(Construct::Isset(isset)) => {
+                let mut values = isset.values.iter();
+                let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
+                    return self.refuse(expression, "An `isset` of anything but one array's entry");
+                };
+                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
+                Ok((mir::Expression::ArrayIsset(array, key), Type::Bool))
+            }
             Expression::Variable(Variable::Direct(variable)) => {
                 let found = body.names.get(variable.name).filter(|_| body.set.contains(variable.name));
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
@@ -403,6 +516,10 @@ impl<'program> Front<'program> {
                     };
                     Ok((mir::Expression::Unary(operator, Box::new(value)), kind))
                 }
+                UnaryPrefixOperator::IntCast(..) | UnaryPrefixOperator::IntegerCast(..) => {
+                    self.cast(body, unary.operand, Type::Int)
+                }
+                UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::Binary(binary) => self.binary(body, binary),
@@ -422,22 +539,31 @@ impl<'program> Front<'program> {
                         let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
                         Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int))
                     }
+                    (b"strlen", [text]) => {
+                        let text = Box::new(self.value_of(body, text, Type::Text)?);
+                        Ok((mir::Expression::TextLength(text), Type::Int))
+                    }
+                    (b"count", [array]) => {
+                        let array = Box::new(self.value_of(body, array, Type::Array)?);
+                        Ok((mir::Expression::ArrayCount(array), Type::Int))
+                    }
                     _ => self.refuse(expression, "A call of this function"),
                 }
             }
             Expression::Call(Call::StaticMethod(call)) => {
-                let own = match call.class {
-                    Expression::Self_(_) | Expression::Static(_) => true,
-                    Expression::Identifier(name) => name.value().eq_ignore_ascii_case(self.class),
-                    _ => false,
+                let class = match call.class {
+                    Expression::Self_(_) | Expression::Static(_) => self.class.clone(),
+                    Expression::Identifier(name) => {
+                        let written = name.value();
+                        written.rsplit(|byte| *byte == b'\\').next().unwrap_or(written).to_vec()
+                    }
+                    _ => return self.refuse(expression, "A call of a computed class"),
                 };
                 let ClassLikeMemberSelector::Identifier(name) = &call.method else {
                     return self.refuse(expression, "A call of a computed method");
                 };
-                if !own {
-                    return self.refuse(expression, "A call into another class");
-                }
-                let (parameters, returns) = self.signature(self.method(name.value)?)?;
+                let method = self.method(&class, name.value)?.method;
+                let (parameters, returns) = self.signature(method)?;
                 let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
                 if arguments.len() != parameters.len() {
                     return self.refuse(expression, "A call with another count of arguments");
@@ -447,15 +573,41 @@ impl<'program> Front<'program> {
                     .zip(parameters)
                     .map(|(argument, kind)| self.value_of(body, argument, kind))
                     .collect::<Result<_, _>>()?;
-                let index = self.called.iter().position(|called| called.eq_ignore_ascii_case(name.value));
+                let index = self.called.iter().position(|(called, method)| {
+                    called.eq_ignore_ascii_case(&class) && method.eq_ignore_ascii_case(name.value)
+                });
                 let index = index.unwrap_or_else(|| {
-                    self.called.push(name.value.to_vec());
+                    self.called.push((class, name.value.to_vec()));
                     self.called.len() - 1
                 });
 
                 Ok((mir::Expression::Call(mir::FunctionId(self.first + index), arguments), returns))
             }
             _ => self.refuse(expression, "This expression"),
+        }
+    }
+
+    fn array_of<'argument>(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        elements: impl Iterator<Item = &'argument ArrayElement<'argument>>,
+    ) -> Result<Value, Unsupported> {
+        let values = elements
+            .map(|element| match element {
+                ArrayElement::Value(element) => self.value_of(body, element.value, Type::Mixed),
+                _ => self.refuse(node, "An array written with keys or spreads"),
+            })
+            .collect::<Result<_, _>>()?;
+
+        Ok((mir::Expression::ArrayOf(values), Type::Array))
+    }
+
+    fn cast(&mut self, body: &mut Body, operand: &Expression<'_>, kind: Type) -> Result<Value, Unsupported> {
+        match self.value(body, operand)? {
+            (value, found) if found == kind => Ok((value, kind)),
+            (value, Type::Mixed) => Ok((mir::Expression::Cast(kind, Box::new(value)), kind)),
+            _ => self.refuse(operand, "This cast"),
         }
     }
 
@@ -472,6 +624,16 @@ impl<'program> Front<'program> {
             .collect()
     }
 
+    /// The text `.` reads the expression as.
+    fn text_of(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        match self.value(body, expression)? {
+            (value, Type::Text) => Ok(value),
+            (value, Type::Int) => Ok(mir::Expression::IntToText(Box::new(value))),
+            (value, Type::Mixed) => Ok(mir::Expression::Cast(Type::Text, Box::new(value))),
+            _ => self.refuse(expression, "A value of this type as text"),
+        }
+    }
+
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
         let operator = match binary.operator {
             BinaryOperator::And(_) | BinaryOperator::Or(_) => {
@@ -483,6 +645,11 @@ impl<'program> Front<'program> {
                     mir::Expression::Or(lhs, rhs)
                 };
                 return Ok((joined, Type::Bool));
+            }
+            BinaryOperator::StringConcat(_) => {
+                let lhs = self.text_of(body, binary.lhs)?;
+                let rhs = self.text_of(body, binary.rhs)?;
+                return Ok((mir::Expression::Join(vec![lhs, rhs]), Type::Text));
             }
             BinaryOperator::Addition(_) => mir::Binary::Add,
             BinaryOperator::Subtraction(_) => mir::Binary::Subtract,

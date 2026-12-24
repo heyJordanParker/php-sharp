@@ -66,7 +66,7 @@ impl Mixed {
     }
 
     /// The slot that holds this value, and becomes its holder.
-    fn into_slot(self) -> Slot {
+    pub(crate) fn into_slot(self) -> Slot {
         match self {
             Mixed::Null => [0, NULL],
             Mixed::Bool(value) => [u64::from(value), BOOL],
@@ -79,7 +79,7 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
-    fn of_slot(&[value, tag]: &Slot) -> Self {
+    pub(crate) fn of_slot(&[value, tag]: &Slot) -> Self {
         match tag {
             NULL => Mixed::Null,
             BOOL => Mixed::Bool(value != 0),

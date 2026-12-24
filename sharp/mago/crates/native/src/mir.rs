@@ -66,6 +66,10 @@ pub enum Type {
     MaybeInt,
     MaybeFloat,
     MaybeBool,
+    /// PHP's array, whose values and keys are of any type.
+    Array,
+    /// A PHP value of any type: its word, then what the word is.
+    Mixed,
 }
 
 /// How a `List` holds each element.
@@ -83,7 +87,7 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. })
+        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Array | Type::Mixed)
     }
 
     /// The type of a `T?` of the type.
@@ -109,7 +113,9 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } => Element::Counted,
+            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Array | Type::Mixed => {
+                Element::Counted
+            }
         }
     }
 }
@@ -152,6 +158,20 @@ pub enum Statement {
     Clear(Place),
     /// Adds the value at the end of the list the place holds.
     Append(Place, Expression),
+    /// `$array[$key] = $value`, the key and the value of any type.
+    ArraySet(Local, Expression, Expression),
+    /// `$array[] = $value`.
+    ArrayPush(Local, Expression),
+    /// `$array[$key]++`.
+    ArrayIncrement(Local, Expression),
+    /// PHP's `foreach` over an array as it stood when the loop began.
+    ForEach {
+        /// A local that holds the array while the loop runs.
+        array: Local,
+        key: Option<Local>,
+        value: Local,
+        body: Vec<Statement>,
+    },
     /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
     /// statement is left.
     Try {
@@ -337,6 +357,17 @@ pub enum Expression {
     /// The expression, which the source writes at the site.
     At(Site, Box<Expression>),
     IntToFloat(Box<Expression>),
+    /// A PHP array of the values, each of any type.
+    ArrayOf(Vec<Expression>),
+    /// The value of the key, or null.
+    ArrayGet(Box<Expression>, Box<Expression>),
+    ArrayIsset(Box<Expression>, Box<Expression>),
+    ArrayCount(Box<Expression>),
+    TextLength(Box<Expression>),
+    /// A value of the type as a value of any type.
+    Boxed(Type, Box<Expression>),
+    /// PHP's cast of a value of any type to `int` or `string`.
+    Cast(Type, Box<Expression>),
     FloatToInt(Box<Expression>),
 }
 

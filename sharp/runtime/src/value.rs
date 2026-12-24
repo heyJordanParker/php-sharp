@@ -580,6 +580,16 @@ impl Keyed {
         self.0.0 == other.0.0
     }
 
+    /// The first entry at or after `position`, and where it is.
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+        let listed = self.entries().listed.get(position..)?;
+
+        listed
+            .iter()
+            .enumerate()
+            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
+    }
+
     pub(crate) fn next_key(&self) -> i64 {
         self.entries().next
     }
