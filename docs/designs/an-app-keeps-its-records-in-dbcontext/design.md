@@ -28,8 +28,7 @@ The six, as that project's orchestrator counted them, and the form of each:
 - **11-19:** "also make sure we're not hardcoding JSON as anything special to the langauge - it's just a format." JSON is an attribute of the library.
 - **11-19:** "didn't we have rules to prevent magic strings from being copy & pasted around the code?" No form names anything by a string.
 - **11-16:** "discriminator is a terrible term". The design uses PHP#'s own `[Tag]` and `[Key]`.
-
-He has said nothing on `upsert`, on a change by a condition, or on how code on save is written.
+- **12-24**, on the Proposal: "this is sensible".
 
 ## Problem
 
@@ -74,7 +73,7 @@ The shop of [prototype/shop.md](prototype/shop.md) shows each form in full:
 - **A status with its own fields:** the case and each of its fields have a column. `[ToJson]` stores any other value in one column, and a lambda reads inside it.
 - **A rule on save:** a class of the app sees what each entity held before. It can change it, write other rows, or throw. A rule on the final state runs once, right before the commit.
 
-The build gives one new error, which names what to write instead.
+The build gives one new error, which names the fix.
 
 ## Architecture
 
@@ -162,7 +161,7 @@ Deviations:
 - A column picked at run time is `property.get(entity)`, and a filter's name is a case of an enum. There both are strings.
 - `[ToJson]` is an attribute, because the compiler and `sharp migrations add` read a class without running the app. There it is a call in `OnModelCreating`.
 - A property that holds one of several cases is stored as a class hierarchy in one table is there.
-- In `transactionCommitting`, `entries` gives every change of the transaction. There each save clears them.
+- `transactionCommitting` takes every change of the transaction as `TransactionChanges`. There each save clears the changes, and the event data doesn't hold them.
 - Code after the commit listens to an event. There it is `TransactionCommitted`.
 - `fromSql` takes its values as a list, as `Database.query` does. There it takes an interpolated string.
 
@@ -208,7 +207,8 @@ A `Regex` in a lambda follows the database's own rules, as there.
 + interface SaveChangesInterceptor : Interceptor
 +   async void savingChanges(DbContext context) uses Database, Events, Clock
 + interface DbTransactionInterceptor : Interceptor
-+   async void transactionCommitting(DbContext context) uses Database, Events, Clock
++   async void transactionCommitting(DbContext context, TransactionChanges changes) uses Database, Events, Clock
++ TransactionChanges.entries<T>(): List<EntityEntry<T>>, each row the transaction changed, once
 ```
 
 These stay:
@@ -403,3 +403,4 @@ The tests of [prototype/shop.md](prototype/shop.md) hold one case for each syste
 
 1. The first.
 2. Adds `Regex`, `fromSql`, lambdas inside JSON and `transactionCommitting`.
+3. `transactionCommitting` takes the transaction's changes.
