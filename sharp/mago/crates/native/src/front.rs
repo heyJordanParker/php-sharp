@@ -458,9 +458,9 @@ struct DeclaredMethod {
     optional: Vec<Fallback>,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
-    /// Whether an `extension` block declares it, so it is compiled only for a program that calls it, as the library's
-    /// declares members for more types than any one program uses.
-    extension: bool,
+    /// Whether it is compiled only for a program that calls it: a member of an `extension` block, or of the library's
+    /// classes of `string`'s and `List`'s members, which declare more than any one program uses.
+    when_used: bool,
 }
 
 /// Every class of the program, with the ids of its class and of its functions.
@@ -762,7 +762,7 @@ impl Tables {
                 if method.is_abstract {
                     continue;
                 }
-                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && !method.extension {
+                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && !method.when_used {
                     vec![Vec::new()]
                 } else {
                     used.iter()
@@ -2086,7 +2086,7 @@ impl<'program> Front<'program, '_> {
                         variadic: false,
                         optional: Vec::new(),
                         takes_console: false,
-                        extension: false,
+                        when_used: false,
                     });
                 }
                 ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
@@ -2164,7 +2164,7 @@ impl<'program> Front<'program, '_> {
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
-            extension: false,
+            when_used: false,
         })
     }
 
@@ -2201,7 +2201,7 @@ impl<'program> Front<'program, '_> {
             variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional(method)?,
             takes_console: false,
-            extension: false,
+            when_used: false,
         })
     }
 
@@ -2220,7 +2220,7 @@ impl<'program> Front<'program, '_> {
         let scope = [scope, &block].concat();
         let mut declared = self.declared_method(method, &scope)?;
         declared.type_parameters = [block, declared.type_parameters].concat();
-        declared.extension = true;
+        declared.when_used = true;
         if !declared.is_static {
             let Some(receiver) = extension.receiver_parameter() else {
                 return self.refuse(method, "A method of an extension with no receiver");
@@ -2261,7 +2261,7 @@ impl<'program> Front<'program, '_> {
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
-            extension: false,
+            when_used: false,
         })
     }
 
@@ -2441,7 +2441,7 @@ impl<'program> Front<'program, '_> {
         }
         arguments.extend(bound(&method.type_parameters, &key.2)?);
         let signature = signature(method, arguments, mir::FunctionId(0))?;
-        if !method.type_parameters.is_empty() || method.extension {
+        if !method.type_parameters.is_empty() || method.when_used {
             self.used.borrow_mut().insert(Specialization(Use::Method(key.0, key.1, key.2)));
         }
 
@@ -2621,7 +2621,7 @@ impl<'program> Front<'program, '_> {
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
-            extension: false,
+            when_used: false,
         };
         let mut constructs = false;
         for member in class.members {
@@ -2669,7 +2669,9 @@ impl<'program> Front<'program, '_> {
                     }
                 }
                 ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
-                    Ok(declared) => {
+                    Ok(mut declared) => {
+                        let key = self.key(class);
+                        declared.when_used = key == b"sharp\\listmembers" || key == b"sharp\\text\\stringmembers";
                         // An interface's slot takes each argument as written, so it has no `...`.
                         if declared.variadic && class.inheritance.is_some() {
                             return self.refuse(method, "A `...` method of a class that names an interface");
@@ -2772,7 +2774,7 @@ impl<'program> Front<'program, '_> {
                         variadic: false,
                         optional: Vec::new(),
                         takes_console: false,
-                        extension: false,
+                        when_used: false,
                     });
                     item.name.value
                 }
