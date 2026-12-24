@@ -273,9 +273,15 @@ class Made
     public static function run(string $view): int
     {
         $code = 'echo 7 * 6, PHP_EOL; return 7;';
+        self::twice(1);
         $rows = (int) require $view;
         require_once $view;
         return (int) eval($code) + $rows;
+    }
+
+    public static function twice(int $n): int
+    {
+        return $n * 2;
     }
 }
 ";
@@ -288,7 +294,7 @@ class Made
     let view = folder.path().join("view.php");
     std::fs::write(
         &view,
-        "<ul>\n<?php for ($i = 0; $i < 2; $i++): ?>\n<li><?= $i ?></li>\n<?php endfor; ?>\n</ul>\n<?php return 2;",
+        "<ul>\n<?php for ($i = 0; $i < 2; $i++): ?>\n<li><?= $i ?></li>\n<?php endfor; ?>\n</ul>\n<?php return Made::twice(1);",
     )?;
     let path = view.as_os_str().as_encoded_bytes().to_vec();
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
