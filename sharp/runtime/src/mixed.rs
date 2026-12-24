@@ -467,6 +467,44 @@ impl Array {
         self.own()
     }
 
+    /// The list of a second holder of each of `values`, made in one pass and one copy of the bytes, as
+    /// `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    pub(crate) fn copy_of(values: &[Mixed]) -> Self {
+        let mut cyclic = false;
+        // Most lists hold no counted value, which this asks without a branch a value.
+        let counted = values.iter().fold(false, |counted, value| {
+            counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
+        });
+        if counted {
+            for value in values {
+                match value {
+                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
+                    Mixed::String(text) => std::mem::forget(text.clone()),
+                    Mixed::Resource(resource) => std::mem::forget(resource.clone()),
+                    Mixed::Array(array) => {
+                        cyclic = true;
+                        std::mem::forget(array.clone());
+                    }
+                    Mixed::Object(object) => {
+                        cyclic = true;
+                        std::mem::forget(object.clone());
+                    }
+                }
+            }
+        }
+        let mut copy = Vec::<Mixed>::with_capacity(values.len());
+        // SAFETY: the copy has room for every value, and does not overlap them.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), copy.as_mut_ptr(), values.len()) };
+        // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
+        unsafe { copy.set_len(values.len()) };
+        let array = Reference::new(Store::List(copy));
+        if cyclic {
+            array.colour_as(&ARRAYS);
+        }
+
+        Self(array)
+    }
+
     /// The values, when the keys count from 0 as they were added.
     pub(crate) fn as_list(&self) -> Option<&[Mixed]> {
         match self.store() {
@@ -518,7 +556,7 @@ impl Array {
         let count = picked.count_ones() as usize;
         // The first `count` of them are a list still.
         if picked.checked_shr(count as u32).unwrap_or(0) == 0 {
-            return Self::from(values[..count].to_vec());
+            return Self::copy_of(&values[..count]);
         }
         let mut table = Keyed::of_mixed();
         table.fill(std::iter::repeat_n((), count).map(|()| {
