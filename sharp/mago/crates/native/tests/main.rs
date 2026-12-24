@@ -48,7 +48,7 @@ fn binary(operator: Binary, lhs: Expression, rhs: Expression) -> Expression {
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
-    Function { name, parameters: 0, locals, returns: Some(Type::Int), asynchronous: false, body }
+    Function { name, parameters: 0, locals, returns: Some(Type::Int), asynchronous: false, yields: None, body }
 }
 
 #[test]
@@ -61,6 +61,7 @@ fn a_recursive_function_writes_its_value_and_main_gives_the_exit_code() -> Resul
         locals: vec![Type::Int],
         returns: Some(Type::Int),
         asynchronous: false,
+        yields: None,
         body: vec![
             Statement::If {
                 condition: binary(Binary::Less, n(), int(2)),
