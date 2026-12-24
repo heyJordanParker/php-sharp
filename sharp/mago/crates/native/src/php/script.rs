@@ -5,6 +5,8 @@ use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
+use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Statement;
 use mago_syntax::parser::parse_file_content;
@@ -13,11 +15,21 @@ use super::BUILT_IN;
 use super::Body;
 use super::Declared;
 use super::Front;
+use super::Kind;
 use super::THROWABLE;
 use super::Unit;
 use super::find;
+use super::full_name;
 use crate::front::Unsupported;
 use crate::mir;
+
+/// What a text or a file lowers to. The first function runs the top-level statements.
+pub struct Script {
+    pub classes: Vec<mir::Class>,
+    pub functions: Vec<mir::Function>,
+    /// The functions it declares, by name.
+    pub declared: Vec<(Vec<u8>, mir::FunctionId)>,
+}
 
 /// The classes and functions of `text`, as `eval` takes it: with no opening tag. The first function runs the top-level
 /// statements, and gives null where they end with no `return`.
@@ -25,7 +37,7 @@ use crate::mir;
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+pub fn lower_script(text: &[u8]) -> Result<Script, Unsupported> {
     lower_source("eval", &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed))
 }
 
@@ -35,17 +47,13 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower_file(file: &str, source: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+pub fn lower_file(file: &str, source: &[u8]) -> Result<Script, Unsupported> {
     let one = mir::Expression::Boxed(mir::Type::Int, Box::new(mir::Expression::Int(1)));
 
     lower_source(file, source, one)
 }
 
-fn lower_source(
-    name: &str,
-    source: &[u8],
-    end: mir::Expression,
-) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Script, Unsupported> {
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
@@ -109,10 +117,12 @@ fn lower_source(
     front.top_level(&mut body, statements, &mut written)?;
     // The statements are written first, since a function they call takes its place after theirs.
     let script = scripted(name.as_bytes(), 0, body, written, end);
+    let declared = front.functions.clone().into_iter();
+    let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     let (classes, mut functions) = front.program(Vec::new())?;
     functions.insert(0, script);
 
-    Ok((classes, functions))
+    Ok(Script { classes, functions, declared })
 }
 
 impl Front<'_> {
@@ -169,6 +179,48 @@ impl Front<'_> {
         let id = self.function_of(top, function.name.value);
 
         Ok(Some((mir::Expression::Call(id, passed), mir::Type::Mixed)))
+    }
+
+    /// A script's call of a static method on a class it does not declare.
+    pub(super) fn foreign_static(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<Option<(mir::Expression, Option<Kind>)>, Unsupported> {
+        let Expression::Call(Call::StaticMethod(call)) = expression else {
+            return Ok(None);
+        };
+        let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
+        else {
+            return Ok(None);
+        };
+        if !self.script || self.class_at(class).is_some() {
+            return Ok(None);
+        }
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return Ok(None);
+        };
+        let class = full_name(unit, class);
+        let arguments: Vec<_> = call.argument_list.arguments.iter().map(|argument| argument.value()).collect();
+        let (called, kind) = self.named_call(body, "sharp_call_static", &[class, method.value], &arguments)?;
+
+        Ok(Some((called, Some((kind, None)))))
+    }
+
+    /// A call of what the script does not declare, which the program finds by its name while it runs.
+    pub(super) fn named_call(
+        &mut self,
+        body: &mut Body,
+        symbol: &'static str,
+        names: &[&[u8]],
+        arguments: &[&Expression<'_>],
+    ) -> Result<(mir::Expression, mir::Type), Unsupported> {
+        let mut passed: Vec<_> = names.iter().map(|name| mir::Expression::Text(name.to_vec())).collect();
+        for argument in arguments {
+            passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+        }
+
+        Ok((mir::Expression::Runtime(symbol, mir::Type::Mixed, passed), mir::Type::Mixed))
     }
 
     /// A function the script declares, whose parameters and result hold values of any type, each checked against the
