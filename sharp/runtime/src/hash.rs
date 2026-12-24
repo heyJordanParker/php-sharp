@@ -22,6 +22,13 @@ pub fn hash(algorithm: &[u8], data: &[u8]) -> Result<Vec<u8>, ValueError> {
     }
 }
 
+/// PHP's `md5`: the digest as 32 lowercase hex digits, or its 16 bytes when `binary`.
+#[must_use]
+pub fn md5(data: &[u8], binary: bool) -> Vec<u8> {
+    let digest = <md5::Md5 as md5::Digest>::digest(data);
+    if binary { digest.to_vec() } else { bin2hex(&digest) }
+}
+
 /// PHP's `hash_equals`: it reads all of `given` whatever the two hold, so its time tells nothing about `known`.
 #[must_use]
 pub fn hash_equals(known: &[u8], given: &[u8]) -> bool {
