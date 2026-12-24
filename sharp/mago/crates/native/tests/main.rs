@@ -91,10 +91,11 @@ class Integer
 ";
     let count = Expression::Call(FunctionId(1), vec![int(100_000)]);
     let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
-    let mut functions = vec![main];
-    functions.extend(mago_native::php::lower(&[("Integer.php", &source[..])], b"Integer", b"primesBelow", 1)?);
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Integer.php", &source[..])], b"Integer", b"primesBelow", 1)?;
+    functions.insert(0, main);
 
-    let program = Program { classes: Vec::new(), functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0) };
 
     let output = run(&program)?;
     let mut interpreted = Vec::new();
@@ -152,13 +153,85 @@ class Driver
 ";
     let count = Expression::Call(FunctionId(1), vec![int(3)]);
     let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
-    let mut functions = vec![main];
     let sources = [("Distribution.php", &package[..]), ("Driver.php", &driver[..])];
-    functions.extend(mago_native::php::lower(&sources, b"Driver", b"run", 1)?);
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"Driver", b"run", 1)?;
+    functions.insert(0, main);
 
-    let output = run(&Program { classes: Vec::new(), functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "2340\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_objects_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Money
+{
+    public function __construct(private int $cents) {}
+
+    public function add(Money $other): Money
+    {
+        return new Money($this->cents + $other->cents);
+    }
+
+    public function cents(): int
+    {
+        return $this->cents;
+    }
+}
+
+class Ledger
+{
+    private array $lines = [];
+    private Money $total;
+    public int $count = 0;
+    private string $log = '';
+
+    public function __construct()
+    {
+        $this->total = new Money(0);
+    }
+
+    public function record(string $name, Money $amount): void
+    {
+        $this->lines[] = $name;
+        $this->total = $this->total->add($amount);
+        $this->count++;
+        $this->log .= $name;
+    }
+
+    public function summary(): int
+    {
+        return $this->total->cents() + \count($this->lines) + \strlen($this->log);
+    }
+
+    public static function run(int $turns): int
+    {
+        $sum = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            $ledger = new Ledger();
+            for ($i = 0; $i < 10; $i++) {
+                $ledger->record('line' . $i, new Money($i * 3));
+            }
+            $sum += $ledger->summary() + $ledger->count;
+        }
+
+        return $sum;
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Ledger.php", &source[..])], b"Ledger", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "19500\n");
     assert!(output.status.success());
 
     Ok(())
