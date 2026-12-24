@@ -97,9 +97,15 @@ class Integer
     let mut functions = vec![main];
     functions.extend(mago_native::php::lower("Integer.php", source, b"Integer", b"primesBelow", 1)?);
 
-    let output = run(&Program { classes: Vec::new(), functions, main: FunctionId(0) })?;
+    let program = Program { classes: Vec::new(), functions, main: FunctionId(0) };
+
+    let output = run(&program)?;
+    let mut interpreted = Vec::new();
+    let status = mago_native::interpret::run(&program, &mut interpreted)?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "9592\n");
+    assert_eq!(String::from_utf8(interpreted)?, "9592\n");
+    assert_eq!(status, 0);
 
     Ok(())
 }
