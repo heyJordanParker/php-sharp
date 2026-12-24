@@ -114,7 +114,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             names::declare_maker(&held.name, run_maker, kept(maker));
         }
     }
-    for Declaring { class, name, function, visibility, declared_by } in methods {
+    for Declaring { class, name, function, visibility, instance, declared_by } in methods {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
@@ -124,7 +124,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             2 => Visibility::Private,
             _ => Visibility::Public,
         };
-        names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by);
+        names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
     }
 
     Ok(prepared)

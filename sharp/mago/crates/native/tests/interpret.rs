@@ -1418,3 +1418,67 @@ echo PHP_EOL;
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_gives_a_text_self_static_and_parent() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected function who(): string
+    {
+        return 'base';
+    }
+}
+
+class Made extends Base
+{
+    private static function secret(): string
+    {
+        return 'secret';
+    }
+
+    protected function who(): string
+    {
+        return 'made';
+    }
+
+    public function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+
+    public static function start(int $n): int
+    {
+        return (new Made())->run(Made::path());
+    }
+
+    public static function path(): string
+    {
+        return 'view.php';
+    }
+}
+";
+    let text = "<?php
+echo self::secret(), ';', static::secret(), ';', self::who(), ';', parent::who(), ';';
+echo self::class, ';', static::class, ';', parent::class, ';';
+$other = new self();
+echo $other->who(), ';', (new static())->who(), PHP_EOL;
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let source = String::from_utf8_lossy(source).replace("view.php", &String::from_utf8_lossy(&path));
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "secret;secret;made;base;Made;Made;Base;made;made\n0\n");
+
+    Ok(())
+}

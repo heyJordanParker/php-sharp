@@ -366,7 +366,12 @@ fn emit<'context>(
         let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
         let restricted: std::collections::BTreeMap<usize, u8> =
             restricted.map(|(function, held)| (function.0, held)).collect();
-        let visibility = |place: usize| byte.const_int(u64::from(*restricted.get(&place).unwrap_or(&0)), false);
+        // The visibility, with the high bit for a method that takes its object first.
+        let shape = |place: usize| {
+            let instance = wrappers.iter().any(|wrapper| wrapper.place == place && wrapper.instance);
+            let visibility = *restricted.get(&place).unwrap_or(&0);
+            byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
+        };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
         let mut methods = Vec::new();
@@ -431,7 +436,7 @@ fn emit<'context>(
                     method.into(),
                     (*called).into(),
                     pointer.const_null().into(),
-                    visibility(function.0).into(),
+                    shape(function.0).into(),
                     names.literal(&wrapper.class).into(),
                 ];
                 builder.build_call(declare_method, &arguments, "")?;
@@ -444,7 +449,7 @@ fn emit<'context>(
                 method.into(),
                 called.into(),
                 pointer.const_null().into(),
-                visibility(wrapper.place).into(),
+                shape(wrapper.place).into(),
                 class.into(),
             ];
             builder.build_call(declare_method, &arguments, "")?;
