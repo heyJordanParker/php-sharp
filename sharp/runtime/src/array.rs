@@ -781,15 +781,17 @@ pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, war
     if let (Some(column), None, Some(rows)) = (column, index, rows.as_list()) {
         let mut at = 0;
         let mut values = Vec::with_capacity(rows.len());
+        let mut cyclic = false;
         for row in rows {
             if let Mixed::Array(row) = row
                 && let Some(value) = row.get_near(column, &mut at)
             {
+                cyclic |= matches!(value, Mixed::Array(_) | Mixed::Object(_));
                 values.push(value);
             }
         }
 
-        return Array::from(values);
+        return Array::of_list(values, cyclic);
     }
     // Without an index the answer counts from 0, so it is collected as a list of its whole size.
     let mut listed = Vec::with_capacity(if index.is_none() { rows.len() } else { 0 });
