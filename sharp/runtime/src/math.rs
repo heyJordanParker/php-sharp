@@ -2,6 +2,294 @@
 
 use crate::Scalar;
 use crate::ValueError;
+use crate::Warn;
+use crate::ctype::is_space;
+
+/// PHP's functions of one float that its C library answers.
+macro_rules! of_the_c_library {
+    ($($php:literal $name:ident $call:ident,)*) => { $(
+        #[doc = concat!("PHP's `", $php, "`.")]
+        #[must_use]
+        #[inline]
+        pub fn $name(value: f64) -> f64 {
+            value.$call()
+        }
+    )* };
+}
+
+of_the_c_library! {
+    "acos" acos acos,
+    "asin" asin asin,
+    "atan" atan atan,
+    "ceil" ceil ceil,
+    "cos" cos cos,
+    "exp" exp exp,
+    "log10" log10 log10,
+    "sin" sin sin,
+    "sqrt" sqrt sqrt,
+    "tan" tan tan,
+}
+
+/// PHP's `atan2`.
+#[must_use]
+#[inline]
+pub fn atan2(y: f64, x: f64) -> f64 {
+    y.atan2(x)
+}
+
+/// PHP's `is_nan`.
+#[must_use]
+#[inline]
+pub fn is_nan(value: f64) -> bool {
+    value.is_nan()
+}
+
+/// PHP's `log`, to base e when `base` is `None`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a base of 0 or less.
+pub fn log(value: f64, base: Option<f64>) -> Result<f64, ValueError> {
+    let Some(base) = base else {
+        return Ok(value.ln());
+    };
+    if base.to_bits() == 2.0f64.to_bits() {
+        return Ok(value.log2());
+    }
+    if base.to_bits() == 10.0f64.to_bits() {
+        return Ok(value.log10());
+    }
+    if base.to_bits() == 1.0f64.to_bits() {
+        return Ok(f64::NAN);
+    }
+    if base <= 0.0 {
+        return Err(ValueError("log(): Argument #2 ($base) must be greater than 0"));
+    }
+
+    Ok(value.ln() / base.ln())
+}
+
+/// What PHP's `intdiv` throws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DivisionError {
+    /// A `DivisionByZeroError`.
+    ByZero,
+    /// An `ArithmeticError`.
+    Overflow,
+}
+
+impl DivisionError {
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ByZero => "Division by zero",
+            Self::Overflow => "Division of Int.MIN by -1 overflows an int",
+        }
+    }
+}
+
+/// PHP's `intdiv`.
+///
+/// # Errors
+///
+/// Returns what PHP throws for a divisor of 0, and for the smallest int by -1.
+#[inline]
+pub fn intdiv(dividend: i64, divisor: i64) -> Result<i64, DivisionError> {
+    if divisor == 0 {
+        return Err(DivisionError::ByZero);
+    }
+
+    dividend.checked_div(divisor).ok_or(DivisionError::Overflow)
+}
+
+/// PHP's `RoundingMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundingMode {
+    HalfAwayFromZero,
+    HalfTowardsZero,
+    HalfEven,
+    HalfOdd,
+    TowardsZero,
+    AwayFromZero,
+    NegativeInfinity,
+    PositiveInfinity,
+}
+
+/// PHP's `round` of a float.
+#[must_use]
+pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
+    if !value.is_finite() || value == 0.0 || (places == 0 && value.to_bits() == value.trunc().to_bits()) {
+        return value;
+    }
+    let lowest = i64::from(i32::MIN) + 1;
+    let places = i32::try_from(places.max(lowest)).unwrap_or(i32::MAX);
+    let exponent = power_of_ten(places.unsigned_abs());
+    // The value with the digits to keep before its point, and the same value back from it.
+    let scaled = |value: f64| if places > 0 { value * exponent } else { value / exponent };
+    let restored = |value: f64| if places > 0 { value / exponent } else { value * exponent };
+    let (mut integral, next) = if value >= 0.0 {
+        let integral = scaled(value).floor();
+        (integral, integral + 1.0)
+    } else {
+        let integral = scaled(value).ceil();
+        (integral, integral - 1.0)
+    };
+    // Scaling can leave the integral part 1 short, as 0.285 * 1e10 does.
+    if restored(next).to_bits() == value.to_bits() {
+        integral = next;
+    }
+    // Past PHP's precision, rounding changes nothing.
+    if integral.abs() >= 1e16 {
+        return value;
+    }
+    let rounded = step(integral, value, restored, mode);
+    if places.unsigned_abs() < 23 {
+        return restored(rounded);
+    }
+    let text = format!("{rounded:.6}e{}", places.saturating_neg());
+
+    text.parse::<f64>().ok().filter(|parsed| parsed.is_finite()).unwrap_or(value)
+}
+
+fn power_of_ten(power: u32) -> f64 {
+    10f64.powi(i32::try_from(power).unwrap_or(i32::MAX))
+}
+
+/// `integral`, or the integer one further from it, as `mode` picks.
+fn step(integral: f64, value: f64, restored: impl Fn(f64) -> f64, mode: RoundingMode) -> f64 {
+    let size = value.abs();
+    let away = integral + 1.0f64.copysign(integral);
+    let half = || restored(integral + 0.5f64.copysign(integral)).abs();
+    let zero = || restored(integral).abs();
+    let even = || integral.rem_euclid(2.0) == 0.0;
+    let further = match mode {
+        RoundingMode::HalfAwayFromZero => size >= half(),
+        RoundingMode::HalfTowardsZero => size > half(),
+        RoundingMode::HalfEven => size > half() || (size.to_bits() == half().to_bits() && !even()),
+        RoundingMode::HalfOdd => size > half() || (size.to_bits() == half().to_bits() && even()),
+        RoundingMode::TowardsZero => false,
+        RoundingMode::AwayFromZero => size > zero(),
+        RoundingMode::NegativeInfinity => return if value < 0.0 && size > zero() { integral - 1.0 } else { integral },
+        RoundingMode::PositiveInfinity => return if value > 0.0 && size > zero() { integral + 1.0 } else { integral },
+    };
+
+    if further { away } else { integral }
+}
+
+/// What PHP's `base_convert` throws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseError {
+    From,
+    To,
+    /// A number too large for a float, written to this base.
+    Infinite(u32),
+}
+
+impl BaseError {
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::From => "base_convert(): Argument #2 ($from_base) must be between 2 and 36 (inclusive)".to_owned(),
+            Self::To => "base_convert(): Argument #3 ($to_base) must be between 2 and 36 (inclusive)".to_owned(),
+            Self::Infinite(base) => format!("An infinite value cannot be converted to base {base}"),
+        }
+    }
+}
+
+/// The int `text` writes in `base`, or the float it writes past the largest int, skipping every other character.
+fn read_base(text: &[u8], base: u32, warn: &mut Warn<'_>) -> Scalar<'static> {
+    let start = text.iter().position(|&byte| !is_space(byte)).unwrap_or(text.len());
+    let end = text.iter().rposition(|&byte| !is_space(byte)).map_or(start, |last| last + 1);
+    let mut digits = &text[start..end];
+    let prefix = match base {
+        16 => Some(b'x'),
+        8 => Some(b'o'),
+        2 => Some(b'b'),
+        _ => None,
+    };
+    if let [b'0', letter, rest @ ..] = digits
+        && prefix == Some(letter.to_ascii_lowercase())
+    {
+        digits = rest;
+    }
+    let mut int: i64 = 0;
+    let mut float: Option<f64> = None;
+    let mut skipped = false;
+    for &byte in digits {
+        let Some(digit) = char::from(byte).to_digit(base) else {
+            skipped = true;
+            continue;
+        };
+        match float {
+            Some(value) => float = Some(value * f64::from(base) + f64::from(digit)),
+            None => match int.checked_mul(i64::from(base)).and_then(|int| int.checked_add(i64::from(digit))) {
+                Some(next) => int = next,
+                None => float = Some(int as f64 * f64::from(base) + f64::from(digit)),
+            },
+        }
+    }
+    if skipped {
+        warn("Invalid characters passed for attempted conversion, these have been ignored");
+    }
+
+    float.map_or(Scalar::Int(int), Scalar::Float)
+}
+
+/// PHP's `hexdec`.
+#[must_use]
+pub fn hexdec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
+    read_base(text, 16, warn)
+}
+
+/// PHP's `dechex`: a negative int as its two's complement.
+#[must_use]
+pub fn dechex(value: i64) -> Vec<u8> {
+    format!("{value:x}").into_bytes()
+}
+
+const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// PHP's `base_convert`.
+///
+/// # Errors
+///
+/// Returns what PHP throws for a base outside 2 to 36, and for a number too large for a float.
+pub fn base_convert(number: &[u8], from: i64, to: i64, warn: &mut Warn<'_>) -> Result<Vec<u8>, BaseError> {
+    let base = |base: i64| u32::try_from(base).ok().filter(|base| (2..=36).contains(base));
+    let from = base(from).ok_or(BaseError::From)?;
+    let to = base(to).ok_or(BaseError::To)?;
+    let mut written = Vec::new();
+    match read_base(number, from, warn) {
+        Scalar::Float(mut value) => {
+            if value.is_infinite() {
+                return Err(BaseError::Infinite(to));
+            }
+            loop {
+                written.push(DIGITS[value.rem_euclid(f64::from(to)) as usize]);
+                value /= f64::from(to);
+                if value.abs() < 1.0 {
+                    break;
+                }
+            }
+        }
+        value => {
+            let mut value = match value {
+                Scalar::Int(value) => value.unsigned_abs(),
+                _ => 0,
+            };
+            loop {
+                written.push(DIGITS[(value % u64::from(to)) as usize]);
+                value /= u64::from(to);
+                if value == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    written.reverse();
+
+    Ok(written)
+}
 
 /// PHP's `abs` of an int. The smallest int's is a float.
 #[must_use]
