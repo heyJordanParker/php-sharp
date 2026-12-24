@@ -64,6 +64,11 @@ impl Prepared {
         Ok(Self { written: write::program(program)?, main: program.main.0, variables: Vec::new() })
     }
 
+    /// Says which classes the `catch`es of a text name.
+    pub(crate) fn catches(&mut self, classes: Vec<Vec<u8>>) {
+        self.written.caught = classes;
+    }
+
     /// Says which local of the first function each variable of a text is.
     pub(crate) fn binds(&mut self, program: &Program, variables: Vec<(Vec<u8>, Local)>) -> Result<(), String> {
         let main = program.functions.get(self.main).ok_or("A program with no first function")?;
@@ -442,9 +447,22 @@ enum Instruction {
     Unset {
         to: Register,
     },
-    /// Throws the object to the compiled code that runs the text.
+    /// Throws the object to the innermost `try`, or else to the compiled code that runs the text.
     Throw {
         from: Register,
+    },
+    /// Opens a `try`: what is thrown until its end is held in `exception`, and goes on at `to`.
+    Try {
+        exception: Register,
+        to: u32,
+    },
+    /// Closes the innermost `try`.
+    EndTry,
+    /// Goes on at `to` where the exception is of the class a `catch` names.
+    CatchIf {
+        exception: Register,
+        name: u32,
+        to: u32,
     },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
@@ -552,6 +570,16 @@ struct Written {
     methods: Vec<Vec<Option<u32>>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
+    /// The classes each `catch` of a text names.
+    caught: Vec<Vec<u8>>,
+}
+
+/// An open `try`.
+struct Handler {
+    /// The frames below the function that holds it.
+    depth: usize,
+    at: usize,
+    exception: Register,
 }
 
 /// What ends a program early.
@@ -608,16 +636,7 @@ fn execute(
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let mut returned = run_frames(written, main, arguments, &mut values, class, output);
-    // A compiled `catch` takes the error PHP throws there, where the program has its class.
-    let by_zero = match returned {
-        Err(Fault::DivideByZero) => Some("Division by zero"),
-        Err(Fault::ModuloByZero) => Some("Modulo by zero"),
-        _ => None,
-    };
-    if by_zero.is_some_and(|message| names::raise(b"DivisionByZeroError", message)) {
-        returned = Err(Fault::Thrown);
-    }
+    let returned = run_frames(written, main, arguments, &mut values, class, output);
     for (register, value) in scope {
         *value =
             values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
@@ -641,6 +660,9 @@ fn run_frames(
     let (mut base, mut value_base) = (0, 0);
     let mut words = vec![0i64; FRAME];
     let mut frames: Vec<Frame> = Vec::new();
+    let mut tries: Vec<Handler> = Vec::new();
+    // The exception a `try` takes, which its register holds once the window is that function's again.
+    let mut held: Option<(Register, Mixed)> = None;
     let returns = code.returns;
     let mut arguments = arguments.into_iter();
     for &(slot, kind) in &code.parameters {
@@ -654,11 +676,14 @@ fn run_frames(
         }
     }
     let mut line = Vec::new();
-    loop {
+    'functions: loop {
         // A window of one size, so a register, which is a `u16`, needs no check.
         let w: &mut [i64; FRAME] =
             words.get_mut(base..base + FRAME).and_then(|frame| frame.try_into().ok()).ok_or(Fault::Form)?;
         let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
+        if let Some((register, exception)) = held.take() {
+            *v.get_mut(usize::from(register)).ok_or(Fault::Form)? = exception;
+        }
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
         loop {
@@ -691,6 +716,42 @@ fn run_frames(
                     break;
                 }};
             }
+            macro_rules! throw {
+                ($exception:expr) => {{
+                    let exception: Mixed = $exception;
+                    let Some(handler) = tries.pop() else {
+                        let thrown = names::throw(exception);
+                        return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
+                    };
+                    if let Some(frame) = frames.get(handler.depth) {
+                        (function, base, value_base) = (frame.function, frame.words, frame.values);
+                        code = written.functions.get(function).ok_or(Fault::Form)?;
+                        frames.truncate(handler.depth);
+                    }
+                    at = handler.at;
+                    held = Some((handler.exception, exception));
+                    continue 'functions;
+                }};
+            }
+            // PHP throws an error for a zero divisor, where the program has its class compiled.
+            macro_rules! divided {
+                ($result:expr) => {
+                    match $result {
+                        Ok(value) => value,
+                        Err(fault) => {
+                            let message = match fault {
+                                Fault::DivideByZero => "Division by zero",
+                                Fault::ModuloByZero => "Modulo by zero",
+                                _ => return Err(fault),
+                            };
+                            let Some(error) = names::made(b"DivisionByZeroError", message) else {
+                                return Err(fault);
+                            };
+                            throw!(error);
+                        }
+                    }
+                };
+            }
             macro_rules! jump_unless {
                 ($holds:expr, $to:expr) => {{
                     // A branch the processor predicts, so the next instruction waits for no comparison.
@@ -720,7 +781,7 @@ fn run_frames(
                 Instruction::Remainder { to, left, right } => {
                     let right = word!(right);
                     if right == 0 {
-                        return Err(Fault::ModuloByZero);
+                        divided!(Err::<(), Fault>(Fault::ModuloByZero));
                     }
                     word!(to) = word!(left).wrapping_rem(right);
                 }
@@ -737,10 +798,10 @@ fn run_frames(
                     word!(to) = word!(left).wrapping_rem(i64::from(right));
                 }
                 Instruction::Int { operator, to, left, right } => {
-                    word!(to) = integers(operator, word!(left), word!(right))?;
+                    word!(to) = divided!(integers(operator, word!(left), word!(right)));
                 }
                 Instruction::Float { operator, to, left, right } => {
-                    word!(to) = floats(operator, float(word!(left)), float(word!(right)))?;
+                    word!(to) = divided!(floats(operator, float(word!(left)), float(word!(right))));
                 }
                 Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
                 Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
@@ -811,14 +872,30 @@ fn run_frames(
                         _ => return Err(Fault::Form),
                     };
                     if throw::throwing() {
-                        return Err(Fault::Thrown);
+                        // With no `try` open the exception stays on its way out.
+                        if tries.is_empty() {
+                            return Err(Fault::Thrown);
+                        }
+                        // It is taken here, so a call a `finally` makes sees none on its way out.
+                        if let Some(exception) = names::thrown() {
+                            throw!(exception);
+                        }
                     }
                     value!(to) = returned;
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
-                Instruction::Throw { from } => {
-                    let thrown = names::throw(value!(from).clone());
-                    return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
+                Instruction::Throw { from } => throw!(value!(from).clone()),
+                Instruction::Try { exception, to } => {
+                    tries.push(Handler { depth: frames.len(), at: to as usize, exception });
+                }
+                Instruction::EndTry => {
+                    tries.pop();
+                }
+                Instruction::CatchIf { exception, name, to } => {
+                    let class = written.caught.get(name as usize).ok_or(Fault::Form)?;
+                    if names::is_a(&value!(exception), class) {
+                        at = to as usize;
+                    }
                 }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
@@ -890,7 +967,8 @@ fn run_frames(
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Operator { operator, to, left, right } => {
                     if let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
-                        return Err(if modulo { Fault::ModuloByZero } else { Fault::DivideByZero });
+                        let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
+                        divided!(Err::<(), Fault>(fault));
                     }
                     value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
                 }
