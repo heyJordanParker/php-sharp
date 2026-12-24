@@ -20,6 +20,7 @@ use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
 use mago_syntax::parser::parse_file;
 
@@ -120,6 +121,7 @@ impl NativeCommand {
 /// source file, so it compiles into the program as the app's own do.
 fn compile_library(database: &mut Database<'_>) {
     let mut called = BTreeSet::new();
+    let mut named = BTreeSet::new();
     for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
         let arena = LocalArena::new();
         let program = parse_file(&arena, &file);
@@ -138,23 +140,42 @@ fn compile_library(database: &mut Database<'_>) {
             }
         });
         called.extend(classes);
+        // What a class names after `:`, whose interfaces the program compiles too.
+        let heritage = Node::Program(program).filter_map(|node| match node {
+            Node::Inheritance(inheritance) => Some(
+                inheritance
+                    .types
+                    .iter()
+                    .filter_map(|hint| match hint {
+                        Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
+        named.extend(heritage.into_iter().flatten());
     }
     // A library class's file sits at its name under the library's folder.
-    let paths: Vec<Vec<u8>> = called
-        .iter()
-        .filter(|class| class.starts_with(b"sharp\\"))
-        .map(|class| {
-            let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
+    let paths = |classes: &BTreeSet<Vec<u8>>| -> Vec<Vec<u8>> {
+        classes
+            .iter()
+            .filter(|class| class.starts_with(b"sharp\\"))
+            .map(|class| {
+                let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
 
-            [b"/".as_slice(), &path, b".sharp"].concat()
-        })
-        .collect();
+                [b"/".as_slice(), &path, b".sharp"].concat()
+            })
+            .collect()
+    };
+    let (called, named) = (paths(&called), paths(&named));
     let library: Vec<File> = database
         .files()
         .filter(|file| file.is_standard_library)
         .filter(|file| {
             let name = file.name.to_ascii_lowercase();
-            paths.iter().any(|path| name.ends_with(path))
+            called.iter().any(|path| name.ends_with(path))
+                || named.iter().any(|path| name.ends_with(path)) && declares_an_interface(file)
         })
         .map(|file| {
             let mut file = (*file).clone();
@@ -165,6 +186,13 @@ fn compile_library(database: &mut Database<'_>) {
     for file in library {
         database.add(file);
     }
+}
+
+fn declares_an_interface(file: &File) -> bool {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+
+    !Node::Program(program).filter_map(|node| matches!(node, Node::Interface(_)).then_some(())).is_empty()
 }
 
 fn refuse_all(issues: &IssueCollection) -> ExitCode {
