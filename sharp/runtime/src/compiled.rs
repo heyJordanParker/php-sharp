@@ -9,7 +9,9 @@ use std::mem::ManuallyDrop;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
+use crate::mixed::borrowed;
 use crate::mixed::key_of;
+use crate::mixed::number_key;
 use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
@@ -31,6 +33,19 @@ pub fn key(value: &Mixed) -> Key {
         Mixed::Float(value) => Key::Word(*value as i64),
         Mixed::String(text) => key_of(text),
         Mixed::Array(_) | Mixed::Object(_) => panic!("Illegal offset type"),
+    }
+}
+
+/// Runs `read` on the key PHP reads the value as, which takes no holder of a `string`, as a lookup needs none.
+#[inline]
+pub fn with_key<R>(value: &Mixed, read: impl FnOnce(&Key) -> R) -> R {
+    let Mixed::String(text) = value else {
+        return read(&key(value));
+    };
+    match number_key(text) {
+        Some(word) => read(&Key::Word(word)),
+        // SAFETY: the key is another view of `value`'s holder, which outlives the call, and is never dropped.
+        None => read(&ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(text) }))),
     }
 }
 
@@ -56,23 +71,23 @@ pub extern "C" fn sharp_array_count(array: ManuallyDrop<Array>) -> i64 {
 /// Writes the value of the key to `out`, as another holder of it, or null when the array lacks the key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_get(array: ManuallyDrop<Array>, word: u64, tag: u64, out: &mut Slot) {
-    *out = array.get(&key_of_words(word, tag)).unwrap_or(Mixed::Null).into_slot();
+    *out = with_words(word, tag, |key| array.get(key)).unwrap_or(Mixed::Null).into_slot();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_isset(array: ManuallyDrop<Array>, word: u64, tag: u64) -> bool {
-    array.get(&key_of_words(word, tag)).is_some_and(|value| !matches!(value, Mixed::Null))
+    with_words(word, tag, |key| array.is_set(key))
 }
 
 /// Whether the array has the key, a null value or not.
 pub(crate) fn sharp_array_has(array: &Array, word: u64, tag: u64) -> bool {
-    array.get(&key_of_words(word, tag)).is_some()
+    with_words(word, tag, |key| array.get(key).is_some())
 }
 
 /// Sets a key of the array the slot holds, which takes the value and leaves the key to the caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_set(array: &mut Array, word: u64, tag: u64, value_word: u64, value_tag: u64) {
-    array.insert(key_of_words(word, tag), owned(value_word, value_tag));
+    array.insert(key(&borrowed(&[word, tag])), owned(value_word, value_tag));
 }
 
 /// Adds a value to the array the slot holds, which takes it.
@@ -88,7 +103,7 @@ pub extern "C" fn sharp_array_push(array: &mut Array, word: u64, tag: u64) {
 /// Panics for a value that is no number and not null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_increment(array: &mut Array, word: u64, tag: u64) {
-    increment(array, key_of_words(word, tag));
+    with_words(word, tag, |key| increment(array, key));
 }
 
 /// PHP's `$array[$key]++`.
@@ -96,7 +111,7 @@ pub extern "C" fn sharp_array_increment(array: &mut Array, word: u64, tag: u64) 
 /// # Panics
 ///
 /// Panics for a value that is no number and not null.
-pub fn increment(array: &mut Array, key: Key) {
+pub fn increment(array: &mut Array, key: &Key) {
     array.update(key, |held| match held {
         None | Some(Mixed::Null) => Mixed::Int(1),
         Some(Mixed::Int(value)) => value.checked_add(1).map_or(Mixed::Float(value as f64 + 1.0), Mixed::Int),
@@ -124,9 +139,9 @@ pub extern "C" fn sharp_array_next(
     true
 }
 
-/// The key PHP reads the value of the two words as. The caller stays their holder.
-fn key_of_words(word: u64, tag: u64) -> Key {
-    key(&Mixed::of_slot(&[word, tag]))
+/// Runs `read` on the key PHP reads the value of the two words as. The caller stays their holder.
+fn with_words<R>(word: u64, tag: u64, read: impl FnOnce(&Key) -> R) -> R {
+    with_key(&borrowed(&[word, tag]), read)
 }
 
 /// The value the two words are, whose holder it becomes.
