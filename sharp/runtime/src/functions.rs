@@ -3,25 +3,25 @@
 use std::cmp::Ordering;
 
 use crate::array;
+use crate::compiled::order;
+use crate::compiled::owned;
 use crate::console;
 use crate::file;
+use crate::format;
 use crate::hash;
 use crate::ini;
 use crate::math;
 use crate::mbstring;
 use crate::memory;
-use crate::mt;
-use crate::pcre;
-use crate::var;
-use crate::version;
-use crate::compiled::order;
-use crate::compiled::owned;
-use crate::format;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mt;
 use crate::number;
+use crate::pcre;
 use crate::string;
 use crate::value::Text;
+use crate::var;
+use crate::version;
 
 /// A value of any type as a function gives it back to compiled code.
 #[repr(C)]
