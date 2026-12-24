@@ -271,7 +271,7 @@ impl<'context> Writer<'context, '_, '_> {
         };
         builder.build_call(self.counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), visit]);
+        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), visit, pointer.const_null()]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
