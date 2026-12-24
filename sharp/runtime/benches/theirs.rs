@@ -189,6 +189,7 @@ fn main() {
     let values: Vec<i32> = (0..100).collect();
     let pieces: Vec<&[u8]> = vec![b"abcdefgh"; 1000];
     let (commas_at, o, word) = (jit(r",\s*"), jit("o"), jit(r"(w\w+)!"));
+    let (every_word, last_bang) = (jit(r"(\w+)!"), jit(r"!\z"));
     let commas_regex = regex::bytes::Regex::new(r",\s*").expect("the pattern compiles");
     let o_regex = regex::bytes::Regex::new("o").expect("the pattern compiles");
     let word_regex = regex::bytes::Regex::new(r"(?-u)(w\w+)!").expect("the pattern compiles");
@@ -226,6 +227,26 @@ fn main() {
         answered!("crc32", size, |v| text(v), crc32fast::hash(black_box(data)));
         answered!("rawurlencode", size, |v| v.into_bytes(), percent_encode(black_box(data), RAW).to_string());
         answered!("rawurldecode", size, |v| v, percent_decode(black_box(raw.as_bytes())).collect::<Vec<u8>>());
+        answered!(
+            "preg_match_all",
+            size,
+            |v| joined(&v.iter().map(|set| set.get(1).expect("the group matched").as_bytes()).collect::<Vec<_>>()),
+            every_word
+                .captures_iter(black_box(data))
+                .map(|set| set.expect("the pattern matches without an error"))
+                .collect::<Vec<_>>()
+        );
+        let words: Vec<&[u8]> = data.split(|&byte| byte == b' ').collect();
+        answered!(
+            "preg_grep",
+            size,
+            |v| joined(&v),
+            black_box(&words)
+                .iter()
+                .copied()
+                .filter(|word| last_bang.is_match(word).expect("the pattern matches without an error"))
+                .collect::<Vec<_>>()
+        );
         answered!("preg_split", size, |v| joined(&v), pcre2_split(compiled[black_box(r"/,\s*/")], black_box(data)));
         answered!(
             "preg_split~regex",
