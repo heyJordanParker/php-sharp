@@ -6,6 +6,7 @@ use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FunctionValue;
+use inkwell::values::GlobalValue;
 
 use super::Failure;
 
@@ -25,6 +26,24 @@ pub(super) fn response_writers<'context>(
         declared("sharp_response_write", &[pointer.into(), length.into()]),
         declared("sharp_response_write_int", &[length.into()]),
     )
+}
+
+/// The tag of the exception that ends a request past `request-timeout`, which no type has.
+pub(super) const ENDED: u64 = u64::MAX;
+
+/// The count of requests that have to end, and what says whether this thread's is one, declared at their first use.
+pub(super) fn interrupts<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> (GlobalValue<'context>, FunctionValue<'context>) {
+    let ending = module
+        .get_global("sharp_ending")
+        .unwrap_or_else(|| module.add_global(context.i64_type(), None, "sharp_ending"));
+    let ended = module
+        .get_function("sharp_request_ended")
+        .unwrap_or_else(|| module.add_function("sharp_request_ended", context.bool_type().fn_type(&[], false), None));
+
+    (ending, ended)
 }
 
 /// Writes `main`, which serves with `settings`, and the function it hands over, which runs `start` and writes the

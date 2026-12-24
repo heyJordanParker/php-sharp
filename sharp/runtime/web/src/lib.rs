@@ -1,14 +1,18 @@
 //! The library a native PHP# web program links: sharp/runtime and its HTTP server. The program's `main` calls
 //! [`sharp_serve`] with the function that answers each request.
+//!
+//! A request past `request-timeout` ends where the program next looks: each function and each turn of a loop reads
+//! [`SHARP_ENDING`], and asks [`sharp_request_ended`] once it isn't 0.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use sharp_runtime::throw;
 use sharp_runtime::value::Reference;
-use sharp_server::{Request, Response, Serving, Settings};
+use sharp_server::{App, Request, Serving, Settings};
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
 type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
@@ -16,6 +20,32 @@ type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
 thread_local! {
     /// What the request this thread answers has written.
     static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// Whether the request this thread answers ran past `request-timeout`, which the server's heartbeat sets.
+    static ENDED: AtomicBool = const { AtomicBool::new(false) };
+    /// `request-timeout`'s seconds, which the log names.
+    static SECONDS: Cell<i64> = const { Cell::new(0) };
+}
+
+/// How many threads answer a request that has to end, which the compiled program reads.
+#[unsafe(export_name = "sharp_ending")]
+pub static SHARP_ENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the request this thread answers has to end.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_request_ended() -> bool {
+    ENDED.with(|ended| ended.load(Ordering::Relaxed))
+}
+
+/// Ends the request of the thread that `ended` belongs to, or clears what ended its last one.
+fn set_ended(ended: &AtomicBool, value: bool) {
+    if ended.swap(value, Ordering::Relaxed) == value {
+        return;
+    }
+    if value {
+        SHARP_ENDING.fetch_add(1, Ordering::Relaxed);
+    } else {
+        SHARP_ENDING.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Adds `length` bytes at `text` to the response.
@@ -74,23 +104,58 @@ pub unsafe extern "C" fn sharp_serve(
             return 1;
         }
     };
-    let app = move |_: &Request<'_>| answer(handle);
     let serving = Serving { listen, public: None, builds: None };
-    c_int::from(sharp_server::run_replaceable(Box::leak(Box::new(app)), settings, serving) != ExitCode::SUCCESS)
+    c_int::from(
+        sharp_server::run_replaceable(Box::leak(Box::new(Program(handle))), settings, serving) != ExitCode::SUCCESS,
+    )
 }
 
-fn answer(handle: Handle) -> Response {
-    let mut thrown = None;
-    RESPONSE.with_borrow_mut(Vec::clear);
-    // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
-    unsafe { handle(&raw mut thrown) };
-    let body = RESPONSE.take();
-    let headers = b"content-type: text/html; charset=UTF-8\r\n".to_vec();
-    let Some(exception) = thrown else {
-        return Response { status: 200, headers, body };
-    };
-    // SAFETY: `handle` writes an exception and nothing else there.
-    eprintln!("error: {}", unsafe { throw::describe(&exception) });
+/// The compiled program, as the server's app.
+struct Program(Handle);
 
-    Response { status: 500, headers, body: Vec::new() }
+/// The problem details a request past `request-timeout` answers with, and those a failed one does, as ASP.NET Core's
+/// exception handler writes them.
+const GATEWAY_TIMEOUT: &[u8] =
+    br#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.5","title":"Gateway Timeout","status":504}"#;
+const INTERNAL_ERROR: &[u8] = br#"{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.1","title":"An error occurred while processing your request.","status":500}"#;
+const PROBLEM: &[u8] = b"content-type: application/problem+json\n";
+
+impl App for Program {
+    fn start_worker(&self, timeout_seconds: i64) -> bool {
+        SECONDS.set(timeout_seconds);
+        true
+    }
+
+    fn timer(&self) -> usize {
+        ENDED.with(|ended| std::ptr::from_ref(ended) as usize)
+    }
+
+    fn reset_timer(&self) {
+        ENDED.with(|ended| set_ended(ended, false));
+    }
+
+    fn time_out(&self, timer: usize) {
+        // SAFETY: `timer` gave this address of a thread's flag, and the heartbeat times a thread only while it lives.
+        set_ended(unsafe { &*(timer as *const AtomicBool) }, true);
+    }
+
+    fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
+        let mut thrown = None;
+        RESPONSE.with_borrow_mut(Vec::clear);
+        // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
+        unsafe { (self.0)(&raw mut thrown) };
+        let body = RESPONSE.take();
+        if sharp_request_ended() {
+            let seconds = SECONDS.get();
+            let plural = if seconds == 1 { "" } else { "s" };
+            eprintln!("error: Maximum execution time of {seconds} second{plural} exceeded");
+            return end(504, PROBLEM, GATEWAY_TIMEOUT);
+        }
+        let Some(exception) = thrown else {
+            return end(200, b"content-type: text/html; charset=UTF-8\n", &body);
+        };
+        // SAFETY: `handle` writes an exception and nothing else there.
+        eprintln!("error: {}", unsafe { throw::describe(&exception) });
+        end(500, PROBLEM, INTERNAL_ERROR);
+    }
 }

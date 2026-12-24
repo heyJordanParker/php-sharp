@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use inkwell::AddressSpace;
+use inkwell::AtomicOrdering;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
@@ -304,6 +305,7 @@ fn emit<'context>(
             exception: &exception,
             literal,
             coroutine: None,
+            served: settings.is_some(),
         };
         writer.write(function)?;
     }
@@ -634,6 +636,8 @@ struct Writer<'context, 'program, 'body> {
     literal: PointerValue<'context>,
     /// The coroutine of an `async` method.
     coroutine: Option<coroutine::Frame<'context>>,
+    /// Whether a web program's request runs the function, which `request-timeout` ends.
+    served: bool,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
@@ -664,6 +668,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.coroutine = Some(frame);
             self.wait_to_run(frame)?;
         }
+        self.end_if_timed_out()?;
         let goes_on = self.statements(&function.body)?;
         match function.returns {
             _ if !goes_on => {}
@@ -682,6 +687,51 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn block(&self, name: &str) -> BasicBlock<'context> {
         self.context.append_basic_block(self.function, name)
+    }
+
+    /// In a web program, ends the request here once it ran past `request-timeout`: it throws what no `catch` takes and
+    /// no `finally` runs for.
+    fn end_if_timed_out(&self) -> Result<(), Failure> {
+        if !self.served {
+            return Ok(());
+        }
+        let (ending, ended) = web::interrupts(self.context, self.module);
+        let integer = self.context.i64_type();
+        let (asks, ends, goes_on) = (self.block("asks"), self.block("ends"), self.block("goes_on"));
+        let count = self.builder.build_load(integer, ending.as_pointer_value(), "")?.into_int_value();
+        if let Some(load) = count.as_instruction() {
+            load.set_atomic_ordering(AtomicOrdering::Monotonic)
+                .map_err(|_| Failure::new("a load takes no ordering"))?;
+        }
+        let none = self.builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
+        self.builder.build_conditional_branch(none, goes_on, asks)?;
+        self.builder.position_at_end(asks);
+        let answer = self.builder.build_call(ended, &[], "")?.try_as_basic_value().basic();
+        let answer = answer.ok_or(Failure::new("a request says nothing of its end"))?.into_int_value();
+        self.builder.build_conditional_branch(answer, ends, goes_on)?;
+        self.builder.position_at_end(ends);
+        let message = self.literal(b"Maximum execution time exceeded");
+        let exception = self.exception_of(web::ENDED, b"TimeoutException", message)?;
+        self.raise(exception)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// In a web program, throws `exception` on past every `catch` and `finally` when it ends the request.
+    fn pass_end(&self, exception: PointerValue<'context>, kind: IntValue<'context>) -> Result<(), Failure> {
+        if !self.served {
+            return Ok(());
+        }
+        let (passes, stays) = (self.block("passes"), self.block("stays"));
+        let ended = self.context.i64_type().const_int(web::ENDED, false);
+        let is_end = self.builder.build_int_compare(IntPredicate::EQ, kind, ended, "")?;
+        self.builder.build_conditional_branch(is_end, passes, stays)?;
+        self.builder.position_at_end(passes);
+        self.raise(exception)?;
+        self.builder.position_at_end(stays);
+
+        Ok(())
     }
 
     fn current(&self) -> Result<BasicBlock<'context>, Failure> {
@@ -778,6 +828,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let condition = self.condition(condition)?;
                 self.builder.build_conditional_branch(condition, turn, after)?;
                 self.builder.position_at_end(turn);
+                self.end_if_timed_out()?;
                 self.scopes.push(Scope::Loop { next, after });
                 if self.statements(body)? {
                     self.builder.build_unconditional_branch(next)?;
@@ -997,6 +1048,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let exception = self.builder.build_load(pointer, thrown, "")?.into_pointer_value();
         let slot = self.builder.build_struct_gep(self.exception.object, exception, ExceptionLayout::KIND, "")?;
         let kind = self.builder.build_load(self.context.i64_type(), slot, "")?.into_int_value();
+        self.pass_end(exception, kind)?;
         let mut takes_every = false;
         for catch in catches {
             let (takes, next) = (self.block("takes"), self.block("next"));
@@ -1034,6 +1086,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
         self.builder.position_at_end(cleanup);
         let exception = self.builder.build_load(pointer, rethrown, "")?.into_pointer_value();
+        let slot = self.builder.build_struct_gep(self.exception.object, exception, ExceptionLayout::KIND, "")?;
+        let kind = self.builder.build_load(self.context.i64_type(), slot, "")?.into_int_value();
+        self.pass_end(exception, kind)?;
         self.unwind(exception, finally)?;
 
         self.builder.position_at_end(after);
@@ -1630,13 +1685,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// A new exception of `kind`, at the site being written.
     fn thrown(&self, kind: Exception, message: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        self.exception_of(kind.tag(), kind.name().as_bytes(), message)
+    }
+
+    /// A new exception object of the type `name` and its `tag`.
+    fn exception_of(
+        &self,
+        tag: u64,
+        name: &[u8],
+        message: PointerValue<'context>,
+    ) -> Result<PointerValue<'context>, Failure> {
         let layout = *self.exception;
         let size = layout.object.size_of().ok_or(Failure::new("an exception has no size"))?;
         let object = self.memory(size)?;
         self.builder.build_store(object, self.context.i64_type().const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout.object, object, 1, "")?;
         self.builder.build_store(table, layout.table)?;
-        self.describe(object, kind.tag(), kind.name().as_bytes())?;
+        self.describe(object, tag, name)?;
         let slot = self.message_slot(object)?;
         self.builder.build_store(slot, message)?;
 

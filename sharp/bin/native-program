@@ -1039,5 +1039,65 @@ if [[ $output != "Hello from web." ]]; then
 fi
 echo "The native web program answered: $output"
 
+# A request past request-timeout answers 504, and neither a catch nor a finally sees it end. The first program spends the
+# request in calls and the second in a loop. The second request shows the same thread serves and times the next one.
+mkdir -p "$project/timeout/app"
+cd "$project/timeout"
+printf '[workspace]\nname = "app/timeout"\nversion = "0.1.0"\nnamespace = "App"\n\n[server]\nrequest-timeout = 1\nshutdown-timeout = 1\n' > sharp.toml
+problem='{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.5","title":"Gateway Timeout","status":504}'
+for work in 'context.response.write(`${Web.slow(60)}`);' 'while (true) {}'; do
+  cat > app/Web.sharp <<SHARP
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(
+        private Console console,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        try {
+            $work
+        } catch (Throwable failure) {
+            this.console.writeLine("caught");
+        } finally {
+            this.console.writeLine("finally");
+        }
+    }
+
+    private static int slow(int n) => n < 2 ? n : Web.slow(n - 1) + Web.slow(n - 2);
+}
+SHARP
+  "$sharp" debug native "$project/timed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+  rm -f "$project/listening"
+  mkfifo "$project/listening"
+  "$project/timed" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/timed.log" &
+  server=$!
+  exec 3< "$project/listening"
+  read -r -t 30 _ _ _ address <&3
+  for _ in first second; do
+    output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$address" || true)"
+    if [[ $output != "$problem 504" ]]; then
+      kill "$server"
+      echo "The native web program past its timeout answered: $output" >&2
+      exit 1
+    fi
+  done
+  kill "$server"
+  wait "$server"
+  grep -q 'Maximum execution time of 1 second exceeded' "$project/timed.log"
+  written="$(cat <&3)"
+  exec 3<&-
+  if [[ -n $written ]]; then
+    echo "A catch or a finally of the request that ran past its timeout wrote: $written" >&2
+    exit 1
+  fi
+done
+echo "The native web program ended each request at its timeout."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
