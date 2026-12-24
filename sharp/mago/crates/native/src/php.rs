@@ -68,6 +68,7 @@ pub use script::Declaring;
 pub use script::Script;
 pub use script::lower_file;
 pub use script::lower_script;
+pub use script::parse_error;
 
 /// The classes and functions of the static method `method` of the class `class` of the PHP files, each a name and its
 /// source.

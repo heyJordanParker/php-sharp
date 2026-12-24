@@ -22,7 +22,6 @@ use sharp_runtime::names::Words;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
-use crate::front::Unsupported;
 use crate::interpret::Prepared;
 use crate::mir::FunctionId;
 use crate::mir::Program;
@@ -36,7 +35,7 @@ use crate::php::Script;
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the text early.
 pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let script = php::lower_script(text, names::makes)?;
+    let script = lowered_script(text)?;
 
     Ok(script_run(script, output)?.1)
 }
@@ -56,9 +55,34 @@ pub fn run_in(
     class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let prepared = prepare(php::lower_script(text, names::makes)?)?;
+    let prepared = prepare(lowered_script(text)?)?;
 
     Ok(prepared.evaluate_in(scope, this, class, output)?)
+}
+
+/// A text or a file that does not parse, with what PHP's `ParseError` says of it.
+#[derive(Debug)]
+struct Unparsed(String);
+
+impl std::fmt::Display for Unparsed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unparsed {}
+
+fn lowered_script(text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
+    php::lower_script(text, names::makes).map_err(|refused| {
+        let source = [b"<?php ", text].concat();
+        php::parse_error("eval", &source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
+    })
+}
+
+fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
+    php::lower_file(file, source, names::makes).map_err(|refused| {
+        php::parse_error(file, source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
+    })
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
@@ -146,7 +170,7 @@ fn included(
     let prepared = match kept {
         Some(prepared) => prepared,
         None => {
-            let script = php::lower_file(&full.to_string_lossy(), &std::fs::read(&full)?, names::makes)?;
+            let script = lowered_file(&full.to_string_lossy(), &std::fs::read(&full)?)?;
             let prepared = prepare(script)?;
             FILES.with_borrow_mut(|files| files.insert(full, (changed, Rc::clone(&prepared))));
 
@@ -316,9 +340,8 @@ fn included_in(
 /// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives.
 fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
     returned.unwrap_or_else(|error| {
-        let parse = error.downcast_ref::<Unsupported>();
-        let unparsed = parse.is_some_and(|refused| refused.construct == "A file that does not parse");
-        if throw::throwing() || (unparsed && names::raise(b"ParseError", "syntax error")) {
+        let unparsed = error.downcast_ref::<Unparsed>();
+        if throw::throwing() || unparsed.is_some_and(|Unparsed(message)| names::raise(b"ParseError", message)) {
             Words::default()
         } else {
             panic!("{error}")
