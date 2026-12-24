@@ -55,7 +55,7 @@ A handler returns `HttpResponse.html(new OrdersPage(...))`, and each link and fo
 
 ## Solution
 
-A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its views compile twice: to native code, which draws it on the server when it is opened first, and to WebAssembly, which runs it. Every page of that app then opens without a reload. A view's fields are its state, and the build works out what each one changes. The browser calls a server method that is marked `[Query]` or `[Command]`, with its own types.
+A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its views compile twice: to native code, which draws its first page on the server, and to WebAssembly. Every page of that app then opens without a reload. A view's fields are its state, and the build works out what each one changes. The browser calls a server method that is marked `[Query]` or `[Command]`, with its own types.
 
 ## User's perspective
 
@@ -242,7 +242,7 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
  - The commands `sharp --help` lists.
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
-+- `app/Web.css` is Tailwind's input. The build runs Tailwind's own program, pinned in `sharp.lock`, and adds the stylesheet to each page's `<head>`, and the script to each page that runs in the browser.
++- `app/Web.css` is Tailwind's input. The build runs Tailwind's own program, pinned in `sharp.lock`, and adds the stylesheet to each page's `<head>`, and `page.js` to each page of an app with a page in the browser.
 +- `sharp add component dialog` writes the parts of shadcn's `dialog` into `app/Components/`, one file each. The app owns them, and `sharp` never writes them again. `prototype/components.md` lists all 59 with their parts, and what differs from shadcn's.
 +- `sharp add icon check` writes one of Lucide's icons, which shadcn uses, into `app/Components/Icons/`. A component brings the icons it draws.
 ```
@@ -400,6 +400,6 @@ The release turns it on once all five hold.
 ## Revisions
 
 - 4: links between layouts.
-- 3: icons and fonts.
+- 3: icons, fonts.
 - 2: a whole app.
 - 1: the first.
