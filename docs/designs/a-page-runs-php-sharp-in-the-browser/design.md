@@ -55,25 +55,25 @@ A handler returns `HttpResponse.html(new OrdersPage(...))`, and each link and fo
 
 ## Solution
 
-A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its views compile twice: to native code, which draws it on the server when it is opened first, and to WebAssembly, which runs it. Every page with the same layout then opens without a reload. A view's fields are its state, and the build works out what each one changes. The browser calls a server method that is marked `[Query]` or `[Command]`, with its own types.
+A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its views compile twice: to native code, which draws it on the server when it is opened first, and to WebAssembly, which runs it. Every page of that app then opens without a reload. A view's fields are its state, and the build works out what each one changes. The browser calls a server method that is marked `[Query]` or `[Command]`, with its own types.
 
 ## User's perspective
 
 - **They can** write a page that reacts, moves without a reload, checks a form while it is filled in, and shows another user's change.
 - **They no longer** write JavaScript or an API client.
 - **Stays:** every app that exists, with its scripts and its links that load a page, until a view of it holds one of the three.
-- **They give up** nothing. The 3% of visitors without WebAssembly see each page with its data and follow its links, and its buttons do nothing.
+- **They give up** a `<script>` in the middle of a page, once a view holds one of the three. The 3% of visitors without WebAssembly see each page with its data and follow its links, and its buttons do nothing.
 
 ## UX
 
-The case from the Problem, on the page in `prototype/app.md`:
+On the page in `prototype/app.md`:
 
-1. The developer adds `@bind=@this.search` to the input and asks for the orders with `@await (let orders = this.desk.matching(this.search))`.
-2. They save. The open page changes, and the text typed in the search stays.
-3. They type "ada". Each key asks again, the old rows stay until the new ones come, and a late answer is dropped.
-4. They press "Mark as paid". The row says Paid at once. When the server refuses, it goes back.
+1. The developer adds `@bind=@this.search` to the input and reads the orders with `@await (let orders = this.desk.matching(this.search))`.
+2. They save. The open page changes, and the typed text stays.
+3. They type "ada". Each key asks again, and the old rows stay until the new ones come.
+4. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
 5. A colleague signed in as the same staff adds an order in another browser. It appears in the list.
-6. They pick two orders and open one. The page changes with no reload, and the header still says "2 picked".
+6. They pick two orders and open the packing page, which has a layout of its own. The page changes with no reload, and it lists the two orders.
 
 He approved the view's look on 12-12. What a view gains is new and goes to him in the Proposal. Each rule stands under `### API`, as the spec's own text.
 
@@ -201,6 +201,7 @@ Decision added:
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
  - A PHP# developer can make an outside service fail in a test. (not built)
+ - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
  - A PHP# developer can run a list's map or filter on every core.
  - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
  - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
@@ -248,7 +249,7 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 
 ```diff title="docs/spec.md, section 33, Views"
 +- **A page runs in the browser** when one of its views, or a component in them, holds `@on...`, `@bind` or `@await`. So does its layout, the component the page starts with.
-+- **A page with nothing to click** may have such a layout too. It opens without a reload, and the layout stays. The server draws what is inside, so a view there may still read the database.
++- **A page with nothing to click** stays HTML from the server, so its views may still read the database. A layout that runs in the browser runs there too.
 +- **An app where no view holds one of the three** gets no script, and each of its pages is HTML, as before.
 +- **What reaches the browser is decided by effects.** A page in the browser may call marked methods and use `Clock`, `Random` and `Console`. Any other effect is a compile error that says to move the call into a `[Query]` or a `[Command]`.
 +- **Only what a page reads is sent to it.** The compiler knows each field a view reads. A page that takes a `User` and prints its name gets the name, and the build leaves the other fields out of the answer. The same holds for what a `[Query]` returns.
@@ -262,10 +263,10 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +  - `catch` shows when the method throws or its filter refuses the visitor.
 +- **A write to the value `@await` holds** shows at once, and lasts until the command ends. Then the new answer stands there, or the last one when the command threw or raised no event.
 +- **`<form @onsubmit=@this.add>`** gives the method its parameter, built from the inputs. Each input's `name` is a field of that type. A message of the type's constructor shows in the `FieldError` beside its input, and the method runs only when there is none. A wrong name, or a field with no input, is a compile error.
-+- **A link** is `<a href>`, as today. Between two pages with the same layout, the page changes with no reload, the back button works, and the next page loads when the pointer rests on its link. Any other link loads its page.
-+- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. Copied from SvelteKit.
++- **A link** is `<a href>`, as today. In an app with a page that runs in the browser, each link to another page of the app changes the page with no reload, whichever layout that page has. The back button works, and the next page loads when the pointer rests on its link. Copied from SvelteKit. Any other link is the browser's own.
++- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. The rest is replaced. Copied from SvelteKit.
 +- **`[Inject]` of a `scoped` class gives each open tab one,** which every view shares until the tab closes or reloads, as in Blazor. A write to its field updates each view that reads it. On the server it lives for one request, as before.
-+- **`<script>`** in a page whose layout runs in the browser stands in the `<head>`, and runs once for each load. Anywhere else there it is a compile error, because it wouldn't run again when the page changes.
++- **`<script>`** in an app with such a page stands in the `<head>`, and runs once for each load. Anywhere else it is a compile error, because it wouldn't run again when the page changes.
 +- **An error in the browser** that no `catch` takes reaches the app's `Logger` with the PHP# file and line.
 +- **A `[Remote]` class that no `Routes.remote` maps** is a compile error, since the page would get a 404.
 +- **A `[Query]` or a `[Command]` whose parameter or result can't be written as JSON** is a compile error.
@@ -398,6 +399,7 @@ The release turns it on once all five hold.
 
 ## Revisions
 
-- 3: pages with nothing to click, icons and fonts.
-- 2: a whole app, with many pages and sign-in.
+- 4: links between layouts.
+- 3: icons and fonts.
+- 2: a whole app.
 - 1: the first.
