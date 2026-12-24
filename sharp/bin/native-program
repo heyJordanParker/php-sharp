@@ -150,12 +150,30 @@ public class Commands
         const sum = numbers.sumOf(number => number * by);
         const halves = shares.sumOf(share => share * 4.0);
         this.console.writeLine(`${scaled[1]} ${large.count()} ${labels[2]} ${any} ${sum} ${(int) halves}`);
+        const set = numbers.toSet();
+        const kept = set.filter(number => number > by);
+        const indexed = numbers.entries();
+        const byLength = names.associateBy(name => name);
+        const sorted = numbers.sortedBy(number => number);
+        const falling = numbers.sortedByDescending(number => number);
+        const alphabetic = names.sortedByDescending(name => name);
+        this.console.writeLine(`${set.count()} ${kept.count()} ${indexed.count()} ${byLength.has(wanted)}`);
+        this.console.writeLine(`${sorted[0]}${sorted[2]} ${falling[0]}${falling[2]} ${alphabetic[0]}`);
+        const found = numbers.first(number => number > by);
+        const missing = numbers.firstOrNull(number => number > 100);
+        const at = numbers.indexOf(4);
+        const least = names.minBy(name => name);
+        const most = numbers.maxBy(number => number);
+        this.console.writeLine(`${found} ${missing ?? 0} ${at ?? 7} ${least} ${most} ${numbers.last()}`);
+        const lengths = byLength.map(name => `<${name}>`);
+        const total = set.sumOf(number => number);
+        this.console.writeLine(`${lengths[0]} ${total} ${set.any(number => number == 9)}`);
     }
 }
 SHARP
 (cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 output="$("$project/lists.out")"
-if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3' ]]; then
+if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3\n3 2 3 true\n39 93 b3\n9 0 2 ada 9 4\n<ada> 16 true' ]]; then
   echo "The native program of lists printed: $output" >&2
   exit 1
 fi
