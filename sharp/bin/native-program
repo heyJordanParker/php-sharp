@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -903,6 +903,41 @@ shelf
 done
 OUTPUT
 echo "The native program's async methods ran as expected."
+
+# A web program links sharp/runtime/web, which holds the HTTP server.
+MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
+  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
+web_runtime="${runtime/\/native\//\/native-web\/}"
+web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
+mkdir -p "$project/web/app"
+cd "$project/web"
+printf '[workspace]\nname = "app/web"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        context.response.write("Hello from web.");
+    }
+}
+SHARP
+"$sharp" debug native "$project/server" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo "$project/listening"
+"$project/server" --listen 127.0.0.1:0 > "$project/listening" &
+server=$!
+read -r -t 30 _ _ _ address < "$project/listening"
+output="$(curl --silent --show-error --max-time 10 "$address")"
+kill "$server"
+wait "$server"
+if [[ $output != "Hello from web." ]]; then
+  echo "The native web program answered: $output" >&2
+  exit 1
+fi
+echo "The native web program answered: $output"
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

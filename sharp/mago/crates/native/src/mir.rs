@@ -130,6 +130,8 @@ pub enum Statement {
     Evaluate(Expression),
     /// Writes the parts to standard output, then a newline.
     WriteLine(Vec<Part>),
+    /// Adds the parts to the response of the request a web program answers.
+    Respond(Vec<Part>),
     If {
         condition: Expression,
         then: Vec<Statement>,
