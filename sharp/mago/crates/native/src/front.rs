@@ -2360,7 +2360,7 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The type `found` is, where `arguments` gives each type parameter its type.
-    fn concrete(found: &TUnion, arguments: &[(Vec<u8>, Concrete)]) -> Option<Concrete> {
+    fn concrete(&self, found: &TUnion, arguments: &[(Vec<u8>, Concrete)]) -> Option<Concrete> {
         // Before the test for null, which an unconstrained type parameter passes.
         if let [TAtomic::GenericParameter(parameter)] = found.types.as_ref() {
             return Written::Parameter(parameter.parameter_name.as_bytes().to_vec()).with(arguments);
@@ -2370,7 +2370,7 @@ impl<'program> Front<'program, '_> {
             return Some(Concrete::Value(Type::Mixed));
         }
         if found.accepts_null() && !found.is_null() && !found.has_nullable_mixed() {
-            return Some(nullable(Self::concrete(&found.to_non_nullable(), arguments)?));
+            return Some(nullable(self.concrete(&found.to_non_nullable(), arguments)?));
         }
         if found.is_int() {
             return Some(Concrete::Value(Type::Int));
@@ -2388,13 +2388,13 @@ impl<'program> Front<'program, '_> {
         if let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() {
             // A lambda whose block gives nothing is `void`.
             let returns = match signature.get_return_type().filter(|returns| !returns.is_void() && !returns.is_null()) {
-                Some(returns) => Some(Box::new(Self::concrete(returns, arguments)?)),
+                Some(returns) => Some(Box::new(self.concrete(returns, arguments)?)),
                 None => None,
             };
             let parameters = signature
                 .get_parameters()
                 .iter()
-                .map(|parameter| Self::concrete(parameter.get_type_signature()?, arguments))
+                .map(|parameter| self.concrete(parameter.get_type_signature()?, arguments))
                 .collect::<Option<_>>()?;
 
             return Some(Concrete::Function(returns, parameters));
@@ -2404,34 +2404,35 @@ impl<'program> Front<'program, '_> {
                 let elements = list.known_elements.iter().flatten().map(|(_, (_, found))| found);
 
                 return elements
-                    .map(|found| Self::concrete(found, arguments))
+                    .map(|found| self.concrete(found, arguments))
                     .collect::<Option<_>>()
                     .map(Concrete::Tuple);
             }
             // A literal's type gives each element apart, and names no element type of its own.
             let element = match &list.known_elements {
                 Some(known) if list.element_type.is_never() => {
-                    let mut types = known.values().map(|(_, element)| Self::concrete(element, arguments));
-                    let first = types.next()??;
-                    types.all(|other| other.as_ref() == Some(&first)).then_some(first)?
+                    let types = known.values().map(|(_, element)| self.concrete(element, arguments));
+                    let types = types.collect::<Option<Vec<_>>>()?;
+                    let first = types.first()?;
+                    if types.iter().all(|other| other == first) { first.clone() } else { self.one_enum(&types)? }
                 }
-                _ => Self::concrete(&list.element_type, arguments)?,
+                _ => self.concrete(&list.element_type, arguments)?,
             };
 
             return list_of(element);
         }
         if let [TAtomic::Array(TArray::Set(element))] = found.types.as_ref() {
-            return Some(Concrete::Set(Box::new(Self::concrete(element, arguments)?)));
+            return Some(Concrete::Set(Box::new(self.concrete(element, arguments)?)));
         }
         // A literal's type gives each key and value apart.
         if let [TAtomic::Array(TArray::Keyed(map))] = found.types.as_ref() {
             let one = |types: Vec<&TUnion>| {
-                let mut types = types.into_iter().map(|found| Self::concrete(found, arguments));
+                let mut types = types.into_iter().map(|found| self.concrete(found, arguments));
                 let first = types.next()??;
                 types.all(|other| other.as_ref() == Some(&first)).then_some(first)
             };
             let (key, value) = match (&map.parameters, &map.known_items) {
-                (Some((key, value)), None) => (Self::concrete(key, arguments)?, Self::concrete(value, arguments)?),
+                (Some((key, value)), None) => (self.concrete(key, arguments)?, self.concrete(value, arguments)?),
                 (None, Some(items)) => {
                     let keys: Vec<TUnion> = items.keys().map(ArrayKey::to_union).collect();
 
@@ -2446,7 +2447,7 @@ impl<'program> Front<'program, '_> {
             && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
         {
             let gives = match object.type_parameters.as_deref().and_then(<[TUnion]>::first) {
-                Some(gives) if !gives.is_void() => Some(Box::new(Self::concrete(gives, arguments)?)),
+                Some(gives) if !gives.is_void() => Some(Box::new(self.concrete(gives, arguments)?)),
                 _ => None,
             };
 
@@ -2457,17 +2458,45 @@ impl<'program> Front<'program, '_> {
                 .type_parameters
                 .iter()
                 .flatten()
-                .map(|parameter| Self::concrete(parameter, arguments))
+                .map(|parameter| self.concrete(parameter, arguments))
                 .collect::<Option<Vec<_>>>()?;
             let class = object.name.as_bytes().to_ascii_lowercase();
 
             return Some(Concrete::Object(Instance { class, arguments: types }));
+        }
+        let objects = found.types.iter().map(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(_)) => self.concrete(&TUnion::from_atomic(atomic.clone()), arguments),
+            _ => None,
+        });
+        if found.types.len() > 1
+            && let Some(objects) = objects.collect::<Option<Vec<_>>>()
+        {
+            return self.one_enum(&objects);
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
 
         (cases.len() == found.types.len() && cases.iter().all(|(other, _)| *other == name))
             .then(|| Concrete::Object(Instance { class: name.as_bytes().to_ascii_lowercase(), arguments: Vec::new() }))
+    }
+
+    /// The enum with data whose value each of `types` is, when they are cases of one and the enum itself.
+    fn one_enum(&self, types: &[Concrete]) -> Option<Concrete> {
+        let mut owners = types.iter().map(|found| {
+            let Concrete::Object(instance) = found else {
+                return None;
+            };
+            let class = self.codebase.get_class_like(word(&instance.class))?;
+            let owner = match class.direct_parent_class.filter(|_| class.flags.is_enum_case_class()) {
+                Some(owner) => owner.as_bytes().to_ascii_lowercase(),
+                None => instance.class.clone(),
+            };
+
+            Some(Instance { class: owner, arguments: instance.arguments.clone() })
+        });
+        let first = owners.next()??;
+
+        owners.all(|other| other.as_ref() == Some(&first)).then_some(Concrete::Object(first))
     }
 
     /// The class the checker found `expression` to be an object of, or the enum it found it a case of.
@@ -2486,7 +2515,7 @@ impl<'program> Front<'program, '_> {
         {
             return None;
         }
-        let found = match Self::concrete(self.checked.types().expression_type(expression), body.arguments)? {
+        let found = match self.concrete(self.checked.types().expression_type(expression), body.arguments)? {
             Concrete::Nullable(held) => *held,
             found => found,
         };
@@ -3676,7 +3705,7 @@ impl<'program> Front<'program, '_> {
         let shape = if found.is_null() {
             Some(b"n".to_vec())
         } else {
-            Self::concrete(found, body.arguments).as_ref().and_then(shape_of)
+            self.concrete(found, body.arguments).as_ref().and_then(shape_of)
         };
         let Some(shape) = shape else {
             return self.refuse(value.value, "A claimed value that is an object");
@@ -3759,7 +3788,7 @@ impl<'program> Front<'program, '_> {
     fn may_be_null(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let found = self.checked.types().expression_type(expression);
 
-        found.is_null() || matches!(Self::concrete(found, body.arguments), Some(Concrete::Nullable(_)))
+        found.is_null() || matches!(self.concrete(found, body.arguments), Some(Concrete::Nullable(_)))
     }
 
     /// `written`, which holds a value of the type `held`, as `expression` reads it: the checker narrows a `T?` to `T`
@@ -3777,7 +3806,7 @@ impl<'program> Front<'program, '_> {
         // An `Any` the checker proved is of one type is read as that type.
         if held == Type::Mixed
             && let Some(found @ (Concrete::Value(_) | Concrete::Object(_))) =
-                Self::concrete(self.checked.types().expression_type(expression), body.arguments)
+                self.concrete(self.checked.types().expression_type(expression), body.arguments)
             && found.kind() != Type::Mixed
         {
             return mir::Expression::Unboxed(found.kind(), Box::new(written));
@@ -3805,7 +3834,7 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(builtin.returns);
         }
-        match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
+        match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
             None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
         }
@@ -4068,7 +4097,7 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(None);
         }
-        let found = match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
+        let found = match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(Concrete::Nullable(held)) => Some(*held),
             found => found,
         };
@@ -4180,7 +4209,7 @@ impl<'program> Front<'program, '_> {
     /// Whether `expression` gives a `Map` whose values can be null, which no `List` of its values holds.
     fn holds_null(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let found = self.checked.types().expression_type(expression);
-        let held = match Self::concrete(found, body.arguments) {
+        let held = match self.concrete(found, body.arguments) {
             Some(Concrete::Nullable(held)) => Some(*held),
             found => found,
         };
@@ -4204,7 +4233,7 @@ impl<'program> Front<'program, '_> {
         }
         let elements = list.known_elements.as_ref()?.values();
 
-        elements.map(|(_, element)| Self::concrete(element, body.arguments)).collect()
+        elements.map(|(_, element)| self.concrete(element, body.arguments)).collect()
     }
 
     /// The function that gives the `List` of the tuple of each key of a `Map` and its value. It takes the keys, then the
@@ -4269,7 +4298,7 @@ impl<'program> Front<'program, '_> {
         {
             return self.refuse(expression, "A collection other than a `List`");
         }
-        match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
+        match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(Concrete::List(element)) => Ok(element.kind()),
             Some(Concrete::Nullable(held)) => match *held {
                 Concrete::List(element) => Ok(element.kind()),
@@ -4931,10 +4960,9 @@ impl<'program> Front<'program, '_> {
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if matches!(self.type_of(body, binary.lhs), Ok(Type::Tuple(_))) =>
                     {
-                        let side = |side: &Expression<'_>| match Self::concrete(
-                            self.checked.types().expression_type(side),
-                            body.arguments,
-                        ) {
+                        let side = |side: &Expression<'_>| match self
+                            .concrete(self.checked.types().expression_type(side), body.arguments)
+                        {
                             Some(Concrete::Nullable(held)) => Some((*held, true)),
                             found => found.map(|found| (found, false)),
                         };
@@ -6273,7 +6301,7 @@ impl<'program> Front<'program, '_> {
             .inferred_type_arguments(expression)
             .unwrap_or_default()
             .iter()
-            .map(|found| Self::concrete(found, body.arguments))
+            .map(|found| self.concrete(found, body.arguments))
             .collect::<Option<Vec<_>>>();
         let type_argument = object.filter(|object| {
             matches!(object, Expression::ConstantAccess(name)
@@ -6584,7 +6612,7 @@ impl<'program> Front<'program, '_> {
         }
         // An `async` lambda gives its `Async`, and its body returns what that gives.
         let returns = if is_async {
-            let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
+            let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
             let Some(Concrete::Function(Some(found), _)) = found else {
                 return self.refuse(expression, "An `async` lambda of a type that is no function");
             };
