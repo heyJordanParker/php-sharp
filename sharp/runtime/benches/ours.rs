@@ -595,6 +595,11 @@ fn multibyte() {
         case("mb_scrub", size, None, || mb::mb_scrub(black_box(&text), None, &mut |_| {}));
         case("mb_ord", size, None, || mb::mb_ord(black_box("世".as_bytes()), None, &mut |_| {}));
         case("mb_chr", size, None, || mb::mb_chr(black_box(0x4E16), None, &mut |_| {}));
+        let from = Mixed::text(b"UTF-8");
+        case("mb_convert_encoding", size, None, || {
+            mb::mb_convert_encoding(black_box(&value), b"UTF-16LE", Some(&from), &mut |_| {})
+        });
+        case("mb_detect_encoding", size, None, || mb::mb_detect_encoding(black_box(&text), None, false, &mut |_| {}));
     }
 }
 

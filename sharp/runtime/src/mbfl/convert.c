@@ -3,6 +3,7 @@
 #include "libmbfl/mbfl/mbfilter.h"
 #include "libmbfl/mbfl/eaw_table.h"
 #include "libmbfl/filters/mbfilter_cjk.h"
+#include "rare_cp_bitvec.h"
 
 /* Which family an encoding is in: UTF-8 and its carriers' variants, UTF-8 itself, MacJapanese, and those `mb_ord` and
  * `mb_chr` refuse. */
@@ -89,4 +90,29 @@ size_t sharp_mb_width(const uint32_t *codes, size_t count)
 	}
 
 	return width;
+}
+
+/* Adds `estimate_demerits` of each code point, and says no where `strict` meets bytes the encoding cannot hold. */
+bool sharp_mb_demerits(const uint32_t *codes, size_t count, bool strict, uint64_t *demerits)
+{
+	for (size_t at = 0; at < count; at++) {
+		uint32_t code = codes[at];
+
+		if (code == MBFL_BAD_INPUT) {
+			if (strict) {
+				return false;
+			}
+			*demerits += 1000;
+		} else if (code > 0xFFFF) {
+			*demerits += 40;
+		} else if (code >= 0x21 && code <= 0x2F) {
+			*demerits += 6;
+		} else if ((rare_codepoint_bitvec[code >> 5] >> (code & 0x1F)) & 1) {
+			*demerits += 30;
+		} else {
+			*demerits += 1;
+		}
+	}
+
+	return true;
 }
