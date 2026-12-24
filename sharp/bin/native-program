@@ -2066,5 +2066,47 @@ diff - union.out <<'OUTPUT'
 OUTPUT
 echo "The native program's enums with data and interfaces ran as expected."
 
+# An enum backed by `string`, whose cases hold their values from the start.
+cd "$project"
+"$sharp" new console status-app
+cd status-app
+cat > app/Status.sharp <<'SHARP'
+namespace App;
+
+internal enum Status : string
+{
+    case Active = "active";
+    case Paused = "paused";
+
+    internal string shout() => `${this.value}!`;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Status status = Status.Paused;
+        this.console.writeLine(`${Status.Active.value} ${status.value} ${status.shout()}`);
+        this.console.writeLine(status == Status.Paused ? "same" : "differs");
+    }
+}
+SHARP
+"$sharp" debug native "$project/status" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/status" > status.out
+diff - status.out <<'OUTPUT'
+active paused paused!
+same
+OUTPUT
+echo "The native program's string backed enums ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
