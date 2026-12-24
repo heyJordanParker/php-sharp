@@ -856,6 +856,70 @@ impl Tables {
         mir::ClassId(self.layouts.len() + index)
     }
 
+    /// The function of a `List`'s `map`, `filter`, `any` or `sumOf`: a loop that gives the function `kind`, which gives
+    /// a `given`, each `element` of the list in turn.
+    fn walk(&self, name: &[u8], element: Type, kind: Type, given: Type) -> Option<mir::FunctionId> {
+        let (returns, start) = match (name, given) {
+            (b"map", _) => (Type::List(given.element()), mir::Expression::List(given.element(), Vec::new())),
+            (b"filter", Type::Bool) => {
+                (Type::List(element.element()), mir::Expression::List(element.element(), Vec::new()))
+            }
+            (b"any", Type::Bool) => (Type::Bool, mir::Expression::Bool(false)),
+            (b"sumOf", Type::Int) => (Type::Int, mir::Expression::Int(0)),
+            (b"sumOf", Type::Float) => (Type::Float, mir::Expression::Float(0.0)),
+            _ => return None,
+        };
+        let [list, function, result, index, held] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let answer = mir::Expression::Invoke(0, Some(given), vec![*read(function), *read(held)]);
+        let turn = match name {
+            b"map" => mir::Statement::Append(mir::Place::Local(result), answer),
+            b"filter" => mir::Statement::If {
+                condition: answer,
+                then: vec![mir::Statement::Append(mir::Place::Local(result), *read(held))],
+                otherwise: Vec::new(),
+            },
+            b"any" => mir::Statement::If {
+                condition: answer,
+                then: vec![mir::Statement::Return(Some(mir::Expression::Bool(true)))],
+                otherwise: Vec::new(),
+            },
+            _ => mir::Statement::Set(
+                result,
+                mir::Expression::Binary(mir::Binary::Add, given, read(result), Box::new(answer)),
+            ),
+        };
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let number = self.number_function();
+        self.write_function(
+            number,
+            mir::Function {
+                name: [name, b"$", number.0.to_string().as_bytes()].concat(),
+                parameters: 2,
+                locals: vec![Type::List(element.element()), kind, returns, Type::Int, element],
+                returns: Some(returns),
+                asynchronous: false,
+                body: vec![
+                    mir::Statement::Set(result, start),
+                    mir::Statement::Set(index, mir::Expression::Int(0)),
+                    mir::Statement::Loop {
+                        condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                        body: vec![
+                            mir::Statement::Set(held, mir::Expression::Index(read(list), read(index), element)),
+                            turn,
+                        ],
+                        step: vec![mir::Statement::Set(index, next)],
+                        test_first: true,
+                    },
+                    mir::Statement::Return(Some(*read(result))),
+                ],
+            },
+        );
+
+        Some(number)
+    }
+
     /// Numbers a lambda's function, which [`Self::write_function`] then gives.
     fn number_function(&self) -> mir::FunctionId {
         let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4442,6 +4506,19 @@ impl<'program> Front<'program, '_> {
                 (b"getOrNull", Some(Argument::Positional(index)), None) => {
                     let index = Box::new(self.expression(body, index.value)?);
                     mir::Expression::Find(list, index, element)
+                }
+                (b"map" | b"filter" | b"any" | b"sumOf", Some(Argument::Positional(function)), None) => {
+                    let kind = self.type_of(body, function.value)?;
+                    let taken = function_of(kind).filter(|(parameters, _)| *parameters == [element]);
+                    let Some((_, Some(given))) = taken else {
+                        return self.refuse(expression, "A function of this type over a `List`");
+                    };
+                    let function = self.expression_as(body, function.value, Some(kind))?;
+                    let walk = self.walk(name.value, element, kind, given);
+                    let Some(walk) = walk else {
+                        return self.refuse(expression, "This method of a `List` of these values");
+                    };
+                    mir::Expression::Call(walk, vec![*list, function])
                 }
                 (b"reversed", None, _) => {
                     let symbol = match element {
