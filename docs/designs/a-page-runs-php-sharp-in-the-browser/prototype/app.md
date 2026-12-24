@@ -526,13 +526,43 @@ It opens without a reload too, as every page of this app does. The count in the 
 
 `app/Web.css` holds `@import "tailwindcss";` and the shop's colors.
 
-## The clicks that prove it
+## The test
 
-PHP#'s own checks run these in a headless Chrome:
+```csharp
+// tests/Orders/OrdersPageTests.sharp
+namespace Tests.Orders;
 
-```text
-sign in as Mia, add an order for Ada over 1200 cents
-pick it, mark it as paid, open Help      -> "1 picked" still shows
-open Pack                                -> "Order 1" shows
-go back, open Orders, open Ada's order   -> "1200 cents, paid" and "1 picked" show
+import App.Web;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestBrowser;
+
+public class OrdersPageTests
+{
+    [Test]
+    public async void anAddedOrderCanBePickedPaidAndOpened()
+    {
+        const page = await new TestBrowser<Web>().open("/");
+
+        await page.field("Your name").fill("Mia");
+        await page.button("Sign in").click();
+        await page.button("Add an order").click();
+        await page.field("Customer").fill("Ada");
+        await page.field("Amount in cents").fill("1200");
+        await page.button("Add").click();
+        await page.field("Pick order 1").click();
+        await page.button("Mark as paid").click();
+        await page.link("Help").click();
+        Expect.that(await page.text("1 picked").isVisible());
+
+        await page.link("Pack").click();
+        Expect.that(await page.text("Order 1").isVisible());
+
+        await page.back();
+        await page.link("Orders").click();
+        await page.link("Ada").click();
+        Expect.that(await page.text("1200 cents, paid").isVisible());
+        Expect.that(await page.text("1 picked").isVisible());
+    }
+}
 ```
