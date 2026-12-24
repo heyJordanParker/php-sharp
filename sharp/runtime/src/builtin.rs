@@ -131,6 +131,195 @@ of_two_strings! {
     sharp_str_starts_with string::str_starts_with,
 }
 
+/// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
+/// check their arguments before the call, so none of these meets an argument PHP refuses.
+mod text {
+    use std::mem::ManuallyDrop;
+
+    use crate::Warn;
+    use crate::csv;
+    use crate::mbstring;
+    use crate::mixed::Mixed;
+    use crate::pcre;
+    use crate::string;
+    use crate::value::List;
+    use crate::value::Text;
+
+    type Taken = ManuallyDrop<Text>;
+
+    /// Runs `function`, and drops what it would warn of.
+    fn quietly<R>(function: impl FnOnce(&mut Warn<'_>) -> R) -> R {
+        function(&mut |_| {})
+    }
+
+    fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
+        List::new(parts.into_iter().map(|part| Text::new(part.to_vec())).collect())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_strlen(text: Taken, encoding: Taken) -> i64 {
+        quietly(|warn| mbstring::mb_strlen::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
+        Text::new(
+            quietly(|warn| mbstring::mb_substr(&text, start, Some(count), Some(&encoding), warn)).unwrap_or_default(),
+        )
+    }
+
+    /// The position PHP gives, or -1 where it gives `false`.
+    macro_rules! positions {
+        ($($symbol:ident $function:ident,)*) => { $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
+                let found = quietly(|warn| mbstring::$function(&text, &needle, offset, Some(&encoding), warn));
+
+                found.ok().flatten().unwrap_or(-1)
+            }
+        )* };
+    }
+
+    positions! {
+        sharp_mb_strpos mb_strpos,
+        sharp_mb_strrpos mb_strrpos,
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_convert_case(text: Taken, mode: i64, encoding: Taken) -> Text {
+        Text::new(quietly(|warn| mbstring::mb_convert_case(&text, mode, Some(&encoding), warn)).unwrap_or_default())
+    }
+
+    macro_rules! trims {
+        ($($symbol:ident $function:ident,)*) => { $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
+                let characters = characters.as_ref().map(|characters| &**characters);
+
+                Text::new(quietly(|warn| mbstring::$function(&text, characters, None, warn)).unwrap_or_default())
+            }
+        )* };
+    }
+
+    trims! {
+        sharp_mb_trim mb_trim,
+        sharp_mb_ltrim mb_ltrim,
+        sharp_mb_rtrim mb_rtrim,
+    }
+
+    macro_rules! cased {
+        ($($symbol:ident $function:ident,)*) => { $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
+                Text::new(quietly(|warn| mbstring::$function(&text, Some(&encoding), warn)).unwrap_or_default())
+            }
+        )* };
+    }
+
+    cased! {
+        sharp_mb_strtolower mb_strtolower,
+        sharp_mb_strtoupper mb_strtoupper,
+        sharp_mb_ucfirst mb_ucfirst,
+        sharp_mb_lcfirst mb_lcfirst,
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_str_pad(text: Taken, width: i64, pad: Taken, side: i64, encoding: Taken) -> Text {
+        let padded = quietly(|warn| mbstring::mb_str_pad::<[u8]>(&text, width, &pad, side, Some(&encoding), warn));
+
+        Text::new(padded.unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_str_split(text: Taken, length: i64, encoding: Taken) -> List<Text> {
+        let parts = quietly(|warn| mbstring::mb_str_split(&text, length, Some(&encoding), warn));
+        let parts = parts.ok().into_iter().flat_map(|parts| {
+            parts
+                .iter()
+                .filter_map(|(_, part)| match part {
+                    Mixed::String(part) => Some(part),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+
+        List::new(parts.collect())
+    }
+
+    /// The code point, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
+        quietly(|warn| mbstring::mb_ord(&text, Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
+        Text::new(string::substr(&text, from, None).to_vec())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
+        Text::new(string::substr(&text, from, Some(length)).to_vec())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
+        Text::new(string::str_repeat(&text, times).unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_implode(separator: Taken, pieces: ManuallyDrop<List<Text>>) -> Text {
+        let pieces: Vec<&[u8]> = pieces.iter().map(|piece| &**piece).collect();
+
+        Text::new(string::implode(&separator, &pieces))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_explode(separator: Taken, text: Taken, limit: i64) -> List<Text> {
+        texts(string::explode(&separator, &text, limit).unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_replace(search: Taken, replace: Taken, subject: Taken) -> Text {
+        Text::new(string::str_replace(&[&search], &[&replace], &subject))
+    }
+
+    /// The text from the first of `characters` on, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpbrk(text: Taken, characters: Taken) -> Option<Text> {
+        let found = string::strpbrk(&text, &characters).ok().flatten();
+
+        found.map(|found| Text::new(found.to_vec()))
+    }
+
+    /// Whether the text matches: 1 or 0, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match(pattern: Taken, subject: Taken) -> i64 {
+        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
+
+        found.map_or(-1, i64::from)
+    }
+
+    /// The parts, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_split(pattern: Taken, subject: Taken) -> Option<List<Text>> {
+        let parts = quietly(|warn| pcre::preg_split(&pattern, &subject, warn));
+
+        parts.ok().map(texts)
+    }
+
+    /// A record's fields. The caller has checked that it is one, so no field is null.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_getcsv(text: Taken, delimiter: Taken, enclosure: Taken, escape: Taken) -> List<Text> {
+        let first = |text: &[u8]| text.first().copied();
+        let delimiter = first(&delimiter).unwrap_or(b',');
+        let enclosure = first(&enclosure).unwrap_or(b'"');
+        let fields = csv::str_getcsv(&text, delimiter, enclosure, first(&escape));
+
+        List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
+    }
+}
+
 /// `Internal.processorCount`: the processors online, and 1 where the system cannot say.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_processor_count() -> i64 {
@@ -267,6 +456,34 @@ list_changes! {
     bool: sharp_list_clear_bytes sharp_list_remove_at_bytes sharp_list_insert_bytes sharp_list_extend_bytes,
     Reference: sharp_list_clear_references sharp_list_remove_at_references sharp_list_insert_references
         sharp_list_extend_references,
+}
+
+/// The functions that write one value of a `List` and give the one it held, take a run of a `List`'s values, and cut
+/// it into runs, each in a new `List`. The compiled code checks the index, the range and the size.
+macro_rules! list_runs {
+    ($($element:ty: $set:ident $slice:ident $chunk:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $set(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> $element {
+            let value = <$element>::clone(&value);
+            list.change(|values| std::mem::replace(&mut values[index], value))
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
+            List::new(values[start..start + length].to_vec())
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<List<$element>> {
+            List::new(values.chunks(size).map(|run| List::new(run.to_vec())).collect())
+        }
+    )* };
+}
+
+list_runs! {
+    i64: sharp_list_set_words sharp_list_slice_words sharp_list_chunk_words,
+    bool: sharp_list_set_bytes sharp_list_slice_bytes sharp_list_chunk_bytes,
+    Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
 }
 
 /// The functions that remove the first value of a `List` that equals one, and say whether it held one.
