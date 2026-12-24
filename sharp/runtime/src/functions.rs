@@ -396,11 +396,6 @@ pub extern "C" fn sharp_getcwd() -> Words {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_floor(value: f64) -> f64 {
-    math::floor(value)
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn sharp_is_finite(value: f64) -> bool {
     math::is_finite(value)
 }
