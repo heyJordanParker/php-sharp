@@ -1,6 +1,7 @@
 //! The functions and constants of PHP, which `global.name` reaches, and the natives of `Internal.name`: a function is a
 //! direct call of sharp/runtime's function, with the types the standard library declares, and a constant is its value.
 
+use crate::mir::Element;
 use crate::mir::Expression;
 use crate::mir::Type;
 
@@ -16,6 +17,7 @@ pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
     const FLOAT: &[Type] = &[Type::Float];
     const TEXT: &[Type] = &[Type::Text];
     const TEXTS: &[Type] = &[Type::Text, Type::Text];
+    const INTS: &[Type] = &[Type::List(Element::Word)];
     let (symbol, parameters, returns): (_, &[Type], _) = match name {
         b"abs" => ("sharp_abs_float", FLOAT, Type::Float),
         b"acos" => ("sharp_acos", FLOAT, Type::Float),
@@ -38,6 +40,9 @@ pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
         b"bin2hex" => ("sharp_bin2hex", TEXT, Type::Text),
         b"crc32" => ("sharp_crc32", TEXT, Type::Int),
         b"intval" => ("sharp_intval", TEXT, Type::Int),
+        // Only the standard library names them, with lists that hold a value.
+        b"max" => ("sharp_max", INTS, Type::Int),
+        b"min" => ("sharp_min", INTS, Type::Int),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
