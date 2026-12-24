@@ -20,6 +20,8 @@ With it taken away: I moved the downloaded folder out of `vendor/` and ran the s
 
 With it back: I moved the folder back and built again. The three errors returned.
 
+The installation guide hides it. It tells a project with `.sharp` files to require the package without `--dev`, while `sharp/README.md` says `require-dev`.
+
 Our own test misses it, because it installs the library with Composer and runs a `sharp` that lies outside the project.
 
 ## Why
@@ -182,6 +184,7 @@ None.
 ## Plan
 
 1. `dev_package` answers none for a file of the standard library. The project builds.
+2. The installation guide, in its three languages, says what `sharp/README.md` says: every project requires the package with `--dev`, the build stage runs `sharp publish`, and `composer install --no-dev` then drops the package.
 
 ## Verification
 
@@ -191,7 +194,9 @@ None.
 ## Done when
 
 - A new project with the release `sharp` of the CI run inside `vendor/heyjordanparker/mago-sharp/composer/bin/<platform>/`, the package under `packages-dev` in `composer.lock`, and `Console` used in `app/Commands.sharp`: `sharp build` prints "No issues found." It prints 3 errors on 0.24.154.
+- The README and the installation guide name `require-dev` as the one place for the package.
 
 ## Revisions
 
+2. The installation guide says the same as the README.
 1. First version.
