@@ -1,0 +1,657 @@
+//! Writes each function of the middle form as the instructions the loop runs.
+
+use sharp_runtime::value::Text;
+
+use crate::interpret::Code;
+use crate::interpret::File;
+use crate::interpret::Instruction;
+use crate::interpret::NONE;
+use crate::interpret::Register;
+use crate::interpret::Slot;
+use crate::interpret::Written;
+use crate::mir::Binary;
+use crate::mir::Expression;
+use crate::mir::Function;
+use crate::mir::Local;
+use crate::mir::Part;
+use crate::mir::Place;
+use crate::mir::Program;
+use crate::mir::Statement;
+use crate::mir::Type;
+use crate::mir::Unary;
+
+pub(super) fn program(program: &Program) -> Result<Written, String> {
+    let mut texts = Vec::new();
+    let functions =
+        program.functions.iter().map(|function| code(program, function, &mut texts)).collect::<Result<_, _>>()?;
+
+    Ok(Written { functions, texts })
+}
+
+fn file(kind: Type) -> Result<File, String> {
+    match kind {
+        Type::Int | Type::Float | Type::Bool => Ok(File::Word),
+        Type::Text | Type::Array | Type::Mixed => Ok(File::Value),
+        _ => Err(format!("A value of the type {kind:?} is not interpreted yet")),
+    }
+}
+
+/// Each local's register: the parameters are the first of each file, where the caller writes them.
+fn slots(function: &Function) -> Result<(Vec<Slot>, [Register; 2]), String> {
+    let mut next = [0, 0];
+    let slots = function
+        .locals
+        .iter()
+        .map(|kind| {
+            let file = file(*kind)?;
+            let at = next[file as usize];
+            next[file as usize] = advance(at, 1)?;
+
+            Ok(Slot { file, at })
+        })
+        .collect::<Result<_, String>>()?;
+
+    Ok((slots, next))
+}
+
+fn advance(register: Register, by: usize) -> Result<Register, String> {
+    u16::try_from(by)
+        .ok()
+        .and_then(|by| register.checked_add(by))
+        .filter(|register| *register != NONE)
+        .ok_or_else(|| "A function with more registers than the interpreter has".to_owned())
+}
+
+struct Writer<'program> {
+    program: &'program Program,
+    texts: &'program mut Vec<Text>,
+    locals: Vec<Slot>,
+    instructions: Vec<Instruction>,
+    /// The first free register of each file, and the most ever taken.
+    next: [Register; 2],
+    most: [Register; 2],
+    /// The jumps of each open loop's `break`s and `continue`s, which get their place once it is known.
+    loops: Vec<(Vec<usize>, Vec<usize>)>,
+}
+
+fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result<Code, String> {
+    let (locals, next) = slots(function)?;
+    let mut writer = Writer { program, texts, locals, instructions: Vec::new(), next, most: next, loops: Vec::new() };
+    writer.statements(&function.body)?;
+    // A `void` function's last statement is no `return`.
+    let nothing = writer.take(File::Word)?;
+    writer.instructions.push(Instruction::Constant { to: nothing, word: 0 });
+    writer.instructions.push(Instruction::Return { value: nothing });
+
+    Ok(Code { instructions: writer.instructions, values: usize::from(writer.most[File::Value as usize]) })
+}
+
+/// Whether working the expression out writes a local.
+fn writes(expression: &Expression) -> bool {
+    match expression {
+        Expression::Int(_)
+        | Expression::Float(_)
+        | Expression::Bool(_)
+        | Expression::Text(_)
+        | Expression::Local(_) => false,
+        Expression::Unary(_, value) | Expression::IntToFloat(value) | Expression::At(_, value) => writes(value),
+        Expression::Binary(_, _, left, right) | Expression::And(left, right) | Expression::Or(left, right) => {
+            writes(left) || writes(right)
+        }
+        Expression::Call(_, arguments) => arguments.iter().any(writes),
+        _ => true,
+    }
+}
+
+const fn is_comparison(operator: Binary) -> bool {
+    matches!(
+        operator,
+        Binary::Equal
+            | Binary::NotEqual
+            | Binary::Less
+            | Binary::LessOrEqual
+            | Binary::Greater
+            | Binary::GreaterOrEqual
+    )
+}
+
+/// The constant an immediate operand holds.
+fn immediate(expression: &Expression) -> Option<i32> {
+    match expression {
+        Expression::Int(value) => i32::try_from(*value).ok(),
+        Expression::At(_, inner) => immediate(inner),
+        _ => None,
+    }
+}
+
+impl Writer<'_> {
+    fn take(&mut self, file: File) -> Result<Register, String> {
+        self.reserve(file, 1)
+    }
+
+    /// Takes `count` registers in a row, and gives the first.
+    fn reserve(&mut self, file: File, count: usize) -> Result<Register, String> {
+        let file = file as usize;
+        let first = self.next[file];
+        self.next[file] = advance(first, count)?;
+        self.most[file] = self.most[file].max(self.next[file]);
+
+        Ok(first)
+    }
+
+    fn local(&self, local: Local) -> Result<Slot, String> {
+        self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
+    }
+
+    /// The file the expression's value goes in.
+    fn file_of(&self, expression: &Expression) -> Result<File, String> {
+        Ok(match expression {
+            Expression::Text(_)
+            | Expression::Join(_)
+            | Expression::IntToText(_)
+            | Expression::ArrayOf(_)
+            | Expression::ArrayGet(..)
+            | Expression::Boxed(..) => File::Value,
+            Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
+                self.local(*local)?.file
+            }
+            Expression::Then(_, value) | Expression::At(_, value) => self.file_of(value)?,
+            Expression::Conditional(_, then, _) => self.file_of(then)?,
+            Expression::Cast(kind, _) => file(*kind)?,
+            Expression::Call(function, _) => {
+                let callee = self.program.functions.get(function.0).ok_or("A call of no function")?;
+                callee.returns.map_or(Ok(File::Word), file)?
+            }
+            _ => File::Word,
+        })
+    }
+
+    fn here(&self) -> u32 {
+        self.instructions.len() as u32
+    }
+
+    /// Gives each jump at `jumps` its place.
+    fn land(&mut self, jumps: &[usize], place: u32) {
+        for &jump in jumps {
+            if let Some(
+                Instruction::Jump { to }
+                | Instruction::JumpIfZero { to, .. }
+                | Instruction::JumpIfNotZero { to, .. }
+                | Instruction::JumpUnlessEqual { to, .. }
+                | Instruction::JumpUnlessNotEqual { to, .. }
+                | Instruction::JumpUnlessLess { to, .. }
+                | Instruction::JumpUnlessLessOrEqual { to, .. }
+                | Instruction::JumpUnlessEqualImmediate { to, .. }
+                | Instruction::JumpUnlessNotEqualImmediate { to, .. }
+                | Instruction::JumpUnlessLessImmediate { to, .. }
+                | Instruction::JumpUnlessLessOrEqualImmediate { to, .. }
+                | Instruction::JumpUnlessGreaterImmediate { to, .. }
+                | Instruction::JumpUnlessGreaterOrEqualImmediate { to, .. }
+                | Instruction::JumpUnlessFloatLess { to, .. }
+                | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
+                | Instruction::JumpIfIsset { to, .. }
+                | Instruction::JumpUnlessIsset { to, .. }
+                | Instruction::Next { to, .. },
+            ) = self.instructions.get_mut(jump)
+            {
+                *to = place;
+            }
+        }
+    }
+
+    fn jump(&mut self, instruction: Instruction) -> usize {
+        self.instructions.push(instruction);
+
+        self.instructions.len() - 1
+    }
+
+    fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
+        for statement in statements {
+            let mark = self.next;
+            self.statement(statement)?;
+            self.next = mark;
+        }
+
+        Ok(())
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<(), String> {
+        match statement {
+            Statement::Set(local, value) => {
+                let to = self.local(*local)?;
+                self.write_to(value, to)?;
+            }
+            Statement::Evaluate(value) => {
+                let file = self.file_of(value)?;
+                let at = self.take(file)?;
+                self.write_to(value, Slot { file, at })?;
+            }
+            Statement::WriteLine(parts) => {
+                // Each value is worked out before the line starts, so a throw writes no half line.
+                let mut line = Vec::with_capacity(parts.len() + 1);
+                for part in parts {
+                    line.push(match part {
+                        Part::Text(text) => Instruction::Line { text: self.text(text) },
+                        Part::Int(value) => Instruction::LineInt { from: self.operand(value)? },
+                        Part::Value(value) => Instruction::LineValue { from: self.operand(value)? },
+                    });
+                }
+                self.instructions.extend(line);
+                self.instructions.push(Instruction::EndLine);
+            }
+            Statement::If { condition, then, otherwise } => {
+                let mut no = Vec::new();
+                self.unless(condition, &mut no)?;
+                self.statements(then)?;
+                if otherwise.is_empty() {
+                    self.land(&no, self.here());
+                } else {
+                    let after = self.jump(Instruction::Jump { to: 0 });
+                    self.land(&no, self.here());
+                    self.statements(otherwise)?;
+                    self.land(&[after], self.here());
+                }
+            }
+            Statement::Loop { condition, body, step, test_first } => {
+                // The test follows the body, so a turn takes one jump.
+                let enter = test_first.then(|| self.jump(Instruction::Jump { to: 0 }));
+                let top = self.here();
+                self.loops.push((Vec::new(), Vec::new()));
+                self.statements(body)?;
+                let (breaks, continues) = self.loops.pop().unwrap_or_default();
+                self.land(&continues, self.here());
+                self.statements(step)?;
+                if let Some(enter) = enter {
+                    self.land(&[enter], self.here());
+                }
+                let mut out = Vec::new();
+                self.unless(condition, &mut out)?;
+                self.instructions.push(Instruction::Jump { to: top });
+                out.extend(breaks);
+                self.land(&out, self.here());
+            }
+            Statement::ForEach { array, key, value, body } => {
+                let array = self.local(*array)?.at;
+                let key = match key {
+                    Some(key) => self.local(*key)?.at,
+                    None => NONE,
+                };
+                let value = self.local(*value)?.at;
+                let position = self.take(File::Word)?;
+                self.instructions.push(Instruction::Constant { to: position, word: 0 });
+                let top = self.here();
+                let done = self.jump(Instruction::Next { array, position, key, value, to: 0 });
+                self.loops.push((Vec::new(), Vec::new()));
+                self.statements(body)?;
+                let (mut out, continues) = self.loops.pop().unwrap_or_default();
+                self.land(&continues, self.here());
+                self.instructions.push(Instruction::Jump { to: top });
+                out.push(done);
+                self.land(&out, self.here());
+            }
+            Statement::Break | Statement::Continue => {
+                let jump = self.jump(Instruction::Jump { to: 0 });
+                let (breaks, continues) = self.loops.last_mut().ok_or("A `break` in no loop")?;
+                if matches!(statement, Statement::Break) { breaks } else { continues }.push(jump);
+            }
+            Statement::Return(Some(value)) => {
+                let file = self.file_of(value)?;
+                let value = self.operand(value)?;
+                self.instructions.push(match file {
+                    File::Word => Instruction::Return { value },
+                    File::Value => Instruction::ReturnValue { value },
+                });
+            }
+            Statement::Return(None) => {
+                let value = self.take(File::Word)?;
+                self.instructions.push(Instruction::Constant { to: value, word: 0 });
+                self.instructions.push(Instruction::Return { value });
+            }
+            Statement::ArraySet(Place::Local(array), key, value) => {
+                let array = self.local(*array)?.at;
+                let key = self.first_operand(key, value)?;
+                let value = self.operand(value)?;
+                self.instructions.push(Instruction::Insert { array, key, value });
+            }
+            Statement::ArrayPush(Place::Local(array), value) => {
+                let array = self.local(*array)?.at;
+                let value = self.operand(value)?;
+                self.instructions.push(Instruction::Push { array, value });
+            }
+            Statement::ArrayIncrement(Place::Local(array), key) => {
+                let array = self.local(*array)?.at;
+                let key = self.operand(key)?;
+                self.instructions.push(Instruction::Increment { array, key });
+            }
+            _ => return Err("This statement is not interpreted yet".to_owned()),
+        }
+
+        Ok(())
+    }
+
+    fn text(&mut self, text: &[u8]) -> u32 {
+        self.texts.push(Text::new(text.to_vec()));
+
+        (self.texts.len() - 1) as u32
+    }
+
+    /// Writes the jumps taken when the condition does not hold, and adds them to `no`.
+    fn unless(&mut self, condition: &Expression, no: &mut Vec<usize>) -> Result<(), String> {
+        let mark = self.next;
+        match condition {
+            Expression::At(_, inner) => self.unless(inner, no)?,
+            Expression::And(left, right) => {
+                self.unless(left, no)?;
+                self.unless(right, no)?;
+            }
+            Expression::Or(left, right) => {
+                let mut second = Vec::new();
+                self.unless(left, &mut second)?;
+                let yes = self.jump(Instruction::Jump { to: 0 });
+                self.land(&second, self.here());
+                self.unless(right, no)?;
+                self.land(&[yes], self.here());
+            }
+            Expression::Unary(Unary::Not, inner) => match &**inner {
+                Expression::ArrayIsset(array, key) => {
+                    let array = self.first_operand(array, key)?;
+                    let key = self.operand(key)?;
+                    no.push(self.jump(Instruction::JumpIfIsset { array, key, to: 0 }));
+                }
+                _ => {
+                    let value = self.operand(inner)?;
+                    no.push(self.jump(Instruction::JumpIfNotZero { value, to: 0 }));
+                }
+            },
+            Expression::ArrayIsset(array, key) => {
+                let array = self.first_operand(array, key)?;
+                let key = self.operand(key)?;
+                no.push(self.jump(Instruction::JumpUnlessIsset { array, key, to: 0 }));
+            }
+            Expression::Binary(operator, Type::Int | Type::Bool, left, right) if is_comparison(*operator) => {
+                let jump = self.compare(*operator, left, right)?;
+                no.push(self.jump(jump));
+            }
+            Expression::Binary(
+                operator @ (Binary::Less | Binary::LessOrEqual | Binary::Greater | Binary::GreaterOrEqual),
+                Type::Float,
+                left,
+                right,
+            ) => {
+                let operator = *operator;
+                let left = self.first_operand(left, right)?;
+                let right = self.operand(right)?;
+                no.push(self.jump(match operator {
+                    Binary::Less => Instruction::JumpUnlessFloatLess { left, right, to: 0 },
+                    Binary::LessOrEqual => Instruction::JumpUnlessFloatLessOrEqual { left, right, to: 0 },
+                    Binary::Greater => Instruction::JumpUnlessFloatLess { left: right, right: left, to: 0 },
+                    _ => Instruction::JumpUnlessFloatLessOrEqual { left: right, right: left, to: 0 },
+                }));
+            }
+            _ => {
+                let value = self.operand(condition)?;
+                no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
+            }
+        }
+        self.next = mark;
+
+        Ok(())
+    }
+
+    /// The jump taken when the comparison of two `int`s does not hold.
+    fn compare(&mut self, operator: Binary, left: &Expression, right: &Expression) -> Result<Instruction, String> {
+        if let Some(right) = immediate(right) {
+            let left = self.operand(left)?;
+
+            return Ok(match operator {
+                Binary::Equal => Instruction::JumpUnlessEqualImmediate { left, right, to: 0 },
+                Binary::NotEqual => Instruction::JumpUnlessNotEqualImmediate { left, right, to: 0 },
+                Binary::Less => Instruction::JumpUnlessLessImmediate { left, right, to: 0 },
+                Binary::LessOrEqual => Instruction::JumpUnlessLessOrEqualImmediate { left, right, to: 0 },
+                Binary::Greater => Instruction::JumpUnlessGreaterImmediate { left, right, to: 0 },
+                _ => Instruction::JumpUnlessGreaterOrEqualImmediate { left, right, to: 0 },
+            });
+        }
+        let left = self.first_operand(left, right)?;
+        let right = self.operand(right)?;
+
+        Ok(match operator {
+            Binary::Equal => Instruction::JumpUnlessEqual { left, right, to: 0 },
+            Binary::NotEqual => Instruction::JumpUnlessNotEqual { left, right, to: 0 },
+            Binary::Less => Instruction::JumpUnlessLess { left, right, to: 0 },
+            Binary::LessOrEqual => Instruction::JumpUnlessLessOrEqual { left, right, to: 0 },
+            Binary::Greater => Instruction::JumpUnlessLess { left: right, right: left, to: 0 },
+            _ => Instruction::JumpUnlessLessOrEqual { left: right, right: left, to: 0 },
+        })
+    }
+
+    /// The register that holds the expression's value: a local's own, or a new one.
+    fn operand(&mut self, expression: &Expression) -> Result<Register, String> {
+        match expression {
+            Expression::Local(local) => Ok(self.local(*local)?.at),
+            Expression::At(_, inner) => self.operand(inner),
+            _ => {
+                let file = self.file_of(expression)?;
+                let at = self.take(file)?;
+                self.write_to(expression, Slot { file, at })?;
+
+                Ok(at)
+            }
+        }
+    }
+
+    /// The left operand, copied when the right one writes a local.
+    fn first_operand(&mut self, left: &Expression, right: &Expression) -> Result<Register, String> {
+        if !writes(right) {
+            return self.operand(left);
+        }
+        let file = self.file_of(left)?;
+        let at = self.take(file)?;
+        self.write_to(left, Slot { file, at })?;
+
+        Ok(at)
+    }
+
+    fn copy(&mut self, to: Slot, from: Register) {
+        self.instructions.push(match to.file {
+            File::Word => Instruction::Copy { to: to.at, from },
+            File::Value => Instruction::CopyValue { to: to.at, from },
+        });
+    }
+
+    fn write_to(&mut self, expression: &Expression, into: Slot) -> Result<(), String> {
+        let mark = self.next;
+        let to = into.at;
+        match expression {
+            Expression::Int(value) => self.instructions.push(Instruction::Constant { to, word: *value }),
+            Expression::Float(value) => {
+                self.instructions.push(Instruction::Constant { to, word: value.to_bits().cast_signed() });
+            }
+            Expression::Bool(value) => {
+                self.instructions.push(Instruction::Constant { to, word: i64::from(*value) });
+            }
+            Expression::Text(text) => {
+                let text = self.text(text);
+                self.instructions.push(Instruction::Text { to, text });
+            }
+            Expression::Local(local) => {
+                let from = self.local(*local)?.at;
+                self.copy(into, from);
+            }
+            Expression::Assign(local, value) => {
+                let local = self.local(*local)?;
+                self.write_to(value, local)?;
+                self.copy(into, local.at);
+            }
+            Expression::Replace(local, value) => {
+                let local = self.local(*local)?;
+                let new = Slot { file: local.file, at: self.take(local.file)? };
+                self.write_to(value, new)?;
+                self.copy(into, local.at);
+                self.copy(local, new.at);
+            }
+            Expression::Then(first, second) => {
+                let file = self.file_of(first)?;
+                let unused = Slot { file, at: self.take(file)? };
+                self.write_to(first, unused)?;
+                self.write_to(second, into)?;
+            }
+            Expression::Unary(operator, value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::Unary { operator: *operator, to, from });
+            }
+            Expression::IntToFloat(value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::ToFloat { to, from });
+            }
+            Expression::FloatToInt(value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::ToInt { to, from });
+            }
+            Expression::Binary(operator, kind, left, right) => self.binary(*operator, *kind, left, right, to)?,
+            Expression::And(..) | Expression::Or(..) => {
+                let mut no = Vec::new();
+                self.unless(expression, &mut no)?;
+                self.instructions.push(Instruction::Constant { to, word: 1 });
+                let after = self.jump(Instruction::Jump { to: 0 });
+                self.land(&no, self.here());
+                self.instructions.push(Instruction::Constant { to, word: 0 });
+                self.land(&[after], self.here());
+            }
+            Expression::Conditional(condition, then, otherwise) => {
+                let mut no = Vec::new();
+                self.unless(condition, &mut no)?;
+                self.write_to(then, into)?;
+                let after = self.jump(Instruction::Jump { to: 0 });
+                self.land(&no, self.here());
+                self.write_to(otherwise, into)?;
+                self.land(&[after], self.here());
+            }
+            Expression::Call(function, arguments) => {
+                // The arguments go in the registers past every one taken, which become the callee's first.
+                let callee = self.program.functions.get(function.0).ok_or("A call of no function")?;
+                let (parameters, _) = slots(callee)?;
+                let parameters = parameters.get(..arguments.len()).ok_or("A call with too many arguments")?;
+                let count = |file| parameters.iter().filter(|slot| slot.file == file).count();
+                let words = self.reserve(File::Word, count(File::Word))?;
+                let values = self.reserve(File::Value, count(File::Value))?;
+                for (argument, parameter) in arguments.iter().zip(parameters) {
+                    let first = if parameter.file == File::Word { words } else { values };
+                    self.write_to(argument, Slot { file: parameter.file, at: first + parameter.at })?;
+                }
+                let function = function.0 as u32;
+                self.instructions.push(Instruction::Call { function, words, values, to: into });
+            }
+            Expression::Join(parts) => {
+                let first = self.reserve(File::Value, parts.len())?;
+                for (at, part) in (first..).zip(parts) {
+                    self.write_to(part, Slot { file: File::Value, at })?;
+                }
+                let count = advance(0, parts.len())?;
+                self.instructions.push(Instruction::Join { to, first, count });
+            }
+            Expression::IntToText(value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::IntToText { to, from });
+            }
+            Expression::TextLength(value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::TextLength { to, from });
+            }
+            Expression::Boxed(kind, value) => {
+                if file(*kind)? == File::Value {
+                    self.write_to(value, into)?;
+                } else {
+                    let from = self.operand(value)?;
+                    self.instructions.push(match kind {
+                        Type::Bool => Instruction::BoxBool { to, from },
+                        Type::Float => Instruction::BoxFloat { to, from },
+                        _ => Instruction::Box { to, from },
+                    });
+                }
+            }
+            Expression::Cast(kind, value) => {
+                let from = self.operand(value)?;
+                self.instructions.push(match kind {
+                    Type::Int => Instruction::CastInt { to, from },
+                    Type::Text => Instruction::CastText { to, from },
+                    _ => return Err("A cast to this type is not interpreted yet".to_owned()),
+                });
+            }
+            Expression::ArrayOf(values) => {
+                // The array is built apart, since a value may read the local it goes to.
+                let array = self.take(File::Value)?;
+                self.instructions.push(Instruction::NewArray { to: array });
+                for value in values {
+                    let value = self.operand(value)?;
+                    self.instructions.push(Instruction::Push { array, value });
+                }
+                self.copy(into, array);
+            }
+            Expression::ArrayGet(array, key) => {
+                let array = self.first_operand(array, key)?;
+                let key = self.operand(key)?;
+                self.instructions.push(Instruction::Get { to, array, key });
+            }
+            Expression::ArrayIsset(array, key) => {
+                let array = self.first_operand(array, key)?;
+                let key = self.operand(key)?;
+                self.instructions.push(Instruction::Isset { to, array, key });
+            }
+            Expression::ArrayCount(array) => {
+                let array = self.operand(array)?;
+                self.instructions.push(Instruction::Count { to, array });
+            }
+            Expression::At(_, value) => self.write_to(value, into)?,
+            _ => return Err("This expression is not interpreted yet".to_owned()),
+        }
+        self.next = mark;
+
+        Ok(())
+    }
+
+    fn binary(
+        &mut self,
+        operator: Binary,
+        kind: Type,
+        left: &Expression,
+        right: &Expression,
+        to: Register,
+    ) -> Result<(), String> {
+        if matches!(kind, Type::Int | Type::Bool)
+            && let Some(right) = immediate(right)
+        {
+            let instruction: Option<fn(Register, Register, i32) -> Instruction> = match operator {
+                Binary::Add => Some(|to, left, right| Instruction::AddImmediate { to, left, right }),
+                Binary::Subtract => Some(|to, left, right| Instruction::SubtractImmediate { to, left, right }),
+                Binary::Multiply => Some(|to, left, right| Instruction::MultiplyImmediate { to, left, right }),
+                Binary::Remainder if right != 0 => {
+                    Some(|to, left, right| Instruction::RemainderImmediate { to, left, right })
+                }
+                _ => None,
+            };
+            if let Some(instruction) = instruction {
+                let left = self.operand(left)?;
+                self.instructions.push(instruction(to, left, right));
+
+                return Ok(());
+            }
+        }
+        let left = self.first_operand(left, right)?;
+        let right = self.operand(right)?;
+        self.instructions.push(match kind {
+            Type::Int | Type::Bool => match operator {
+                Binary::Add => Instruction::Add { to, left, right },
+                Binary::Subtract => Instruction::Subtract { to, left, right },
+                Binary::Multiply => Instruction::Multiply { to, left, right },
+                Binary::Remainder => Instruction::Remainder { to, left, right },
+                _ => Instruction::Int { operator, to, left, right },
+            },
+            Type::Float => Instruction::Float { operator, to, left, right },
+            Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
+            _ => return Err("An operator on this type is not interpreted yet".to_owned()),
+        });
+
+        Ok(())
+    }
+}
