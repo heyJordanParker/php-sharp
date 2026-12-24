@@ -40,6 +40,11 @@ pub struct Class {
     /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
     /// function.
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
+    /// The class it extends, by its full name, or nothing.
+    pub parent: Vec<u8>,
+    /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
+    /// visibility numbers who may.
+    pub restricted: Vec<(FunctionId, u8)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

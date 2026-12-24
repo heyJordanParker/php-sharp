@@ -98,7 +98,10 @@ fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result
     let parameters = parameters.collect();
     let values = usize::from(writer.most[File::Value as usize]);
 
-    Ok(Code { instructions: writer.instructions, parameters, returns: function.returns, values })
+    let at = function.name.windows(2).position(|pair| pair == b"::");
+    let class = at.map_or_else(Vec::new, |at| function.name[..at].to_vec());
+
+    Ok(Code { class, instructions: writer.instructions, parameters, returns: function.returns, values })
 }
 
 /// Whether working the expression out writes a local.

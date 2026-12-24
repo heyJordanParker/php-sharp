@@ -17,6 +17,7 @@ use sharp_runtime::console;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
 use sharp_runtime::value::Text;
 
@@ -24,6 +25,7 @@ use crate::interpret::Prepared;
 use crate::mir::FunctionId;
 use crate::mir::Program;
 use crate::php;
+use crate::php::Declaring;
 use crate::php::Script;
 
 /// Runs `text` as PHP's `eval` does, writes what it prints to `output`, and gives what it returns.
@@ -37,8 +39,10 @@ pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::e
     Ok(script_run(script, output)?.1)
 }
 
-/// Runs `text` as PHP's `eval` does where a method calls it: the text reads and sets the variables `scope` holds by name,
-/// and `this` is the method's object, or null.
+/// Runs `text` as PHP's `eval` does where a method calls it.
+///
+/// The text reads and sets the variables `scope` holds by name, `this` is the method's object, or null, and `class` the
+/// class the method is written in, or nothing.
 ///
 /// # Errors
 ///
@@ -47,11 +51,12 @@ pub fn run_in(
     text: &[u8],
     scope: &mut Array,
     this: Mixed,
+    class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Box<dyn std::error::Error>> {
     let prepared = prepare(php::lower_script(text)?)?;
 
-    Ok(prepared.evaluate_in(scope, this, output)?)
+    Ok(prepared.evaluate_in(scope, this, class, output)?)
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
@@ -60,15 +65,15 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     let mut identities = vec![u32::MAX; program.classes.len()];
-    for (class, _) in &made {
+    for (class, _, parent) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
-            *identity = names::declare_interpreted(&held.name);
+            *identity = names::declare_interpreted(&held.name, parent);
         }
     }
     prepared.declared_as(identities);
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
-    for (class, constructor) in made {
+    for (class, constructor, _) in made {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
@@ -82,12 +87,17 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             names::declare_maker(&held.name, run_maker, kept(maker));
         }
     }
-    for (class, method, function) in methods {
+    for Declaring { class, name, function, visibility, declared_by } in methods {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
         let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
-        names::declare_method(&held.name, &method, run_declared, kept(declared));
+        let visibility = match visibility {
+            1 => Visibility::Protected,
+            2 => Visibility::Private,
+            _ => Visibility::Public,
+        };
+        names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by);
     }
 
     Ok(prepared)
@@ -228,11 +238,11 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
 /// Panics where the text is not interpreted yet, or ends early.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_eval(text: Text, scope: *mut Words, this: Words, class: Text, called: Text) -> Words {
-    // A text does not read its caller's class yet.
-    drop((class, called));
+    // A text does not read what `static` names yet.
+    drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = run_with(scope, |scope| run_in(&text, scope, this, &mut Console));
+    let returned = run_with(scope, |scope| run_in(&text, scope, this, &class, &mut Console));
 
     Words::new(returned.unwrap_or_else(|error| panic!("{error}")))
 }
@@ -256,11 +266,11 @@ pub unsafe extern "C" fn sharp_include(
     class: Text,
     called: Text,
 ) -> Words {
-    drop((class, called));
+    drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
 
-    Words::new(included_in(&path, once, scope, this).unwrap_or(Mixed::Bool(false)))
+    Words::new(included_in(&path, once, scope, this, &class).unwrap_or(Mixed::Bool(false)))
 }
 
 /// What a `require` in compiled PHP calls.
@@ -281,18 +291,19 @@ pub unsafe extern "C" fn sharp_require(
     class: Text,
     called: Text,
 ) -> Words {
-    drop((class, called));
+    drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = included_in(&path, once, scope, this);
+    let returned = included_in(&path, once, scope, this, &class);
 
     Words::new(returned.unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))))
 }
 
-fn included_in(path: &[u8], once: bool, scope: *mut Words, this: Mixed) -> Option<Mixed> {
+fn included_in(path: &[u8], once: bool, scope: *mut Words, this: Mixed, class: &[u8]) -> Option<Mixed> {
     let path = Path::new(OsStr::from_bytes(path));
-    let returned =
-        run_with(scope, |scope| included(path, once, |prepared| prepared.evaluate_in(scope, this, &mut Console)));
+    let returned = run_with(scope, |scope| {
+        included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console))
+    });
 
     returned.unwrap_or_else(|error| panic!("{error}"))
 }
