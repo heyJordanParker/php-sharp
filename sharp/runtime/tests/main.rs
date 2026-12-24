@@ -6,6 +6,7 @@ mod bcmath;
 mod csv;
 mod date;
 mod file;
+mod cycles;
 mod filter;
 mod format;
 mod hash;
