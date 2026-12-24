@@ -1187,6 +1187,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 bytes.into_pointer_value().into(),
                 length.into_int_value().into(),
                 pointer.const_null().into(),
+                // The hash, which the runtime writes once a `Map` asks for it.
+                integer.const_zero().into(),
             ],
             false,
         );
