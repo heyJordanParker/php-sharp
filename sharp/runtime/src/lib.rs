@@ -12,7 +12,7 @@ pub mod bcmath;
 pub mod clock;
 pub mod compiled;
 pub mod console;
-mod ctype;
+pub mod ctype;
 pub mod cycles;
 mod email;
 pub mod file;
