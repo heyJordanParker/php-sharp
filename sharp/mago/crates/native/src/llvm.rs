@@ -49,6 +49,8 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 
+mod coroutine;
+
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
 
@@ -107,7 +109,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) => {
+        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
             context.ptr_type(AddressSpace::default()).into()
         }
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
@@ -210,9 +212,14 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             let name = String::from_utf8_lossy(&function.name);
             let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                 function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let signature = signature(context, function.returns, &parameters);
+            let returns = if function.asynchronous { Some(Type::Async) } else { function.returns };
+            let signature = signature(context, returns, &parameters);
+            let declared = module.add_function(&name, signature, Some(Linkage::Internal));
+            if function.asynchronous {
+                coroutine::mark(context, declared);
+            }
 
-            module.add_function(&name, signature, Some(Linkage::Internal))
+            declared
         })
         .collect();
     // A class's table holds the function that frees an object, then the method of each interface slot.
@@ -265,6 +272,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             site: None,
             exception: &exception,
             literal,
+            coroutine: None,
         };
         writer.write(function)?;
     }
@@ -566,17 +574,20 @@ struct Writer<'context, 'program, 'body> {
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
+    /// The coroutine of an `async` method.
+    coroutine: Option<coroutine::Frame<'context>>,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        let mut given = Vec::new();
         for (index, kind) in function.locals.iter().enumerate() {
             let local = self.builder.build_alloca(value_type(self.context, *kind), "local")?;
             let parameter = self.function.get_nth_param(u32::try_from(index).unwrap_or(u32::MAX));
             if let Some(parameter) = parameter {
-                self.builder.build_store(local, parameter)?;
+                given.push((local, parameter));
             }
             if kind.is_counted() {
                 if parameter.is_none() {
@@ -587,15 +598,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             self.locals.push(local);
         }
-        if !self.statements(&function.body)? {
-            return Ok(());
+        for (local, parameter) in given {
+            self.builder.build_store(local, parameter)?;
         }
+        if function.asynchronous {
+            let frame = self.coroutine(function.returns)?;
+            self.coroutine = Some(frame);
+            self.wait_to_run(frame)?;
+        }
+        let goes_on = self.statements(&function.body)?;
         match function.returns {
+            _ if !goes_on => {}
             // The checker refuses a method that can end without a value, so no run reaches this.
             Some(_) => {
                 self.builder.build_unreachable()?;
             }
             None => self.give(None)?,
+        }
+        if let Some(frame) = self.coroutine {
+            self.end_coroutine(frame)?;
         }
 
         Ok(())
@@ -795,6 +816,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn give(&self, value: Option<BasicValueEnum<'context>>) -> Result<(), Failure> {
         let nothing = self.context.ptr_type(AddressSpace::default()).const_null();
         self.release_locals()?;
+        if let Some(frame) = self.coroutine {
+            return self.finish(frame, value, None);
+        }
         match value {
             Some(value) => self.pair(value, nothing)?,
             None => {
@@ -831,6 +855,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             return Ok(());
         }
         self.release_locals()?;
+        if let Some(frame) = self.coroutine {
+            return self.finish(frame, None, Some(thrown));
+        }
         match self.function.get_type().get_return_type() {
             Some(BasicTypeEnum::StructType(kind)) => {
                 let pair = self.builder.build_insert_value(kind.get_undef(), thrown, 1, "")?.into_struct_value();
@@ -1715,6 +1742,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_store(self.locals[local.0], value)?;
                 held
             }
+            Expression::Await(operand, gives) => return self.awaited(operand, *gives),
             Expression::Exception(kind, message) => {
                 let message = self.value(message)?.into_pointer_value();
                 self.thrown(*kind, message)?.into()
@@ -1808,8 +1836,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } | Type::Function(_) => {
-                        return Err(Failure::new("an operator on two collections or functions"));
+                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
+                        return Err(Failure::new("an operator on collections, functions or an `Async`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
