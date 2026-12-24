@@ -4,11 +4,14 @@
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
 use std::cell::Cell;
+use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
+
+use hashbrown::HashTable;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -359,6 +362,346 @@ pub extern "C" fn sharp_list_set_byte(list: &mut List<bool>, index: usize, value
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_set_reference(list: &mut List<Reference>, index: usize, value: Reference) {
     list.set(index, value);
+}
+
+/// A key of a `Map`, or an element of a `Set`: a `string` by its bytes, and any other by its one word.
+#[derive(Debug, Clone)]
+pub enum Key {
+    Word(i64),
+    Text(Text),
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Key::Word(left), Key::Word(right)) => left == right,
+            (Key::Text(left), Key::Text(right)) => **left == **right,
+            _ => false,
+        }
+    }
+}
+
+/// The bytes compiled code writes a value of a `Map` in: the value, then whether a `T?` of a value that is not counted
+/// is there.
+pub type Slot = [u64; 2];
+
+/// One entry of a `Map`, or one element of a `Set`, whose slot is unused.
+#[derive(Debug)]
+struct Entry {
+    hash: u64,
+    key: Key,
+    value: Slot,
+}
+
+/// A `Map` or a `Set`: PHP's ordered hash table, which keeps its entries in the order they were added, and leaves a gap
+/// where one was removed until the gaps are half of them.
+#[derive(Debug)]
+#[repr(C)]
+struct Entries {
+    /// How many entries there are, which compiled code reads.
+    length: usize,
+    listed: Vec<Option<Entry>>,
+    /// Where each key's entry is in `entries`.
+    places: HashTable<usize>,
+    hasher: foldhash::fast::RandomState,
+    /// Whether each value is a counted object, or the null of a `T?` of one.
+    counted: bool,
+}
+
+impl Entries {
+    fn hash(&self, key: &Key) -> u64 {
+        match key {
+            Key::Word(word) => self.hasher.hash_one(word),
+            Key::Text(text) => self.hasher.hash_one(&**text),
+        }
+    }
+
+    fn place(&self, hash: u64, key: &Key) -> Option<usize> {
+        let held = |&place: &usize| self.listed[place].as_ref().is_some_and(|entry| entry.key == *key);
+
+        self.places.find(hash, held).copied()
+    }
+
+    /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
+    fn put(&mut self, key: Key, value: Slot) -> bool {
+        let hash = self.hash(&key);
+        if let Some(place) = self.place(hash, &key) {
+            if let Some(entry) = &mut self.listed[place] {
+                let held = std::mem::replace(&mut entry.value, value);
+                if self.counted {
+                    release(held);
+                }
+            }
+
+            return false;
+        }
+        let place = self.listed.len();
+        self.listed.push(Some(Entry { hash, key, value }));
+        self.length += 1;
+        let listed = &self.listed;
+        self.places.insert_unique(hash, place, |&place| listed[place].as_ref().map_or(0, |entry| entry.hash));
+
+        true
+    }
+
+    fn remove(&mut self, key: &Key) -> bool {
+        let hash = self.hash(key);
+        let Some(place) = self.place(hash, key) else {
+            return false;
+        };
+        if let Ok(found) = self.places.find_entry(hash, |&other| other == place) {
+            found.remove();
+        }
+        if let Some(entry) = self.listed[place].take() {
+            self.length -= 1;
+            if self.counted {
+                release(entry.value);
+            }
+        }
+        if self.length < self.listed.len() / 2 {
+            self.compact();
+        }
+
+        true
+    }
+
+    fn compact(&mut self) {
+        self.listed.retain(Option::is_some);
+        self.places.clear();
+        let listed = &self.listed;
+        for (place, entry) in listed.iter().flatten().enumerate() {
+            self.places.insert_unique(entry.hash, place, |&place| listed[place].as_ref().map_or(0, |entry| entry.hash));
+        }
+    }
+}
+
+impl Clone for Entries {
+    fn clone(&self) -> Self {
+        let listed = self.listed.iter().map(|entry| {
+            entry.as_ref().map(|entry| {
+                if self.counted {
+                    retain(entry.value);
+                }
+
+                Entry { hash: entry.hash, key: entry.key.clone(), value: entry.value }
+            })
+        });
+
+        Self {
+            length: self.length,
+            listed: listed.collect(),
+            places: self.places.clone(),
+            hasher: self.hasher.clone(),
+            counted: self.counted,
+        }
+    }
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        if self.counted {
+            for entry in self.listed.iter().flatten() {
+                release(entry.value);
+            }
+        }
+    }
+}
+
+/// The object a slot of a counted value holds, none for a null `T?`, without taking its holder.
+fn held(value: Slot) -> ManuallyDrop<Option<Reference>> {
+    // A `Reference` is one pointer, and an absent one is all zero.
+    ManuallyDrop::new(NonNull::new(value[0] as *mut Header).map(Reference))
+}
+
+fn retain(value: Slot) {
+    std::mem::forget(Option::<Reference>::clone(&held(value)));
+}
+
+fn release(value: Slot) {
+    drop(ManuallyDrop::into_inner(held(value)));
+}
+
+/// A `Map` or a `Set`, one pointer as a `List` is, whose keys and values compiled code knows the types of.
+#[repr(transparent)]
+#[derive(Debug, Clone)]
+pub struct Keyed(Reference);
+
+impl Keyed {
+    #[must_use]
+    pub fn new(counted: bool) -> Self {
+        Self(Reference::new(Entries {
+            length: 0,
+            listed: Vec::new(),
+            places: HashTable::new(),
+            hasher: foldhash::fast::RandomState::default(),
+            counted,
+        }))
+    }
+
+    fn entries(&self) -> &Entries {
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
+        unsafe { self.0.body() }
+    }
+
+    /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
+    fn own(&mut self) -> &mut Entries {
+        if self.0.holders() > 1 {
+            *self = Self(Reference::new(self.entries().clone()));
+        }
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`, which no other holder reads.
+        unsafe { &mut self.0.0.cast::<Object<Entries>>().as_mut().body }
+    }
+
+    /// The value of the key, or none.
+    #[must_use]
+    pub fn find(&self, key: &Key) -> Option<&Slot> {
+        let entries = self.entries();
+        let place = entries.place(entries.hash(key), key)?;
+
+        entries.listed[place].as_ref().map(|entry| &entry.value)
+    }
+
+    /// The entries, in the order they were added.
+    pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
+        self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// Adds or replaces the key's value, and gives whether the key is new.
+    pub fn put(&mut self, key: Key, value: Slot) -> bool {
+        self.own().put(key, value)
+    }
+
+    pub fn remove(&mut self, key: &Key) -> bool {
+        // A table with no such key stays shared.
+        self.find(key).is_some() && self.own().remove(key)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::new(self.entries().counted);
+    }
+}
+
+/// The key compiled code passes as one word, which `text` says is a `string`'s pointer. The caller stays its holder.
+fn borrowed(text: bool, word: i64) -> ManuallyDrop<Key> {
+    ManuallyDrop::new(owned(text, word))
+}
+
+/// The key compiled code passes as one word, whose holder the table becomes.
+fn owned(text: bool, word: i64) -> Key {
+    match NonNull::new(word as *mut Header) {
+        Some(object) if text => Key::Text(Text(Reference(object))),
+        _ => Key::Word(word),
+    }
+}
+
+/// The slot at `index`, or an unused one for a `Set`, whose `values` are null.
+///
+/// # Safety
+///
+/// `values` is null, or has a slot at `index`.
+unsafe fn slot(values: *const Slot, index: usize) -> Slot {
+    if values.is_null() {
+        return [0; 2];
+    }
+    // SAFETY: the caller's contract above.
+    let value = unsafe { values.add(index) };
+
+    // SAFETY: the slot is there to read.
+    unsafe { value.read() }
+}
+
+/// The `Map` or the `Set` of the `count` entries at `keys` and `values`, whose holder it becomes.
+///
+/// # Safety
+///
+/// `keys` points at `count` keys, and `values` at `count` slots, or is null for a `Set`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_new(
+    keys: *const i64,
+    values: *const Slot,
+    count: usize,
+    text: bool,
+    counted: bool,
+) -> Keyed {
+    let mut table = Keyed::new(counted);
+    for index in 0..count {
+        // SAFETY: the caller's contract above.
+        let key = unsafe { keys.add(index) };
+        // SAFETY: the key is there to read.
+        let key = unsafe { key.read() };
+        // SAFETY: the caller's contract above.
+        let value = unsafe { slot(values, index) };
+        table.put(owned(text, key), value);
+    }
+
+    table
+}
+
+/// The slot of the key's value, or null when the table has no such key.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_find(table: ManuallyDrop<Keyed>, key: i64, text: bool) -> *const Slot {
+    table.find(&borrowed(text, key)).map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// Adds or replaces a key of the table the slot holds, which takes the key and the value.
+///
+/// # Safety
+///
+/// `value` points at a slot, or is null for a `Set`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, text: bool, value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let value = unsafe { slot(value, 0) };
+
+    table.put(owned(text, key), value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) -> bool {
+    table.remove(&borrowed(text, key))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
+    table.clear();
+}
+
+/// The `List` of the keys, in the order they were added.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Reference {
+    if text {
+        let keys = table.iter().filter_map(|(key, _)| match key {
+            Key::Text(text) => Some(text.0.clone()),
+            Key::Word(_) => None,
+        });
+
+        return List::new(keys.collect::<Vec<_>>()).0;
+    }
+    let keys = table.iter().filter_map(|(key, _)| match key {
+        Key::Word(word) => Some(*word),
+        Key::Text(_) => None,
+    });
+    // An object's key is its word too, and a `List` of them holds each, which a case needs no count for.
+    List::new(keys.collect::<Vec<_>>()).0
+}
+
+/// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
+    let values = table.iter().map(|(_, value)| *value);
+    if table.entries().counted {
+        let values = values.filter_map(|value| {
+            retain(value);
+            ManuallyDrop::into_inner(held(value))
+        });
+
+        return List::new(values.collect::<Vec<_>>()).0;
+    }
+    if size == 1 {
+        return List::new(values.map(|value| value[0] & 0xff != 0).collect::<Vec<_>>()).0;
+    }
+
+    List::new(values.map(|value| value[0].cast_signed()).collect::<Vec<_>>()).0
 }
 
 /// The message of a read or a write of a `List` at an index it does not have.
