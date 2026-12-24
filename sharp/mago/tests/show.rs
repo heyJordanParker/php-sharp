@@ -273,6 +273,46 @@ fn an_implementation_lists_the_uses_of_both_and_many_uses_print_as_their_number(
     assert!(all.contains("in Till.add through Book    sum = sum + book.price();"), "{all}");
 }
 
+/// A call that runs a sibling's own method is a use of neither this method nor the one it overrides.
+#[test]
+fn a_call_that_runs_a_sibling_override_is_no_use_of_this_one() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Shape.sharp",
+        "namespace App.Shop;\n\npublic abstract class Shape\n{\n    public static virtual string kind() => \"shape\";\n}\n",
+    );
+    for name in ["Circle", "Square"] {
+        write(
+            project.path(),
+            &format!("app/Shop/{name}.sharp"),
+            &format!(
+                "namespace App.Shop;\n\npublic class {name} : Shape\n{{\n    \
+                 public static override string kind() => \"{name}\";\n}}\n"
+            ),
+        );
+    }
+    write(
+        project.path(),
+        "app/Shop/Draw.sharp",
+        "namespace App.Shop;\n\npublic class Draw\n{\n    public void all()\n    {\n        const a = Circle.kind();\n        \
+         const b = Square.kind();\n        const c = Shape.kind();\n    }\n}\n",
+    );
+
+    let output = show(project.path(), "Circle.kind");
+
+    let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        shown.ends_with(
+            "2 uses\n\
+             app/Shop/Draw.sharp:7  in Draw.all through Circle  const a = Circle.kind();\n\
+             app/Shop/Draw.sharp:9  in Draw.all through Shape   const c = Shape.kind();\n"
+        ),
+        "{}",
+        printed(&output)
+    );
+}
+
 #[test]
 fn a_constructor_a_case_an_event_and_a_library_method_each_print_their_declaration() {
     let project = shop();
