@@ -73,7 +73,7 @@ impl<'program> Front<'program, '_> {
             }
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
-                let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
+                let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
                 let Some(shape) = found.as_ref().and_then(any_shape) else {
                     return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
