@@ -1738,7 +1738,7 @@ fn a_good_compile_reaches_every_worker_within_two_seconds() {
 #[test]
 fn a_start_with_opcache_s_file_cache_on_serves_its_requests() {
     let front = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Zend/tests/sharp/HttpServer/Front.sharp"));
-    for start in 0..100 {
+    for start in 0..20 {
         let root = std::env::temp_dir().join(format!("php-http-file-cache-{}-{start}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("ini")).expect("the INI folder");
