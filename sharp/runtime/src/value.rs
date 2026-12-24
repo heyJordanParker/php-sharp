@@ -476,15 +476,24 @@ unsafe extern "C" fn visit_elements<T>(object: NonNull<Header>, each: Each, cont
 where
     T: 'static,
 {
-    if TypeId::of::<T>() != TypeId::of::<Reference>() {
+    let any = TypeId::of::<T>() == TypeId::of::<Held>();
+    if !any && TypeId::of::<T>() != TypeId::of::<Reference>() {
         return;
     }
     // SAFETY: only a list of `T` has this visit in its table.
     let elements = unsafe { &object.cast::<Object<Elements<T>>>().as_ref().body };
     let start = elements.start.as_ptr().cast::<*mut Header>();
+    let words = if any { 2 } else { 1 };
     for index in 0..elements.length {
-        // SAFETY: a `Reference` is one pointer, and the list holds `length` of them.
-        let slot = unsafe { start.add(index) };
+        // SAFETY: a `Reference` is one pointer, a `Held` two words, and the list holds `length` of them.
+        let slot = unsafe { start.add(index * words) };
+        // Past the tag of a `string`, the first word of a value of any type is a counted object.
+        // SAFETY: as above.
+        let tag = unsafe { slot.add(1) }.cast::<u64>();
+        // SAFETY: the tag is the second word of the value.
+        if any && unsafe { tag.read() } <= COUNTED_TAG {
+            continue;
+        }
         // SAFETY: the slot is one of the list's own.
         unsafe { each(slot, context) };
     }
@@ -615,6 +624,81 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
     let values = unsafe { std::slice::from_raw_parts(values.cast::<ManuallyDrop<Reference>>(), count) };
     // SAFETY: the caller gives each reference up, so the list alone drops it.
     List::new(values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })).collect())
+}
+
+/// A value of any type as a `List` holds it: its two words, and a holder of the object they name.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct Held(Slot);
+
+impl Held {
+    /// The value in the slot, which it takes a holder of.
+    fn taking(value: Slot) -> Self {
+        if counts(false, true, value) {
+            retain(value);
+        }
+
+        Self(value)
+    }
+
+    /// The two words.
+    #[must_use]
+    pub fn slot(&self) -> &Slot {
+        &self.0
+    }
+}
+
+impl Clone for Held {
+    fn clone(&self) -> Self {
+        Self::taking(self.0)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        give_up(self.0);
+    }
+}
+
+/// The `List` of the `count` values of any type at `values`, whose holder it becomes.
+///
+/// # Safety
+///
+/// `values` points at `count` values, which the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_mixed(values: *const Slot, count: usize) -> List<Held> {
+    // SAFETY: the caller's contract above.
+    let values = unsafe { std::slice::from_raw_parts(values, count) };
+
+    List::new(values.iter().map(|&value| Held(value)).collect())
+}
+
+/// The `List` of the values of `left`, then of `right`, which holds each one too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> List<Held> {
+    List::new([&*left, &*right].concat())
+}
+
+/// Adds a value of any type to the list the slot holds, which becomes its holder.
+///
+/// # Safety
+///
+/// `value` points at a value the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_add_mixed(list: &mut List<Held>, value: *const Slot) {
+    // SAFETY: the caller's contract above.
+    list.add(Held(unsafe { value.read() }));
+}
+
+/// Replaces a value at an index the list the slot holds has, which becomes the holder of the new one.
+///
+/// # Safety
+///
+/// `value` points at a value the caller gives up.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usize, value: *const Slot) {
+    // SAFETY: the caller's contract above.
+    list.set(index, Held(unsafe { value.read() }));
 }
 
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
@@ -1105,9 +1189,10 @@ pub unsafe extern "C" fn sharp_table_new(
     values: *const Slot,
     count: usize,
     text: bool,
-    counted: bool,
+    values_are: u8,
 ) -> Keyed {
-    let mut table = Keyed::new(counted);
+    // 0 for values with no holder to count, 1 for counted ones, 2 for values of any type.
+    let mut table = if values_are == 2 { Keyed::of_mixed() } else { Keyed::new(values_are == 1) };
     for index in 0..count {
         // SAFETY: the caller's contract above.
         let key = unsafe { keys.add(index) };
@@ -1173,6 +1258,9 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
     let values = table.iter().map(|(_, value)| *value);
+    if table.entries().mixed {
+        return List::new(values.map(Held::taking).collect::<Vec<_>>()).0;
+    }
     if table.entries().counted {
         let values = values.filter_map(|value| {
             retain(value);
