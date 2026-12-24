@@ -37,9 +37,33 @@ pub fn run(program: &Program, output: &mut impl Write) -> Result<i64, String> {
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the program early.
 pub fn evaluate(program: &Program, output: &mut impl Write) -> Result<Mixed, String> {
-    let written = write::program(program)?;
+    Prepared::new(program)?.evaluate(output)
+}
 
-    execute(&written, program.main.0, output).map_err(Fault::message)
+/// A program's instructions, which run again and again.
+pub struct Prepared {
+    written: Written,
+    main: usize,
+}
+
+impl Prepared {
+    /// Writes the program's instructions.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first construct that is not interpreted yet.
+    pub fn new(program: &Program) -> Result<Self, String> {
+        Ok(Self { written: write::program(program)?, main: program.main.0 })
+    }
+
+    /// Runs the instructions, and gives what the main function returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns what ended the program early.
+    pub fn evaluate(&self, output: &mut impl Write) -> Result<Mixed, String> {
+        execute(&self.written, self.main, output).map_err(Fault::message)
+    }
 }
 
 /// A register of a function's frame, in the file its type takes.
