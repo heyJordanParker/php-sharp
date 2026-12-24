@@ -104,7 +104,7 @@ sharp build
 - **An object is right, and the index follows it.** One rename publishes a layer with its objects, so a stopped build leaves the last whole one. A damaged index is made again from the objects. A first build publishes a layer every 500 files, and a stopped one goes on from there.
 - **Two builds at once:** the second waits on today's write lock, then starts from the first one's layer.
 - **`sharp test`** walks the index back from each changed declaration to the tests that reach it, and counts the rest as skipped.
-- **A project's check** is asked again about a file when the file is, or a declaration the check read changed.
+- **A project's check** is asked again about a file when the file is, or a declaration the check read changed. Until push 3, a file it covers is asked whole.
 
 ### Limits
 
@@ -127,8 +127,6 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
 | in groups of 100 files | 0.49 | 6.5 | 102 |
 
 - **Memory:** 75 MB of the 133 are declarations, and a group lets its own go.
-- **Instructions:** the prototype starts a service for each group, and the build one.
-- **Reading one level less** gives 88 MB and 3 more errors.
 
 **Two tests come before the store changes,** and a miss sends the design back:
 
@@ -197,6 +195,7 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can state what a method or a constructor takes.
   - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
   - A PHP# developer can have a project's laws proven.
+  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
   - A PHP# developer can compile a project.
   - A PHP# developer can write checks of their own, which run in every build.
   - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
@@ -221,6 +220,8 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can run all of a project's tests.
   - A PHP# developer can test an app against a real database or server.
   - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
+  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
+  - A PHP# developer can make an outside service fail in a test. (not built)
   - A PHP# developer can run a list's map or filter on every core.
   - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
   - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
@@ -291,6 +292,7 @@ On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the
 
 ## Revisions
 
+6. A project's check still gets a whole file.
 5. The test before push 3 loads the project's own checks.
 4. Memory counts the project's own checks, and has a test before the store changes. Refused in 3: the checks beside the limit.
 3. His numbers are the limit of every save. Refused in 2: the prototype's misses as limits.
