@@ -79,6 +79,7 @@ use mago_word::word;
 
 use crate::mir;
 use crate::mir::Type;
+use crate::web;
 
 mod awaits;
 mod cycles;
@@ -519,6 +520,7 @@ impl Tables {
         let mut next = 0;
         let count = instances.len();
         let mut statics_layouts = Vec::new();
+        let entry = web::entry(templates.values().map(|template| template.file.as_slice()));
         // Each body an interface gives is one function, which every class that leaves it in place runs.
         for instance in &implemented {
             let Some(interface) = interfaces.get(&instance.class) else {
@@ -617,7 +619,7 @@ impl Tables {
                             equality_functions.push((function, carry(id, &template.name, *tag, &taken.parameters)));
                         }
                     }
-                    if template.file == PROGRAM.as_bytes()
+                    if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && taken.parameters.is_empty()
                         && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
@@ -702,6 +704,10 @@ impl Tables {
         for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
             layout.cyclic = cyclic;
         }
+        // Each request's thread would read and write the same statics.
+        if entry != PROGRAM && !statics_layouts.is_empty() {
+            return Err("A static in a web app is not compiled yet.".to_owned());
+        }
         layouts.append(&mut statics_layouts);
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
@@ -759,10 +765,9 @@ impl Tables {
             }
         }
         let Some(start) = start else {
-            return Err(format!(
-                "{PROGRAM} declares no `main` method that takes nothing and gives an `int` or nothing."
-            ));
+            return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
+        let start = if entry == PROGRAM { start } else { mir::Function { name: web::START.to_vec(), ..start } };
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
 
@@ -1323,6 +1328,7 @@ impl<'program> Front<'program, '_> {
             .parameter_list
             .parameters
             .iter()
+            .filter(|parameter| !self.is_request(method.name.value, parameter))
             .map(|parameter| self.parameter(parameter, &scope))
             .collect::<Result<Vec<_>, _>>()?;
         let returns = match &method.return_type_hint {
@@ -1903,6 +1909,14 @@ impl<'program> Front<'program, '_> {
             if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()))
     }
 
+    /// Whether `parameter` of the method `name` is the request a web program's `main` answers.
+    fn is_request(&self, name: &[u8], parameter: &FunctionLikeParameter<'_>) -> bool {
+        name == PROGRAM_ENTRY.as_bytes()
+            && self.checked.file().name.as_ref() == web::ENTRY.as_bytes()
+            && matches!(&parameter.hint, Some(Hint::Identifier(hint))
+                if self.checked.names().get(hint).eq_ignore_ascii_case(web::CONTEXT.as_bytes()))
+    }
+
     /// The type `hint` writes, where `scope` names the type parameters in reach.
     fn written(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
         Ok(match hint {
@@ -2268,6 +2282,7 @@ impl<'program> Front<'program, '_> {
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Self::start(tables, instance, signature);
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
+        let written = written.filter(|parameter| !self.is_request(method.name, parameter));
         let mut declared = Vec::new();
         for (parameter, kind) in written.zip(&signature.parameters) {
             let name = variable_name(parameter.variable.name);
@@ -2861,6 +2876,20 @@ impl<'program> Front<'program, '_> {
     /// A statement that runs `expression` for what it does.
     fn effect(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
         if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
+            && matches!(call.object, Expression::Access(Access::Property(_)))
+            && self.writes_response(expression)
+        {
+            let mut arguments = call.argument_list.arguments.iter();
+            let (Some(Argument::Positional(text)), None) = (arguments.next(), arguments.next()) else {
+                return self.refuse(expression, "A `write` of other than one argument");
+            };
+            let mut parts = Vec::new();
+            self.text(body, text.value, &mut parts)?;
+
+            return Ok(mir::Statement::Respond(parts));
+        }
+
+        if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
             && self.writes_line(expression)
         {
             if !matches!(call.object, Expression::Access(Access::Property(_))) {
@@ -3091,6 +3120,12 @@ impl<'program> Front<'program, '_> {
             }
             _ => self.refuse(hint, "This `catch`"),
         }
+    }
+
+    fn writes_response(&self, expression: &Expression<'_>) -> bool {
+        self.checked.types().call_target(expression).is_some_and(|target| {
+            target.class.as_bytes().eq_ignore_ascii_case(web::RESPONSE.as_bytes()) && target.name.as_bytes() == b"write"
+        })
     }
 
     fn writes_line(&self, expression: &Expression<'_>) -> bool {
