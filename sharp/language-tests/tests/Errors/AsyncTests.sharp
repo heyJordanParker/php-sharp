@@ -1,0 +1,560 @@
+namespace Tests.Errors;
+
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Tests.Project;
+import Tests.Projects;
+
+module : Tests.Errors
+{
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+    singleton Environment = SystemEnvironment;
+    transient Projects = Projects;
+}
+
+// What a build refuses about `async`, `await` and the calls that run together, and what `sharp format` writes instead.
+public class AsyncTests
+{
+    public AsyncTests(
+        private Projects projects,
+        private Files files,
+    ) {}
+
+    [Test]
+    public async void aPlaceThatCannotWaitRefusesAnAwait()
+    {
+        const project = await this.projects.create("await-place", [
+            "app/Built.sharp": `namespace App;
+
+public class Built
+{
+    private string label;
+
+    public Built()
+    {
+        this.label = await this.load();
+    }
+
+    private async string load() => "7";
+}
+`,
+            "app/Totalled.sharp": `namespace App;
+
+public class Totalled
+{
+    public string total => await this.load();
+
+    private async string load() => "7";
+}
+`,
+        ]);
+
+        Expect.that(await this.refused(project) == [
+            "app/Built.sharp: await-outside-async: `Built`'s constructor awaits `this.load`. A constructor can't wait: load the value in an `async static Built load(…)` and pass it to the constructor.",
+            "app/Totalled.sharp: await-outside-async: `Totalled.total` awaits in its `get`. A property can't wait: make it the async method `total()`.",
+        ]);
+        await project.sharp(["format"]);
+        Expect.that((await this.read(project, "app/Built.sharp")).contains("public Built()"));
+        Expect.that((await this.read(project, "app/Totalled.sharp")).contains("public string total => await this.load();"));
+        await project.remove();
+    }
+
+    [Test]
+    public async void formatMakesWhatAwaitsAsyncAndAwaitsIt()
+    {
+        const project = await this.projects.create("await-fix", [
+            "app/Chain.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Chain
+{
+    public Chain(
+        private Http http,
+    ) {}
+
+    public string outer(string id)
+    {
+        return this.middle(id);
+    }
+
+    public string middle(string id)
+    {
+        return this.inner(id);
+    }
+
+    public string inner(string id)
+    {
+        return this.http.get(id).body.toText();
+    }
+}
+`,
+            "app/Dashboard.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Dashboard
+{
+    public Dashboard(
+        private Http http,
+    ) {}
+
+    public string show(string id)
+    {
+        const response = await this.http.get("/users/" + id);
+        return response.body.toText();
+    }
+}
+`,
+            "app/Fetcher.sharp": `namespace App;
+
+public class Fetcher
+{
+    public Function<Async<int>(string)> fetcher()
+    {
+        return (string id) => (await this.size(id)) + 1;
+    }
+
+    private async int size(string id) => 3;
+}
+`,
+            "app/Paid.sharp": "namespace App;\n\npublic event Paid(int orderId);\n",
+            "app/Watched.sharp": `namespace App;
+
+import Sharp.Listening;
+
+public class Watched
+{
+    public static List<int> seen { get; set; } = [];
+
+    public Listening watch() => Events.on<Paid>(e => Watched.seen.clear());
+}
+`,
+            "app/Runner.php": `<?php
+
+namespace App;
+
+class Runner
+{
+    public function run(callable $callback): int
+    {
+        return $callback();
+    }
+}
+`,
+            "app/Sender.sharp": `namespace App;
+
+extern Runner uses none;
+
+public class Sender
+{
+    public int sent(Runner runner) => runner.run(() => this.send());
+
+    private async int send() => 1;
+}
+`,
+            "app/Counted.sharp": `namespace App;
+
+public class Counted : Countable
+{
+    public int count()
+    {
+        return await this.load();
+    }
+
+    private async int load() => 7;
+}
+`,
+            "call.php": `<?php
+
+require __DIR__ . '/vendor/autoload.php';
+
+echo count(new App\Counted()), "\n";
+`,
+        ]);
+
+        Expect.that(await this.refused(project) == []);
+        await project.sharp(["format"]);
+
+        Expect.that(await this.read(project, "app/Chain.sharp") == ``);
+        Expect.that(await this.read(project, "app/Dashboard.sharp") == ``);
+        Expect.that(await this.read(project, "app/Fetcher.sharp") == ``);
+        Expect.that(await this.read(project, "app/Watched.sharp") == ``);
+        Expect.that(await this.read(project, "app/Sender.sharp") == ``);
+        Expect.that(await this.read(project, "app/Counted.sharp") == ``);
+        Expect.that(await this.refused(project) == []);
+        Expect.that((await project.sharp(["run", "call.php"])).output == "7");
+        await project.remove();
+    }
+
+    [Test]
+    public async void anAsyncIsAwaitedOnceWhereItsValueIsNeeded()
+    {
+        const project = await this.projects.create("await-value", [
+            "app/Fired.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Fired
+{
+    public Fired(
+        private Http http,
+    ) {}
+
+    public async string fire(string id)
+    {
+        this.http.get(id);
+        const response = this.http.get(id);
+        return "done";
+    }
+}
+`,
+            "app/Needed.sharp": `namespace App;
+
+import Sharp.Net.Http;
+import Sharp.Net.HttpResponse;
+
+class Needed
+{
+    public Needed(
+        private Http http,
+    ) {}
+
+    private string show(HttpResponse response) => response.body.toText();
+
+    public async string member(string id)
+    {
+        return this.http.get(id).body.toText();
+    }
+
+    public async string argument(string id)
+    {
+        return this.show(this.http.get(id));
+    }
+
+    public async HttpResponse giveBack(string id)
+    {
+        return this.http.get(id);
+    }
+
+    public async string assigned(string id)
+    {
+        HttpResponse response = this.http.get(id);
+        return this.show(response);
+    }
+}
+`,
+            "app/Titled.sharp": `namespace App;
+
+class Titled
+{
+    public Titled(
+        private string name,
+    ) {}
+
+    public async string title()
+    {
+        return await this.name;
+    }
+}
+`,
+            "app/Twice.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Twice
+{
+    public Twice(private Http http) {}
+
+    public async string twice(string id)
+    {
+        const later = this.http.get(id);
+        const first = await later;
+        const second = await later;
+        return first.body.toText() + second.body.toText();
+    }
+}
+`,
+        ]);
+
+        Expect.that(await this.refused(project) == []);
+        await project.sharp(["format"]);
+        Expect.that(await this.read(project, "app/Fired.sharp") == ``);
+        Expect.that(await this.read(project, "app/Needed.sharp") == ``);
+        Expect.that(await this.read(project, "app/Titled.sharp") == ``);
+        Expect.that(await this.refused(project) == []);
+        await project.remove();
+    }
+
+    [Test]
+    public async void anAsyncLambdaIsRefusedWhereAPlainValueIsTaken()
+    {
+        const project = await this.projects.create("async-lambda", [
+            "app/Kept.sharp": `namespace App;
+
+public class Kept
+{
+    public async List<int> kept(List<int> ids) => ids.filter(async (int id) => await this.valid(id));
+
+    private async bool valid(int id) => id > 0;
+}
+`,
+            "app/Rule.php": `<?php
+
+namespace App;
+
+interface Rule
+{
+    /** @param \\Closure(int): bool $check */
+    public function each(\\Closure $check): bool;
+}
+`,
+            "app/Ruled.sharp": `namespace App;
+
+public class Ruled : Rule
+{
+    public bool each(Function<bool(int)> check) => check(1);
+
+    public async bool run() => this.each(async (int id) => await this.valid(id));
+
+    private async bool valid(int id) => id > 0;
+}
+`,
+            "app/Engine.sharp": `namespace App;
+
+import Sharp.Interop.Import;
+
+class Engine
+{
+    [Import("array_map")]
+    private static List<string> mapped(Function<string(string)> callback, List<string> items);
+
+    public List<string> bodies(List<string> urls) => Engine.mapped(async (string url) => await this.label(url), urls);
+
+    private async string label(string url) => url;
+}
+`,
+            "app/Sized.sharp": `namespace App;
+
+public class Sized
+{
+    public async List<int> sizes(List<int> ids) => await Async.parallel(...ids.map(async (int id) => await this.size(id)));
+
+    private async int size(int id) => id;
+}
+`,
+            "app/Limited.sharp": `namespace App;
+
+class Limited
+{
+    public async int limit(int count) => count;
+
+    public int run(Function<int(int)> filter) => 0;
+
+    public async int runAsync(Function<Async<int>(int)> filter) => await filter(1);
+
+    public int refused() => this.run(this.limit);
+
+    public async int accepted() => await this.runAsync(this.limit);
+}
+`,
+        ]);
+
+        Expect.that(await this.refused(project) == []);
+        await project.remove();
+    }
+
+    [Test]
+    public async void aSharedObjectIsNotChangedBetweenTwoCalls()
+    {
+        const project = await this.projects.create("shared-change", [
+            "app/Cache.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Cache
+{
+    private Map<string, string> pages = [:];
+
+    public Cache(private Http http) {}
+
+    public async string fetchOnce(string url)
+    {
+        const response = await this.http.get(url);
+        this.pages[url] = response.body.toText();
+
+        return this.pages[url] ?? "";
+    }
+}
+`,
+            "app/Index.sharp": `namespace App;
+
+public synchronized final class Index
+{
+    private int count = 0;
+
+    public bool has(string key) => this.count > 0;
+
+    public void put(string key)
+    {
+        this.count = this.count + 1;
+    }
+}
+`,
+            "app/Synced.sharp": `namespace App;
+
+import Sharp.Net.Http;
+
+class Synced
+{
+    public Synced(private Index index, private Http http) {}
+
+    public async void sync(string x)
+    {
+        if (this.index.has(x)) {
+            return;
+        }
+        await this.http.get(x);
+        this.index.put(x);
+    }
+}
+`,
+            "app/User.sharp": `namespace App;
+
+public final class User
+{
+    public User(public string id { get; }, private string name = "") {}
+
+    public void rename(string name)
+    {
+        this.name = name;
+    }
+}
+`,
+            "app/CachedUsers.sharp": `namespace App;
+
+public final class CachedUsers
+{
+    private Map<string, User> loaded = [:];
+
+    public async User find(string id)
+    {
+        if (this.loaded.get(id) is User known) {
+            return known;
+        }
+        const user = new User(id);
+        this.loaded.set(id, user);
+
+        return user;
+    }
+
+    public async void save(User user) {}
+}
+`,
+            "app/Renamed.sharp": `namespace App;
+
+public class Renamed
+{
+    public Renamed(private CachedUsers users) {}
+
+    public async void rename(string id, string name)
+    {
+        const user = await this.users.find(id);
+        user.rename(name);
+        await this.users.save(user);
+    }
+}
+`,
+            "app/Users.sharp": `namespace App;
+
+public interface Users
+{
+    async User find(string id);
+
+    async void save(User user);
+}
+`,
+            "app/Held.sharp": `namespace App;
+
+public class Held
+{
+    public Held(private Users users) {}
+
+    public async void rename(string id, string name)
+    {
+        const user = await this.users.find(id);
+        user.rename(name);
+        await this.users.save(user);
+    }
+}
+`,
+            "app/Message.sharp": `namespace App;
+
+public final class Message
+{
+    public Message(public string text { get; set; }) {}
+}
+`,
+            "app/Inbox.sharp": `namespace App;
+
+public synchronized final class Inbox
+{
+    private Message draft = new Message("");
+
+    public Message latest() => this.draft;
+}
+`,
+            "app/Refreshed.sharp": `namespace App;
+
+public synchronized final class Refreshed
+{
+    public async int load() => 1;
+
+    public async int save() => 2;
+
+    public async void refresh()
+    {
+        await Async.parallel(this.load(), this.save());
+    }
+}
+`,
+            "app/Spread.sharp": `namespace App;
+
+public class Spread
+{
+    public async void run(List<Async<int>> more)
+    {
+        await Async.parallel(this.one(), ...more);
+    }
+
+    private async int one() => 1;
+}
+`,
+        ]);
+
+        Expect.that(await this.refused(project) == []);
+        await project.remove();
+    }
+
+    // Each error of a build, as `file: code: message`, but the two every small project has for its unused classes.
+    private async List<string> refused(Project project)
+    {
+        const built = await project.sharp(["build"]);
+
+        return built.output
+            .split("\n")
+            .filter(line => line.contains(":error - "))
+            .filter(line => !line.contains(":error - unused-class:"))
+            .filter(line => !line.contains(":error - too-wide-member:"))
+            .map(line => `${line.split(":")[0]}: ${line.split(":error - ")[1]}`);
+    }
+
+    private async string read(Project project, string path) => await this.files.read(project.path(path)) ?? "";
+}
