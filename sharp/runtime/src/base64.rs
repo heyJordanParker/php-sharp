@@ -293,7 +293,7 @@ mod avx512 {
             let words = _mm512_madd_epi16(twelve, _mm512_set1_epi32(0x0001_1000));
             let bytes = _mm512_permutexvar_epi8(packed, words);
             // SAFETY: every block before this one kept 48 bytes, so its 64 end inside the capacity.
-            unsafe { _mm512_storeu_si512(decoded.as_mut_ptr().add(blocks * DECODED).cast(), bytes) };
+            unsafe { _mm512_storeu_si512(decoded.as_mut_ptr().wrapping_add(blocks * DECODED).cast(), bytes) };
             blocks += 1;
         }
         // SAFETY: the loop wrote that many blocks.
