@@ -6,7 +6,10 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 
 fn encode(value: &Mixed, flags: u32) -> String {
-    String::from_utf8(json_encode(value, flags, json::DEPTH).expect("the value encodes")).expect("JSON is UTF-8")
+    match json_encode(value, flags, json::DEPTH) {
+        Ok(text) => String::from_utf8_lossy(&text).into_owned(),
+        Err(error) => error.message().to_owned(),
+    }
 }
 
 /// The text `json` decodes to and encodes back as, with its float zeros kept, or the error.
@@ -71,7 +74,7 @@ fn json_decode_and_json_encode_stop_past_their_depth() {
     let decodes = |text: &str, depth| json_decode(text.as_bytes(), depth).is_ok();
     assert!(!decodes("[1]", 1) && decodes("[1]", 2));
     assert!(!decodes("[[1]]", 2) && decodes("[[1]]", 3));
-    let nested = json_decode(b"[[]]", json::DEPTH).expect("the text decodes");
+    let nested = Mixed::Array(Array::list([Mixed::Array(Array::new())]));
     assert_eq!(json_encode(&nested, 0, 1), Err(JsonError::Depth));
     assert_eq!(json_encode(&nested, 0, 2), Ok(b"[[]]".to_vec()));
 }
@@ -104,7 +107,9 @@ fn json_encode_writes_each_value_as_php_does() {
 
 #[test]
 fn json_encode_writes_lists_objects_and_pretty_text_as_php_does() {
-    let value = json_decode(br#"{"a":[],"b":[1,{"c":null}]}"#, json::DEPTH).expect("the text decodes");
+    let decoded = json_decode(br#"{"a":[],"b":[1,{"c":null}]}"#, json::DEPTH);
+    assert_eq!(decoded.as_ref().err(), None);
+    let value = decoded.unwrap_or(Mixed::Null);
     assert_eq!(encode(&value, json::FORCE_OBJECT), r#"{"a":{},"b":{"0":1,"1":{"c":null}}}"#);
     assert_eq!(
         encode(&value, json::PRETTY_PRINT),
