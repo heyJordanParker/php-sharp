@@ -224,6 +224,14 @@ pub extern "C" fn sharp_text_equals(left: ManuallyDrop<Option<Text>>, right: Man
     left.as_deref() == right.as_deref()
 }
 
+/// The order of two `string`s by their bytes: -1, 0 or 1. The caller stays the holder of each.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDrop<Text>) -> i64 {
+    let (left, right): (&[u8], &[u8]) = (&left, &right);
+
+    left.cmp(right) as i64
+}
+
 /// What a `List` object holds, the parts of a `Vec`, which compiled code reads its elements and its length from.
 #[repr(C)]
 struct Elements<T> {

@@ -139,6 +139,7 @@ struct Runtime<'context> {
     join: FunctionValue<'context>,
     int_to_text: FunctionValue<'context>,
     text_equals: FunctionValue<'context>,
+    text_compare: FunctionValue<'context>,
     exception_class: FunctionValue<'context>,
     /// By [`Element`]: what builds a list, and what adds to one.
     lists: [FunctionValue<'context>; 3],
@@ -198,6 +199,11 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         text_equals: module.add_function(
             "sharp_text_equals",
             context.bool_type().fn_type(&[pointer.into(), pointer.into()], false),
+            None,
+        ),
+        text_compare: module.add_function(
+            "sharp_text_compare",
+            integer.fn_type(&[pointer.into(), pointer.into()], false),
             None,
         ),
     };
@@ -1574,6 +1580,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         lhs: BasicValueEnum<'context>,
         rhs: BasicValueEnum<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
+        if !matches!(operator, Binary::Equal | Binary::NotEqual) {
+            let order = self.called(self.runtime.text_compare, &[lhs.into(), rhs.into()])?.into_int_value();
+            self.release(lhs)?;
+            self.release(rhs)?;
+
+            return self.integer(operator, order, self.context.i64_type().const_zero());
+        }
         let equal = self.called(self.runtime.text_equals, &[lhs.into(), rhs.into()])?.into_int_value();
         self.release(lhs)?;
         self.release(rhs)?;
