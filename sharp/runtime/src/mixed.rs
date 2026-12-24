@@ -9,7 +9,6 @@ use std::ptr::NonNull;
 use crate::Scalar;
 use crate::Warn;
 use crate::cycles::Each;
-use crate::cycles::Visit;
 use crate::number;
 use crate::value;
 use crate::value::Body;
@@ -390,7 +389,7 @@ impl From<Vec<Mixed>> for Array {
     /// The list of `values`, keyed from 0.
     fn from(values: Vec<Mixed>) -> Self {
         let cyclic = values.iter().any(can_cycle);
-        let mut array = Reference::new(Store::List(values));
+        let array = Reference::new(Store::List(values));
         if cyclic {
             array.colour_as(&ARRAYS);
         }
@@ -601,7 +600,6 @@ impl Array {
             Store::List(values) => Some(values),
             Store::Table(_) => None,
         }
-    }
     }
 
     /// The key `$array[] =` takes next, which a sort keeps.
