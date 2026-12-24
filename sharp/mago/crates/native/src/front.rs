@@ -16,6 +16,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
+use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
@@ -37,6 +38,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::ForOfTarget;
 use mago_syntax::cst::FunctionLikeParameter;
+use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Inheritance;
@@ -49,6 +51,7 @@ use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::NamedValue;
+use mago_syntax::cst::Operator;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::PropertyHookBody;
@@ -84,6 +87,9 @@ impl std::fmt::Display for Unsupported {
 
 /// The file whose class's `main` method the program runs.
 pub const PROGRAM: &str = "app/Commands.sharp";
+
+/// The name of the method `operator ==` runs as.
+const EQUALITY: &[u8] = b"op_Equality";
 
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
@@ -462,6 +468,15 @@ impl Tables {
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         let mut equality_functions = Vec::new();
+        // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
+        for (instance, name, types) in signatures.keys() {
+            if name == EQUALITY
+                && types.is_empty()
+                && let Some(signature) = signatures.get(&(instance.clone(), name.clone(), Vec::new()))
+            {
+                equalities.insert(instance.clone(), signature.id);
+            }
+        }
         let mut found = true;
         while found {
             found = false;
@@ -478,7 +493,8 @@ impl Tables {
                         Concrete::Nullable(held) => match held.as_ref() {
                             Concrete::Value(kind) => Some((kind.maybe(), None)),
                             Concrete::Object(held)
-                                if templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
+                                if !equalities.contains_key(held)
+                                    && templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
                             {
                                 Some((Type::Object, None))
                             }
@@ -486,7 +502,8 @@ impl Tables {
                             _ => None,
                         },
                         Concrete::Object(held)
-                            if templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
+                            if !equalities.contains_key(held)
+                                && templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
                         {
                             Some((Type::Object, None))
                         }
@@ -629,7 +646,7 @@ pub fn lower(
                     functions.push(front.constructor(tables, class, instance, signature)?);
                     continue;
                 }
-                for method in methods_of(class).filter(|method| method.name.value == name.as_slice()) {
+                for method in methods_of(class).filter(|method| method.name == name.as_slice()) {
                     functions.push(front.method(tables, class, instance, signature, method)?);
                 }
             }
@@ -790,6 +807,28 @@ impl<'program> Front<'program, '_> {
             parameters,
             returns,
             is_static: method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+            takes_console: false,
+        })
+    }
+
+    /// An operator is the static method it runs as, such as `op_Equality`.
+    fn declared_operator(&self, operator: &Operator<'_>, scope: &[Vec<u8>]) -> Result<DeclaredMethod, Unsupported> {
+        let parameters = operator
+            .parameter_list
+            .parameters
+            .iter()
+            .map(|parameter| self.parameter(parameter, scope))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(name) = php_operator_name(&operator.symbol, parameters.len()) else {
+            return self.refuse(operator, "This operator");
+        };
+
+        Ok(DeclaredMethod {
+            type_parameters: Vec::new(),
+            name: name.to_vec(),
+            parameters,
+            returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
+            is_static: true,
             takes_console: false,
         })
     }
@@ -990,7 +1029,12 @@ impl<'program> Front<'program, '_> {
                 }
                 ClassLikeMember::Method(method) => methods.push(self.declared_method(method, &type_parameters)?),
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
-                _ => return self.refuse(member, "A member that is not a field, a case or a method"),
+                // A law is proven when the program is checked, and runs no code.
+                ClassLikeMember::Law(_) => {}
+                ClassLikeMember::Operator(operator) => {
+                    methods.push(self.declared_operator(operator, &type_parameters)?)
+                }
+                _ => return self.refuse(member, "A member that is not a field, a case, a method or an operator"),
             }
         }
         methods.push(constructor);
@@ -1284,23 +1328,23 @@ impl<'program> Front<'program, '_> {
         class: Item<'_>,
         instance: &Instance,
         signature: &Signature,
-        method: &Method<'_>,
+        method: Runs<'_>,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Self::start(tables, instance, signature);
-        for (parameter, kind) in method.parameter_list.parameters.iter().zip(&signature.parameters) {
+        for (parameter, kind) in method.parameters.parameters.iter().zip(&signature.parameters) {
             body.declare(&variable_name(parameter.variable.name), *kind);
         }
         let parameters = body.locals.len();
-        let statements = match &method.body {
+        let statements = match method.body {
             MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
             MethodBody::Expression(arrow) if signature.returns.is_some() => {
                 let value = self.expression_as(&mut body, arrow.expression, signature.returns)?;
                 vec![mir::Statement::Return(Some(value))]
             }
             MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
-            MethodBody::Abstract(_) => return self.refuse(method, "A method with no body"),
+            MethodBody::Abstract(_) => return self.refuse(method.body, "A method with no body"),
         };
-        let name = [class.name.value, b"::", method.name.value].concat();
+        let name = [class.name.value, b"::", method.name].concat();
 
         Ok((
             signature.id,
@@ -1749,7 +1793,9 @@ impl<'program> Front<'program, '_> {
         // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text) => true,
-            Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum),
+            Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| {
+                held.kind == Kind::Enum && held.methods.iter().all(|method| method.name != EQUALITY)
+            }),
             _ => false,
         };
         if !keys {
@@ -2276,6 +2322,16 @@ impl<'program> Front<'program, '_> {
                 let tested = mir::Expression::IsNull(Box::new(tested));
                 if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(tested)) } else { tested }
             }
+            Expression::Binary(binary) if self.declared_call(body, expression, &[binary.lhs, binary.rhs]).is_some() => {
+                self.operator_call(body, expression, binary)?
+            }
+            Expression::UnaryPrefix(unary) if self.declared_call(body, expression, &[unary.operand]).is_some() => {
+                let Some((function, parameters, _)) = self.declared_call(body, expression, &[unary.operand]) else {
+                    return self.refuse(expression, "This operator");
+                };
+                let operand = self.expression_as(body, unary.operand, parameters.first().copied())?;
+                mir::Expression::Call(function, vec![operand])
+            }
             Expression::Binary(binary) => {
                 let lhs = self.expression(body, binary.lhs)?;
                 let rhs = self.expression(body, binary.rhs)?;
@@ -2283,7 +2339,8 @@ impl<'program> Front<'program, '_> {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
-                        if self.type_of(body, binary.lhs)? == Type::Object && !self.is_enum(body, binary.lhs) =>
+                        if self.type_of(body, binary.lhs)? == Type::Object
+                            && (!self.is_enum(body, binary.lhs) || self.has_equality(body, binary.lhs)) =>
                     {
                         if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
                             return self.refuse(expression, "An `==` of a struct that may be null");
@@ -2467,6 +2524,64 @@ impl<'program> Front<'program, '_> {
         let counted = value.is_some_and(Type::is_counted);
 
         Ok(mir::Expression::Table { key, counted, entries })
+    }
+
+    /// The function, what it takes and what it gives of the operator the program declares that `expression` runs on one
+    /// of `operands`, as the checker chose it.
+    fn declared_call(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        operands: &[&Expression<'_>],
+    ) -> Option<(mir::FunctionId, Vec<Type>, Option<Type>)> {
+        let target = self.checked.types().call_target(expression)?;
+        let class = target.class.as_bytes();
+        let instance = operands
+            .iter()
+            .filter_map(|operand| self.class_of(body, operand))
+            .find(|instance| instance.class.eq_ignore_ascii_case(class))?;
+        let signature = self.method_of(body.tables, &instance, target.name.as_bytes(), Vec::new())?;
+
+        Some((signature.id, signature.parameters.clone(), signature.returns))
+    }
+
+    /// The call a binary operator the program declares runs as: `!=` negates `==`, and an ordering compares what
+    /// `<=>` gives with zero.
+    fn operator_call(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        binary: &Binary<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some((function, parameters, _)) = self.declared_call(body, expression, &[binary.lhs, binary.rhs]) else {
+            return self.refuse(expression, "This operator");
+        };
+        if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
+            return self.refuse(expression, "An operator on a value that may be null");
+        }
+        let lhs = self.expression_as(body, binary.lhs, parameters.first().copied())?;
+        let rhs = self.expression_as(body, binary.rhs, parameters.get(1).copied())?;
+        let call = mir::Expression::Call(function, vec![lhs, rhs]);
+
+        Ok(match binary.operator {
+            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(call)),
+            BinaryOperator::LessThan(_)
+            | BinaryOperator::LessThanOrEqual(_)
+            | BinaryOperator::GreaterThan(_)
+            | BinaryOperator::GreaterThanOrEqual(_) => {
+                let Some(operator) = operator_of(binary.operator) else {
+                    return self.refuse(expression, "This operator");
+                };
+                let zero = Box::new(mir::Expression::Int(0));
+                mir::Expression::Binary(operator, Type::Int, Box::new(call), zero)
+            }
+            _ => call,
+        })
+    }
+
+    /// Whether the value's class declares `==`.
+    fn has_equality(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        self.class_of(body, expression).is_some_and(|instance| body.tables.equalities.contains_key(&instance))
     }
 
     /// `object`, once each value is written to the field it names.
@@ -2931,9 +3046,24 @@ fn names_of(list: Option<&TypeParameterList<'_>>) -> Vec<Vec<u8>> {
     list.iter().flat_map(|list| list.parameters.iter()).map(|parameter| parameter.name.value.to_vec()).collect()
 }
 
-fn methods_of(class: Item<'_>) -> impl Iterator<Item = &Method<'_>> {
+/// A method or an operator of a class, which runs as a function under its name.
+#[derive(Clone, Copy)]
+struct Runs<'program> {
+    name: &'program [u8],
+    parameters: &'program FunctionLikeParameterList<'program>,
+    body: &'program MethodBody<'program>,
+}
+
+fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
     class.members.iter().filter_map(move |member| match member {
-        ClassLikeMember::Method(method) if method.name.value != class.name.value => Some(method),
+        ClassLikeMember::Method(method) if method.name.value != class.name.value => {
+            Some(Runs { name: method.name.value, parameters: &method.parameter_list, body: &method.body })
+        }
+        ClassLikeMember::Operator(operator) => Some(Runs {
+            name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
+            parameters: &operator.parameter_list,
+            body: &operator.body,
+        }),
         _ => None,
     })
 }
@@ -2967,6 +3097,7 @@ fn operator_of(operator: BinaryOperator<'_>) -> Option<mir::Binary> {
         BinaryOperator::LessThanOrEqual(_) => mir::Binary::LessOrEqual,
         BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
         BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
+        BinaryOperator::Spaceship(_) => mir::Binary::Compare,
         BinaryOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
         BinaryOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
         BinaryOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
