@@ -10,6 +10,9 @@ use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use hashbrown::HashTable;
 
@@ -98,6 +101,9 @@ impl Drop for Reference {
     }
 }
 
+/// What hashes a `string` key, seeded once for the process.
+static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+
 /// A `string`: bytes in a buffer of its own, or a view into another's.
 #[repr(transparent)]
 #[derive(Clone, Debug)]
@@ -110,6 +116,8 @@ struct Bytes {
     length: usize,
     /// The text whose buffer this one views, and none for a text that owns its buffer.
     of: Option<Text>,
+    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it.
+    hash: AtomicU64,
 }
 
 impl Drop for Bytes {
@@ -128,7 +136,7 @@ impl Text {
         let buffer = Box::leak(bytes.into_boxed_slice());
         let length = buffer.len();
 
-        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None }))
+        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -141,7 +149,22 @@ impl Text {
         let part = &self[range];
         let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
 
-        Self(Reference::new(Bytes { start: NonNull::from(part).cast(), length: part.len(), of: Some(of) }))
+        let start = NonNull::from(part).cast();
+
+        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
+    }
+
+    /// The hash of the bytes as a key, worked out once for each text.
+    fn key_hash(&self) -> u64 {
+        let kept = &self.bytes().hash;
+        let hash = kept.load(Ordering::Relaxed);
+        if hash != 0 {
+            return hash;
+        }
+        let hash = TEXT_HASHER.hash_one(&**self);
+        kept.store(hash, Ordering::Relaxed);
+
+        hash
     }
 
     /// How many hold the text.
@@ -416,7 +439,7 @@ impl Entries {
     fn hash(&self, key: &Key) -> u64 {
         match key {
             Key::Word(word) => self.hasher.hash_one(word),
-            Key::Text(text) => self.hasher.hash_one(&**text),
+            Key::Text(text) => text.key_hash(),
         }
     }
 
@@ -620,6 +643,14 @@ impl Keyed {
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// The value of the key, to change in place. A table with other holders becomes a copy first.
+    pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
+        let entries = self.own();
+        let place = entries.place(entries.hash(key), key)?;
+
+        entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.

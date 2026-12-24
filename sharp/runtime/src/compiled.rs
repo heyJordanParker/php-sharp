@@ -73,13 +73,18 @@ pub extern "C" fn sharp_array_push(array: &mut Keyed, word: u64, tag: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_increment(array: &mut Keyed, word: u64, tag: u64) {
     let key = key(word, tag);
-    let next = match array.find(&key).map(Mixed::of_slot) {
-        None | Some(Mixed::Null) => Mixed::Int(1),
-        Some(Mixed::Int(value)) => value.checked_add(1).map_or(Mixed::Float(value as f64), Mixed::Int),
-        Some(Mixed::Float(value)) => Mixed::Float(value + 1.0),
-        Some(_) => panic!("Cannot increment this value"),
+    let Some(slot) = array.find_mut(&key) else {
+        array.put(key, Mixed::Int(1).into_slot());
+        return;
     };
-    array.put(key, next.into_slot());
+    // A number and null hold nothing to release.
+    *slot = match Mixed::of_slot(slot) {
+        Mixed::Null => Mixed::Int(1),
+        Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(value as f64), Mixed::Int),
+        Mixed::Float(value) => Mixed::Float(value + 1.0),
+        _ => panic!("Cannot increment this value"),
+    }
+    .into_slot();
 }
 
 /// Writes the key and the value of the first entry at or after `position`, as other holders of them, and moves
