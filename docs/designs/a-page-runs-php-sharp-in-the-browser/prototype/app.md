@@ -1,6 +1,6 @@
 # The order desk, one app written whole in PHP#
 
-A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has four pages: sign-in, the list, one order, and help.
+A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has five pages: sign-in, the list, one order, the packing page, and help.
 
 The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks and `isMine`, which only a mark names. The pages in the browser, the components and the test are what the design adds.
 
@@ -114,6 +114,8 @@ import App.Orders.OrderPaths;
 import App.Orders.OrderRoute;
 import App.Orders.OrdersPage;
 import App.Orders.OrdersRoute;
+import App.Orders.PackPage;
+import App.Orders.PackRoute;
 import App.Staff.CurrentStaff;
 import App.Staff.SignIn;
 import App.Staff.SignInRoute;
@@ -239,11 +241,11 @@ public static class OrderPaths
 }
 ```
 
-`OrdersRoute`, `OrderRoute`, `HelpRoute` and `SignInRoute` are the structs of the four addresses.
+`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five addresses.
 
 ## A page that stays as it is today
 
-Nothing in the sign-in page runs in the browser. So it is HTML, its form posts, and no WebAssembly loads with it.
+Nothing in the sign-in page reacts to a click. So it is HTML from the server, and its form posts.
 
 ```sharphtml
 @* app/Staff/SignInPage.sharphtml *@
