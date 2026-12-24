@@ -2445,6 +2445,9 @@ impl<'program> Front<'program, '_> {
 
     /// The class the checker found `expression` to be an object of, or the enum it found it a case of.
     fn class_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Instance> {
+        if let Expression::GenericClass(_) = expression {
+            return self.named_class(body, expression);
+        }
         if let (Expression::ConstantAccess(name), Some((_, instance))) = (expression.unparenthesized(), &body.this)
             && matches!(self.checked.names().binding(&name.name), Some(Binding::This))
         {
@@ -3381,9 +3384,19 @@ impl<'program> Front<'program, '_> {
             return None;
         };
         let named = self.named_class(body, access.object)?;
+        // A set of type arguments the program has no class for yet is noted, and the program is lowered again with it.
+        if !named.arguments.is_empty() && !body.tables.classes.contains_key(&named) {
+            let info = self.info(body.tables, &named)?;
+            let template = body.tables.templates.get(&named.class)?;
+            let index = template.statics.iter().position(|(held, _)| held == name.value)?;
+            let kind = template.statics[index].1.with(&info.arguments)?.kind();
+
+            return Some((mir::Expression::Call(mir::FunctionId(0), Vec::new()), info.id, index, kind));
+        }
         let (statics, (index, kind)) =
             inheritance::lineage(&body.tables.templates, &named.class).into_iter().find_map(|class| {
-                let instance = Instance { class: class.key.clone(), arguments: Vec::new() };
+                let arguments = if class.key == named.class { named.arguments.clone() } else { Vec::new() };
+                let instance = Instance { class: class.key.clone(), arguments };
                 let statics = body.tables.classes.get(&instance)?.statics.as_ref()?;
 
                 Some((statics, statics.fields.get(name.value).copied()?))
