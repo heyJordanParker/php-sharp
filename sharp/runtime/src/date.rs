@@ -177,18 +177,18 @@ fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts) {
         b'x' => year(out, parts.year, parts.year >= 10_000),
         b'Y' => year(out, parts.year, false),
         b'y' => {
-            let written = write!(out, "{:02}", parts.year % 100);
+            let written = write!(out, "{:02}", parts.year.wrapping_rem(100));
             debug_assert!(written.is_ok(), "a Vec takes every write");
         }
         b'a' => text(out, if parts.hour >= 12 { "pm" } else { "am" }),
         b'A' => text(out, if parts.hour >= 12 { "PM" } else { "AM" }),
         b'B' => {
             // Swatch time counts from UTC+1, in thousandths of a day.
-            let mut tenths = (parts.timestamp % 86_400 + 3600) * 10;
+            let mut tenths = (parts.timestamp.wrapping_rem(86_400) + 3600) * 10;
             if tenths < 0 {
                 tenths += 864_000;
             }
-            let beat = (tenths / 864 % 1000) as u32;
+            let beat = (tenths.unsigned_abs() / 864 % 1000) as u32;
             out.push(b'0' + (beat / 100) as u8);
             two(out, beat);
         }
