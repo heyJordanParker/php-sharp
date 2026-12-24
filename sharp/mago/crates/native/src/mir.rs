@@ -34,6 +34,9 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
+    /// numbers it, and the class that declares it.
+    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,6 +360,9 @@ pub enum Expression {
     Runtime(&'static str, Type, Vec<Expression>),
     /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.
     Mutate(&'static str, Box<Place>, Vec<Expression>, Option<Type>),
+    /// Calls the method of the name on the first argument, an object of no known class, which the table of names finds
+    /// while the program runs. Each argument is a value of any type, which the method takes the holder of.
+    Named(Box<Expression>, Vec<Expression>),
     /// As `Runtime`, for a function that takes the holder of each argument, where `Runtime`'s only reads them.
     Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.

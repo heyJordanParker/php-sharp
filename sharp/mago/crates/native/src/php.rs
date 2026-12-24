@@ -15,6 +15,7 @@ use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
@@ -273,6 +274,8 @@ struct Field<'program> {
     default: Option<&'program Expression<'program>>,
     public: bool,
     private: bool,
+    /// The class that declares it, by its full name.
+    declared_by: &'program [u8],
     /// The check a write runs, for a property held as a value of any type.
     check: Option<u64>,
 }
@@ -531,7 +534,8 @@ impl<'program> Front<'program> {
                 if let Some(starts) = &used.statics {
                     name.extend_from_slice(b"::");
                     let cases = vec![starts.clone()];
-                    return mir::Class { name, fields, methods, cases, exception: None, cyclic: false };
+                    let properties = Vec::new();
+                    return mir::Class { name, fields, methods, cases, exception: None, cyclic: false, properties };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
                 let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
@@ -540,7 +544,17 @@ impl<'program> Front<'program> {
 
                 let cases = vec![Vec::new(); self.cases_of(used.declared).len()];
 
-                mir::Class { name, fields, methods, cases, exception, cyclic }
+                let properties = used.properties.iter().map(|property| {
+                    let visibility = match (property.public, property.private) {
+                        (true, _) => 0,
+                        (_, false) => 1,
+                        (_, true) => 2,
+                    };
+                    (property.name.to_vec(), visibility, property.declared_by.to_vec())
+                });
+                let properties = properties.collect();
+
+                mir::Class { name, fields, methods, cases, exception, cyclic, properties }
             })
             .collect();
 
@@ -795,6 +809,7 @@ impl<'program> Front<'program> {
         if let Some(place) = self.used.iter().position(|used| used.declared == declared && used.statics.is_some()) {
             return Ok(mir::ClassId(place));
         }
+        let declared_by = self.classes[declared].full;
         let members = self.members_of(declared);
         let outer = self.enter((declared, declared));
         let mut fields = Vec::new();
@@ -827,7 +842,7 @@ impl<'program> Front<'program> {
                     }
                     _ => return self.refuse(member, "A static property that starts as other than a number or null"),
                 };
-                let field = Rc::new(Field { name, kind, default, public, private: !public, check: None });
+                let field = Rc::new(Field { name, kind, default, public, private: !public, declared_by, check: None });
                 fields.push((start, field));
             }
         }
@@ -989,6 +1004,7 @@ impl<'program> Front<'program> {
         let public = |modifiers: &[Modifier<'_>]| {
             !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
         };
+        let declared_by = self.classes[declared].full;
         let inherited = match self.parent_of(declared)? {
             Some(parent) => self.properties(parent)?,
             None => Vec::new(),
@@ -1021,7 +1037,7 @@ impl<'program> Front<'program> {
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
                         let private = private(property.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default, public, private, check }));
+                        properties.push(Rc::new(Field { name, kind, default, public, private, declared_by, check }));
                     }
                 }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
@@ -1036,7 +1052,15 @@ impl<'program> Front<'program> {
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
                         let private = private(parameter.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default: None, public, private, check }));
+                        properties.push(Rc::new(Field {
+                            name,
+                            kind,
+                            default: None,
+                            public,
+                            private,
+                            declared_by,
+                            check,
+                        }));
                     }
                 }
                 _ => {}
@@ -1540,6 +1564,46 @@ impl<'program> Front<'program> {
             Some(class) => Ok((value, class)),
             None => self.refuse(expression, "An object of no known class"),
         }
+    }
+
+    /// The value a method is called on: an object with its class, or a value of any type where its class is unknown.
+    fn receiver(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<(mir::Expression, Option<usize>), Unsupported> {
+        if is_this(expression) && body.names.contains_key(b"$this".as_slice()) {
+            return Ok((mir::Expression::Local(mir::Local(0)), Some(self.class)));
+        }
+
+        match self.value(body, expression)? {
+            (value, Type::Object) => match self.class_of(body, &value) {
+                Some(class) => Ok((value, Some(class))),
+                None => Ok((boxed(Type::Object, value), None)),
+            },
+            (value, Type::Mixed) => Ok((value, None)),
+            _ => self.refuse(expression, "A method of a value that is no object"),
+        }
+    }
+
+    /// A call of a method on a value of no known class, which gives a value of any type.
+    fn named(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        selector: &ClassLikeMemberSelector<'_>,
+        list: &ArgumentList<'_>,
+    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = selector else {
+            return self.refuse(selector, "A call of a computed method");
+        };
+        let mut passed = vec![object];
+        for argument in self.arguments(list.arguments.as_slice())? {
+            passed.push(self.value_of(body, argument, Type::Mixed)?);
+        }
+        let name = Box::new(mir::Expression::Text(name.value.to_vec()));
+
+        Ok((mir::Expression::Named(name, passed), Some((Type::Mixed, None))))
     }
 
     /// The class of the object an expression gives.
@@ -2091,7 +2155,10 @@ impl<'program> Front<'program> {
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
             Expression::Call(Call::Method(call)) => {
-                let (object, class) = self.object(body, call.object)?;
+                let (object, class) = match self.receiver(body, call.object)? {
+                    (object, Some(class)) => (object, class),
+                    (object, None) => return self.named(body, object, &call.method, &call.argument_list),
+                };
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
