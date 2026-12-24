@@ -10,6 +10,8 @@ use mago_allocator::LocalArena;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_names::ResolvedNames;
+use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
@@ -27,6 +29,7 @@ use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::FunctionCall;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::Identifier;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Literal;
@@ -62,27 +65,34 @@ pub fn lower(
 ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
     let arena = LocalArena::new();
     let mut classes = Vec::new();
-    for (file, source) in sources {
+    let mut names = Vec::new();
+    for (place, (file, source)) in sources.iter().enumerate() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
             return Err(Unsupported { file: (*file).to_owned(), offset: 0, construct: "A file that does not parse" });
         }
         let written: Vec<u8> = source.iter().copied().filter(|byte| !byte.is_ascii_whitespace()).collect();
         let strict = written.windows(14).any(|window| window == b"strict_types=1");
-        find(program.statements.as_slice(), file, if strict { STRICT } else { 0 }, &mut classes);
+        let resolved = NameResolver::new(&arena).resolve(program);
+        let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
+        find(program.statements.as_slice(), &unit, &mut classes);
+        names.push(resolved);
     }
 
     let mut front = Front {
         file: "",
         class: 0,
         classes,
+        names,
         used: Vec::new(),
         called: Vec::new(),
         first,
         slots: Vec::new(),
         made: HashSet::default(),
     };
-    let Some(class) = front.class_named(class) else {
+    // The first function may be asked for by its class's last part, when one class has it.
+    let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
+    let Some(class) = front.class_named(class).or_else(by_last) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec()));
@@ -121,6 +131,10 @@ struct Declared<'program> {
     /// `STRICT` when the file declares `strict_types`, and nothing otherwise.
     strict: u64,
     name: &'program [u8],
+    /// The name with its namespace.
+    full: &'program [u8],
+    /// The file's place among the files.
+    unit: usize,
     members: &'program [ClassLikeMember<'program>],
     /// The interfaces it implements, or that an interface extends.
     implements: Vec<&'program [u8]>,
@@ -130,41 +144,55 @@ struct Declared<'program> {
     parent: Option<&'program [u8]>,
 }
 
-fn find<'program>(
-    statements: &'program [Statement<'program>],
+/// A file being read for its classes.
+struct Unit<'unit, 'program> {
+    place: usize,
     file: &'program str,
     strict: u64,
+    names: &'unit ResolvedNames<'program>,
+}
+
+/// The name an identifier written in a file is, with its namespace.
+fn full_name<'program>(names: &ResolvedNames<'program>, name: &Identifier<'program>) -> &'program [u8] {
+    names.resolve(name).unwrap_or_else(|| name.value())
+}
+
+fn find<'program>(
+    statements: &'program [Statement<'program>],
+    unit: &Unit<'_, 'program>,
     found: &mut Vec<Declared<'program>>,
 ) {
     for statement in statements {
-        match statement {
-            Statement::Namespace(namespace) => find(namespace.statements().as_slice(), file, strict, found),
+        let (name, members, class, parent, implements) = match statement {
+            Statement::Namespace(namespace) => {
+                find(namespace.statements().as_slice(), unit, found);
+                continue;
+            }
             Statement::Class(node) => {
-                let implements = node.implements.iter().flat_map(|list| list.types.iter()).map(|name| name.value());
-                found.push(Declared {
-                    file,
-                    strict,
-                    name: node.name.value,
-                    members: node.members.as_slice(),
-                    implements: implements.collect(),
-                    class: Some(node),
-                    parent: node.extends.iter().flat_map(|list| list.types.iter()).map(|name| name.value()).next(),
-                });
+                let parent = node.extends.iter().flat_map(|list| list.types.iter()).next();
+                let parent = parent.map(|name| full_name(unit.names, name));
+                let implements = node.implements.iter().flat_map(|list| list.types.iter());
+                let implements: Vec<_> = implements.map(|name| full_name(unit.names, name)).collect();
+                (&node.name, node.members.as_slice(), Some(node), parent, implements)
             }
             Statement::Interface(node) => {
-                let extends = node.extends.iter().flat_map(|list| list.types.iter()).map(|name| name.value());
-                found.push(Declared {
-                    file,
-                    strict,
-                    name: node.name.value,
-                    members: node.members.as_slice(),
-                    implements: extends.collect(),
-                    class: None,
-                    parent: None,
-                });
+                let extends = node.extends.iter().flat_map(|list| list.types.iter());
+                let extends: Vec<_> = extends.map(|name| full_name(unit.names, name)).collect();
+                (&node.name, node.members.as_slice(), None, None, extends)
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        found.push(Declared {
+            file: unit.file,
+            strict: unit.strict,
+            unit: unit.place,
+            full: unit.names.resolve(name).unwrap_or(name.value),
+            name: name.value,
+            members,
+            implements,
+            class,
+            parent,
+        });
     }
 }
 
@@ -243,6 +271,8 @@ struct Front<'program> {
     file: &'program str,
     class: usize,
     classes: Vec<Declared<'program>>,
+    /// The names each file's identifiers are.
+    names: Vec<ResolvedNames<'program>>,
     used: Vec<Used<'program>>,
     /// The classes and methods the functions call, in the order their ids are taken.
     called: Vec<(usize, Vec<u8>)>,
@@ -366,18 +396,25 @@ impl<'program> Front<'program> {
         Unsupported { file: self.file.to_owned(), offset: 0, construct }
     }
 
-    /// The class a name written in PHP is, by its last part.
-    fn class_named(&self, written: &[u8]) -> Option<usize> {
-        let name = written.rsplit(|byte| *byte == b'\\').next().unwrap_or(written);
+    /// The class of the full name.
+    fn class_named(&self, full: &[u8]) -> Option<usize> {
+        let full = full.strip_prefix(b"\\").unwrap_or(full);
 
-        self.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(name))
+        self.classes.iter().position(|declared| declared.full.eq_ignore_ascii_case(full))
+    }
+
+    /// The class an identifier of the class being written names.
+    fn class_at(&self, name: &Identifier<'program>) -> Option<usize> {
+        let unit = self.classes.get(self.class)?.unit;
+
+        self.class_named(full_name(self.names.get(unit)?, name))
     }
 
     /// The class of an expression that names one, as `new` and `::` do.
     fn class_of_name(&self, node: &Expression<'_>) -> Result<usize, Unsupported> {
         match node {
             Expression::Self_(_) | Expression::Static(_) => Ok(self.class),
-            Expression::Identifier(name) => match self.class_named(name.value()) {
+            Expression::Identifier(name) => match self.class_at(name) {
                 Some(class) => Ok(class),
                 None => self.refuse(node, "A class that no file declares"),
             },
@@ -393,7 +430,7 @@ impl<'program> Front<'program> {
             Some(Hint::String(_)) => Type::Text,
             Some(Hint::Array(_)) => Type::Array,
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
-            Some(Hint::Identifier(name)) => match self.class_named(name.value()) {
+            Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
                 None => return self.refuse(node, "A class that no file declares"),
             },
