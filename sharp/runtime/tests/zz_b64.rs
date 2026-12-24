@@ -7,7 +7,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 
 #[test]
 fn base64_answers_as_php_does() {
-    let cases = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/b64.tsv")).unwrap();
+    let cases = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/b64.tsv")).unwrap();
     let mut differ = 0;
     for line in cases.lines() {
         let field: Vec<&str> = line.split('\t').collect();
