@@ -60,6 +60,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod closures;
+mod scope;
 mod script;
 
 pub use script::Script;
@@ -109,6 +110,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        scoped: false,
         functions: Vec::new(),
         first,
         slots: Vec::new(),
@@ -322,6 +324,8 @@ struct Front<'program> {
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
     script: bool,
+    /// Whether the method being written runs text, so each of its variables holds a value of any type.
+    scoped: bool,
     /// The functions a script declares, which its class of no name holds.
     functions: Vec<&'program mago_syntax::cst::Function<'program>>,
     /// The classes some function makes an object of.
@@ -348,6 +352,8 @@ struct Body {
     checked: Option<u64>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
+    /// Where a method that runs text holds its variables for it.
+    scope: Option<scope::Scope>,
 }
 
 impl Body {
@@ -1145,6 +1151,7 @@ impl<'program> Front<'program> {
 
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.enter((class, class));
+        self.scoped = false;
         if self.classes[class].name.is_empty() {
             return self.script_function(name);
         }
@@ -1185,6 +1192,10 @@ impl<'program> Front<'program> {
         let MethodBody::Concrete(block) = &method.body else {
             return self.refuse(method, "A method with no body");
         };
+        self.scoped = !self.script && scope::runs_text(Node::Method(method));
+        if self.scoped {
+            self.scope(&mut body, Node::Method(method), &mut statements);
+        }
         for statement in block.statements.iter() {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
@@ -1311,7 +1322,7 @@ impl<'program> Front<'program> {
     /// The local of the variable, which a value of the type is written to.
     /// Whether the body being written is a script's own, not a method's of a class it declares.
     fn dynamic(&self) -> bool {
-        self.script && self.classes[self.class].name.is_empty()
+        self.scoped || (self.script && self.classes[self.class].name.is_empty())
     }
 
     fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
@@ -2081,19 +2092,19 @@ impl<'program> Front<'program> {
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
                 self.runs_text = true;
-                Ok((mir::Expression::Given("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
+                Ok((self.text_run(body, expression, "sharp_eval", vec![text])?, Type::Mixed))
             }
             Expression::Construct(Construct::Include(include)) => {
-                self.included(body, include.value, "sharp_include", false)
+                self.included(body, expression, include.value, "sharp_include", false)
             }
             Expression::Construct(Construct::IncludeOnce(include)) => {
-                self.included(body, include.value, "sharp_include", true)
+                self.included(body, expression, include.value, "sharp_include", true)
             }
             Expression::Construct(Construct::Require(require)) => {
-                self.included(body, require.value, "sharp_require", false)
+                self.included(body, expression, require.value, "sharp_require", false)
             }
             Expression::Construct(Construct::RequireOnce(require)) => {
-                self.included(body, require.value, "sharp_require", true)
+                self.included(body, expression, require.value, "sharp_require", true)
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 let mut values = isset.values.iter();
@@ -2465,9 +2476,27 @@ impl<'program> Front<'program> {
     }
 
     /// A file the program includes while it runs, which the interpreter runs.
+    /// The call that runs text: an interpreted script shares its scope itself, and a method hands its own over.
+    fn text_run(
+        &mut self,
+        body: &Body,
+        node: &Expression<'_>,
+        symbol: &'static str,
+        arguments: Vec<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
+        if self.script {
+            return Ok(mir::Expression::Given(symbol, Type::Mixed, arguments));
+        }
+        match self.in_scope(body, symbol, arguments) {
+            Some(call) => Ok(call),
+            None => self.refuse(node, "Code that runs text outside a method"),
+        }
+    }
+
     fn included(
         &mut self,
         body: &mut Body,
+        node: &Expression<'_>,
         path: &Expression<'_>,
         symbol: &'static str,
         once: bool,
@@ -2475,7 +2504,9 @@ impl<'program> Front<'program> {
         let path = self.text_of(body, path)?;
         self.runs_text = true;
 
-        Ok((mir::Expression::Given(symbol, Type::Mixed, vec![path, mir::Expression::Bool(once)]), Type::Mixed))
+        let arguments = vec![path, mir::Expression::Bool(once)];
+
+        Ok((self.text_run(body, node, symbol, arguments)?, Type::Mixed))
     }
 
     fn array_of<'argument>(
