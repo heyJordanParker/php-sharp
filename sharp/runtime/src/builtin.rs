@@ -51,3 +51,9 @@ pub extern "C" fn sharp_is_finite(value: f64) -> bool {
 pub extern "C" fn sharp_is_nan(value: f64) -> bool {
     math::is_nan(value)
 }
+
+/// PHP's `**` of two floats.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_pow(base: f64, exponent: f64) -> f64 {
+    base.powf(exponent)
+}

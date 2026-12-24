@@ -3016,6 +3016,15 @@ impl<'program> Front<'program, '_> {
     }
 
     /// What a `throw` throws.
+    /// One side of a ternary of the type, which may throw in place of a value.
+    fn branch(&self, body: &mut Body<'_>, side: &Expression<'_>, kind: Type) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Throw(throw) = side.unparenthesized() {
+            return Ok(mir::Expression::Throw(Box::new(self.thrown(body, throw.exception)?), kind));
+        }
+
+        self.expression_as(body, side, Some(kind))
+    }
+
     fn thrown(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         if matches!(expression.unparenthesized(), Expression::ConstantAccess(_)) {
             return self.expression(body, expression);
@@ -3479,6 +3488,16 @@ impl<'program> Front<'program, '_> {
                             _ => equal,
                         }
                     }
+                    BinaryOperator::Exponentiation(_) if matches!(self.type_of(body, expression), Ok(Type::Float)) => {
+                        let float = |side: mir::Expression, of: &Expression<'_>| -> Result<_, Unsupported> {
+                            Ok(match self.type_of(body, of)? {
+                                Type::Int => mir::Expression::IntToFloat(Box::new(side)),
+                                _ => side,
+                            })
+                        };
+                        let sides = vec![float(lhs, binary.lhs)?, float(rhs, binary.rhs)?];
+                        mir::Expression::Runtime("sharp_pow", Type::Float, sides)
+                    }
                     operator => {
                         let Some(operator) = operator_of(operator) else {
                             return self.refuse(expression, "This operator");
@@ -3568,8 +3587,8 @@ impl<'program> Front<'program, '_> {
                 let kind = self.type_of(body, expression)?;
                 mir::Expression::Conditional(
                     Box::new(self.expression(body, conditional.condition)?),
-                    Box::new(self.expression_as(body, then, Some(kind))?),
-                    Box::new(self.expression_as(body, conditional.r#else, Some(kind))?),
+                    Box::new(self.branch(body, then, kind)?),
+                    Box::new(self.branch(body, conditional.r#else, kind)?),
                 )
             }
             Expression::Array(array) if self.table_of(body, expression)?.is_some() => {
