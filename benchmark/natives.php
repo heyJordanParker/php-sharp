@@ -167,3 +167,10 @@ foreach (['short' => ['N', [1]], 'long' => ['N100', range(0, 99)]] as $size => [
 foreach (['short' => 16, 'long' => 4096] as $size => $length) {
     run('random_bytes', $size, 'random_bytes($length)', ['length' => $length]);
 }
+
+$record = '{"name":"Hello, PHP# world!","id":42,"tags":["a","b"],"ratio":0.5,"ok":true}';
+foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $record)) . ']'] as $size => $text) {
+    $given = ['text' => $text, 'value' => json_decode($text, true)];
+    run('json_encode', $size, 'json_encode($value)', $given, $same);
+    run('json_decode', $size, 'json_decode($text, true)', $given, static fn (array $value): string => json_encode($value));
+}
