@@ -100,6 +100,8 @@ pub struct AnalysisArtifacts {
     pub expression_types: HashMap<(u32, u32), Rc<TUnion>>,
     /// The type arguments of each generic call and `new`, keyed by its span, one per template in declaration order.
     pub inferred_type_arguments: HashMap<(u32, u32), Vec<TUnion>>,
+    /// The parameter each named argument fills, keyed by its span, counted among those the call's `(…)` can fill.
+    pub named_arguments: HashMap<(u32, u32), usize>,
     pub if_true_assertions: HashMap<(u32, u32), WordMap<AssertionSet>>,
     pub if_false_assertions: HashMap<(u32, u32), WordMap<AssertionSet>>,
     pub true_branch_only_assertions: HashMap<(u32, u32), WordMap<AssertionSet>>,
@@ -229,6 +231,7 @@ impl AnalysisArtifacts {
         Self {
             expression_types: HashMap::default(),
             inferred_type_arguments: HashMap::default(),
+            named_arguments: HashMap::default(),
             inferred_return_types: Vec::new(),
             returns_without_value: false,
             inferred_yield_key_types: Vec::new(),
@@ -696,6 +699,7 @@ impl AnalysisArtifacts {
                 .map(|(range, expression_type)| (range, Rc::unwrap_or_clone(expression_type)))
                 .collect(),
             inferred_type_arguments: self.inferred_type_arguments,
+            named_arguments: self.named_arguments,
             call_targets: self.call_targets,
             member_calls: self.member_calls,
             own_member_classes: self.own_member_classes,
@@ -738,6 +742,8 @@ pub struct LoweringInput {
     expression_types: HashMap<(u32, u32), TUnion>,
     /// The type arguments of each generic call and `new`, keyed by its span, one per template in declaration order.
     pub inferred_type_arguments: HashMap<(u32, u32), Vec<TUnion>>,
+    /// The parameter each named argument fills, keyed by its span, counted among those the call's `(…)` can fill.
+    pub named_arguments: HashMap<(u32, u32), usize>,
     call_targets: HashMap<(u32, u32), Vec<CallTarget>>,
     member_calls: HashMap<((u32, u32), FunctionLikeIdentifier), MemberCall>,
     own_member_classes: HashMap<(u32, u32), Vec<Word>>,
