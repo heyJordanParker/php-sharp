@@ -2,6 +2,7 @@
 
 use sharp_runtime::value::Text;
 
+use crate::interpret::By;
 use crate::interpret::Code;
 use crate::interpret::File;
 use crate::interpret::Instruction;
@@ -30,7 +31,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, methods: methods.collect(), texts })
+    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts })
 }
 
 fn file(kind: Type) -> Result<File, String> {
@@ -163,7 +164,8 @@ impl Writer<'_> {
             | Expression::Boxed(..)
             | Expression::Mixed(..)
             | Expression::Checked(..)
-            | Expression::Runtime("sharp_call_function" | "sharp_call_static", ..)
+            | Expression::Runtime("sharp_call_function" | "sharp_call_static" | "sharp_new", ..)
+            | Expression::Named(..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -188,6 +190,30 @@ impl Writer<'_> {
         let class = self.program.classes.get(class.0).ok_or("A class the program does not have")?;
 
         class.fields.get(at).copied().ok_or_else(|| "A field the class does not have".to_owned())
+    }
+
+    fn call_named<'call>(
+        &mut self,
+        named: impl Iterator<Item = &'call Expression>,
+        by: By,
+        arguments: &[Expression],
+        to: Register,
+    ) -> Result<(), String> {
+        let name = self.texts.len() as u32;
+        for part in named {
+            let Expression::Text(text) = part else {
+                return Err("A call of a computed name".to_owned());
+            };
+            self.text(text);
+        }
+        let first = self.reserve(File::Value, arguments.len())?;
+        for (at, argument) in (first..).zip(arguments) {
+            self.write_to(argument, Slot { file: File::Value, at })?;
+        }
+        let count = advance(0, arguments.len())?;
+        self.instructions.push(Instruction::CallNamed { to, name, by, first, count });
+
+        Ok(())
     }
 
     fn allocate(&mut self, class: ClassId, to: Register) -> Result<(), String> {
@@ -652,22 +678,18 @@ impl Writer<'_> {
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
             }
-            Expression::Runtime(symbol @ ("sharp_call_function" | "sharp_call_static"), _, passed) => {
-                let method = *symbol == "sharp_call_static";
-                let (named, arguments) = passed.split_at_checked(1 + usize::from(method)).ok_or("A call of no name")?;
-                let name = self.texts.len() as u32;
-                for part in named {
-                    let Expression::Text(text) = part else {
-                        return Err("A call of a computed name".to_owned());
-                    };
-                    self.text(text);
-                }
-                let first = self.reserve(File::Value, arguments.len())?;
-                for (at, argument) in (first..).zip(arguments) {
-                    self.write_to(argument, Slot { file: File::Value, at })?;
-                }
-                let count = advance(0, arguments.len())?;
-                self.instructions.push(Instruction::CallNamed { to, name, method, first, count });
+            Expression::Runtime(symbol @ ("sharp_call_function" | "sharp_call_static" | "sharp_new"), _, passed) => {
+                let by = match *symbol {
+                    "sharp_call_static" => By::Static,
+                    "sharp_new" => By::New,
+                    _ => By::Function,
+                };
+                let parts = 1 + usize::from(matches!(by, By::Static));
+                let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
+                self.call_named(named.iter(), by, arguments, to)?;
+            }
+            Expression::Named(name, arguments) => {
+                self.call_named(std::iter::once(&**name), By::Object, arguments, to)?;
             }
             Expression::Allocate(class) => self.allocate(*class, to)?,
             Expression::New(class, constructor, arguments) => {
