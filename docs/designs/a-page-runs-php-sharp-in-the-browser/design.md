@@ -14,19 +14,17 @@ The goal's five results, and what gives each:
 1. A full stack app in PHP#, end to end        this design
 2. PHP# in the browser, as WebAssembly         this design
 3. A React package in a PHP# app               an-app-uses-packages-from-npm
-4. shadcn's components in a PHP# app           this design, in PHP#. Its React files run by 5
-5. Components written in React and in Svelte   an-app-uses-packages-from-npm
+4. shadcn's components in a PHP# app           this design, written in PHP#
+5. Components written in React and in Svelte   an-app-uses-packages-from-npm, as tags
 ```
-
-The two designs meet in one place: a view shows a React or Svelte component as a tag.
 
 > 1. OUR frontend SPA framework (sveltekit inspired & all that; all good)
 > 2. Using arbitrary JS/TS packages
 >
 > I like web assembly & we will vouch for that & lean into this 97% number.
 
-- **"OUR frontend SPA framework":** this design. npm packages have their own design.
-- **"lean into this 97% number":** the page needs only what every browser with WebAssembly has.
+- **"OUR frontend SPA framework":** this design. The npm design is the second.
+- **"97%":** the page needs only what every browser with WebAssembly has.
 
 > I want this to be ABSURDLY fast too btw. No compromises.
 
@@ -34,11 +32,11 @@ The two designs meet in one place: a view shows a React or Svelte component as a
 
 > makes this really incomplete
 
-- He wrote it about a list of what a single page app needs. `## Overlaps` says what of the longer list is left out.
+- He wrote it about a list of what a single page app needs. This design holds every line of it, tests that click through a page included.
 
 > Stop making stupid shit up for proposals
 
-- What stands here is in the goal, or is how SvelteKit does it. The rest is under **Left out**.
+- What stands here is in the goal or in SvelteKit.
 
 > just make sure those designs are extension of this discussion & I don't need to correct the same things I already did
 
@@ -47,19 +45,19 @@ The two designs meet in one place: a view shows a React or Svelte component as a
 ## Related requests
 
 - **12-12**, on views: "this seems best directionally", of components in their own files as Svelte has them, then "okay, the proposal is approved". Views keep that look, and only gain what runs in the browser.
-- **12-12:** "And we want to serve both server-side rendered usecases & typical SPA cases with this." On 12-24: "I'm not sold on running everything server rendered." A page that reacts runs in the browser, and the server only draws it first.
+- **12-24:** "I'm not sold on running everything server rendered." A page that reacts runs in the browser, and the server only draws it first.
 - **12-12:** "we DO need to have an API that a typescript client CAN use". Routes answer a React client as today.
+- **12-24:** "reimplementing shadcn sounds like a pain; it's acceptable if we gain major wins here but not ideal". The wins were measured on one page with a dialog, with Rust in PHP#'s place: a download of 10 KB, where shadcn's React files take 101 KB, and a dialog that opens in 1 ms, where theirs takes 5 to 6.
 - **12-24:** "the routing and folder structure are ours". `Routes` and `app/` stay.
-- **12-24:** "Remember the main goal of php# is to create an agentic programming language where the correct way to do things is the ONLY way to do things." Each rule below that refuses code names the one way to write it.
-- **12-24:** "we will wait for the native build for sure". This starts after `php-leaves-the-compiler`.
+- **12-24:** "the correct way to do things is the ONLY way to do things". Each rule below that refuses code names the one way to write it.
 
 ## Problem
 
-A developer wants an order list that filters while they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields or a server method's name. Every page that reacts to a click has this.
+A developer wants an order list that filters while they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields or a server method's name.
 
 ## Why
 
-One build checks the page, the browser's code and the server together, so a renamed server method stops the build and not a customer's click.
+One build checks the page and the server together, so a renamed server method stops the build and not a customer's click.
 
 ## Goal
 
@@ -75,22 +73,22 @@ A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its vie
 
 ## User's perspective
 
-- **They can** write a page that reacts, moves without a reload, and checks a form while it is filled in.
+- **They can** write a page that reacts, moves without a reload, and checks a form as it is filled in, and test it by clicking.
 - **They no longer** write JavaScript or an API client.
 - **Stays:** every app that exists, with its scripts and its links that load a page, until a view of it holds one of the three.
-- **They give up** nothing.
+- **They give up** a `<script>` in a page's body, once a view of the app holds one of the three. It would run on the first page only, so the build says to move it into `<head>`.
 
 ## UX
 
 On the page in `prototype/app.md`:
 
-1. The developer adds `@bind=@this.search` to the input and reads the orders with `@await (let orders = this.desk.matching(this.search))`.
-2. They save. The open page changes, and the typed text stays.
+1. The developer adds `@bind=@this.search` to the input, reads the orders with `@await`, and saves.
+2. The open page changes, and the typed text stays.
 3. They type "ada". Each key asks again, and the old rows stay until the new ones come.
 4. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
-5. They pick two orders and open the packing page, which has a layout of its own. The page changes with no reload, and it lists the two orders.
+5. They pick two orders and open the packing page, which lists them, with no reload.
 
-He approved the view's look on 12-12. What a view gains is new and goes to him in the Proposal. Each rule stands under `### API`, as the spec's own text.
+He approved the view's look on 12-12. What a view gains is new, and goes to him in the Proposal.
 
 UX.md: none, because the Module's User meets text and code only.
 
@@ -112,7 +110,7 @@ AFTER   a page's views, and the classes they use -> one compiler, one middle for
 ```
 
 - **A field write updates the page.** The compiler gives each expression in the markup the list of fields it reads. A write marks those fields, and the marked expressions run once the handler ends or awaits.
-- **`await` and a page's own file need no new browser feature.** A test program from an LLVM coroutine waited for JavaScript timers and gave the right sum. In another, two page files of 0.7 KB joined a running `app.wasm`, called it and changed one shared number.
+- **`await` and a page's own file work in today's browsers.** Two test programs show it: an LLVM coroutine waited for JavaScript timers, and two page files of 0.7 KB joined a running `app.wasm` and called it.
 
 The five questions:
 
@@ -224,6 +222,7 @@ Decision added:
  - A PHP# developer can skip a task when nothing it reads or writes changed.
  - A PHP# developer can list the project's tasks with their descriptions.
 +- A PHP# developer can see a save in the open page, with what was typed there kept. (not built)
++- A PHP# developer can test a page by clicking through it in a real browser. (not built)
  
  ## Data
  - A PHP# developer can add an empty migration.
@@ -256,20 +255,19 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
 +- `app/Web.css` is Tailwind's input. The build runs Tailwind's own program, pinned in `sharp.lock`, and adds the stylesheet to each page's `<head>`, and `page.js` to each page of an app with a page in the browser.
-+- `sharp add component dialog` writes the parts of shadcn's `dialog` into `app/Components/`, one file each. The app owns them, and `sharp` never writes them again. `prototype/components.md` lists all 59 with their parts, and what differs from shadcn's.
++- `sharp add component dialog` writes the parts of shadcn's `dialog` into `app/Components/`, one file each. The app owns them, and `sharp` never writes them again. `prototype/components.md` lists all 59 with their parts, and what differs from shadcn's. This is the one way to get a shadcn component into a view. shadcn's own command writes React files, and serves a folder of React components.
 +- `sharp add icon check` writes one of Lucide's icons, which shadcn uses, into `app/Components/Icons/`. A component brings the icons it draws.
 ```
 
 ```diff title="docs/spec.md, section 33, Views"
 +- **A page runs in the browser** when one of its views, or a component in them, holds `@on...`, `@bind` or `@await`. So does its layout, the component the page starts with.
-+- **A page with nothing to click** stays HTML from the server, so its views may still read the database. A layout that runs in the browser runs there too.
-+- **An app where no view holds one of the three** gets no script, and each of its pages is HTML, as before.
++- **Any other page** stays HTML from the server, so its views may still read the database. An app with only such pages gets no script.
 +- **What reaches the browser is decided by effects.** A page in the browser may call marked methods and use `Clock`, `Random` and `Console`. Any other effect is a compile error that says to move the call into a `[Query]` or a `[Command]`.
 +- **Only what a page reads is sent to it.** The compiler knows each field a view reads. A page that takes a `User` and prints its name gets the name, and the build leaves the other fields out of the answer. The same holds for what a `[Query]` returns.
 +- **`@onclick=@this.pay`, any event of the HTML standard.** The value is a method or a lambda that takes nothing, or the event. Copied from Blazor, as the views are.
 +- **`@bind=@this.search`** on an input, a select or a textarea writes the field on each change.
 +- **`@attributes`** on an element gives it every attribute and event its component was called with and doesn't take itself, checked by that element's table. Copied from Blazor.
-+- **`@key=@order.id`** ties a row to its item. A `@for` over rows that hold an input or a component with fields, and no `@key`, is a compile error, because typed text would move to another row.
++- **`@key=@order.id`** ties a row to its item. Rows that hold an input or a component with fields need it, or typed text would move to another row.
 +- **`@await (...) { } loading { } catch { }`** shows a value the server gives. Both later blocks are required.
 +  - The server waits for the answers before it sends a first page, so that page holds the data, and the browser doesn't ask for it again. SvelteKit sends the loading state there.
 +  - `loading` shows when a visitor moves to a page whose answer isn't there yet. While a new answer is on its way, the old one stays.
@@ -277,6 +275,7 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +- **A write to the value `@await` holds** shows at once, and lasts until the command ends. Then the new answer stands there, or the last one when the command threw.
 +- **`<form @onsubmit=@this.add>`** gives the method its parameter, built from the inputs. Each input's `name` is a field of that type. A message of the type's constructor shows in the `FieldError` beside its input, and the method runs only when there is none. A wrong name, or a field with no input, is a compile error.
 +- **A link** is `<a href>`, as today. In an app with a page that runs in the browser, each link to another page of the app changes the page with no reload, whichever layout that page has. The back button works, and the next page loads when the pointer rests on its link. Copied from SvelteKit. Any other link is the browser's own.
++- **`<script>`** in an app with a page that runs in the browser stands in the `<head>`, and runs once for each load. Anywhere else it is a compile error, because no link would run it again.
 +- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. The rest is replaced. Copied from SvelteKit.
 +- **`[Inject]` of a `scoped` class gives each open tab one,** which every view shares until the tab closes or reloads, as in Blazor. A write to its field updates each view that reads it. On the server it lives for one request, as before.
 +- **A `[Remote]` class that no `Routes.remote` maps** is a compile error, since the page would get a 404.
@@ -315,6 +314,28 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 
 - Sharp.Net, Sharp.Encoding, Sharp.Data.
 
+## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
+
+### Capabilities
+
+```diff
++- A PHP# developer can open a page of the app in a real browser, click, type and read it.
+```
+
+### Precedent
+
+- Playwright's `Page` and its locators, which wait until an element is there.
+
+### API
+
+```diff
++- `TestBrowser<Web>.open(path)` gives a `TestPage`: `button`, `link`, `field`, `text`, each with `click`, `fill` and `isVisible`.
+```
+
+### Depends on
+
+- Sharp.Net, and a headless Chrome that `sharp test` downloads once and pins.
+
 ## sharp-runtime, `sharp/runtime`
 
 ### Capabilities
@@ -330,9 +351,12 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 ### API
 
 ```diff
- - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `hash`, `url`, `clock`, `file`, `network` and `random`.
- - The values compiled code and these functions pass each other: `value` holds a `string`, a `List` and a closure, each one pointer to a counted object.
- - The functions compiled code calls: `console` writes a line to standard output, and `throw` ends the program with an exception.
+ - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `var`, `ini`, `memory`, `version` and `array`.
+ - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
+ - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object.
+ - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, or to PHP's output buffer when one is open, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other, and answers PHP's `gc_` functions. `builtin` holds PHP's functions as compiled code calls them.
+ - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
+ - A native web program links `web`, which holds the library and the server, and calls `sharp_serve` with the function that answers a request. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`.
 +- The same library for `wasm32-unknown-unknown`, without files, network and processes. The link keeps only the functions the page calls.
 ```
 
@@ -349,19 +373,19 @@ Decisions:
 
 Designs:
 
-- `php-leaves-the-compiler/design.md`: the native build this starts from.
+- `php-leaves-the-compiler/design.md`: "we will wait for the native build for sure", so this starts after it.
 
 ## Overlaps
 
-- **Left out,** because the goal doesn't ask for them: live updates of other visitors' pages, browser errors in the server's log, a check of images and fonts, and browser tests in `sharp test`.
-- `Sharp.Net.Form` reads a posted form, and a view's form builds the same type in the browser. Both read it through the type's `parse`, so its rules stand once.
+- **Left out,** because the goal doesn't ask for them: live updates of other visitors' pages, browser errors in the server's log, and a check of images and fonts.
+- `Sharp.Net.Form` reads a posted form through the type's `parse`, and so does a view's form in the browser.
 
 ## Plan
 
 1. The compiler writes `app.wasm` from a view with fields, `@onclick`, `@bind`, `@key` and `@await`.
 2. `[Remote]`, `[Query]`, `[Command]`, `Routes.remote`, a file for each page, and moving between pages.
 3. Forms, and queries that refresh after a command.
-4. Saves in the open page.
+4. Saves in the open page, and `TestBrowser`.
 5. Tailwind, then the components.
 
 The release turns it on once all five hold.
@@ -373,14 +397,12 @@ The release turns it on once all five hold.
 
 ## Done when
 
-- The app of `prototype/app.md` builds, and passes the clicks at its end in a headless Chrome.
+- The app of `prototype/app.md` builds, and `sharp test` passes the test at its end.
 - `browser.php` exits 0, which it does only when PHP# is below Svelte on each line: the download, 30 KB at Svelte, opening a dialog, 1.1 ms, a key in a search over 100,000 orders, 6 ms, and the public benchmark, 1.18.
 - One page downloads at most 1 KB more in an app of 200 pages than in an app of one.
 - The web projects PHP# tests today give the same HTML as before, byte for byte.
 
 ## Revisions
 
-- 6: only the goal's results, and SvelteKit's way to each.
-- 4: links between layouts.
-- 2: a whole app.
-- 1: the first.
+- 7: browser tests, what shadcn in PHP# wins, and where a `<script>` stands.
+- 6: only the goal's results.
