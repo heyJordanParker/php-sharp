@@ -442,6 +442,10 @@ enum Instruction {
     Unset {
         to: Register,
     },
+    /// Throws the object to the compiled code that runs the text.
+    Throw {
+        from: Register,
+    },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
         to: Register,
@@ -557,6 +561,8 @@ enum Fault {
     DivideByZero,
     /// An exception compiled code threw, which the runtime holds for the compiled code that runs this.
     Thrown,
+    /// A `throw` of what compiled code cannot catch: no object, or one of a class the text declares.
+    Uncatchable,
     /// A state no middle form the front writes reaches.
     Form,
     Output,
@@ -568,6 +574,7 @@ impl Fault {
             Fault::Overflow => "OverflowException",
             Fault::DivideByZero => "DivideByZeroException",
             Fault::Thrown => "An exception left the text",
+            Fault::Uncatchable => "A `throw` of an object no compiled `catch` can take yet",
             Fault::Form => "An instruction met a value of another type",
             Fault::Output => "The output can't be written",
         }
@@ -798,6 +805,10 @@ fn run_frames(
                     value!(to) = returned;
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
+                Instruction::Throw { from } => {
+                    let thrown = names::throw(value!(from).clone());
+                    return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
+                }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
                 }

@@ -436,6 +436,13 @@ impl Writer<'_> {
                 let (breaks, continues) = self.loops.last_mut().ok_or("A `break` in no loop")?;
                 if matches!(statement, Statement::Break) { breaks } else { continues }.push(jump);
             }
+            Statement::Throw(value) => {
+                let mark = self.next;
+                let from = self.take(File::Value)?;
+                self.write_to(value, Slot { file: File::Value, at: from })?;
+                self.instructions.push(Instruction::Throw { from });
+                self.next = mark;
+            }
             Statement::Return(Some(value)) => {
                 let file = self.file_of(value)?;
                 let value = self.operand(value)?;

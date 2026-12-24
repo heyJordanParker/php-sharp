@@ -26,6 +26,34 @@ use crate::mir::Type;
 /// The method the front names a class's maker, which a `new` of its name runs.
 pub(super) const MAKES: &[u8] = b"new object";
 
+/// The classes PHP itself declares to be thrown.
+const THROWN_BY_PHP: [&[u8]; 24] = [
+    b"Exception",
+    b"ErrorException",
+    b"RuntimeException",
+    b"LogicException",
+    b"JsonException",
+    b"InvalidArgumentException",
+    b"DomainException",
+    b"LengthException",
+    b"OutOfRangeException",
+    b"BadFunctionCallException",
+    b"BadMethodCallException",
+    b"RangeException",
+    b"OutOfBoundsException",
+    b"OverflowException",
+    b"UnderflowException",
+    b"UnexpectedValueException",
+    b"Error",
+    b"TypeError",
+    b"ValueError",
+    b"ArithmeticError",
+    b"AssertionError",
+    b"DivisionByZeroError",
+    b"ArgumentCountError",
+    b"CompileError",
+];
+
 /// The tag of an object, as sharp/runtime writes it.
 const OBJECT_TAG: u64 = 6;
 
@@ -53,8 +81,12 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let at = function.name.windows(2).position(|pair| pair == b"::")?;
         let taken = &function.locals[..function.parameters];
         let gives = function.returns.iter().all(|kind| casts(*kind) || *kind == Type::Object);
-        let accepted =
-            taken.iter().enumerate().all(|(index, kind)| casts(*kind) || (index == 0 && *kind == Type::Object));
+        // PHP's own exceptions take another as `?Throwable`, which the trampoline checks.
+        let thrown = function.name[at + 2..] == *MAKES && THROWN_BY_PHP.contains(&&function.name[..at]);
+        let accepted = taken
+            .iter()
+            .enumerate()
+            .all(|(index, kind)| casts(*kind) || (*kind == Type::Object && (index == 0 || thrown)));
         if function.asynchronous || !gives || !accepted {
             return None;
         }
@@ -174,6 +206,16 @@ pub(super) fn called<'context>(
         builder.position_at_end(kept);
         if *kind != Type::Object {
             values.push(builder.build_load(mixed, held, "")?.into());
+            continue;
+        }
+        if index > 0 {
+            let checks = module.get_function("sharp_throwable_or_null").unwrap_or_else(|| {
+                let signature = pointer.fn_type(&[mixed.into()], false);
+                module.add_function("sharp_throwable_or_null", signature, None)
+            });
+            let value = builder.build_load(mixed, held, "")?;
+            let object = builder.build_call(checks, &[value.into()], "")?.try_as_basic_value().basic();
+            values.push(object.ok_or(Failure::new("a runtime function gives no value"))?.into());
             continue;
         }
         let value = builder.build_load(mixed, held, "")?.into_struct_value();
