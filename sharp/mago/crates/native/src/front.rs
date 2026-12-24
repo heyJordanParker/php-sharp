@@ -1196,7 +1196,8 @@ impl<'program> Front<'program, '_> {
                     });
                 }
                 Statement::Interface(_) => {}
-                Statement::Use(_) | Statement::Module(_) => {}
+                // An `extern` line states effects, which the checker reads.
+                Statement::Use(_) | Statement::Module(_) | Statement::Extern(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
             }
         }
