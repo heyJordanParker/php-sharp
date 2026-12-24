@@ -700,6 +700,8 @@ impl Tables {
         }
         let mut ordered: Vec<_> = slots.iter().collect();
         ordered.sort_by_key(|(_, slot)| slot.index);
+        // The slots a case of an enum with data fills with its enum's methods, once every method has its signature.
+        let mut inherited: Vec<(usize, usize, Instance, Vec<u8>)> = Vec::new();
         for (index, instance) in instances.into_iter().enumerate() {
             let template = templates.get(&instance.class).ok_or_else(|| unknown(&instance.class))?;
             let id = mir::ClassId(index);
@@ -809,6 +811,14 @@ impl Tables {
                     continue;
                 }
                 let found = inheritance::implementation(&templates, &signatures, &instance, name);
+                if let Some(owner) = enum_of(&templates, &instance)
+                    && templates
+                        .get(&owner.class)
+                        .is_some_and(|owner| owner.methods.iter().any(|held| held.name == *name))
+                {
+                    inherited.push((index, slot.index, owner, name.clone()));
+                    continue;
+                }
                 let function = if let Some(method) = found {
                     method.id
                 } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
@@ -855,6 +865,11 @@ impl Tables {
             }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
+        }
+        for (class, slot, owner, name) in inherited {
+            let method = inheritance::implementation(&templates, &signatures, &owner, &name);
+            let method = method.ok_or_else(|| unknown(&name))?;
+            layouts[class].methods[slot] = Some(method.id);
         }
         let made = |held: &Instance| {
             let implements = |instance: &Instance| {
@@ -2557,9 +2572,6 @@ impl<'program> Front<'program, '_> {
         }
         let union = carries_data(class);
         if union {
-            if class.inheritance.is_some() {
-                return self.refuse(class.name, "An enum with data that names an interface");
-            }
             fields.push((b"#tag".to_vec(), Written::Value(Type::Int)));
         }
         let type_parameters = names_of(class.type_parameters);
@@ -2746,7 +2758,8 @@ impl<'program> Front<'program, '_> {
                 static_constructor: false,
                 methods,
                 defaults: Vec::new(),
-                implements: Vec::new(),
+                // A case is what its enum is, so it implements the enum's interfaces.
+                implements: self.heritage(class.inheritance, &type_parameters)?,
                 base: None,
                 constructs: false,
                 computes_value: false,
@@ -6495,6 +6508,14 @@ fn is_case(held: mir::Local, class: mir::ClassId, tag: i64) -> mir::Expression {
 }
 
 /// Whether a case of the enum `class` carries data.
+/// The enum with data that `instance` is a case of.
+fn enum_of(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Option<Instance> {
+    let end = instance.class.iter().rposition(|byte| *byte == b'\\')?;
+    let owner = templates.get(&instance.class[..end]).filter(|owner| owner.kind == Kind::Union)?;
+
+    Some(Instance { class: owner.key.clone(), arguments: instance.arguments.clone() })
+}
+
 /// Whether a backed struct holds its value: it has no field, and computes no `value`.
 fn holds_value(class: Item<'_>) -> bool {
     !class.members.iter().any(|member| match member {
