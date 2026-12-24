@@ -249,6 +249,10 @@ public final class SecondTests : BaseTests
 {
     [Test]
     public void own() { Expect.that(Count.next(2) == 3); }
+
+    // The runner calls public methods alone.
+    [Test]
+    private void hidden() { Expect.that(Count.next(2) == 4); }
 }
 `,
                 "tests/PlainTests.php": `<?php
