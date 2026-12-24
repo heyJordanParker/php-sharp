@@ -14,6 +14,7 @@ use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
+use mago_syntax::error::ParseError;
 use mago_syntax::parser::parse_file_content;
 
 use super::BUILT_IN;
@@ -45,6 +46,43 @@ pub struct Script {
     pub variables: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
+}
+
+/// The words PHP reads as tokens of their own, which its `ParseError` calls no identifier.
+const RESERVED: [&str; 72] = [
+    "abstract", "and", "array", "as", "break", "callable", "case", "catch", "class", "clone", "const", "continue",
+    "declare", "default", "die", "do", "echo", "else", "elseif", "empty", "enddeclare", "endfor", "endforeach",
+    "endif", "endswitch", "endwhile", "eval", "exit", "extends", "final", "finally", "fn", "for", "foreach",
+    "function", "global", "goto", "if", "implements", "include", "include_once", "instanceof", "insteadof",
+    "interface", "isset", "list", "match", "namespace", "new", "or", "print", "private", "protected", "public",
+    "readonly", "require", "require_once", "return", "static", "switch", "throw", "trait", "try", "unset", "use",
+    "var", "while", "xor", "yield", "__halt_compiler", "__class__", "__dir__",
+];
+
+/// The message of PHP's `ParseError` for a source that does not parse, as far as the token it did not expect. PHP also
+/// says for some tokens which ones it expected.
+#[must_use]
+pub fn parse_error(file: &str, source: &[u8]) -> Option<String> {
+    let arena = LocalArena::new();
+    let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
+    let token = match program.errors.first()? {
+        ParseError::UnexpectedToken(_, token, _) => String::from_utf8_lossy(token).into_owned(),
+        _ => return Some("syntax error, unexpected end of file".to_owned()),
+    };
+    let first = token.chars().next().unwrap_or_default();
+    let what = match first {
+        '$' if token.len() > 1 => format!("variable \"{token}\""),
+        '0'..='9' if token.contains('.') => format!("floating-point number \"{token}\""),
+        '0'..='9' => format!("integer \"{token}\""),
+        '\'' => format!("single-quoted string \"{}\"", token.trim_matches('\'')),
+        '"' => format!("double-quoted string \"{}\"", token.trim_matches('"')),
+        _ if (first.is_alphabetic() || first == '_') && !RESERVED.contains(&token.to_ascii_lowercase().as_str()) => {
+            format!("identifier \"{token}\"")
+        }
+        _ => format!("token \"{token}\""),
+    };
+
+    Some(format!("syntax error, unexpected {what}"))
 }
 
 /// Whether the program that runs a text has a class of the name that the text can make objects of.
