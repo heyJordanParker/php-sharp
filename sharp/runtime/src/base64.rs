@@ -25,6 +25,12 @@ pub fn base64_encode(data: &[u8]) -> Vec<u8> {
         return unsafe { neon::encode(data) };
     }
 
+    #[cfg(target_arch = "x86_64")]
+    if data.len() >= avx512::ENCODED && avx512::usable() {
+        // SAFETY: the processor has the features `usable` asks for.
+        return unsafe { avx512::encode(data) };
+    }
+
     STANDARD.encode_type::<Vec<u8>>(data)
 }
 
@@ -37,6 +43,14 @@ pub fn base64_decode(text: &[u8]) -> Option<Vec<u8>> {
         // Whole blocks of digits leave no state behind, so the rest reads as a text of its own.
         // SAFETY: every aarch64 target has NEON.
         let (mut decoded, read) = unsafe { neon::decode(text) };
+        decoded.extend_from_slice(&decode_short(&text[read..])?);
+
+        return Some(decoded);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if text.len() >= avx512::ENCODED && avx512::usable() {
+        // SAFETY: the processor has the features `usable` asks for.
+        let (mut decoded, read) = unsafe { avx512::decode(text) };
         decoded.extend_from_slice(&decode_short(&text[read..])?);
 
         return Some(decoded);
@@ -142,6 +156,122 @@ mod neon {
             );
             // SAFETY: the store writes the 48 bytes of `written`.
             unsafe { vst3q_u8(written.as_mut_ptr().cast(), bytes) };
+            blocks += 1;
+        }
+        // SAFETY: the loop wrote that many blocks.
+        unsafe { decoded.set_len(blocks * DECODED) };
+
+        (decoded, blocks * ENCODED)
+    }
+}
+
+/// The blocks of ext/standard/base64.c's AVX-512 VBMI loop: 64 digits at a time, which hold 48 bytes.
+#[cfg(target_arch = "x86_64")]
+mod avx512 {
+    use std::arch::x86_64::_mm512_cmpge_epu8_mask;
+    use std::arch::x86_64::_mm512_loadu_si512;
+    use std::arch::x86_64::_mm512_madd_epi16;
+    use std::arch::x86_64::_mm512_maddubs_epi16;
+    use std::arch::x86_64::_mm512_mask_storeu_epi8;
+    use std::arch::x86_64::_mm512_movepi8_mask;
+    use std::arch::x86_64::_mm512_multishift_epi64_epi8;
+    use std::arch::x86_64::_mm512_permutex2var_epi8;
+    use std::arch::x86_64::_mm512_permutexvar_epi8;
+    use std::arch::x86_64::_mm512_set1_epi8;
+    use std::arch::x86_64::_mm512_set1_epi32;
+    use std::arch::x86_64::_mm512_set1_epi64;
+    use std::arch::x86_64::_mm512_storeu_si512;
+
+    use base64_simd::STANDARD;
+
+    use super::ALPHABET;
+    use super::DIGITS;
+
+    pub(super) const DECODED: usize = 48;
+    pub(super) const ENCODED: usize = 64;
+
+    /// The bytes of each 3 of 48, in the order each 4 of the 64 take their 6 bits from.
+    const SPLIT: [u8; 64] = {
+        let mut split = [0; 64];
+        let (mut at, mut first) = (0, 0);
+        while at < split.len() {
+            [split[at], split[at + 1], split[at + 2], split[at + 3]] = [first + 1, first, first + 2, first + 1];
+            (at, first) = (at + 4, first + 3);
+        }
+
+        split
+    };
+
+    /// The bytes 16 joined 24-bit words hold, in order, out of the 64 that hold them.
+    const PACKED: [u8; 64] = {
+        let mut packed = [0; 64];
+        let (mut at, mut first) = (0, 0);
+        while at < 48 {
+            [packed[at], packed[at + 1], packed[at + 2]] = [first + 2, first + 1, first];
+            (at, first) = (at + 3, first + 4);
+        }
+
+        packed
+    };
+
+    pub(super) fn usable() -> bool {
+        is_x86_feature_detected!("avx512vbmi") && is_x86_feature_detected!("avx512bw")
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+    pub(super) fn encode(data: &[u8]) -> Vec<u8> {
+        let mut encoded = Vec::with_capacity(data.len().div_ceil(3) * 4);
+        // SAFETY: the table holds the 64 bytes read.
+        let split = unsafe { _mm512_loadu_si512(SPLIT.as_ptr().cast()) };
+        // SAFETY: as above.
+        let alphabet = unsafe { _mm512_loadu_si512(ALPHABET.as_ptr().cast()) };
+        let shifts = _mm512_set1_epi64(0x3036_242A_1016_040A);
+        let mut rest = data;
+        let mut blocks = 0;
+        for written in encoded.spare_capacity_mut().as_chunks_mut::<ENCODED>().0 {
+            // A block takes 48 bytes, and its load reads 64.
+            let Some(block) = rest.first_chunk::<ENCODED>() else { break };
+            // SAFETY: the load reads the block's 64 bytes.
+            let bytes = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+            let six = _mm512_multishift_epi64_epi8(shifts, _mm512_permutexvar_epi8(split, bytes));
+            let characters = _mm512_permutexvar_epi8(six, alphabet);
+            // SAFETY: the store writes the 64 bytes of `written`.
+            unsafe { _mm512_storeu_si512(written.as_mut_ptr().cast(), characters) };
+            rest = &rest[DECODED..];
+            blocks += 1;
+        }
+        // SAFETY: the loop wrote that many blocks.
+        unsafe { encoded.set_len(blocks * ENCODED) };
+        encoded.extend_from_slice(&STANDARD.encode_type::<Vec<u8>>(rest));
+
+        encoded
+    }
+
+    /// The bytes of the blocks `text` starts with that hold digits alone, and how much of `text` they are.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+    pub(super) fn decode(text: &[u8]) -> (Vec<u8>, usize) {
+        let mut decoded = Vec::with_capacity(text.len() / 4 * 3);
+        // SAFETY: the table holds 256 bytes, of which this reads the first 64.
+        let low = unsafe { _mm512_loadu_si512(DIGITS.as_ptr().cast()) };
+        // SAFETY: as above, the next 64.
+        let high = unsafe { _mm512_loadu_si512(DIGITS[64..].as_ptr().cast()) };
+        // SAFETY: the table holds the 64 bytes read.
+        let packed = unsafe { _mm512_loadu_si512(PACKED.as_ptr().cast()) };
+        let mut blocks = 0;
+        let places = decoded.spare_capacity_mut().as_chunks_mut::<DECODED>().0;
+        for (block, written) in text.as_chunks::<ENCODED>().0.iter().zip(places) {
+            // SAFETY: the load reads the block's 64 characters.
+            let characters = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+            // The permute takes 7 bits of a character, so one of 128 or more is refused by its own high bit.
+            let digits = _mm512_permutex2var_epi8(low, characters, high);
+            if _mm512_movepi8_mask(characters) | _mm512_cmpge_epu8_mask(digits, _mm512_set1_epi8(64)) != 0 {
+                break;
+            }
+            let twelve = _mm512_maddubs_epi16(digits, _mm512_set1_epi32(0x0140_0140));
+            let words = _mm512_madd_epi16(twelve, _mm512_set1_epi32(0x0001_1000));
+            let bytes = _mm512_permutexvar_epi8(packed, words);
+            // SAFETY: the store writes the first 48 bytes, which `written` holds.
+            unsafe { _mm512_mask_storeu_epi8(written.as_mut_ptr().cast(), (1 << DECODED) - 1, bytes) };
             blocks += 1;
         }
         // SAFETY: the loop wrote that many blocks.
