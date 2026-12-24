@@ -1,4 +1,4 @@
-# A PHP# developer writes a whole web app in PHP#, the part in the browser included
+# PHP#'s SPA framework: SvelteKit's model, compiled to WebAssembly
 
 ## Request
 
@@ -6,7 +6,19 @@ The language owner, 12-24:
 
 > I want to write full stack apps on php# end to end, natively
 
-- **"full stack apps on php# end to end":** a view's `@code` runs in the browser, and calls the server's methods by name. `prototype/app.md` is one app written whole this way, with sign-in, three pages and links.
+- **"full stack apps on php# end to end":** a view's `@code` runs in the browser, and calls the server's methods by name. `prototype/app.md` is one app written this way.
+
+The goal's five results, and what gives each:
+
+```text
+1. A full stack app in PHP#, end to end        this design
+2. PHP# in the browser, as WebAssembly         this design
+3. A React package in a PHP# app               an-app-uses-packages-from-npm
+4. shadcn's components in a PHP# app           this design, in PHP#. Its React files run by 5
+5. Components written in React and in Svelte   an-app-uses-packages-from-npm
+```
+
+The two designs meet in one place: a view shows a React or Svelte component as a tag.
 
 > 1. OUR frontend SPA framework (sveltekit inspired & all that; all good)
 > 2. Using arbitrary JS/TS packages
@@ -22,7 +34,11 @@ The language owner, 12-24:
 
 > makes this really incomplete
 
-- He wrote it about a list of what a single page app needs. Each line of the longer list he then read has its rule under `### API`.
+- He wrote it about a list of what a single page app needs. `## Overlaps` says what of the longer list is left out.
+
+> Stop making stupid shit up for proposals
+
+- What stands here is in the goal, or is how SvelteKit does it. The rest is under **Left out**.
 
 > just make sure those designs are extension of this discussion & I don't need to correct the same things I already did
 
@@ -59,10 +75,10 @@ A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its vie
 
 ## User's perspective
 
-- **They can** write a page that reacts, moves without a reload, checks a form while it is filled in, and shows another user's change.
+- **They can** write a page that reacts, moves without a reload, and checks a form while it is filled in.
 - **They no longer** write JavaScript or an API client.
 - **Stays:** every app that exists, with its scripts and its links that load a page, until a view of it holds one of the three.
-- **They give up** a `<script>` in the middle of a page, once a view holds one of the three. The 3% of visitors without WebAssembly see each page with its data and follow its links, and its buttons do nothing.
+- **They give up** nothing.
 
 ## UX
 
@@ -72,8 +88,7 @@ On the page in `prototype/app.md`:
 2. They save. The open page changes, and the typed text stays.
 3. They type "ada". Each key asks again, and the old rows stay until the new ones come.
 4. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
-5. A colleague signed in as the same staff adds an order in another browser. It appears in the list.
-6. They pick two orders and open the packing page, which has a layout of its own. The page changes with no reload, and it lists the two orders.
+5. They pick two orders and open the packing page, which has a layout of its own. The page changes with no reload, and it lists the two orders.
 
 He approved the view's look on 12-12. What a view gains is new and goes to him in the Proposal. Each rule stands under `### API`, as the spec's own text.
 
@@ -89,7 +104,6 @@ AFTER   a page's views, and the classes they use -> one compiler, one middle for
           +-> native code: the server
           |     Routes       HTML first, then only the page's name and what it reads
           |     Remote       a marked method, behind the filters of its group
-          |     LiveUpdates  tells open pages which event was raised
           |        ^ calls by name
           +-> WebAssembly: the browser
                 app.wasm     the runtime functions, and views that several pages use
@@ -104,7 +118,7 @@ The five questions:
 
 1. One Precedent, SvelteKit. A view keeps Blazor's look, approved before.
 2. Each Module's Precedent holds.
-3. The facts are one source per view, one mark per method the browser may call, one place that maps it, and one event that says its data changed.
+3. The facts are one source per view, one mark per method the browser may call, and one place that maps it.
 4. Today's Architecture supports it: views are classes, effects say what code touches, and the middle form serves a second target.
 5. A read is `[Query]`, a write is `[Command]`.
 
@@ -166,6 +180,7 @@ Decision added:
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
  - A PHP# developer can have a project's laws proven.
+ - A PHP# developer can see the smallest value tried that breaks a law. (not built)
  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
  - A PHP# developer can write checks of their own, which run in every build.
@@ -185,7 +200,6 @@ Decision added:
 +- A PHP# developer can write what a page does in the browser in PHP#. (not built)
 +- A PHP# developer can have the build refuse a page that reaches the database, a file or a secret from the browser. (not built)
 +- A PHP# developer can style a page with Tailwind's classes. (not built)
-+- A PHP# developer can have the build refuse an image or a font a page names and the project lacks. (not built)
 +- A PHP# developer can add any of shadcn's components to a project, and change its code. (not built)
 +- A PHP# developer can keep a page's frame, and what was typed or opened in it, while the visitor moves between pages. (not built)
  
@@ -210,7 +224,6 @@ Decision added:
  - A PHP# developer can skip a task when nothing it reads or writes changed.
  - A PHP# developer can list the project's tasks with their descriptions.
 +- A PHP# developer can see a save in the open page, with what was typed there kept. (not built)
-+- A PHP# developer can test a page by clicking through it in a real browser. (not built)
  
  ## Data
  - A PHP# developer can add an empty migration.
@@ -261,17 +274,13 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +  - The server waits for the answers before it sends a first page, so that page holds the data, and the browser doesn't ask for it again. SvelteKit sends the loading state there.
 +  - `loading` shows when a visitor moves to a page whose answer isn't there yet. While a new answer is on its way, the old one stays.
 +  - `catch` shows when the method throws or its filter refuses the visitor.
-+- **A write to the value `@await` holds** shows at once, and lasts until the command ends. Then the new answer stands there, or the last one when the command threw or raised no event.
++- **A write to the value `@await` holds** shows at once, and lasts until the command ends. Then the new answer stands there, or the last one when the command threw.
 +- **`<form @onsubmit=@this.add>`** gives the method its parameter, built from the inputs. Each input's `name` is a field of that type. A message of the type's constructor shows in the `FieldError` beside its input, and the method runs only when there is none. A wrong name, or a field with no input, is a compile error.
 +- **A link** is `<a href>`, as today. In an app with a page that runs in the browser, each link to another page of the app changes the page with no reload, whichever layout that page has. The back button works, and the next page loads when the pointer rests on its link. Copied from SvelteKit. Any other link is the browser's own.
 +- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. The rest is replaced. Copied from SvelteKit.
 +- **`[Inject]` of a `scoped` class gives each open tab one,** which every view shares until the tab closes or reloads, as in Blazor. A write to its field updates each view that reads it. On the server it lives for one request, as before.
-+- **`<script>`** in an app with such a page stands in the `<head>`, and runs once for each load. Anywhere else it is a compile error, because it wouldn't run again when the page changes.
-+- **An error in the browser** that no `catch` takes reaches the app's `Logger` with the PHP# file and line.
 +- **A `[Remote]` class that no `Routes.remote` maps** is a compile error, since the page would get a 404.
 +- **A `[Query]` or a `[Command]` whose parameter or result can't be written as JSON** is a compile error.
-+- **An `<img src="/x.png">` that `public/` doesn't hold** is a compile error. The build writes the file's width and height on the rest, so the page doesn't jump.
-+- **A font** is an `@font-face` in `app/Web.css`. A file `public/` doesn't hold is a compile error. The build loads the font with the page, and gives the font shown before it the same measures, so no line moves.
 +- **An icon** is a component, as `<Check class="size-4" />`, so one the app lacks is a compile error. Its size is in the markup.
 ```
 
@@ -286,13 +295,11 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 ```diff
 +- A PHP# developer can call a server method from the browser by its name.
 +- A PHP# developer can choose which methods the browser may call, and behind which sign-in.
-+- A PHP# developer can see one user's change in every open page.
-+- A PHP# developer can read in the app's log what failed in a visitor's browser.
 ```
 
 ### Precedent
 
-- SvelteKit's remote functions: `query`, `command`, `form` and `query.live`. Deviations: attributes mark them, and an event says which answers changed, in place of a list at each call.
+- SvelteKit's remote functions: `query`, `command` and `form`. Deviations: attributes mark them, and a command refreshes every query of the page, as `form` does there. There a command names each query it refreshes, and a forgotten one stays old.
 
 ### API
 
@@ -300,39 +307,13 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +- `[Remote("/desk")]` on a class, `[Query]` and `[Command]` on its methods.
 +- **The browser never sees a server class.** For a view, `[Inject] OrderDesk` is a class with the same marked methods, each of which sends a request. The build writes it.
 +- **A method knows its visitor as every service does today:** its class takes `HttpContext`, or a `scoped` service built on it, as `CurrentStaff` in the example. The first page is drawn through the same filters with the visitor's own request, so it shows nothing that the browser couldn't ask for.
-+- `[Query(refreshOn: [typeof(OrdersChanged)])]` asks again when that event is raised. This is the only thing that refreshes an answer.
-+  - `when: nameof(OrderDesk.isMine)` names a method that takes the event and says whether it concerns this visitor. The server runs it for each open page, and only a page it says yes for asks again.
-+  - The page that ran the command gets the new answers inside the command's own answer. Every other open page that shows one asks for it.
-+  - A `[Command]` that uses the database and raises no event is a compile error, since open pages would stay old. One that changes nothing is a `[Query]`.
++- **After a `[Command]`, every `[Query]` the page shows is asked again,** and the answers come back in the command's own response, as after a `form` in SvelteKit.
 +- `Routes.remote(desk)`, in `Sharp.Net`, maps a `[Remote]` class inside a group. A filter that answers with a redirect, as to a sign-in page, sends the visitor there.
-+- `LiveUpdates`, with `SystemLiveUpdates` for one server, and `RedisLiveUpdates` and `PostgresLiveUpdates` for several, bound as `Cache` and `Locks` are.
 ```
 
 ### Depends on
 
 - Sharp.Net, Sharp.Encoding, Sharp.Data.
-
-## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
-
-### Capabilities
-
-```diff
-+- A PHP# developer can open a page of the app in a real browser, click, type and read it.
-```
-
-### Precedent
-
-- Playwright's `Page` and its locators, which wait until an element is there.
-
-### API
-
-```diff
-+- `TestBrowser<Web>.open(path)` gives a `TestPage`: `button`, `link`, `field`, `text`, each with `click`, `fill` and `isVisible`.
-```
-
-### Depends on
-
-- Sharp.Net, and a headless Chrome that `sharp test` downloads once and pins.
 
 ## sharp-runtime, `sharp/runtime`
 
@@ -364,7 +345,7 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 Decisions:
 
 - `106-the-browser-runs-webassembly.md`: WebAssembly, and a framework of PHP#'s own.
-- `049-events.md`: `emit`, which a command uses to say what changed. `on` keeps its one meaning.
+- `049-events.md`: `on` keeps its one meaning.
 
 Designs:
 
@@ -372,14 +353,15 @@ Designs:
 
 ## Overlaps
 
+- **Left out,** because the goal doesn't ask for them: live updates of other visitors' pages, browser errors in the server's log, a check of images and fonts, and browser tests in `sharp test`.
 - `Sharp.Net.Form` reads a posted form, and a view's form builds the same type in the browser. Both read it through the type's `parse`, so its rules stand once.
 
 ## Plan
 
 1. The compiler writes `app.wasm` from a view with fields, `@onclick`, `@bind`, `@key` and `@await`.
 2. `[Remote]`, `[Query]`, `[Command]`, `Routes.remote`, a file for each page, and moving between pages.
-3. Forms, and answers that refresh on an event.
-4. Saves in the open page, `TestBrowser`, and errors in the log.
+3. Forms, and queries that refresh after a command.
+4. Saves in the open page.
 5. Tailwind, then the components.
 
 The release turns it on once all five hold.
@@ -387,19 +369,18 @@ The release turns it on once all five hold.
 ## Verification
 
 - **The compiler:** the spec's view examples run in a headless Chrome, Firefox and Safari, and each prints what the native build prints.
-- **Speed:** `browser.php`, new beside `benchmark/speed.php`, times the order desk and the public benchmark in PHP# and in Svelte, in one run.
+- **Speed:** `browser.php`, new beside `benchmark/speed.php`, times that app and the public benchmark in PHP# and in Svelte, in one run.
 
 ## Done when
 
-- The order desk of `prototype/app.md` builds and its test passes, by `sharp test`.
+- The app of `prototype/app.md` builds, and passes the clicks at its end in a headless Chrome.
 - `browser.php` exits 0, which it does only when PHP# is below Svelte on each line: the download, 30 KB at Svelte, opening a dialog, 1.1 ms, a key in a search over 100,000 orders, 6 ms, and the public benchmark, 1.18.
 - One page downloads at most 1 KB more in an app of 200 pages than in an app of one.
-- With 1,000 open pages of 1,000 visitors, one visitor's change runs one query.
 - The web projects PHP# tests today give the same HTML as before, byte for byte.
 
 ## Revisions
 
+- 6: only the goal's results, and SvelteKit's way to each.
 - 4: links between layouts.
-- 3: icons, fonts.
 - 2: a whole app.
 - 1: the first.
