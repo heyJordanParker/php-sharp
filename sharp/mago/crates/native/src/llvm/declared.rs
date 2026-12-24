@@ -14,6 +14,7 @@ use inkwell::values::PointerValue;
 use crate::llvm::Failure;
 use crate::llvm::signature;
 use crate::llvm::value_type;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::FunctionId;
@@ -21,6 +22,12 @@ use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
+
+/// The method the front names a class's maker, which a `new` of its name runs.
+pub(super) const MAKES: &[u8] = b"new object";
+
+/// The tag of an object, as sharp/runtime writes it.
+const OBJECT_TAG: u64 = 6;
 
 /// A method the text can call, and the wrapper that takes its arguments as values of any type.
 pub(super) struct Wrapper {
@@ -38,17 +45,20 @@ fn boxed(kind: Type, value: Expression) -> Expression {
     if kind == Type::Mixed { value } else { Expression::Boxed(kind, Box::new(value)) }
 }
 
-/// The wrapper of each static method whose values cast.
+/// The wrapper of each method whose values cast. An object is passed only first, as the one a method is called on.
 pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
     let wrapper = |(place, function): (usize, &Function)| {
         let at = function.name.windows(2).position(|pair| pair == b"::")?;
         let taken = &function.locals[..function.parameters];
-        if function.asynchronous || !taken.iter().chain(&function.returns).all(|kind| casts(*kind)) {
+        let gives = function.returns.iter().all(|kind| casts(*kind) || *kind == Type::Object);
+        let accepted =
+            taken.iter().enumerate().all(|(index, kind)| casts(*kind) || (index == 0 && *kind == Type::Object));
+        if function.asynchronous || !gives || !accepted {
             return None;
         }
         let arguments = taken.iter().enumerate().map(|(index, kind)| {
-            let given = Expression::Local(Local(index));
-            if *kind == Type::Mixed { given } else { Expression::Cast(*kind, Box::new(given)) }
+            let held = Expression::Local(Local(index));
+            if matches!(kind, Type::Mixed | Type::Object) { held } else { Expression::Cast(*kind, Box::new(held)) }
         });
         let call = Expression::Call(FunctionId(place), arguments.collect());
         let body = match function.returns {
@@ -62,7 +72,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             function: Function {
                 name: [b"named.", function.name.as_slice()].concat(),
                 parameters: function.parameters,
-                locals: vec![Type::Mixed; function.parameters],
+                locals: taken.iter().map(|kind| given(*kind)).collect(),
                 returns: Some(Type::Mixed),
                 asynchronous: false,
                 body,
@@ -73,17 +83,47 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
     program.functions.iter().enumerate().filter_map(wrapper).collect()
 }
 
+/// The type a wrapper takes a parameter of the type as.
+fn given(kind: Type) -> Type {
+    if kind == Type::Object { Type::Object } else { Type::Mixed }
+}
+
+/// What reads each property of a class as a value of any type, for each whose type boxes to one.
+pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)> {
+    let Some(held) = program.classes.get(class) else {
+        return Vec::new();
+    };
+    let reads = held.fields.iter().enumerate().filter(|(_, kind)| casts(**kind) || **kind == Type::Object);
+
+    reads
+        .map(|(at, kind)| {
+            let object = Expression::Local(Local(0));
+            let field = Expression::Field(Box::new(object), ClassId(class), at);
+            let function = Function {
+                name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+                parameters: 1,
+                locals: vec![Type::Object],
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                body: vec![Statement::Return(Some(boxed(*kind, field)))],
+            };
+
+            (at, function)
+        })
+        .collect()
+}
+
 /// The wrapper's function, before its body is written.
 pub(super) fn declared<'context>(
     context: &'context Context,
     module: &Module<'context>,
-    wrapper: &Wrapper,
+    function: &Function,
 ) -> FunctionValue<'context> {
-    let mixed = value_type(context, Type::Mixed);
-    let parameters = vec![mixed.into(); wrapper.function.parameters];
+    let taken = &function.locals[..function.parameters];
+    let parameters: Vec<_> = taken.iter().map(|kind| value_type(context, *kind).into()).collect();
     let signature = signature(context, Some(Type::Mixed), &parameters);
 
-    module.add_function(&String::from_utf8_lossy(&wrapper.function.name), signature, Some(Linkage::Internal))
+    module.add_function(&String::from_utf8_lossy(&function.name), signature, Some(Linkage::Internal))
 }
 
 /// The function the table calls: it copies what the array holds, null past its end, and runs the wrapper.
@@ -91,21 +131,21 @@ pub(super) fn called<'context>(
     context: &'context Context,
     module: &Module<'context>,
     wrapper: FunctionValue<'context>,
-    parameters: u32,
+    taken: &[Type],
     uncaught: FunctionValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
     let mixed = value_type(context, Type::Mixed);
-    let taken = [pointer.into(), pointer.into(), integer.into()];
+    let table = [pointer.into(), pointer.into(), integer.into()];
     let function =
-        module.add_function("called", mixed.into_struct_type().fn_type(&taken, false), Some(Linkage::Internal));
+        module.add_function("called", mixed.into_struct_type().fn_type(&table, false), Some(Linkage::Internal));
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(function, "entry"));
     let arguments = function.get_nth_param(1).ok_or(Failure::new("a function has no parameter"))?;
     let count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
     let mut values = Vec::new();
-    for index in 0..parameters {
+    for (index, kind) in (0u32..).zip(taken) {
         let held = builder.build_alloca(mixed, "argument")?;
         builder.build_store(held, mixed.const_zero())?;
         let given = context.append_basic_block(function, "given");
@@ -120,7 +160,25 @@ pub(super) fn called<'context>(
         builder.build_store(held, value)?;
         builder.build_unconditional_branch(kept)?;
         builder.position_at_end(kept);
-        values.push(builder.build_load(mixed, held, "")?.into());
+        if *kind != Type::Object {
+            values.push(builder.build_load(mixed, held, "")?.into());
+            continue;
+        }
+        let value = builder.build_load(mixed, held, "")?.into_struct_value();
+        let word = builder.build_extract_value(value, 0, "")?.into_int_value();
+        let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
+        let is = builder.build_int_compare(IntPredicate::EQ, tag, integer.const_int(OBJECT_TAG, false), "")?;
+        let object = context.append_basic_block(function, "object");
+        let other = context.append_basic_block(function, "other");
+        builder.build_conditional_branch(is, object, other)?;
+        builder.position_at_end(other);
+        let stops = module
+            .get_function("sharp_not_object")
+            .unwrap_or_else(|| module.add_function("sharp_not_object", context.void_type().fn_type(&[], false), None));
+        builder.build_call(stops, &[], "")?;
+        builder.build_unreachable()?;
+        builder.position_at_end(object);
+        values.push(builder.build_int_to_ptr(word, pointer, "")?.into());
     }
     let result = builder.build_call(wrapper, &values, "")?.try_as_basic_value().basic();
     let pair = result.ok_or(Failure::new("a function gives no result"))?.into_struct_value();
@@ -133,6 +191,27 @@ pub(super) fn called<'context>(
     builder.build_call(uncaught, &[thrown.into()], "")?;
     builder.build_unreachable()?;
     builder.position_at_end(returns);
+    builder.build_return(Some(&builder.build_extract_value(pair, 0, "")?))?;
+
+    Ok(function.as_global_value().as_pointer_value())
+}
+
+/// What the table reads a property with: the reader releases the object it takes, so it gets a holder of its own.
+pub(super) fn read<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    reader: FunctionValue<'context>,
+    retain: FunctionValue<'context>,
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let mixed = value_type(context, Type::Mixed).into_struct_type();
+    let function = module.add_function("reads", mixed.fn_type(&[pointer.into()], false), Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let object = function.get_nth_param(0).ok_or(Failure::new("a function has no parameter"))?;
+    builder.build_call(retain, &[object.into()], "")?;
+    let result = builder.build_call(reader, &[object.into()], "")?.try_as_basic_value().basic();
+    let pair = result.ok_or(Failure::new("a function gives no result"))?.into_struct_value();
     builder.build_return(Some(&builder.build_extract_value(pair, 0, "")?))?;
 
     Ok(function.as_global_value().as_pointer_value())
