@@ -6608,6 +6608,7 @@ fn operator_of(operator: BinaryOperator<'_>) -> Option<mir::Binary> {
         BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
         BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
         BinaryOperator::Spaceship(_) => mir::Binary::Compare,
+        BinaryOperator::Exponentiation(_) => mir::Binary::Power,
         BinaryOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
         BinaryOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
         BinaryOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
