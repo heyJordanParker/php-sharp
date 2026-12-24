@@ -12,6 +12,10 @@ The language owner, 12-24:
 
 - A React component is a tag in a view. The developer's own components are PHP# views.
 
+> I also want to be able to write in Svelte and React and use shadcn in php#
+
+- A folder of the developer's own React, Svelte or Vue files is a dependency too, and shadcn's command writes into it as in any React project.
+
 > Also how would non-element packages work? Zod? a helper library? we want broad support
 > (might not be perfect)
 
@@ -27,7 +31,7 @@ The language owner, 12-24:
 
 > Okay so Bun isn't particularly useful. And imports work. The big picture makes sense.
 
-- Bun packs the packages and runs them on the server, as the discussion says. PHP#'s own code never touches it.
+- PHP#'s own code never touches Bun. Only npm packages run in it.
 
 ## Related requests
 
@@ -58,23 +62,23 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page, and on the server it runs in a second program beside the app.
+`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. On the server it runs in one second program beside the app, which also draws the tags of a first page.
 
 ## User's perspective
 
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** on what a package needs and its place lacks. One that opens files fails in the browser, and one that draws fails on the server.
+- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder.
 
 ## UX
 
 The case from the Problem, on `prototype/app.md`:
 
-1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9 and 3 packages it needs."
+1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9 and 3 packages it needs." and "It has a stylesheet. Add `@import "react-day-picker/style.css";` to app/Web.css."
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo in an attribute is a compile error with the name that fits.
-3. They save, and the calendar stands in the open page.
-4. A click on a day calls `pick` with an `Instant`.
+3. They save, and the calendar stands in the open page, with its look.
+4. A click on a day calls `pick` with a `Date`, the day that was clicked in every time zone.
 5. In a handler, `DateFns.addBusinessDays(paid, 5)` gives the same day as in the page.
 
 He saw the tag, the calls and the table under `### API` in the discussion, and wrote "imports work". The Proposal shows them again with the app whole.
@@ -96,22 +100,20 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
 
 - **It is the importer of `packages-in-other-languages` with a fourth reader.** The mapping, the declarations and the list of what stays out are its own. npm adds the TypeScript reader and the two places a package runs.
 - **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job, a `[Query]` or a `[Command]` calls it on the server.
-- **An object with methods stays in JavaScript,** and PHP# holds a number that names it. It is let go with the PHP# object.
-- **Tags of one framework inside each other are one tree,** so two packages that share data find each other. PHP# content inside a tag gets an element of its own, which React keeps and PHP# draws into. Both hold in a test page with `react-day-picker`: after a pick, a second component read the new day, and the PHP# button inside kept its element and its click.
-- **The first page a visitor opens** has an empty place where such a tag stands, until its package has loaded.
-- **A tag that throws** is replaced by nothing, the error goes to the app's `Logger`, and the rest of the page lives on.
-- **A package reaches only the addresses its line lists,** as `connect = ["https://api.mapbox.com"]`. The build writes them into the page's Content-Security-Policy, and the browser refuses the rest. A bad package then can't send customers' data away.
-- **No install script of a package runs,** which is Bun's default.
+- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. In a simulated page, `react-day-picker`, a Svelte and a Vue component were taken over this way. A click worked in each, and the content put inside kept its element.
+- **The server has one program for packages,** as a Node app is one program. So a setting such as `dayjs.extend(utc)` holds for every call, and an object with methods has one home. PHP# holds a number that names it, and lets it go with the PHP# object.
+- **It is a second program** because packages expect all of Node, which only Bun and Node have. One that crashes then doesn't end the app.
 
-Time and load, on a Mac under a load of 77:
+Time and load, on a Mac under a load of 120:
 
-- A call from WebAssembly takes 5 ns with numbers, 0.4 µs with a text of 20 letters, and 1.5 µs with an object of two fields.
-- A call from a server program into Zod took 79 µs in the middle, and 1 of 100 took over 2 ms. So a server loop over many rows belongs in PHP#.
-- A page downloads React, 58 KB, only when it shows a React tag. An app that calls a package on the server ships about 89 MB more, Bun's program.
+- In the page, a call takes 5 ns with numbers, 0.4 µs with a text of 20 letters, and 1.5 µs with an object of two fields.
+- On the server, Zod checks a small form in 0.6 µs. Going to the other program and back takes about 75 µs, which is the two processes waking each other. Calls that wait at the same time go together, and at 64 each takes 16 µs.
+- The server draws one calendar in 5 to 6 ms.
+- React is 58 KB of a page that shows a React tag. The second program takes 39 MB of memory with Zod. Its file is 89 MB on a Mac with Bun 1.4. The 19 MB in the discussion is Bun's own number for Linux with 1.5.
 
 The five questions:
 
-1. One Precedent, Swift's importer, which `packages-in-other-languages` copies too.
+1. One Precedent for each system: Swift's importer for declarations and calls, and Astro for tags.
 2. Each Module's Precedent holds.
 3. The facts are the package's version and its types, each held by the package.
 4. Today's Architecture supports it once the browser runs PHP#.
@@ -146,7 +148,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
  - A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
 +- A PHP# developer can use a JavaScript or TypeScript package from npm. (not built)
 +- A PHP# developer can show a React, Svelte or Vue component from npm in a page. (not built)
-+- A PHP# developer can limit which addresses an npm package may reach. (not built)
++- A PHP# developer can show a component of their own React, Svelte or Vue folder in a page. (not built)
  - A PHP# developer can choose the registries and their order, and pin a package to one of them.
  - A PHP# developer can limit the version of a package the project doesn't list.
  - A PHP# developer can force the version of a package, whatever another package asks for.
@@ -228,6 +230,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 
 ```diff
  - Packages in other languages: Swift's importer.
++- Components of a JavaScript framework in a page: Astro.
 ```
 
 ### API
@@ -236,8 +239,8 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
  - The commands `sharp --help` lists.
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
-+- `name = { npm = "^9" }` in `[dependencies]`, with `connect` for the addresses it may reach.
-+- `{ path = "packages/charts" }` takes a folder with a `package.json`, as React a developer wrote.
++- `name = { npm = "^9" }` in `[dependencies]`.
++- `charts = { path = "frontend" }` takes a folder with a `package.json`, for React, Svelte or Vue files the developer writes. Each export is a tag or a function, as from npm. shadcn's command runs in that folder and its files work there. A save in it shows in the open page.
 +- `sharp add package <name> --npm`
 +- `import ReactDayPicker.DayPicker;` names an export. `react-day-picker` is `ReactDayPicker`, and `@stripe/react-stripe-js` is `Stripe.ReactStripeJs`. A default export is `default`.
 ```
@@ -245,13 +248,23 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 ```diff title="docs/spec.md, what crosses between PHP# and a package"
 +- Text, `bool`, a list and an object with only data: `string`, `bool`, `List` and the app's own struct, checked field by field.
 +- `number`: `float`, or `int` where the code declares one. 12.5 for an `int` throws.
-+- `Date`: `Instant`. `null` and `undefined`: `null`.
++- `Date`: the code names `Date` for a day or `Instant` for a moment, and a use that names neither is a compile error. A day crosses as its midnight where the package runs, and comes back by its year, month and day. So a day stays that day in every time zone. The server's program runs in UTC.
++- `null` and `undefined`: `null`.
 +- A set of fixed texts, as `"single" | "multiple"`: each is checked at build.
-+- An object with methods: an object to call.
++- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data. So rules built in five calls and used once cross once.
++- After the server's program crashed or was restarted, a call on an object it held throws a `PackageException` that says so. A call that never returns ends with the caller's `Clock.timeout`, and a program that answers nobody for 30 seconds is restarted.
 +- A function: a function value, in both directions. A promise: an `await`.
 +- An error it throws: a `PackageException` with the package's name and message.
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
 +- A component's attributes are its props, under the package's own names.
++- Content between the tags is `children`. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
++- A prop that is a function which draws, as a table's `cell`, takes a function that returns `Html`, as `(Cell cell) => new OrderCell(cell: cell).render()`.
++- A tag whose package can't draw on the server, because it needs a browser, leaves its place empty until the browser has drawn it. The log names it once.
++- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
++- Tags of one framework inside each other are one tree, so two packages that share data find each other.
++- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
++- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
++- No install script of a package runs, which is Bun's default.
 ```
 
 ### Depends on
@@ -267,7 +280,7 @@ Decisions:
 Designs:
 
 - `packages-in-other-languages/design.md`: the importer this extends.
-- `a-page-runs-php-sharp-in-the-browser/design.md`: views in the browser, which this needs first.
+- `a-page-runs-php-sharp-in-the-browser/design.md`: views in the browser, which this needs first. Its list of what a page may use gains npm packages.
 
 ## Overlaps
 
@@ -277,15 +290,15 @@ Designs:
 
 1. The npm line, the install, and the TypeScript reader.
 2. Calls in the browser, then tags for React, Svelte, Vue and custom elements.
-3. Calls on the server.
+3. Calls on the server, and tags in the first page.
 
 The release turns it on once all three hold.
 
 ## Verification
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
-- **Tags:** the test page of `## Architecture` runs in a headless Chrome.
-- **Server:** 64 clients call Zod at once, and each gets its own answer.
+- **Tags:** the React, Svelte and Vue pages of `## Architecture` run in a headless Chrome, and a day crosses in six time zones for 800 days.
+- **Server:** 64 clients call Zod at once and each gets its own answer, also while the program is ended.
 
 ## Done when
 
@@ -296,4 +309,6 @@ The release turns it on once all three hold.
 
 ## Revisions
 
+- 3: days, a package's look and content, the developer's own folder, tags drawn by the server, and one program with one state.
+- 2: what Bun's program weighs on each system.
 - 1: the first.
