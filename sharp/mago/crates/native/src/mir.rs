@@ -25,6 +25,8 @@ pub struct Class {
     pub cases: Vec<Vec<i64>>,
     /// The exception type of `Sharp` the class extends, when its objects are thrown.
     pub exception: Option<Exception>,
+    /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
+    pub cyclic: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

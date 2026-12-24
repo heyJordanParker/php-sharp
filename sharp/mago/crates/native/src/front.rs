@@ -81,6 +81,7 @@ use crate::mir;
 use crate::mir::Type;
 
 mod awaits;
+mod cycles;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
@@ -480,6 +481,7 @@ impl Tables {
         let mut layouts = Vec::new();
         let mut signatures = HashMap::default();
         let mut structs = Vec::new();
+        let mut holds = Vec::new();
         let mut equality_functions = Vec::new();
         let mut start = None;
         let mut next = 0;
@@ -544,7 +546,9 @@ impl Tables {
                 methods: vec![None; slots.len()],
                 cases,
                 exception: template.exception,
+                cyclic: false,
             };
+            holds.push(held.clone());
             if template.kind == Kind::Struct {
                 structs.push((instance.clone(), id, template.name.clone(), held));
             }
@@ -640,11 +644,27 @@ impl Tables {
                     methods: vec![None; slots.len()],
                     cases: vec![Vec::new()],
                     exception: None,
+                    cyclic: false,
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
+        }
+        let made = |held: &Instance| {
+            let implements = |instance: &Instance| {
+                templates
+                    .get(&instance.class)
+                    .is_some_and(|template| closure(&interfaces, &template.implements).contains(&&held.class))
+            };
+            classes
+                .keys()
+                .filter(|instance| *instance == held || implements(instance))
+                .map(|instance| classes[instance].id.0)
+                .collect()
+        };
+        for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
+            layout.cyclic = cyclic;
         }
         layouts.append(&mut statics_layouts);
         // A struct has an `==` once every struct it holds has one.
@@ -753,7 +773,9 @@ impl Tables {
         });
         let index = found.unwrap_or_else(|| {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
-            added.classes.push(mir::Class { name: name.to_vec(), fields, methods, cases: Vec::new(), exception: None });
+            let cyclic = cycles::holds_objects(&fields);
+            let class = mir::Class { name: name.to_vec(), fields, methods, cases: Vec::new(), exception: None, cyclic };
+            added.classes.push(class);
             added.classes.len() - 1
         });
 
