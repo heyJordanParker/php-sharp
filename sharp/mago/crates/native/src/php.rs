@@ -597,7 +597,9 @@ impl<'program> Front<'program> {
                 };
                 let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
                 let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
-                if !private && !abstracted && (self.runs_text || self.named.contains(&name.to_ascii_lowercase())) {
+                // Text runs in the scope of the method that runs it, so it may call that class's private methods.
+                let called = self.runs_text || (!private && self.named.contains(&name.to_ascii_lowercase()));
+                if !abstracted && called {
                     let function = self.function_of(held, name);
                     let inherited = &mut self.used[place].inherited;
                     if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
