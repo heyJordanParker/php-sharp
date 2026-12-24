@@ -58,7 +58,7 @@ fn store_array(array: &Array, written: &mut Vec<u8>) {
     written.extend_from_slice(b"a:");
     written.extend_from_slice(itoa::Buffer::new().format(array.len()).as_bytes());
     written.extend_from_slice(b":{");
-    if let Some(values) = array.listed() {
+    if let Some(values) = array.as_list() {
         for (value, key) in values.iter().zip(0..) {
             store_int(key, written);
             store(value, written);
