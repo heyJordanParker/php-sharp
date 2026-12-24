@@ -186,7 +186,7 @@ impl Reference {
     {
         if self.holders() > 1 {
             // SAFETY: the caller's contract above.
-            let mut copy = Self::new(unsafe { self.body::<T>() }.clone());
+            let copy = Self::new(unsafe { self.body::<T>() }.clone());
             let table = self.header().table.get();
             copy.header().table.set(unrecorded(table).unwrap_or(table));
             // The old holder goes once the copy stands in its place, so the collector reads no freed one.
