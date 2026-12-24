@@ -6,8 +6,10 @@ use crate::array;
 use crate::console;
 use crate::file;
 use crate::hash;
+use crate::ini;
 use crate::math;
 use crate::mbstring;
+use crate::memory;
 use crate::mt;
 use crate::pcre;
 use crate::var;
@@ -530,4 +532,46 @@ pub extern "C" fn sharp_ob_end_clean() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_ob_end_flush() -> bool {
     console::ob_end_flush(&mut |_| {})
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ini_get(name: Text) -> Words {
+    words(ini::ini_get(&name).map_or(Mixed::Bool(false), |value| Mixed::text(&value)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_ini_set(name: Text, value: Text) -> Words {
+    words(ini::ini_set(&name, &value).map_or(Mixed::Bool(false), |was| Mixed::text(&was)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_error_reporting() -> i64 {
+    ini::error_reporting(None)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_error_reporting_set(level: i64) -> i64 {
+    ini::error_reporting(Some(level))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_extension_loaded(name: Text) -> bool {
+    ini::extension_loaded(&name)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_memory_get_usage() -> i64 {
+    memory::memory_get_usage()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_memory_get_peak_usage() -> i64 {
+    memory::memory_get_peak_usage()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_memory_reset_peak_usage() -> bool {
+    memory::memory_reset_peak_usage();
+
+    true
 }
