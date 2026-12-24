@@ -13,7 +13,6 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
-use mago_hash::HashSet;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
@@ -31,6 +30,7 @@ use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
+use mago_syntax::cst::ComputedProperty;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseItem;
@@ -229,6 +229,8 @@ pub struct Declared {
     statics: Vec<(Vec<u8>, Written)>,
     static_constructor: bool,
     methods: Vec<DeclaredMethod>,
+    /// The methods and properties of an interface that have a body.
+    defaults: Vec<Vec<u8>>,
     implements: Vec<Vec<u8>>,
     /// The exception type of `Sharp` the class extends.
     exception: Option<mir::Exception>,
@@ -260,7 +262,7 @@ pub struct Tables {
     layouts: Vec<mir::Class>,
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: HashMap<(Instance, Vec<u8>, Vec<Concrete>), Arc<Signature>>,
-    interfaces: HashSet<Vec<u8>>,
+    interfaces: HashMap<Vec<u8>, Declared>,
     /// The interface methods, by interface and name, each with its slot in every class's table.
     slots: HashMap<(Vec<u8>, Vec<u8>), Slot>,
     /// The function that is each struct's `==`, for a struct whose fields all have one.
@@ -384,7 +386,8 @@ impl Tables {
                 slots.insert((interface.key.clone(), method.name.clone()), slot);
             }
         }
-        let interfaces: HashSet<Vec<u8>> = interfaces.into_iter().map(|interface| interface.key).collect();
+        let interfaces: HashMap<Vec<u8>, Declared> =
+            interfaces.into_iter().map(|interface| (interface.key.clone(), interface)).collect();
         let templates: HashMap<Vec<u8>, Declared> =
             declared.into_iter().map(|class| (class.key.clone(), class)).collect();
         let mut instances: BTreeSet<Instance> = templates
@@ -406,6 +409,20 @@ impl Tables {
         let mut next = 0;
         let count = instances.len();
         let mut statics_layouts = Vec::new();
+        // Each body an interface gives is one function, which every class that leaves it in place runs.
+        let mut bodies: Vec<(&Vec<u8>, &Declared)> = interfaces.iter().collect();
+        bodies.sort_by(|left, right| left.0.cmp(right.0));
+        for (key, interface) in bodies {
+            for name in &interface.defaults {
+                let instance = Instance { class: key.clone(), arguments: Vec::new() };
+                let method = interface.methods.iter().find(|method| method.name == *name);
+                let taken = method.and_then(|method| signature(method, Vec::new(), mir::FunctionId(next)));
+                signatures.insert((instance, name.clone(), Vec::new()), Arc::new(taken.ok_or_else(|| unknown(name))?));
+                next += 1;
+            }
+        }
+        let mut ordered: Vec<_> = slots.iter().collect();
+        ordered.sort_by_key(|(_, slot)| slot.index);
         for (index, instance) in instances.into_iter().enumerate() {
             let template = templates.get(&instance.class).ok_or_else(|| unknown(&instance.class))?;
             let id = mir::ClassId(index);
@@ -425,12 +442,12 @@ impl Tables {
             for field in held.iter().chain(&shared) {
                 if let Concrete::Object(held) = field
                     && !templates.contains_key(&held.class)
-                    && !interfaces.contains(&held.class)
+                    && !interfaces.contains_key(&held.class)
                 {
                     return Err(unknown(&held.class));
                 }
             }
-            if let Some(base) = template.implements.iter().find(|base| !interfaces.contains(*base)) {
+            if let Some(base) = template.implements.iter().find(|base| !interfaces.contains_key(*base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
                     String::from_utf8_lossy(&template.key),
@@ -500,18 +517,44 @@ impl Tables {
                     if is_static { Vec::new() } else { vec![mir::Expression::New(id, constructor, Vec::new())] };
                 start = Some(start_of(mir::Expression::Call(main, receiver), returns));
             }
-            for ((interface, name), slot) in &slots {
-                if !template.implements.contains(interface) {
+            let implemented = closure(&interfaces, &template.implements);
+            for ((interface, name), slot) in &ordered {
+                if !implemented.contains(&interface) {
                     continue;
                 }
-                let Some(method) = signatures.get(&(instance.clone(), name.clone(), Vec::new())) else {
-                    return Err(format!(
-                        "`{}` declares no `{}`, and a default body is not compiled yet.",
-                        String::from_utf8_lossy(&template.key),
-                        String::from_utf8_lossy(name)
-                    ));
+                let function = if let Some(method) = signatures.get(&(instance.clone(), name.clone(), Vec::new())) {
+                    method.id
+                } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
+                    let function = mir::FunctionId(next);
+                    next += 1;
+                    equality_functions.push((function, getter(id, &template.name, *field, returns)));
+                    function
+                } else {
+                    // The body the most derived interface gives it.
+                    let given: Vec<&Vec<u8>> = implemented
+                        .iter()
+                        .copied()
+                        .filter(|given| interfaces.get(*given).is_some_and(|given| given.defaults.contains(name)))
+                        .collect();
+                    let most = given.iter().find(|most| {
+                        let extended = closure(&interfaces, std::slice::from_ref(**most));
+                        given.iter().all(|other| extended.contains(other))
+                    });
+                    let body = most.and_then(|most| {
+                        let instance = Instance { class: (*most).clone(), arguments: Vec::new() };
+
+                        signatures.get(&(instance, name.clone(), Vec::new()))
+                    });
+                    let Some(body) = body else {
+                        return Err(format!(
+                            "`{}` declares no `{}`, and no one interface gives it a body.",
+                            String::from_utf8_lossy(&template.key),
+                            String::from_utf8_lossy(name)
+                        ));
+                    };
+                    body.id
                 };
-                layout.methods[slot.index] = Some(method.id);
+                layout.methods[slot.index] = Some(function);
             }
             if !shared.is_empty() {
                 let mut kinds = vec![Type::Bool, Type::Text];
@@ -644,6 +687,35 @@ fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir
     }
 }
 
+/// `direct` and every interface they extend.
+fn closure<'name>(interfaces: &'name HashMap<Vec<u8>, Declared>, direct: &'name [Vec<u8>]) -> Vec<&'name Vec<u8>> {
+    let mut found: Vec<&Vec<u8>> = direct.iter().collect();
+    let mut index = 0;
+    while let Some(key) = found.get(index).copied() {
+        for parent in interfaces.get(key).iter().flat_map(|interface| &interface.implements) {
+            if !found.contains(&parent) {
+                found.push(parent);
+            }
+        }
+        index += 1;
+    }
+
+    found
+}
+
+/// The read of a field as the property an interface states.
+fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir::Function {
+    let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, field);
+
+    mir::Function {
+        name: [name, b"::get"].concat(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: Some(returns),
+        body: vec![mir::Statement::Return(Some(read))],
+    }
+}
+
 /// The function that runs the call of `main`, and gives what `main` gives.
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     let body = match returns {
@@ -744,8 +816,25 @@ pub fn lower(
                     continue;
                 }
                 for method in methods_of(class).filter(|method| method.name == name.as_slice()) {
-                    functions.push(front.method(tables, class, instance, signature, method)?);
+                    functions.push(front.method(tables, class.name.value, instance, signature, method)?);
                 }
+            }
+        }
+    }
+
+    for interface in interfaces_of(checked.program().statements.as_slice()) {
+        let key = checked.names().get(&interface.name).to_ascii_lowercase();
+        let Some(declared) = tables.interfaces.get(&key) else {
+            continue;
+        };
+        let instance = Instance { class: key, arguments: Vec::new() };
+        for method in runs_of(&interface.members, interface.name.value) {
+            if !declared.defaults.iter().any(|name| name == method.name) {
+                continue;
+            }
+            let found = tables.signatures.get(&(instance.clone(), method.name.to_vec(), Vec::new()));
+            if let Some(signature) = found {
+                functions.push(front.method(tables, interface.name.value, &instance, signature, method)?);
             }
         }
     }
@@ -844,10 +933,7 @@ impl<'program> Front<'program, '_> {
                         type_parameters: r#struct.type_parameters.as_ref(),
                     });
                 }
-                Statement::Interface(interface)
-                    if interface.extends.is_none()
-                        && interface.inheritance.is_none()
-                        && interface.type_parameters.is_none() => {}
+                Statement::Interface(interface) if interface.type_parameters.is_none() => {}
                 Statement::Use(_) | Statement::Module(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
             }
@@ -856,17 +942,59 @@ impl<'program> Front<'program, '_> {
         Ok(classes)
     }
 
-    fn declared_interface(&self, interface: &Interface<'_>) -> Result<Declared, Unsupported> {
+    fn declared_interface(&self, interface: &Interface<'program>) -> Result<Declared, Unsupported> {
         let mut methods = Vec::new();
+        let mut defaults = Vec::new();
         for member in &interface.members {
-            let ClassLikeMember::Method(method) = member else {
-                return self.refuse(member, "An interface member that is not a method");
-            };
-            if !matches!(method.body, MethodBody::Abstract(_)) {
-                return self.refuse(member, "An interface method with a body");
+            match member {
+                ClassLikeMember::Method(method) => {
+                    let declared = self.declared_method(method, &[])?;
+                    if !matches!(method.body, MethodBody::Abstract(_)) {
+                        if declared.is_static {
+                            return self.refuse(member, "A static method of an interface");
+                        }
+                        defaults.push(declared.name.clone());
+                    }
+                    methods.push(declared);
+                }
+                // A property of an interface is what a read of its name runs: `{ get; }` a class gives, or `=> …`.
+                ClassLikeMember::Property(Property::Computed(property)) => {
+                    let declared = self.computed_property(property, &[])?;
+                    if declared.is_static {
+                        return self.refuse(member, "A static property of an interface");
+                    }
+                    defaults.push(declared.name.clone());
+                    methods.push(declared);
+                }
+                ClassLikeMember::Property(read @ Property::Hooked(property))
+                    if property.hook_list.hooks.len() == 1
+                        && property.hook_list.hooks.iter().all(|hook| {
+                            hook.name.value.eq_ignore_ascii_case(b"get")
+                                && matches!(hook.body, PropertyHookBody::Abstract(_))
+                        }) =>
+                {
+                    let (name, hint, _) = self.property(read)?;
+                    methods.push(DeclaredMethod {
+                        name,
+                        type_parameters: Vec::new(),
+                        parameters: Vec::new(),
+                        returns: Some(self.written(hint, &[])?),
+                        is_static: false,
+                        computed: true,
+                        takes_console: false,
+                    });
+                }
+                ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
+                _ => return self.refuse(member, "An interface member that is not a method or a property to read"),
             }
-            methods.push(self.declared_method(method, &[])?);
         }
+        // An interface names the interfaces it extends after `:`.
+        let implements = interface
+            .inheritance
+            .iter()
+            .flat_map(|inheritance| inheritance.names())
+            .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
+            .collect();
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -877,11 +1005,32 @@ impl<'program> Front<'program, '_> {
             statics: Vec::new(),
             static_constructor: false,
             methods,
-            implements: Vec::new(),
+            defaults,
+            implements,
             exception: None,
             is_interface: true,
             kind: Kind::Class,
             cases: Vec::new(),
+        })
+    }
+
+    fn computed_property(
+        &self,
+        property: &ComputedProperty<'_>,
+        scope: &[Vec<u8>],
+    ) -> Result<DeclaredMethod, Unsupported> {
+        let Some(hint) = &property.hint else {
+            return self.refuse(property, "A property with no type");
+        };
+
+        Ok(DeclaredMethod {
+            name: variable_name(property.variable.name),
+            type_parameters: Vec::new(),
+            parameters: Vec::new(),
+            returns: Some(self.written(hint, scope)?),
+            is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+            computed: true,
+            takes_console: false,
         })
     }
 
@@ -1132,12 +1281,29 @@ impl<'program> Front<'program, '_> {
         let Some(instance) = named.or_else(|| self.class_of(body, access.object)) else {
             return Ok(None);
         };
-        let computed =
-            body.tables.templates.get(&instance.class).is_some_and(|template| {
-                template.methods.iter().any(|method| method.computed && method.name == name.value)
-            });
+        let template = body.tables.templates.get(&instance.class);
+        let computed = template
+            .is_some_and(|template| template.methods.iter().any(|method| method.computed && method.name == name.value));
         if !computed {
-            return Ok(None);
+            // What a class holds in a field is read from it. Anything else an interface states runs through its slot.
+            let held = template.is_some_and(|template| template.fields.iter().any(|(field, _)| field == name.value));
+            let direct = match template {
+                Some(template) => template.implements.as_slice(),
+                None => std::slice::from_ref(&instance.class),
+            };
+            let slot = closure(&body.tables.interfaces, direct)
+                .into_iter()
+                .find_map(|interface| body.tables.slots.get(&(interface.clone(), name.value.to_vec())));
+            let Some(slot) = slot.filter(|_| !held && !on_a_class) else {
+                return Ok(None);
+            };
+            let object = self.expression(body, access.object)?;
+            let called = mir::Expression::Invoke(slot.index, slot.returns, vec![object]);
+
+            return Ok(Some(match slot.returns {
+                Some(returns) => self.narrowed(body, expression, returns, called),
+                None => called,
+            }));
         }
         let Some(signature) = self.method_of(body.tables, &instance, name.value, Vec::new()) else {
             return self.refuse(expression, "This property");
@@ -1207,18 +1373,7 @@ impl<'program> Front<'program, '_> {
         for member in class.members {
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) => {
-                    let Some(hint) = &property.hint else {
-                        return self.refuse(property, "A property with no type");
-                    };
-                    methods.push(DeclaredMethod {
-                        name: variable_name(property.variable.name),
-                        type_parameters: Vec::new(),
-                        parameters: Vec::new(),
-                        returns: Some(self.written(hint, &type_parameters)?),
-                        is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
-                        computed: true,
-                        takes_console: false,
-                    });
+                    methods.push(self.computed_property(property, &type_parameters)?);
                 }
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
@@ -1284,6 +1439,7 @@ impl<'program> Front<'program, '_> {
             statics,
             static_constructor,
             methods,
+            defaults: Vec::new(),
             implements,
             exception,
             is_interface: false,
@@ -1343,6 +1499,7 @@ impl<'program> Front<'program, '_> {
                 statics: Vec::new(),
                 static_constructor: false,
                 methods,
+                defaults: Vec::new(),
                 implements: Vec::new(),
                 exception: None,
                 is_interface: false,
@@ -1497,7 +1654,7 @@ impl<'program> Front<'program, '_> {
             found => found,
         };
         if let Concrete::Object(instance) = held
-            && !body.tables.interfaces.contains(&instance.class)
+            && !body.tables.interfaces.contains_key(&instance.class)
             && !body.tables.templates.contains_key(&instance.class)
         {
             return self.refuse(hint, "A type that is no class of the program");
@@ -1754,7 +1911,7 @@ impl<'program> Front<'program, '_> {
     fn method(
         &self,
         tables: &Tables,
-        class: Item<'_>,
+        owner: &[u8],
         instance: &Instance,
         signature: &Signature,
         method: Runs<'_>,
@@ -1769,7 +1926,7 @@ impl<'program> Front<'program, '_> {
             Code::Body(code) => code,
             Code::Value(value) => {
                 let value = self.expression_as(&mut body, value, signature.returns)?;
-                let name = [class.name.value, b"::", method.name].concat();
+                let name = [owner, b"::", method.name].concat();
 
                 return Ok((
                     signature.id,
@@ -1792,7 +1949,7 @@ impl<'program> Front<'program, '_> {
             MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
             MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
         };
-        let name = [class.name.value, b"::", method.name].concat();
+        let name = [owner, b"::", method.name].concat();
 
         Ok((
             signature.id,
@@ -3874,8 +4031,16 @@ fn carries_data(class: Item<'_>) -> bool {
 }
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
-    class.members.iter().filter_map(move |member| match member {
-        ClassLikeMember::Method(method) if method.name.value != class.name.value => Some(Runs {
+    runs_of(class.members, class.name.value)
+}
+
+/// What each member that runs code runs, but the constructor, which `owner` names.
+fn runs_of<'program>(
+    members: &'program Sequence<'program, ClassLikeMember<'program>>,
+    owner: &'program [u8],
+) -> impl Iterator<Item = Runs<'program>> {
+    members.iter().filter_map(move |member| match member {
+        ClassLikeMember::Method(method) if method.name.value != owner => Some(Runs {
             name: method.name.value,
             parameters: Some(&method.parameter_list),
             body: Code::Body(&method.body),
