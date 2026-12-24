@@ -83,7 +83,20 @@ impl Encoder {
             Mixed::Int(int) => self.out.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
-            Mixed::Array(array) => self.array(array)?,
+            Mixed::Array(array) => {
+                let list = self.flags & FORCE_OBJECT == 0
+                    && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+                self.entries(list, array.len(), array.iter())?;
+            }
+            // A `Map` is an object, and a `Set` an array, whatever they hold.
+            Mixed::Map(table) => {
+                let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
+                self.entries(false, table.len(), entries)?;
+            }
+            Mixed::Set(table) => {
+                let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
+                self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
+            }
             Mixed::Object(_) => object(),
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
@@ -127,21 +140,24 @@ impl Encoder {
         Ok(())
     }
 
-    fn array(&mut self, array: &Array) -> Result<(), JsonError> {
-        let list = self.flags & FORCE_OBJECT == 0
-            && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+    fn entries(
+        &mut self,
+        list: bool,
+        count: usize,
+        entries: impl Iterator<Item = (Key, Mixed)>,
+    ) -> Result<(), JsonError> {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
         }
         self.out.push(open);
-        if array.is_empty() {
+        if count == 0 {
             self.out.push(close);
 
             return Ok(());
         }
         self.level += 1;
-        for (position, (key, value)) in array.iter().enumerate() {
+        for (position, (key, value)) in entries.enumerate() {
             if position > 0 {
                 self.out.push(b',');
             }
