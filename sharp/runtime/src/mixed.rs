@@ -408,6 +408,33 @@ impl Array {
         }
     }
 
+    /// Writes what `change` makes of the key's value when it is set, and says whether it was.
+    pub(crate) fn change(&mut self, key: &Key, change: impl FnOnce(&Mixed) -> Mixed) -> bool {
+        let slot = match self.own() {
+            Store::Table(table) => table.find_mut(key),
+            Store::List(values) => {
+                let Key::Word(word) = key else {
+                    return false;
+                };
+                let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at)) else {
+                    return false;
+                };
+                if matches!(held, Mixed::Null) {
+                    return false;
+                }
+                *held = change(held);
+                return true;
+            }
+        };
+        let Some(slot) = slot.filter(|slot| slot[1] != NULL) else {
+            return false;
+        };
+        let changed = change(&borrowed(slot)).into_slot();
+        give_up(std::mem::replace(slot, changed));
+
+        true
+    }
+
     /// The first entry at or after `position`, and the position after it.
     #[must_use]
     pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
@@ -420,6 +447,16 @@ impl Array {
 
                 Some((found + 1, key.clone(), Mixed::of_slot(slot)))
             }
+        }
+    }
+
+    /// The value of the first entry at or after `position`, and the position after it.
+    #[must_use]
+    #[inline]
+    pub fn value_from(&self, position: usize) -> Option<(usize, Mixed)> {
+        match self.store() {
+            Store::List(values) => values.get(position).map(|value| (position + 1, value.clone())),
+            Store::Table(table) => table.entry_from(position).map(|(found, _, slot)| (found + 1, Mixed::of_slot(slot))),
         }
     }
 
