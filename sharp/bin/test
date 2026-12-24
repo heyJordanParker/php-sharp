@@ -1388,6 +1388,13 @@ if ((${#named[@]} == 0)) && [[ -z $shard || $shard_index == 1 ]]; then
   add_unit 1 "php-http's own units, sapi/http/src" "php-http's unit tests" "$root" \
     env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-unit-tests"
   ready_unit "$unit"
+  # One mode at a time: the tests share the database and Redis servers the environment names.
+  for ((m = 0; m < ${#modes[@]}; m++)); do
+    add_unit 20 "sharp test in sharp/language-tests, ${modes[m]}" '' "$root" \
+      check_language_tests "$m"
+    hold_keys "$unit" language-tests
+    ready_unit "$unit"
+  done
 fi
 
 # One php -l lints every fixture, each file in a request of its own, and ends each file's output with the line that
@@ -1526,6 +1533,30 @@ check_library_tests() {
   cp -R "$(dirname "$sharp_executable")/analysis-code/." "$libexec/library-code"
   if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/composer" test; then
     failed+=("sharp test in sharp/composer")
+  fi
+}
+
+# PHP#'s own tests, sharp/language-tests, a PHP# project whose tests run the sharp under test, in mode $1, on a copy of
+# the project in a folder of its own. The engine reads the mode's settings from an ini folder, which every sharp a test
+# starts inherits. A test that fails or crashes the engine fails the run, and so does a leak the debug engine reports.
+check_language_tests() {
+  local mode=$1 scratch="$TMPDIR/language-tests-$1" install words output status=0 w
+  rm -rf "$scratch"
+  mkdir -p "$scratch/ini"
+  tar -C "$root/sharp" --exclude=.sharp -cf - language-tests | tar -C "$scratch" -xf -
+  install=$(lay_out_install "$scratch/install")
+  read -ra words <<< "${mode_options[mode]}"
+  : > "$scratch/ini/mode.ini"
+  for ((w = 0; w < ${#words[@]}; w++)); do
+    if [[ ${words[w]} == -d ]]; then
+      echo "${words[w + 1]}" >> "$scratch/ini/mode.ini"
+    fi
+  done
+  output="$(PHP_INI_SCAN_DIR="$scratch/ini" SHARP_UNDER_TEST="$install/bin/sharp" \
+    "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/language-tests" test 2>&1)" || status=$?
+  printf '%s\n' "$output"
+  if ((status != 0)) || [[ $output == *"Freeing 0x"* ]]; then
+    failed+=("sharp test in sharp/language-tests")
   fi
 }
 
