@@ -34,8 +34,8 @@ impl<'program> Front<'program, '_> {
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
                 let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
-                let Some(shape) = found.as_ref().and_then(any_shape) else {
-                    return self.refuse(expression, "A collection of functions or tuples as an `Any`");
+                let Some(shape) = found.as_ref().and_then(shape_of) else {
+                    return self.refuse(expression, "A collection of objects or functions as an `Any`");
                 };
 
                 Ok(mir::Expression::Collected(shape, Box::new(written)))
