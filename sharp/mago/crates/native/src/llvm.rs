@@ -1159,6 +1159,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 bytes.into_pointer_value().into(),
                 length.into_int_value().into(),
                 pointer.const_null().into(),
+                integer.const_zero().into(),
             ],
             false,
         );
