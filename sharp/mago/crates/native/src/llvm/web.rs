@@ -9,6 +9,24 @@ use inkwell::values::FunctionValue;
 
 use super::Failure;
 
+/// What writes a `string` and an `int` to the response, declared at their first use.
+pub(super) fn response_writers<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> (FunctionValue<'context>, FunctionValue<'context>) {
+    let declared = |name, takes: &[_]| {
+        module.get_function(name).unwrap_or_else(|| {
+            module.add_function(name, context.void_type().fn_type(takes, false), None)
+        })
+    };
+    let (pointer, length) = (context.ptr_type(AddressSpace::default()), context.i64_type());
+
+    (
+        declared("sharp_response_write", &[pointer.into(), length.into()]),
+        declared("sharp_response_write_int", &[length.into()]),
+    )
+}
+
 /// Writes `main`, which serves with `settings`, and the function it hands over, which runs `start` and writes the
 /// exception that left it.
 pub(super) fn main<'context>(

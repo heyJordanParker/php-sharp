@@ -146,8 +146,6 @@ struct Runtime<'context> {
     end_line: FunctionValue<'context>,
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
-    respond: FunctionValue<'context>,
-    respond_int: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
@@ -210,8 +208,6 @@ fn emit<'context>(
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
-        respond: module.add_function("sharp_response_write", nothing.fn_type(&text, false), None),
-        respond_int: module.add_function("sharp_response_write_int", nothing.fn_type(&[integer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function("calloc", pointer.fn_type(&[integer.into(), integer.into()], false), None),
@@ -719,7 +715,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (write, write_int) = if line {
                     (self.runtime.write, self.runtime.write_int)
                 } else {
-                    (self.runtime.respond, self.runtime.respond_int)
+                    web::response_writers(self.context, self.module)
                 };
                 // Each value is worked out before the line starts, so a throw writes no half line.
                 let mark = self.kept.len();
