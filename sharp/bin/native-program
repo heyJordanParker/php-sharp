@@ -193,12 +193,23 @@ public class Commands
         this.console.writeLine(`${changed.count()} ${words.remove(wanted)} ${words[0]} ${words.count()} ${names.count()}`);
         const extra = [9, 11].toSet();
         this.console.writeLine(`${set.union(extra).count()} ${set.intersect(extra).count()} ${set.subtract(extra).count()} ${extra.isSubsetOf(set)}`);
+        const mixed = [31, 12, 23, 11, 32];
+        const byTens = mixed.sortedWith((a, b) => a / 10 - b / 10);
+        this.console.writeLine(`${byTens[0]} ${byTens[1]} ${byTens[2]} ${byTens[3]} ${byTens[4]} ${mixed[0]}`);
+        const groups = mixed.groupBy(number => number / 10);
+        const tens = groups.get(3);
+        this.console.writeLine(`${groups.count()} ${tens?.count() ?? 0} ${groups.keys()[0]}`);
+        const short = byLength.filter(name => name == wanted);
+        let cache = mixed.associateBy(number => number);
+        const had = cache.getOrPut(12, () => 0);
+        const added = cache.getOrPut(99, () => by);
+        this.console.writeLine(`${short.count()} ${had} ${added} ${cache.count()}`);
     }
 }
 SHARP
 (cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 output="$("$project/lists.out")"
-if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3\n3 2 3 true\n39 93 b3\n9 0 2 ada 9 4\n<ada> 16 true\n3 9 2 true 1 7 3\n9 3 6\nThe list is empty.\nUndefined array key 3\n0 true z3 2 2\n4 1 2 false' ]]; then
+if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3\n3 2 3 true\n39 93 b3\n9 0 2 ada 9 4\n<ada> 16 true\n3 9 2 true 1 7 3\n9 3 6\nThe list is empty.\nUndefined array key 3\n0 true z3 2 2\n4 1 2 false\n12 11 23 31 32 31\n3 2 3\n1 12 3 6' ]]; then
   echo "The native program of lists printed: $output" >&2
   exit 1
 fi
