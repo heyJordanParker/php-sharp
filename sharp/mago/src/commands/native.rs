@@ -128,12 +128,14 @@ fn compile_library(database: &mut Database<'_>) {
             let object = match node {
                 Node::MethodCall(call) => call.object,
                 Node::PropertyAccess(access) => access.object,
+                Node::Instantiation(instantiation) => instantiation.class,
                 _ => return None,
             };
             match object {
                 Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
                     Some(names.get(&class.name).to_ascii_lowercase())
                 }
+                Expression::Identifier(class) => Some(names.get(class).to_ascii_lowercase()),
                 _ => None,
             }
         });
