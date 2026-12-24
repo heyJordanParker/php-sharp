@@ -31,6 +31,7 @@ use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
+use inkwell::values::PhiValue;
 use inkwell::values::PointerValue;
 
 use crate::link::MACOS;
@@ -75,6 +76,7 @@ const OVERFLOW: (Exception, &str) = (Exception::Overflow, "Integer overflow");
 const DIVISION: (Exception, &str) = (Exception::DivideByZero, "Division by zero");
 const MODULO: (Exception, &str) = (Exception::DivideByZero, "Modulo by zero");
 const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative number");
+const POWER: (Exception, &str) = (Exception::Overflow, "Integer raised to a negative power");
 
 /// Writes `program` to `object`, optimized at `-O2`. The object's `main` calls the program's and returns its exit code.
 ///
@@ -2498,6 +2500,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.builder.build_select(by_minus_one, integer.const_int(1, false), rhs, "")?.into_int_value();
                 self.builder.build_int_signed_rem(lhs, divisor, "")?
             }
+            Binary::Power => self.power(lhs, rhs)?,
             Binary::BitwiseAnd => self.builder.build_and(lhs, rhs, "")?,
             Binary::BitwiseOr => self.builder.build_or(lhs, rhs, "")?,
             Binary::BitwiseXor => self.builder.build_xor(lhs, rhs, "")?,
@@ -2539,6 +2542,61 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let shifted = self.builder.build_left_shift(lhs, count, "")?;
 
         Ok(self.builder.build_select(past, integer.const_zero(), shifted, "")?)
+    }
+
+    /// `base` raised to `exponent`, by squaring, which throws once a product passes an `int`.
+    fn power(&self, base: IntValue<'context>, exponent: IntValue<'context>) -> Result<IntValue<'context>, Failure> {
+        let integer = base.get_type();
+        let (zero, one) = (integer.const_zero(), integer.const_int(1, false));
+        let negative = self.builder.build_int_compare(IntPredicate::SLT, exponent, zero, "")?;
+        self.throw_if(negative, POWER)?;
+        let entry = self.builder.get_insert_block().ok_or(Failure::new("code outside a block"))?;
+        let (head, body) = (self.block("power"), self.block("power_bit"));
+        let (times, joined) = (self.block("power_times"), self.block("power_joined"));
+        let (square, latch) = (self.block("power_square"), self.block("power_next"));
+        let done = self.block("power_done");
+        self.builder.build_unconditional_branch(head)?;
+
+        self.builder.position_at_end(head);
+        let result = self.builder.build_phi(integer, "")?;
+        let factor = self.builder.build_phi(integer, "")?;
+        let left = self.builder.build_phi(integer, "")?;
+        let int_of = |phi: &PhiValue<'context>| phi.as_basic_value().into_int_value();
+        let ended = self.builder.build_int_compare(IntPredicate::EQ, int_of(&left), zero, "")?;
+        self.builder.build_conditional_branch(ended, done, body)?;
+
+        self.builder.position_at_end(body);
+        let bit = self.builder.build_and(int_of(&left), one, "")?;
+        let odd = self.builder.build_int_compare(IntPredicate::NE, bit, zero, "")?;
+        self.builder.build_conditional_branch(odd, times, joined)?;
+        self.builder.position_at_end(times);
+        let multiplied = self.checked("llvm.smul.with.overflow", int_of(&result), int_of(&factor))?;
+        let from_times = self.builder.get_insert_block().ok_or(Failure::new("code outside a block"))?;
+        self.builder.build_unconditional_branch(joined)?;
+
+        self.builder.position_at_end(joined);
+        let product = self.builder.build_phi(integer, "")?;
+        product.add_incoming(&[(&multiplied, from_times), (&int_of(&result), body)]);
+        let next = self.builder.build_right_shift(int_of(&left), one, false, "")?;
+        let more = self.builder.build_int_compare(IntPredicate::NE, next, zero, "")?;
+        self.builder.build_conditional_branch(more, square, latch)?;
+        // The factor is squared only when a bit of the exponent is left to take it.
+        self.builder.position_at_end(square);
+        let squared = self.checked("llvm.smul.with.overflow", int_of(&factor), int_of(&factor))?;
+        let from_square = self.builder.get_insert_block().ok_or(Failure::new("code outside a block"))?;
+        self.builder.build_unconditional_branch(latch)?;
+
+        self.builder.position_at_end(latch);
+        let carried = self.builder.build_phi(integer, "")?;
+        carried.add_incoming(&[(&squared, from_square), (&int_of(&factor), joined)]);
+        self.builder.build_unconditional_branch(head)?;
+        result.add_incoming(&[(&one, entry), (&int_of(&product), latch)]);
+        factor.add_incoming(&[(&base, entry), (&int_of(&carried), latch)]);
+        left.add_incoming(&[(&exponent, entry), (&next, latch)]);
+
+        self.builder.position_at_end(done);
+
+        Ok(int_of(&result))
     }
 
     fn float(
