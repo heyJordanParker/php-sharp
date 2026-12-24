@@ -36,6 +36,7 @@ fn store(value: &Mixed, written: &mut Vec<u8>) {
         Mixed::String(text) => store_text(text, written),
         Mixed::Array(array) => store_array(array, written),
         Mixed::Object(_) => panic!("an object's stored form needs its class"),
+        Mixed::Resource(_) => written.extend_from_slice(b"i:0;"),
     }
 }
 
@@ -133,6 +134,11 @@ fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
             written.push(b'}');
         }
         Mixed::Object(_) => panic!("an object's form needs its class"),
+        Mixed::Resource(resource) => {
+            written.extend_from_slice(b"resource(");
+            number(written, resource.id());
+            written.extend_from_slice(if resource.is_open() { b") of type (stream)" } else { b") of type (Unknown)" });
+        }
     }
     written.push(b'\n');
 }
@@ -170,6 +176,7 @@ fn export(value: &Mixed, level: usize, written: &mut Vec<u8>) {
         Mixed::String(text) => export_text(text, written),
         Mixed::Array(array) => export_array(array, level, written),
         Mixed::Object(_) => panic!("an object's form needs its class"),
+        Mixed::Resource(_) => written.extend_from_slice(b"NULL"),
     }
 }
 
