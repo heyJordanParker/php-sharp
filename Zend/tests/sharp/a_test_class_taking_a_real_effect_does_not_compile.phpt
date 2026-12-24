@@ -39,5 +39,5 @@ remove_install($scratch);
 remove_project($scratch);
 ?>
 --EXPECT--
-tests/ReadsTests.sharp:9:23:error - real-effect-in-test: `SystemClock` is a real effect, and a test runs on fakes.
+tests/ReadsTests.sharp:12:17:error - real-effect-in-test: `ReadsTests.reads` reaches the real `SystemClock`.
 exit 1

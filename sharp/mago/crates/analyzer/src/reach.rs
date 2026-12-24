@@ -22,14 +22,20 @@ use mago_codex::ttype::union::TUnion;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_reporting::Annotation;
+use mago_reporting::Issue;
+use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordMap;
 use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
 
+use crate::code::IssueCode;
+use crate::statement::module::Bound;
 use crate::statement::module::Dependency;
 use crate::statement::module::TestServices;
+use crate::statement::module::fake_of;
 use crate::statement::module::real_effect;
 
 /// The method that makes a class a program, which the container builds.
@@ -44,16 +50,37 @@ pub struct Reach {
     pub created: WordSet,
     /// Each module file whose binding serves a class the container builds.
     pub modules: HashSet<FileId>,
+    /// Each real effect the container builds that the test's own module doesn't bind.
+    pub unbound: Vec<Unbound>,
 }
 
 /// The namespace of the standard library, whose bodies no analysis of a project walks.
 const LIBRARY: &[u8] = b"sharp\\";
+
+/// A real effect a test reaches that its own module doesn't bind.
+#[derive(Debug)]
+pub struct Unbound {
+    /// The real implementation, by its key.
+    pub effect: Word,
+    /// What it is reached through, as the error says it, or `None` when the test class takes it itself.
+    pub through: Option<String>,
+    /// The namespace of the module that binds it.
+    pub module: Word,
+}
 
 /// The class whose type argument names the program a test serves, which the container then builds.
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
 /// The attribute that marks a method as a test.
 const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+
+/// What the walk of each test of a codebase found.
+#[derive(Debug, Default)]
+pub struct Walked {
+    pub tests: Vec<TestHash>,
+    /// The `real-effect-in-test` error of each real effect a test reaches that its module doesn't bind.
+    pub refusals: Vec<Issue>,
+}
 
 /// One method marked `[Test]` of a test class the runner creates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,9 +91,9 @@ pub struct TestHash {
     pub hash: Option<u64>,
 }
 
-/// Every test of `codebase`, with the hash of what it can reach.
+/// Walks every test of `codebase`.
 #[must_use]
-pub fn test_hashes(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Vec<TestHash> {
+pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
     let classes: Vec<&ClassLikeMetadata> = codebase
         .class_likes
         .keys()
@@ -74,10 +101,10 @@ pub fn test_hashes(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>)
         .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
         .collect();
     if classes.is_empty() {
-        return Vec::new();
+        return Walked::default();
     }
     let graph = ReferenceGraph::new(codebase, parts);
-    let mut tests = Vec::new();
+    let mut walked = Walked::default();
     for class in classes {
         for (method, declaring) in &class.declaring_method_ids {
             let Some(metadata) = codebase.get_method(declaring.get_class_name(), declaring.get_method_name()) else {
@@ -98,15 +125,61 @@ pub fn test_hashes(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>)
                 .filter_map(|created| codebase.get_class_like(*created))
                 .any(|created| real_effect(codebase, created).is_some())
                 || reach.symbols.iter().any(|(class, member)| may_have_any_effect(codebase, *class, *member));
-            tests.push(TestHash {
+            if let Some(at) = metadata.name_span {
+                let test = format!("{}.{declared}", short_name(class.original_name));
+                walked.refusals.extend(reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)));
+            }
+            walked.tests.push(TestHash {
                 name: format!("{}::{declared}", class.original_name),
                 hash: (!real).then(|| graph.fingerprint(&reach)),
             });
         }
     }
-    tests.sort_by(|left, right| left.name.cmp(&right.name));
+    walked.tests.sort_by(|left, right| left.name.cmp(&right.name));
+    walked.refusals.sort_by(|left, right| left.message.cmp(&right.message));
 
-    tests
+    walked
+}
+
+/// The error that refuses `test`, declared at `at`, for reaching `unbound`.
+fn refusal(codebase: &CodebaseMetadata, test: &str, at: Span, unbound: &Unbound) -> Issue {
+    let class = codebase.get_class_like(unbound.effect);
+    let effect = short_name(class.map_or(unbound.effect, |class| class.original_name));
+    let fake = class.map_or_else(|| format!("Fake{effect}"), |class| fake_of(codebase, class));
+    let through = unbound.through.as_ref().map(|through| format!(", through {through}")).unwrap_or_default();
+    let module = namespace_as_written(codebase, unbound.module);
+
+    Issue::error(format!("`{test}` reaches the real `{effect}`{through}."))
+        .with_code(IssueCode::RealEffectInTest.as_str())
+        .with_annotation(Annotation::primary(at).with_message("A real effect is reached."))
+        .with_note(format!("`{module}`'s module binds it, and a test runs on what its own module binds."))
+        .with_help(format!("Bind `{fake}` in the test module, or `{effect}` to test against the real one."))
+}
+
+/// The last part of the full name `name`.
+fn short_name(name: Word) -> String {
+    let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+
+    name.rsplit('\\').next().unwrap_or(&name).to_owned()
+}
+
+/// The namespace a module keeps in lowercase, as a class it declares writes it, in PHP#'s dotted form.
+fn namespace_as_written(codebase: &CodebaseMetadata, namespace: Word) -> String {
+    let lowercase = namespace.as_bytes();
+    let written = codebase
+        .class_likes
+        .keys()
+        .filter_map(|class| codebase.get_class_like(*class))
+        .filter_map(|class| {
+            let name = class.original_name.as_bytes();
+            let start = name.get(..lowercase.len())?;
+
+            (start.eq_ignore_ascii_case(lowercase) && name.get(lowercase.len()) == Some(&b'\\')).then_some(start)
+        })
+        .min()
+        .unwrap_or(lowercase);
+
+    String::from_utf8_lossy(written).replace('\\', ".")
 }
 
 /// The references of an analysis by where each is made, built once and walked from any test.
@@ -180,7 +253,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
             called: WordMap::default(),
             built: WordSet::default(),
         };
-        walk.build(class);
+        walk.build(class, None);
         // The method may be a parent's, which the runner calls on an object of `class`.
         walk.dispatch(class, method);
         while let Some(symbol) = walk.pending.pop() {
@@ -227,7 +300,8 @@ impl Walk<'_, '_> {
                     let by_hand =
                         references.iter().any(|((other, name), _)| *other == class && *name == word("__construct"))
                             && !references.iter().any(|((other, _), _)| *other == word(TEST_SERVER));
-                    self.named(class, by_hand);
+                    let served = references.iter().any(|((other, _), _)| *other == word(TEST_SERVER));
+                    self.named(class, by_hand, served);
                 }
                 continue;
             }
@@ -243,7 +317,7 @@ impl Walk<'_, '_> {
 
     /// Records that a body names `class`, which can make an object of it from data, as `Json.parse<T>` does: a
     /// program the container builds, or each variant of a tagged class and each class its properties hold.
-    fn named(&mut self, class: Word, by_hand: bool) {
+    fn named(&mut self, class: Word, by_hand: bool, served: bool) {
         let codebase = self.graph.codebase;
         let Some(metadata) = codebase.get_class_like(class) else {
             return;
@@ -252,7 +326,9 @@ impl Walk<'_, '_> {
             if by_hand {
                 return;
             }
-            self.build(class);
+            let name = short_name(metadata.original_name);
+            let through = if served { format!("`TestServer<{name}>` and `{name}`") } else { format!("`{name}`") };
+            self.build(class, Some(through));
             // The engine calls `main`, as for `TestServer<TFront>`, with no call written.
             self.call(class, word(PROGRAM_ENTRY));
             return;
@@ -281,8 +357,9 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Creates `class` as the container does, with the services its main constructor takes.
-    fn build(&mut self, class: Word) {
+    /// Creates `class` as the container does, with the services its main constructor takes. `entry` says how the test
+    /// gets to a class it did not start from.
+    fn build(&mut self, class: Word, entry: Option<String>) {
         self.create(class);
         if !self.built.insert(class) {
             return;
@@ -292,16 +369,39 @@ impl Walk<'_, '_> {
         };
         for dependency in self.services.dependencies(metadata) {
             match dependency {
-                Dependency::Class(one) => {
+                Dependency::Class(one, bound) => {
                     let one = self.graph.codebase.class_key(one);
+                    self.takes(one, bound, entry.as_deref());
                     self.create(one);
                 }
-                Dependency::Expression(lambda) => self.visit((empty_word(), lambda)),
+                Dependency::Expression(lambda, bound) => {
+                    let graph = self.graph;
+                    for ((made, member), _) in graph.references.get(&(empty_word(), lambda)).into_iter().flatten() {
+                        if *member == word("__construct") {
+                            self.takes(*made, bound, entry.as_deref());
+                        }
+                    }
+                    self.visit((empty_word(), lambda));
+                }
                 Dependency::Module(file) => {
                     self.reach.modules.insert(file);
                 }
             }
         }
+    }
+
+    /// Records the real effect the container builds when `class` is one the test's own module doesn't bind.
+    fn takes(&mut self, class: Word, bound: Bound, entry: Option<&str>) {
+        let codebase = self.graph.codebase;
+        if bound.by_test || codebase.get_class_like(class).and_then(|class| real_effect(codebase, class)).is_none() {
+            return;
+        }
+        if self.reach.unbound.iter().any(|unbound| unbound.effect == class) {
+            return;
+        }
+        let through =
+            entry.map(str::to_owned).or_else(|| bound.holder.map(|holder| format!("`{}`", short_name(holder))));
+        self.reach.unbound.push(Unbound { effect: class, through, module: bound.module });
     }
 
     /// Records that `method` is called on `class`, and reaches what runs for it on each created class that is one.
@@ -367,7 +467,9 @@ impl Walk<'_, '_> {
             .map(|(key, _)| *key)
             .collect();
         for (listener, method) in listeners {
-            self.build(listener);
+            let event = short_name(metadata.original_name);
+            let name = codebase.get_class_like(listener).map_or(listener, |listener| listener.original_name);
+            self.build(listener, Some(format!("`{event}`'s listener `{}`", short_name(name))));
             self.call(listener, method);
         }
     }

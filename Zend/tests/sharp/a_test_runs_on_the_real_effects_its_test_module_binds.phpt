@@ -52,7 +52,8 @@ function real_test(string $hello, string $name, string $import, string $real, st
 }
 
 $rows = <<<'SHARP'
-await this.real.execute("CREATE TABLE notes (body TEXT)");
+await this.real.execute("DROP TABLE IF EXISTS notes");
+        await this.real.execute("CREATE TABLE notes (body TEXT)");
         await this.real.execute("INSERT INTO notes (body) VALUES (?)", ["kept"]);
         Expect.that(await this.real.scalar("SELECT body FROM notes") == "kept");
 SHARP;
@@ -87,6 +88,11 @@ $output = implode("\n", array_filter($lines, fn ($line) => !str_contains($line, 
 $expected = count($databases) + 3;
 echo str_contains($output, "Test run with $expected tests passed") ? "each real effect reached\n" : "$output\n";
 echo "exit $status\n";
+// With nothing changed, each test on a real effect runs again, and only the new project's own test is skipped.
+exec('cd ' . escapeshellarg($hello) . ' && exec ' . escapeshellarg("$scratch-install/bin/sharp") . ' --no-version-check --colors never test 2>&1', $again, $status);
+$again = implode("\n", $again);
+$real = $expected - 1;
+echo str_contains($again, "Test run with $real tests passed") ? "each runs again\n" : "$again\n";
 echo file_get_contents("$scratch/note.txt"), "\n";
 
 remove_install($scratch);
@@ -95,4 +101,5 @@ remove_project($scratch);
 --EXPECT--
 each real effect reached
 exit 0
+each runs again
 kept

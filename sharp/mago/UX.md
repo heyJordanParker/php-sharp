@@ -117,6 +117,10 @@ Goes to: the shell.
 Sees: a test whose test module binds a real effect runs among the others, and `sharp test` prints the same lines. A database or server that doesn't answer fails the test, with the error's text, file and line, and exits 1.
 Goes to: the shell.
 
+## Take a real effect in a test by mistake
+Sees: `sharp test` prints "`CheckoutTests.pays` reaches the real `SystemHttp`, through `Checkout`.", then the two lines the test module can hold, and exits 1.
+Goes to: the shell.
+
 ## Add a migration
 Sees: `sharp migrations add AddUsers` prints "Created app/Migrations/M20261222000557_AddUsers.sharp.", and exits 0.
 Goes to: the new migration file.

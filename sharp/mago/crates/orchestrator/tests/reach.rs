@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mago_analyzer::plugin::PluginRegistry;
 use mago_analyzer::reach::Reach;
 use mago_analyzer::reach::ReferenceGraph;
-use mago_analyzer::reach::test_hashes;
+use mago_analyzer::reach::walk_tests;
 use mago_analyzer::settings::Settings;
 use mago_database::Database;
 use mago_database::DatabaseConfiguration;
@@ -171,7 +171,7 @@ fn each_method_marked_test_has_its_own_hash() {
         "",
     );
 
-    let tests = test_hashes(service.codebase(), service.symbol_references());
+    let tests = walk_tests(service.codebase(), service.symbol_references()).tests;
 
     let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
     assert_eq!(names, ["App\\PriceTests::adds", "App\\PriceTests::waits"]);
@@ -186,7 +186,7 @@ fn a_test_that_runs_plain_php_declared_uses_any_has_no_hash() {
         "",
     );
 
-    let tests = test_hashes(service.codebase(), service.symbol_references());
+    let tests = walk_tests(service.codebase(), service.symbol_references()).tests;
 
     let hashed: Vec<bool> = tests.iter().map(|test| test.hash.is_some()).collect();
     assert_eq!(hashed, [false, true]);
@@ -197,7 +197,7 @@ fn hash_changes(code: &str, from: &str, to: &str) -> bool {
     assert!(code.contains(from), "the code holds `{from}`");
     let hash = |code: &str| {
         let service = analyzed(code, "");
-        let tests = test_hashes(service.codebase(), service.symbol_references());
+        let tests = walk_tests(service.codebase(), service.symbol_references()).tests;
         assert_eq!(tests.len(), 1, "the code holds one test");
 
         tests[0].hash
