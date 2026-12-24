@@ -64,6 +64,10 @@ impl<'program> Front<'program, '_> {
         body: &mut Body<'_>,
         expression: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
+        // The table of `HttpHeaders` is the runtime's own value of any type, which the engine declares an array.
+        if self.calls_native(expression, b"headers") {
+            return self.expression(body, expression);
+        }
         let kind = self.type_of(body, expression)?;
         let written = self.expression(body, expression)?;
         match kind {
