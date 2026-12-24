@@ -90,9 +90,9 @@ public ShopData(Database database, KeepUsedParts parts, CheckOrders check) : sup
 ```csharp
 public class CheckOrders : DbTransactionInterceptor
 {
-    public async void transactionCommitting(DbContext context) uses Database, Events, Clock
+    public async void transactionCommitting(DbContext context, TransactionChanges changes) uses Database, Events, Clock
     {
-        const changed = context.entries<Order>();   // every order the transaction changed, once each
+        const changed = changes.entries<Order>();   // every order the transaction changed, once each
         …                                           // throw to refuse the commit
         emit new OrdersChanged(changed.map(entry => entry.entity.id));
     }
