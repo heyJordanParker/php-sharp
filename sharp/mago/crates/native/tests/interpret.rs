@@ -868,3 +868,92 @@ class Made
 
     Ok(())
 }
+
+/// A call of a method the class lacks, or keeps from the caller, runs `__call`, as PHP does.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_sends_a_call_the_class_does_not_take_to_call() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Magic
+{
+    private function hidden(): string
+    {
+        return 'hidden';
+    }
+
+    public function __call(string $name, array $arguments): string
+    {
+        return '__call ' . $name . ' ' . count($arguments);
+    }
+
+    public static function __callStatic(string $name, array $arguments): string
+    {
+        return '__callStatic ' . $name;
+    }
+}
+
+class Made
+{
+    public static function run(int $n): int
+    {
+        $magic = new Magic();
+        echo $magic->hidden(), '|', $magic->lacks(1, 2), '|', Magic::gone(), PHP_EOL;
+        return $n;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "__call hidden 0|__call lacks 2|__callStatic gone\n0\n");
+
+    Ok(())
+}
+
+/// Text calls a `protected` method that a class no code uses stands between.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_declares_the_parents_a_protected_call_follows() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected function shared()
+    {
+        return 3;
+    }
+}
+
+class Middle extends Base
+{
+}
+
+class Leaf extends Base
+{
+}
+
+class Made extends Middle
+{
+    public function reach($other)
+    {
+        return eval('return $other->shared();');
+    }
+
+    public static function start(int $n): int
+    {
+        return (int) (new Made())->reach(new Leaf());
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "3\n");
+
+    Ok(())
+}
