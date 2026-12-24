@@ -21,6 +21,32 @@ pub enum CaseValue {
     Text(Vec<u8>),
 }
 
+/// What `Json.encode` writes for an object of a class, spec section 10, with each field as `F` says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Json<F> {
+    /// The value of one field, as a backed struct and a backed enum write.
+    Value(F),
+    /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
+    /// without one that `[Key(omitNull: true)]` marks and that holds null.
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+}
+
+impl<F> Json<F> {
+    /// The same with each field as `resolve` gives it, or none when it gives one of them none.
+    pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
+        Some(match self {
+            Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Object { tag, fields } => Json::Object {
+                tag: tag.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .collect::<Option<_>>()?,
+            },
+        })
+    }
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Class {
@@ -34,6 +60,9 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// What `Json.encode` writes for an object of the class, each field by its slot and the shape `sharp_box` reads it
+    /// by. None for a class it does not write yet.
+    pub json: Option<Json<(usize, Vec<u8>)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

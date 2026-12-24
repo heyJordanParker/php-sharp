@@ -298,10 +298,14 @@ fn emit<'context>(
         })
         .collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, then the method of each interface slot.
+    // part in no cycle, what `Json.encode` writes for it, or null, then the method of each interface slot.
     let literal = literal_table(context, module)?;
     for (class, layout) in program.classes.iter().zip(&mut classes) {
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit];
+        let json = match &class.json {
+            Some(json) => any::described(context, module, layout, json)?,
+            None => pointer.const_null(),
+        };
+        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json];
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -439,7 +443,11 @@ impl<'context> ExceptionLayout<'context> {
         builder.build_call(counting.release, &[message.into()], "")?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
+        let entries = pointer.const_array(&[
+            drop.as_global_value().as_pointer_value(),
+            pointer.const_null(),
+            pointer.const_null(),
+        ]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -503,7 +511,8 @@ fn literal_table<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(drop, "entry"));
     builder.build_return(None)?;
-    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
+    let entries =
+        pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null(), pointer.const_null()]);
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
     table.set_constant(true);
@@ -1425,9 +1434,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Mixed => return Ok(value),
             _ => return Err(Failure::new("a value of this type is no PHP value")),
         };
+        let mut tag = integer.const_int(tag, false);
+        // A counted `T?` is the pointer a `T` is, null for none.
+        if value.is_pointer_value() {
+            let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
+            tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
+        }
         let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
         let held = self.builder.build_insert_value(empty, word, 0, "")?;
-        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
+        let held = self.builder.build_insert_value(held, tag, 1, "")?;
 
         Ok(held.into_struct_value().into())
     }
@@ -2401,7 +2416,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
         // The table's first two entries free and visit an object, so the slots start after them.
-        let position = self.context.i64_type().const_int(slot as u64 + 2, false);
+        let position = self.context.i64_type().const_int(slot as u64 + 3, false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();

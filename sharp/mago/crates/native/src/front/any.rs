@@ -200,7 +200,7 @@ impl<'program> Front<'program, '_> {
 }
 
 /// The shape `sharp_box` reads a collection by: a record's, and `o` for the objects a `List` or a `Map` holds.
-fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
+pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     let (mut shape, held) = match kind {
         Concrete::Object(_) => return Some(b"o".to_vec()),
         Concrete::Value(Type::Mixed) => return Some(b"a".to_vec()),

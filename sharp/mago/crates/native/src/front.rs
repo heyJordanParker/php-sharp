@@ -452,6 +452,8 @@ pub struct Declared {
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
     cases: Vec<(Vec<u8>, Option<mir::CaseValue>)>,
+    /// What `Json.encode` writes for an object, each field by its name.
+    json: Option<mir::Json<Vec<u8>>>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
     constants: Vec<(Vec<u8>, f64)>,
 }
@@ -762,7 +764,15 @@ impl Tables {
             } else {
                 template.cases.iter().map(|(_, value)| value.iter().cloned().collect()).collect()
             };
+            let json = template.json.as_ref().and_then(|json| {
+                json.with(|name| {
+                    let (slot, _) = info.fields.get(name)?;
+
+                    Some((*slot, any::any_shape(&held[*slot])?))
+                })
+            });
             let mut layout = mir::Class {
+                json,
                 name: template.name.clone(),
                 fields,
                 methods: vec![None; slots.len()],
@@ -875,6 +885,7 @@ impl Tables {
                 let constructor = template.static_constructor.then_some(mir::FunctionId(next));
                 next += usize::from(template.static_constructor);
                 statics_layouts.push(mir::Class {
+                    json: None,
                     name: [template.name.as_slice(), b"::statics"].concat(),
                     fields: kinds,
                     methods: vec![None; slots.len()],
@@ -1029,7 +1040,15 @@ impl Tables {
         let index = found.unwrap_or_else(|| {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
             let cyclic = cycles::holds_objects(&fields);
-            let class = mir::Class { name: name.to_vec(), fields, methods, cases: Vec::new(), exception: None, cyclic };
+            let class = mir::Class {
+                name: name.to_vec(),
+                fields,
+                methods,
+                cases: Vec::new(),
+                exception: None,
+                cyclic,
+                json: None,
+            };
             added.classes.push(class);
             added.classes.len() - 1
         });
@@ -2180,6 +2199,7 @@ impl<'program> Front<'program, '_> {
             kind: Kind::Class,
             cases: Vec::new(),
             constants: Vec::new(),
+            json: None,
         })
     }
 
@@ -2817,7 +2837,48 @@ impl<'program> Front<'program, '_> {
             computes_value,
             cases,
             constants,
+            json: self.json_of(class),
         })
+    }
+
+    /// What `Json.encode` writes for an object of `class`: the fields its `parse` reads, spec section 10. None for a
+    /// class it does not write yet: one with no generated `parse`, an enum with data or with no backing, a backed
+    /// struct that computes its value, and a `Secret` or a `Hashed`, which are never written as they are held.
+    fn json_of(&self, class: Item<'program>) -> Option<mir::Json<Vec<u8>>> {
+        let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
+        if self.key(class).starts_with(b"sharp\\security\\") || carries_data(class) {
+            return None;
+        }
+        let value = || mir::Json::Value(b"value".to_vec());
+        match class.kind {
+            Kind::Enum => return class.backing.map(|_| value()),
+            Kind::Struct if class.backing.is_some() => return holds_value(class).then(value),
+            _ => {}
+        }
+        let family = self.codebase.family_of(self.codebase.get_class_like(name)?);
+        if !self.codebase.parses(name) && family.is_none() {
+            return None;
+        }
+        let tag = match family {
+            Some(family) => {
+                let variant = self.codebase.get_class_like(name)?;
+
+                Some((family.tag_key(self.codebase)?.to_vec(), self.codebase.variant_name(variant)?.to_vec()))
+            }
+            None => None,
+        };
+        let fields = if self.codebase.parses(name) { self.codebase.struct_parse_fields(name) } else { Vec::new() };
+        let fields = fields
+            .into_iter()
+            .filter(|field| {
+                let property = word([b"$".as_slice(), field.name].concat());
+
+                self.codebase.get_declaring_property(field.declaring, property).is_some()
+            })
+            .map(|field| (field.key.to_vec(), field.name.to_vec(), field.omits_null))
+            .collect();
+
+        Some(mir::Json::Object { tag, fields })
     }
 
     /// The class of each case of an enum with data: its tag, then the fields it carries. A case that carries none is
@@ -2885,6 +2946,7 @@ impl<'program> Front<'program, '_> {
                 base: None,
                 constructs: false,
                 computes_value: false,
+                json: None,
                 exception: None,
                 is_interface: false,
                 kind: Kind::Union,
