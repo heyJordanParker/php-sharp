@@ -2343,13 +2343,10 @@ impl<'program> Front<'program> {
         };
         if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
             let id = self.use_class(class)?;
-            let cases: Vec<_> = (0..self.cases_of(class).len())
-                .map(|index| boxed(Type::Object, mir::Expression::Case(id, index)))
+            let cases = (0..self.cases_of(class).len())
+                .map(|index| mir::Item::Next(boxed(Type::Object, mir::Expression::Case(id, index))))
                 .collect();
-            return Ok((
-                mir::Expression::ArrayOf(cases.into_iter().map(mir::Item::Next).collect()),
-                Some((Type::Array, None)),
-            ));
+            return Ok((mir::Expression::ArrayOf(cases), Some((Type::Array, None))));
         }
         let Some((mut held, mut method)) = self.method_of(class, name.value) else {
             return self.refuse(expression, "A call of a method the class does not declare");
