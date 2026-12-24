@@ -2132,6 +2132,11 @@ impl<'program> Front<'program> {
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
+                    // The code that runs a text may hold the variable.
+                    None if self.dynamic() => {
+                        let local = self.store(body, expression, variable.name, (mir::Type::Mixed, None))?;
+                        Ok((mir::Expression::Local(local), mir::Type::Mixed))
+                    }
                     None => self.refuse(expression, "A variable that may not be set"),
                 }
             }
