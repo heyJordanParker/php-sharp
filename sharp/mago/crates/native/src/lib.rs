@@ -7,6 +7,7 @@ mod builtins;
 pub mod front;
 pub mod mir;
 pub mod web;
+pub mod php;
 
 #[cfg(feature = "llvm")]
 pub mod link;
