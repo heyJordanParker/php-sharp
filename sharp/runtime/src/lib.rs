@@ -12,6 +12,7 @@ pub mod bcmath;
 pub mod builtin;
 pub mod child;
 pub mod clock;
+pub mod compiled;
 pub mod console;
 pub mod csv;
 mod ctype;
