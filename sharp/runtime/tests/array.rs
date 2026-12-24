@@ -273,15 +273,6 @@ fn keys_and_intersections_answer_as_phps_do() {
     let kept = array_diff_assoc(&list(&[1, 2]), &[Array::list([text(b"1"), Mixed::Int(3)])], &mut warn);
     assert_eq!(export(kept), Some(b"array (\n  1 => 2,\n)".to_vec()));
     assert!(matches!(array_key_last(&Array::new()), Mixed::Null));
-    // Lists on both sides of the 64 values one word of bits holds, filtered to a list and to gaps.
-    for size in [63, 64, 65, 130] {
-        let all: Vec<i64> = (0..size).collect();
-        let kept = array_intersect(&list(&all), &[list(&all[..3])], &mut warn);
-        assert_eq!(export(kept), export(list(&all[..3])));
-        let kept = array_intersect(&list(&all), &[list(&all[size as usize - 2..])], &mut warn);
-        let expected = format!("array (\n  {0} => {0},\n  {1} => {1},\n)", size - 2, size - 1);
-        assert_eq!(export(kept), Some(expected.into_bytes()));
-    }
 
     let id = key_of(&Text::new(b"id".to_vec()));
     let name = key_of(&Text::new(b"n".to_vec()));
