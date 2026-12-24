@@ -1030,7 +1030,7 @@ mkfifo "$project/listening"
 "$project/server" --listen 127.0.0.1:0 > "$project/listening" &
 server=$!
 read -r -t 30 _ _ _ address < "$project/listening"
-output="$(curl --silent --show-error --max-time 10 "$address")"
+output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
 kill "$server"
 wait "$server"
 if [[ $output != "Hello from web." ]]; then
