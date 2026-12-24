@@ -5092,7 +5092,7 @@ impl<'program> Front<'program, '_> {
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
         let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
         if let Some(variable) = variable {
-            let name = variable_name(variable.name);
+            let name = variable.value.to_vec();
             if kind.is_maybe() {
                 let bound = body.declare(&name, Type::Int);
                 let read = mir::Expression::Unwrap(Box::new(mir::Expression::Local(held)));
