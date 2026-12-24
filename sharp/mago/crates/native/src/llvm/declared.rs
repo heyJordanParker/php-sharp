@@ -33,6 +33,8 @@ const OBJECT_TAG: u64 = 6;
 pub(super) struct Wrapper {
     pub class: Vec<u8>,
     pub method: Vec<u8>,
+    /// The place of the method's function in the program.
+    pub place: usize,
     pub function: Function,
 }
 
@@ -79,6 +81,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         Some(Wrapper {
             class: class.to_vec(),
             method: method.to_vec(),
+            place,
             function: Function {
                 name: [b"named.", function.name.as_slice()].concat(),
                 parameters: taken.len(),

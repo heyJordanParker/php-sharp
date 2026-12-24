@@ -365,9 +365,15 @@ fn emit<'context>(
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
         let names = writer(constructor);
-        let four = [pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&four, false), None);
-        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&four, false), None);
+        let five = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&five, false), None);
+        let byte = context.i8_type();
+        let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
+        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
+        let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
+        let restricted: std::collections::BTreeMap<usize, u8> =
+            restricted.map(|(function, held)| (function.0, held)).collect();
+        let visibility = |place: usize| byte.const_int(u64::from(*restricted.get(&place).unwrap_or(&0)), false);
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
         let mut methods = Vec::new();
@@ -382,7 +388,8 @@ fn emit<'context>(
             let makes =
                 methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
             let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
-            let arguments = [name.into(), layout.table.into(), make.into(), pointer.const_null().into()];
+            let parent = names.literal(&class.parent);
+            let arguments = [name.into(), layout.table.into(), make.into(), pointer.const_null().into(), parent.into()];
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
@@ -409,22 +416,32 @@ fn emit<'context>(
         }
         for class in &program.classes {
             for (method, function) in &class.inherited {
-                let held = program.functions.get(function.0).map(|held| held.name.as_slice());
-                let found = methods.iter().find(|(wrapper, _)| {
-                    let name = [wrapper.class.as_slice(), b"::", wrapper.method.as_slice()].concat();
-                    held == Some(name.as_slice())
-                });
-                let Some((_, called)) = found else {
+                let found = methods.iter().find(|(wrapper, _)| wrapper.place == function.0);
+                let Some((wrapper, called)) = found else {
                     continue;
                 };
                 let (class, method) = (names.literal(&class.name), names.literal(method));
-                let arguments = [class.into(), method.into(), (*called).into(), pointer.const_null().into()];
+                let arguments = [
+                    class.into(),
+                    method.into(),
+                    (*called).into(),
+                    pointer.const_null().into(),
+                    visibility(function.0).into(),
+                    names.literal(&wrapper.class).into(),
+                ];
                 builder.build_call(declare_method, &arguments, "")?;
             }
         }
         for (wrapper, called) in methods {
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
-            let arguments = [class.into(), method.into(), called.into(), pointer.const_null().into()];
+            let arguments = [
+                class.into(),
+                method.into(),
+                called.into(),
+                pointer.const_null().into(),
+                visibility(wrapper.place).into(),
+                class.into(),
+            ];
             builder.build_call(declare_method, &arguments, "")?;
         }
         builder.build_return(None)?;
@@ -2519,10 +2536,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let function = self.module.get_function("sharp_call_method").unwrap_or_else(|| {
             let pointer = self.context.ptr_type(AddressSpace::default());
-            let signature = value.fn_type(&[pointer.into(), pointer.into(), integer.into()], false);
+            let signature = value.fn_type(&[pointer.into(), pointer.into(), integer.into(), pointer.into()], false);
             self.module.add_function("sharp_call_method", signature, None)
         });
-        let passed = [name.into(), held.into(), integer.const_int(u64::from(count), false).into()];
+        // The class whose method this code is, which decides what it may call.
+        let written = self.function.get_name().to_bytes();
+        let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
+        let from = self.literal(from);
+        let count = integer.const_int(u64::from(count), false);
+        let passed = [name.into(), held.into(), count.into(), from.into()];
         let result = self.called(function, &passed)?;
         self.release(name)?;
 
