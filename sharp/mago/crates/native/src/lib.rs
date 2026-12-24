@@ -5,6 +5,7 @@
 
 mod builtins;
 pub mod front;
+pub mod interpret;
 pub mod mir;
 pub mod web;
 pub mod php;
