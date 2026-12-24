@@ -24,6 +24,7 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
@@ -44,13 +45,13 @@ pub(crate) struct Table {
     pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
     /// None for an object that takes part in no cycle.
     pub(crate) visit: Option<Visit>,
-    /// 1 where each object holds its `Number` after its header, and 0 where none has one.
-    pub(crate) numbered: usize,
+    /// What `Json.encode` writes for the object, or none for one it does not write.
+    pub(crate) json: Option<&'static Described>,
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0 };
+    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, json: None };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -84,9 +85,9 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0 },
+            green: Table { free: Object::<T>::drop_box, visit: None, json: None },
+            colored: Table { free: Object::<T>::free, visit: Some(visit), json: None },
+            buffered: Table { free: Object::<T>::free, visit: None, json: None },
         }
     }
 
@@ -145,7 +146,7 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0 };
+    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, json: None };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -269,6 +270,11 @@ impl Reference {
     fn header(&self) -> &Header {
         // SAFETY: the object lives while it has a holder, as `self` is.
         unsafe { self.0.as_ref() }
+    }
+
+    /// What `Json.encode` writes for the object.
+    pub(crate) fn described(&self) -> Option<&'static Described> {
+        self.header().table.get().json
     }
 
     /// What follows the header.

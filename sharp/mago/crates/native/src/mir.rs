@@ -21,6 +21,32 @@ pub enum CaseValue {
     Text(Vec<u8>),
 }
 
+/// What `Json.encode` writes for an object of a class, spec section 10, with each field as `F` says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Json<F> {
+    /// The value of one field, as a backed struct and a backed enum write.
+    Value(F),
+    /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
+    /// without one that `[Key(omitNull: true)]` marks and that holds null.
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+}
+
+impl<F> Json<F> {
+    /// The same with each field as `resolve` gives it, or none when it gives one of them none.
+    pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
+        Some(match self {
+            Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Object { tag, fields } => Json::Object {
+                tag: tag.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .collect::<Option<_>>()?,
+            },
+        })
+    }
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
@@ -34,34 +60,9 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
-    /// Whether each object takes PHP's number, as every object of a PHP class does.
-    pub numbered: bool,
-    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
-    /// numbers it, and the class that declares it.
-    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
-    /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
-    /// function.
-    pub inherited: Vec<(Vec<u8>, FunctionId)>,
-    /// The class it extends, by its full name, or nothing.
-    pub parent: Vec<u8>,
-    pub above: Vec<Vec<u8>>,
-    pub interface: bool,
-    /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
-    /// visibility numbers who may.
-    pub restricted: Vec<(FunctionId, u8)>,
-    /// What each method function of the class and the ones above it takes of a call by name.
-    pub signatures: Vec<(FunctionId, Vec<Taken>)>,
-}
-
-/// A parameter a call by name fills.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Taken {
-    /// Its name with its `$`, and the type it declares as PHP writes it.
-    pub name: Vec<u8>,
-    pub written: Vec<u8>,
-    /// The types a value of it may have, as `sharp/runtime`'s check numbers them, or none where any passes.
-    pub mask: Option<u64>,
-    pub default: Option<Expression>,
+    /// What `Json.encode` writes for an object of the class, each field by its slot and the shape `sharp_box` reads it
+    /// by. None for a class it does not write yet.
+    pub json: Option<Json<(usize, Vec<u8>)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
