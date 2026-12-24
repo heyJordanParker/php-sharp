@@ -1,11 +1,21 @@
 use sharp_runtime::Scalar;
 use sharp_runtime::ValueError;
+use sharp_runtime::math::BaseError;
+use sharp_runtime::math::DivisionError;
+use sharp_runtime::math::RoundingMode;
 use sharp_runtime::math::abs_float;
 use sharp_runtime::math::abs_int;
+use sharp_runtime::math::base_convert;
+use sharp_runtime::math::dechex;
 use sharp_runtime::math::floor;
+use sharp_runtime::math::hexdec;
+use sharp_runtime::math::intdiv;
 use sharp_runtime::math::is_finite;
+use sharp_runtime::math::log;
 use sharp_runtime::math::max;
 use sharp_runtime::math::min;
+use sharp_runtime::math::round;
+use sharp_runtime::random::random_int;
 
 #[test]
 fn abs_of_the_smallest_int_is_a_float() {
@@ -27,4 +37,73 @@ fn max_and_min_need_a_value() {
     assert_eq!(min(&[2, 7, -1]), Ok(-1));
     assert_eq!(max(&[]), Err(ValueError("max(): Argument #1 ($value) must contain at least one element")));
     assert_eq!(min(&[]), Err(ValueError("min(): Argument #1 ($value) must contain at least one element")));
+}
+
+#[test]
+fn round_keeps_the_places_it_is_asked_for_as_php_does() {
+    let cases = [
+        (0.285, 2, 0.29),
+        (1.005, 2, 1.01),
+        (-2.5, 0, -3.0),
+        (5.055, 2, 5.06),
+        (1234.5678, -2, 1200.0),
+        (3.0, 0, 3.0),
+        (1e20, 2, 1e20),
+        (1.5e-25, 25, 1.5e-25),
+    ];
+    for (value, places, expected) in cases {
+        assert_eq!(round(value, places, RoundingMode::HalfAwayFromZero).to_bits(), expected.to_bits(), "{value}");
+    }
+}
+
+#[test]
+fn round_follows_each_mode() {
+    let modes = [
+        (RoundingMode::HalfAwayFromZero, 3.0, -3.0),
+        (RoundingMode::HalfTowardsZero, 2.0, -2.0),
+        (RoundingMode::HalfEven, 2.0, -2.0),
+        (RoundingMode::HalfOdd, 3.0, -3.0),
+        (RoundingMode::TowardsZero, 2.0, -2.0),
+        (RoundingMode::AwayFromZero, 3.0, -3.0),
+        (RoundingMode::NegativeInfinity, 2.0, -3.0),
+        (RoundingMode::PositiveInfinity, 3.0, -2.0),
+    ];
+    for (mode, above, below) in modes {
+        assert_eq!((round(2.5, 0, mode), round(-2.5, 0, mode)), (above, below), "{mode:?}");
+    }
+}
+
+#[test]
+fn intdiv_and_log_throw_what_php_throws() {
+    assert_eq!(intdiv(-7, 2), Ok(-3));
+    assert_eq!(intdiv(1, 0), Err(DivisionError::ByZero));
+    assert_eq!(intdiv(i64::MIN, -1), Err(DivisionError::Overflow));
+    assert_eq!(log(8.0, Some(2.0)), Ok(3.0));
+    assert!(log(8.0, Some(1.0)).is_ok_and(f64::is_nan));
+    assert!(log(8.0, Some(0.0)).is_err());
+}
+
+#[test]
+fn base_convert_reads_and_writes_any_base_as_php_does() {
+    let mut warnings = 0;
+    let mut warn = |_: &str| warnings += 1;
+    let mut converted = |number: &str, from, to| base_convert(number.as_bytes(), from, to, &mut warn);
+    assert_eq!(converted(" 0xFF ", 16, 2), Ok(b"11111111".to_vec()));
+    assert_eq!(converted("0", 10, 36), Ok(b"0".to_vec()));
+    assert_eq!(converted("ffffffffffffffffffff", 16, 16), Ok(b"100000000000000000000".to_vec()));
+    assert_eq!(converted("-1z", 10, 10), Ok(b"1".to_vec()));
+    assert_eq!(converted("1", 1, 10), Err(BaseError::From));
+    assert_eq!(converted("1", 10, 37), Err(BaseError::To));
+    assert_eq!(warnings, 1);
+    assert_eq!(hexdec(b"1f", &mut |_| {}), Scalar::Int(31));
+    assert_eq!(dechex(255), b"ff");
+    assert_eq!(dechex(-1), b"ffffffffffffffff");
+}
+
+#[test]
+fn random_int_answers_within_its_bounds() {
+    assert!((0..100).all(|_| random_int(-2, 2).is_ok_and(|value| (-2..=2).contains(&value))));
+    assert_eq!(random_int(7, 7), Ok(7));
+    assert!(random_int(i64::MIN, i64::MAX).is_ok());
+    assert!(random_int(2, 1).is_err());
 }
