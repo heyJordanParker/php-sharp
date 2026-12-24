@@ -116,22 +116,26 @@ impl NativeCommand {
     }
 }
 
-/// Makes each file of the standard library whose class the app calls a static method of a source file, so it compiles
-/// into the program as the app's own do.
+/// Makes each file of the standard library whose class the app calls a static method of, or reads a member of, a
+/// source file, so it compiles into the program as the app's own do.
 fn compile_library(database: &mut Database<'_>) {
     let mut called = BTreeSet::new();
     for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
         let arena = LocalArena::new();
         let program = parse_file(&arena, &file);
         let names = NameResolver::new(&arena).resolve(program);
-        let classes = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) => match call.object {
+        let classes = Node::Program(program).filter_map(|node| {
+            let object = match node {
+                Node::MethodCall(call) => call.object,
+                Node::PropertyAccess(access) => access.object,
+                _ => return None,
+            };
+            match object {
                 Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
                     Some(names.get(&class.name).to_ascii_lowercase())
                 }
                 _ => None,
-            },
-            _ => None,
+            }
         });
         called.extend(classes);
     }
