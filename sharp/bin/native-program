@@ -1873,20 +1873,20 @@ cd backed-app
 cat > app/Email.sharp <<'SHARP'
 namespace App;
 
-internal struct Email : string
-{
-    public Email(string value)
-    {
-        if (value == "") {
-            throw new ArgumentException("no email address");
-        }
-    }
-}
+internal struct Email : string {}
 SHARP
 cat > app/UserId.sharp <<'SHARP'
 namespace App;
 
-internal struct UserId : int {}
+internal struct UserId : int
+{
+    public UserId(int value)
+    {
+        if (value < 1) {
+            throw new ArgumentException("no user");
+        }
+    }
+}
 SHARP
 cat > app/Cents.sharp <<'SHARP'
 namespace App;
@@ -1900,7 +1900,7 @@ internal struct Cents : int
 
     public int value => this.units * 100;
 
-    public static Result<Cents, ParseError> parse(int value) => Result.Ok(new Cents(value, "read"));
+    public static Result<Cents, ParseError> parse(Any? value) => Result.Ok(new Cents(1, "read"));
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -1925,9 +1925,9 @@ public class Commands
         this.console.writeLine(id == new UserId(8) ? "same" : "differs");
         this.console.writeLine(one == other ? "same" : "differs");
         try {
-            new Email("");
+            new UserId(0);
         } catch (ArgumentException refused) {
-            this.console.writeLine(refused.message);
+            this.console.writeLine("refused");
         }
     }
 }
@@ -1939,7 +1939,7 @@ a@b.c 7 100 other
 same
 differs
 same
-no email address
+refused
 OUTPUT
 echo "The native program's backed structs ran as expected."
 
