@@ -1482,3 +1482,39 @@ echo $other->who(), ';', (new static())->who(), PHP_EOL;
 
     Ok(())
 }
+
+/// PHP sets an exception's line and file where `new` runs, before the constructor, which may set them itself.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_exception_knows_the_line_and_file_of_its_new() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Moved extends Exception
+{
+    public function __construct()
+    {
+        $this->line = $this->line + 100;
+    }
+}
+
+class Made
+{
+    public static function run(int $n): int
+    {
+        $first = new RuntimeException('a');
+        $moved =
+            new Moved();
+        $said = $first->getLine() . ' ' . $first->getFile() . ' ' . $moved->getLine();
+        return $said === '15 Made.php 117' ? 1 : 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "1\n");
+
+    Ok(())
+}
