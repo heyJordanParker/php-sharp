@@ -3,6 +3,8 @@
 //!
 //! The `llvm` feature holds everything that needs LLVM, so a build without it needs none.
 
+#[cfg(feature = "interpret")]
+pub mod eval;
 pub mod front;
 #[cfg(feature = "interpret")]
 pub mod interpret;
