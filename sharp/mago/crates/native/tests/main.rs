@@ -508,6 +508,62 @@ class Zoo
     Ok(())
 }
 
+#[test]
+fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Refused extends \InvalidArgumentException {}
+
+class Guard
+{
+    private static function half(int $value): int
+    {
+        if ($value % 2 !== 0) {
+            throw new Refused('odd ' . $value);
+        }
+        if ($value === 0) {
+            throw new \RuntimeException('zero', 3);
+        }
+
+        return intdiv($value, 2);
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = '';
+            foreach ([4, 7, 0] as $value) {
+                try {
+                    $out = $out . self::half((int) $value) . ';';
+                } catch (\LogicException $refused) {
+                    $out = $out . $refused->getMessage() . ';';
+                } catch (\RuntimeException | \TypeError $other) {
+                    $out = $out . $other->getMessage() . ';';
+                } finally {
+                    $out = $out . '.';
+                }
+            }
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Guard.php", &source[..])], b"Guard", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "2;.odd 7;.zero;.\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
