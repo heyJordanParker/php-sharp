@@ -16,6 +16,7 @@ use sharp_runtime::file;
 use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
+use sharp_runtime::json;
 use sharp_runtime::math;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -48,7 +49,26 @@ fn text(value: i64) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
+/// A record, and a list of 100, as JSON.
+fn documents() -> [(&'static str, String); 2] {
+    let record = r#"{"name":"Hello, PHP# world!","id":42,"tags":["a","b"],"ratio":0.5,"ok":true}"#;
+
+    [("short", record.to_owned()), ("long", format!("[{}]", vec![record; 100].join(",")))]
+}
+
+fn json_cases() {
+    for (size, text) in &documents() {
+        let Ok(value) = json::json_decode(text.as_bytes(), json::DEPTH) else {
+            continue;
+        };
+        answered!("json_encode", size, |v| v.unwrap(), json::json_encode(black_box(&value), 0, json::DEPTH));
+        let again = json::json_encode(&value, 0, json::DEPTH).unwrap_or_default();
+        case("json_decode", size, Some(&again), || json::json_decode(black_box(text.as_bytes()), json::DEPTH));
+    }
+}
+
 fn main() {
+    json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
     let commas = b"abcdefgh,".repeat(1000);
