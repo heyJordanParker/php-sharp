@@ -9,6 +9,8 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::number::is_numeric;
+use crate::number::numeric_prefix;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -437,6 +439,68 @@ fn merge_into(merged: &mut Array, array: &Array) {
 #[must_use]
 pub fn array_is_list(array: &Array) -> bool {
     array.as_list().is_some() || array.iter().zip(0..).all(|((key, _), at)| key == Key::Word(at))
+}
+
+/// PHP's `array_key_first`, null for an empty array.
+#[must_use]
+pub fn array_key_first(array: &Array) -> Mixed {
+    array.first().map_or(Mixed::Null, |(key, _)| owned_key_value(key))
+}
+
+/// PHP's `array_sum`, a `float` once a `float` is added or an int overflows.
+///
+/// # Panics
+///
+/// Panics for an object, whose number its class gives.
+#[must_use]
+pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
+    let mut sum = Mixed::Int(0);
+    for (_, value) in array.iter() {
+        let added = match value {
+            Mixed::Null => Mixed::Int(0),
+            Mixed::Bool(value) => Mixed::Int(i64::from(value)),
+            number @ (Mixed::Int(_) | Mixed::Float(_)) => number,
+            Mixed::String(text) => summed_text(&text, warn),
+            Mixed::Array(_) => {
+                warn("array_sum(): Addition is not supported on type array");
+                continue;
+            }
+            Mixed::Object(_) => panic!("an object's number needs its class"),
+        };
+        sum = add(&sum, &added);
+    }
+
+    sum
+}
+
+/// The number `+` reads in a `string`, with PHP's warnings for one that is none.
+fn summed_text(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
+    let Some((number, float)) = numeric_prefix(text) else {
+        warn("array_sum(): Addition is not supported on type string");
+        return Mixed::Int(0);
+    };
+    if !is_numeric(text) {
+        warn("A non-numeric value encountered");
+    }
+    match number.parse() {
+        Ok(whole) if !float => Mixed::Int(whole),
+        _ => Mixed::Float(number.parse().unwrap_or(0.0)),
+    }
+}
+
+#[allow(clippy::float_arithmetic, reason = "PHP's `+` of two numbers")]
+fn add(one: &Mixed, two: &Mixed) -> Mixed {
+    let float = |value: &Mixed| match value {
+        Mixed::Int(value) => *value as f64,
+        Mixed::Float(value) => *value,
+        _ => 0.0,
+    };
+    match (one, two) {
+        (Mixed::Int(one), Mixed::Int(two)) => {
+            one.checked_add(*two).map_or_else(|| Mixed::Float(*one as f64 + *two as f64), Mixed::Int)
+        }
+        _ => Mixed::Float(float(one) + float(two)),
+    }
 }
 
 /// PHP's `array_count_values`: how many times each int and string is in `array`, with a warning for any other value.
