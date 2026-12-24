@@ -119,6 +119,11 @@ pub fn linked_install() -> CopiedInstall {
 
 /// `sharp build` of `root` with the copy `install`, which reads the library beside it.
 pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
+    process::output(&mut command_with(install, root)).unwrap()
+}
+
+/// [`command`] that runs the `sharp` of `install`.
+pub fn command_with(install: &CopiedInstall, root: &Path) -> Command {
     let command = command(root, "never");
     let arguments: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     let mut copied = Command::new(&install.sharp);
@@ -129,7 +134,7 @@ pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
         }
     }
 
-    process::output(&mut copied).unwrap()
+    copied
 }
 
 /// Compiles the standard library's package at `package`, its `library/` folder, as PHP# compiles the library at its
