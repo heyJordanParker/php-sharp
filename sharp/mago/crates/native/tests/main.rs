@@ -728,6 +728,54 @@ class Text
     Ok(())
 }
 
+#[test]
+fn a_package_s_functions_that_take_a_closure_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    private static function sums(array $values, int $least): string
+    {
+        $doubled = array_map(static fn (int $value): int => $value * 2, $values);
+        $large = array_filter($values, function ($value) use ($least) {
+            return $value > $least;
+        });
+        $out = implode(',', $doubled) . '|' . implode(',', array_keys($large)) . '|' . implode(',', $large);
+        if (array_any($values, fn ($value, $key) => $key === 2 && $value === 3)) {
+            $out .= ' any';
+        }
+        if (!array_all($values, fn (int $value) => $value > $least)) {
+            $out .= ' not all';
+        }
+
+        return $out;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = self::sums([1, 2, 3, 4], 2);
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "2,4,6,8|2,3|3,4 any not all\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
