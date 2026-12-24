@@ -520,7 +520,7 @@ fn a_text_reads_and_sets_the_variables_of_the_code_that_runs_it() -> Result<(), 
     scope.insert(key("x"), Mixed::Int(5));
     scope.insert(key("untouched"), Mixed::Int(1));
     let mut output = Vec::new();
-    mago_native::eval::run_in(b"$y = $x + 2; $x = 9; echo $unset;", &mut scope, Mixed::Null, &mut output)?;
+    mago_native::eval::run_in(b"$y = $x + 2; $x = 9; echo $unset;", &mut scope, Mixed::Null, b"", &mut output)?;
 
     assert!(matches!(scope.get(&key("x")), Some(Mixed::Int(9))));
     assert!(matches!(scope.get(&key("y")), Some(Mixed::Int(7))));
@@ -683,4 +683,37 @@ class More extends Made
     let refused = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1);
 
     assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
+}
+
+/// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
+#[test]
+fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
+    let declaring = b"
+class Base {
+    private function hidden() { return 'base'; }
+    protected function shared() { return 'shared'; }
+    public function reach($o) { return $o->hidden(); }
+}
+class Child extends Base { private function hidden() { return 'child'; } }
+class Sibling extends Base { public function peek($o) { return $o->shared(); } }
+class Magic {
+    private function hidden() { return 'real'; }
+    public function __call($name, $arguments) { return '__call ' . $name; }
+    public static function __callStatic($name, $arguments) { return '__callStatic ' . $name; }
+    public function inside($o) { return $o->hidden(); }
+}
+";
+    mago_native::eval::run(declaring, &mut Vec::new())?;
+    let mut output = Vec::new();
+    let calls = b"
+echo (new Base())->reach(new Child()), ' ';
+echo (new Sibling())->peek(new Child()), ' ';
+$magic = new Magic();
+echo $magic->hidden(), ' ', $magic->inside($magic), ' ', Magic::nope();
+";
+    mago_native::eval::run(calls, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "base shared __call hidden real __callStatic nope");
+
+    Ok(())
 }
