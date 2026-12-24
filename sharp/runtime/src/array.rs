@@ -480,7 +480,7 @@ fn summed(sum: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
         Mixed::Int(value) => Mixed::Int(*value),
         Mixed::Float(value) => Mixed::Float(*value),
         Mixed::String(text) => summed_text(text, warn),
-        Mixed::Array(_) => {
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => {
             warn("array_sum(): Addition is not supported on type array");
             return sum;
         }
