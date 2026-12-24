@@ -158,6 +158,7 @@ struct Runtime<'context> {
     /// By [`Element`]: what builds a list, and what adds to one.
     lists: [FunctionValue<'context>; 3],
     adds: [FunctionValue<'context>; 3],
+    joins: [FunctionValue<'context>; 3],
     sets: [FunctionValue<'context>; 3],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
@@ -176,6 +177,8 @@ fn emit<'context>(
     let text = [pointer.into(), integer.into()];
     let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references"]
         .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
+    let joins = ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references"]
+        .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
     let adds = [
         ("sharp_list_add_word", integer.into()),
         ("sharp_list_add_byte", context.bool_type().into()),
@@ -196,6 +199,7 @@ fn emit<'context>(
         sets,
         lists,
         adds,
+        joins,
         tables: Tables::new(context, module),
         record: module.add_function(
             "sharp_record",
@@ -226,7 +230,7 @@ fn emit<'context>(
             None,
         ),
     };
-    let counting = Counting::new(context, module, runtime)?;
+    let counting = Counting::new(context, module, &runtime)?;
     let mut classes = program
         .classes
         .iter()
@@ -512,7 +516,7 @@ impl<'context, 'module> Counting<'context, 'module> {
     fn new(
         context: &'context Context,
         module: &'module Module<'context>,
-        runtime: Runtime<'context>,
+        runtime: &Runtime<'context>,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let integer = context.i64_type();
@@ -1140,6 +1144,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.called(self.runtime.lists[element as usize], &[array.into(), count.into()])
     }
 
+    fn list_join(
+        &mut self,
+        element: Element,
+        left: &'body Expression,
+        right: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let left = self.value(left)?;
+        self.keep(left);
+        let right = self.value(right)?;
+        self.kept.truncate(mark);
+
+        // The new list holds each element, and each of the two loses this holder.
+        self.called(self.runtime.joins[element as usize], &[left.into(), right.into()])
+    }
+
     /// The values, one after another, each in a slot of the type.
     fn array(
         &self,
@@ -1738,6 +1758,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Text(text) => self.literal(text).into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
+            Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,

@@ -312,6 +312,8 @@ struct DeclaredMethod {
     /// Whether it is a computed property, which a read of its name runs.
     computed: bool,
     is_async: bool,
+    /// Whether its last parameter is `...`, whose `List` takes the arguments after the others.
+    variadic: bool,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
 }
@@ -392,6 +394,8 @@ struct Signature {
     returns: Option<Type>,
     /// What an `async` method's body returns, which its `Async` gives. None for a method that is not `async`.
     gives: Option<Option<Type>>,
+    /// The type of each argument the last parameter takes, when it is `...`.
+    variadic: Option<Type>,
     is_static: bool,
     takes_console: bool,
     /// The type of each type parameter of the class, then of the method.
@@ -421,6 +425,13 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         .iter()
         .map(|written| written.with(&arguments).map(|parameter| parameter.kind()))
         .collect::<Option<Vec<_>>>()?;
+    let variadic = match method.parameters.last() {
+        Some(last) if method.variadic => match last.with(&arguments)? {
+            Concrete::List(element) => Some(element.kind()),
+            _ => return None,
+        },
+        _ => None,
+    };
     let returns = match &method.returns {
         Some(written) => Some(written.with(&arguments)?),
         None => None,
@@ -436,6 +447,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         parameters,
         returns,
         gives,
+        variadic,
         is_static: method.is_static,
         takes_console: method.takes_console,
         arguments,
@@ -1249,6 +1261,7 @@ impl<'program> Front<'program, '_> {
                         is_static: false,
                         computed: true,
                         is_async: false,
+                        variadic: false,
                         takes_console: false,
                     });
                 }
@@ -1317,6 +1330,7 @@ impl<'program> Front<'program, '_> {
             is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
             is_async: false,
+            variadic: false,
             takes_console: false,
         })
     }
@@ -1347,6 +1361,7 @@ impl<'program> Front<'program, '_> {
             is_static: is_static(method),
             computed: false,
             is_async,
+            variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             takes_console: false,
         })
     }
@@ -1371,6 +1386,7 @@ impl<'program> Front<'program, '_> {
             is_static: true,
             computed: false,
             is_async: false,
+            variadic: false,
             takes_console: false,
         })
     }
@@ -1691,6 +1707,7 @@ impl<'program> Front<'program, '_> {
             is_static: false,
             computed: false,
             is_async: false,
+            variadic: false,
             takes_console: false,
         };
         for member in class.members {
@@ -1722,10 +1739,18 @@ impl<'program> Front<'program, '_> {
                         if !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
                             fields.push((variable_name(parameter.variable.name), written.clone()));
                         }
+                        constructor.variadic = parameter.ellipsis.is_some();
                         constructor.parameters.push(written);
                     }
                 }
-                ClassLikeMember::Method(method) => methods.push(self.declared_method(method, &type_parameters)?),
+                ClassLikeMember::Method(method) => {
+                    let declared = self.declared_method(method, &type_parameters)?;
+                    // An interface's slot takes each argument as written, so it has no `...`.
+                    if declared.variadic && class.inheritance.is_some() {
+                        return self.refuse(method, "A `...` method of a class that names an interface");
+                    }
+                    methods.push(declared);
+                }
                 // Each case of an enum with data is a class of its own.
                 ClassLikeMember::EnumCase(_) if union => {}
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
@@ -1803,6 +1828,7 @@ impl<'program> Front<'program, '_> {
                         is_static: false,
                         computed: false,
                         is_async: false,
+                        variadic: false,
                         takes_console: false,
                     });
                     item.name.value
@@ -1895,10 +1921,11 @@ impl<'program> Front<'program, '_> {
     }
 
     fn parameter(&self, parameter: &FunctionLikeParameter<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
-        if parameter.default_value.is_some() || parameter.ellipsis.is_some() || parameter.behaviors.is_some() {
-            return self.refuse(parameter, "A parameter with a default value, a behavior or `...`");
+        if parameter.default_value.is_some() || parameter.behaviors.is_some() {
+            return self.refuse(parameter, "A parameter with a default value or a behavior");
         }
         match &parameter.hint {
+            Some(hint) if parameter.ellipsis.is_some() => Ok(Written::List(Box::new(self.written(hint, scope)?))),
             Some(hint) => self.written(hint, scope),
             None => self.refuse(parameter, "A parameter with no type"),
         }
@@ -3361,7 +3388,9 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A `new` of a class that takes a `Console`");
                 }
                 let values = match &instantiation.argument_list {
-                    Some(arguments) => self.arguments(body, expression, arguments, &constructor.parameters)?,
+                    Some(arguments) => {
+                        self.arguments(body, expression, arguments, &constructor.parameters, constructor.variadic)?
+                    }
                     None if constructor.parameters.is_empty() => Vec::new(),
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
@@ -3537,14 +3566,15 @@ impl<'program> Front<'program, '_> {
             }
             Expression::Array(array) if array.colon.is_none() => {
                 let element = self.element_of(body, expression)?;
-                let mut values = Vec::new();
+                let mut items = Vec::new();
                 for value in array.elements.iter() {
-                    let ArrayElement::Value(value) = value else {
-                        return self.refuse(expression, "A literal that spreads or has keys");
-                    };
-                    values.push(self.expression_as(body, value.value, Some(element))?);
+                    items.push(match value {
+                        ArrayElement::Value(value) => (false, value.value),
+                        ArrayElement::Variadic(value) => (true, value.value),
+                        _ => return self.refuse(expression, "A literal that has keys or holes"),
+                    });
                 }
-                mir::Expression::List(element.element(), values)
+                self.listed(body, expression, element, &items)?
             }
             Expression::ArrayAccess(access) if self.table_of(body, access.array)?.is_some() => {
                 let Some((key, Some(value))) = self.table_of(body, access.array)? else {
@@ -4148,7 +4178,8 @@ impl<'program> Front<'program, '_> {
                 let Some(constructor) = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new()) else {
                     return self.refuse(expression, "This case");
                 };
-                let values = self.arguments(body, expression, arguments, &constructor.parameters)?;
+                let values =
+                    self.arguments(body, expression, arguments, &constructor.parameters, constructor.variadic)?;
 
                 return Ok(mir::Expression::New(case.id, constructor.id, values));
             }
@@ -4163,7 +4194,7 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(expression, "A call of a base method");
             };
             let mut values = vec![mir::Expression::Local(mir::Local(0))];
-            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters)?);
+            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters, None)?);
 
             return Ok(mir::Expression::Call(taken.id, values));
         }
@@ -4301,7 +4332,7 @@ impl<'program> Front<'program, '_> {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
             }];
-            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters)?);
+            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters, None)?);
             let called = mir::Expression::Invoke(slot.index, slot.returns, values);
 
             return Ok(match slot.returns {
@@ -4364,7 +4395,7 @@ impl<'program> Front<'program, '_> {
             }
             _ => {}
         }
-        values.append(&mut self.arguments(body, expression, arguments, &signature.parameters)?);
+        values.append(&mut self.arguments(body, expression, arguments, &signature.parameters, signature.variadic)?);
         let called = mir::Expression::Call(signature.id, values);
 
         // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
@@ -4387,7 +4418,7 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a value that is no function");
         };
         let mut values = vec![callee];
-        values.append(&mut self.arguments(body, expression, arguments, &parameters)?);
+        values.append(&mut self.arguments(body, expression, arguments, &parameters, None)?);
 
         Ok(mir::Expression::Invoke(0, returns, values))
     }
@@ -4546,19 +4577,68 @@ impl<'program> Front<'program, '_> {
         expression: &Expression<'_>,
         arguments: &ArgumentList<'_>,
         parameters: &[Type],
+        variadic: Option<Type>,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let mut values = Vec::with_capacity(parameters.len());
-        for (argument, kind) in arguments.arguments.iter().zip(parameters) {
+        let fixed = parameters.len() - usize::from(variadic.is_some());
+        let mut given = Vec::with_capacity(arguments.arguments.len());
+        for argument in &arguments.arguments {
             let Argument::Positional(argument) = argument else {
                 return self.refuse(expression, "A named argument");
             };
-            values.push(self.expression_as(body, argument.value, Some(*kind))?);
+            given.push((argument.ellipsis.is_some(), argument.value));
         }
-        if values.len() != parameters.len() {
+        let spread_early = given.iter().take(fixed).any(|(spread, _)| *spread);
+        let spread_extra = variadic.is_none() && given.iter().any(|(spread, _)| *spread);
+        if spread_early || spread_extra {
+            return self.refuse(expression, "A `...` argument that fills a parameter which is not `...`");
+        }
+        if given.len() < fixed || variadic.is_none() && given.len() != fixed {
             return self.refuse(expression, "A call that leaves arguments out");
+        }
+        let rest = given.split_off(fixed);
+        let mut values = Vec::with_capacity(parameters.len());
+        for ((_, value), kind) in given.into_iter().zip(parameters) {
+            values.push(self.expression_as(body, value, Some(*kind))?);
+        }
+        if let Some(element) = variadic {
+            values.push(self.listed(body, expression, element, &rest)?);
         }
 
         Ok(values)
+    }
+
+    /// A new `List` of `element`s: each of `items`, and each element of one the source spreads with `...`.
+    fn listed(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        element: Type,
+        items: &[(bool, &Expression<'_>)],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut parts = Vec::new();
+        let mut plain = Vec::new();
+        for &(spread, item) in items {
+            if !spread {
+                plain.push(self.expression_as(body, item, Some(element))?);
+                continue;
+            }
+            let found = self.type_of(body, item)?;
+            if found != Type::List(element.element()) {
+                return self.refuse(expression, "A `...` of other than a `List` of the same elements");
+            }
+            if !plain.is_empty() {
+                parts.push(mir::Expression::List(element.element(), std::mem::take(&mut plain)));
+            }
+            parts.push(self.expression(body, item)?);
+        }
+        if !plain.is_empty() || parts.is_empty() {
+            parts.push(mir::Expression::List(element.element(), plain));
+        }
+        let joined = parts
+            .into_iter()
+            .reduce(|left, right| mir::Expression::ListJoin(element.element(), Box::new(left), Box::new(right)));
+
+        Ok(joined.unwrap_or_else(|| mir::Expression::List(element.element(), Vec::new())))
     }
 
     /// Refuses a project whose modules give `Console` anything but `SystemConsole`.
