@@ -51,6 +51,7 @@ crc32fast = "1.5"
 email_address = "0.2"
 getrandom = "0.4"
 hex = "0.4"
+indexmap = { workspace = true }
 pcre2 = "0.2"
 percent-encoding = "2.3"
 regex = { workspace = true }
