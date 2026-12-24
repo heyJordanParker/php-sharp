@@ -4,6 +4,7 @@ description: |
   releases, hands each thread to a builder, and judges what returns.
 roles: [orchestrator, architect]
 color: purple
+icon: bolt
 model: opus
 effort: medium
 recall: project
