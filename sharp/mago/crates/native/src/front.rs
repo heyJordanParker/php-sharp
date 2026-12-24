@@ -77,6 +77,7 @@ use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_word::word;
 
+use crate::builtins;
 use crate::mir;
 use crate::mir::Type;
 
@@ -3293,6 +3294,12 @@ impl<'program> Front<'program, '_> {
                 self.safe_property(body, expression, access.object, &access.property)?
             }
             Expression::Access(Access::Property(access)) => {
+                if names_global(access.object)
+                    && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(value) = builtins::constant(name.value)
+                {
+                    return Ok(value);
+                }
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
@@ -4100,6 +4107,16 @@ impl<'program> Front<'program, '_> {
         };
         let tables = body.tables;
         let safely = receiver.is_some();
+        if let Some(object) = object
+            && names_global(object)
+        {
+            let Some(builtin) = builtins::function(name.value) else {
+                return self.refuse(expression, "A call of this PHP function");
+            };
+            let values = self.arguments(body, expression, arguments, builtin.parameters)?;
+
+            return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
+        }
         // `Enum.Case(…)` makes an object of the case's class.
         if let Some(Expression::ConstantAccess(class)) = object
             && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
@@ -4547,6 +4564,11 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// Whether `expression` is `global`, which reaches PHP's root namespace.
+fn names_global(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::ConstantAccess(name) if name.name.value() == b"global")
 }
 
 /// How sharp/runtime reads a value of the type, or none for one it reads no such value of.
