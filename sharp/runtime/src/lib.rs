@@ -6,6 +6,7 @@
 
 use std::ffi::c_int;
 
+pub mod array;
 pub mod base64;
 pub mod bcmath;
 pub mod clock;
@@ -17,6 +18,7 @@ pub mod filter;
 pub mod format;
 pub mod hash;
 pub mod math;
+pub mod mixed;
 pub mod network;
 pub mod number;
 pub mod pack;
