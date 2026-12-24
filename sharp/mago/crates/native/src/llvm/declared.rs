@@ -274,19 +274,3 @@ pub(super) fn read<'context>(
 
     Ok(function.as_global_value().as_pointer_value())
 }
-
-/// Declares each method before the program's `main` runs, as one of the object's constructors.
-pub(super) fn register<'context>(
-    context: &'context Context,
-    module: &Module<'context>,
-    constructor: FunctionValue<'context>,
-) {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let priority = context.i32_type().const_int(0xFFFF, false);
-    let function = constructor.as_global_value().as_pointer_value();
-    let entry = context.const_struct(&[priority.into(), function.into(), pointer.const_null().into()], false);
-    let entries = entry.get_type().const_array(&[entry]);
-    let global = module.add_global(entries.get_type(), None, "llvm.global_ctors");
-    global.set_initializer(&entries);
-    global.set_linkage(Linkage::Appending);
-}
