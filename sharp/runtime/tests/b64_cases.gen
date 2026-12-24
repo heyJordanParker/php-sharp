@@ -1,0 +1,16 @@
+<?php
+mt_srand(1224);
+$out = fopen($argv[1], 'w');
+for ($i = 0; $i < 70000; $i++) {
+    $data = random_bytes(mt_rand(1, mt_rand(0, 3) ? 100 : 400));
+    fwrite($out, "encode\t" . bin2hex($data) . "\t" . bin2hex(base64_encode($data)) . "\n");
+
+    $text = base64_encode($data);
+    for ($edits = mt_rand(0, 2); $edits > 0; $edits--) {
+        $at = mt_rand(0, strlen($text) - 1);
+        $with = ['=', ' ', "\n", '_', '-', "\0", "\xc1", "\xff", 'A', ''][mt_rand(0, 9)];
+        $text = substr($text, 0, $at) . $with . substr($text, $at + mt_rand(0, 1));
+    }
+    $read = base64_decode($text, true);
+    fwrite($out, "decode\t" . bin2hex($text) . "\t" . ($read === false ? '-' : bin2hex($read)) . "\n");
+}

@@ -46,7 +46,7 @@ jobs:
         run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
       - name: Test base64 against PHP on x86_64
         run: |
-          timeout 200 docker run --rm --init -v "$PWD:/src" "$PHP_IMAGE" timeout 180 php /src/sharp/runtime/tests/b64_cases.php /src/sharp/runtime/tests/b64.tsv
+          timeout 200 docker run --rm --init -v "$PWD:/src" "$PHP_IMAGE" timeout 180 php /src/sharp/runtime/tests/b64_cases.gen /src/sharp/runtime/tests/b64.tsv
           sharp/docker/run timeout 280 sh -c 'cd sharp/mago && cargo test --locked -p sharp-runtime base64 -- --nocapture && cargo clippy --locked -p sharp-runtime --all-targets'
       - name: Time the commit
         run: sharp/bin/library-speed || true
