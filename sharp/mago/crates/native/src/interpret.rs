@@ -268,6 +268,29 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    CastFloat {
+        to: Register,
+        from: Register,
+    },
+    CastBool {
+        to: Register,
+        from: Register,
+    },
+    /// PHP's operator on two values of any type, as sharp/runtime numbers it.
+    Operator {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Check {
+        mask: u16,
+        to: Register,
+        from: Register,
+    },
+    Null {
+        to: Register,
+    },
     NewArray {
         to: Register,
     },
@@ -544,6 +567,15 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                 Instruction::BoxFloat { to, from } => value!(to) = Mixed::Float(float(word!(from))),
                 Instruction::CastInt { to, from } => word!(to) = compiled::int(&value!(from)),
                 Instruction::CastText { to, from } => value!(to) = Mixed::String(compiled::text(&value!(from))),
+                Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
+                Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
+                Instruction::Operator { operator, to, left, right } => {
+                    value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
+                }
+                Instruction::Check { mask, to, from } => {
+                    value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
+                }
+                Instruction::Null { to } => value!(to) = Mixed::Null,
                 Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
