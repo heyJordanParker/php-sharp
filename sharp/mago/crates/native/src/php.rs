@@ -1,7 +1,8 @@
 //! The front for a package's `.php`.
 //!
 //! It writes a method, the methods it calls and the classes it uses in the middle form, and trusts only the types PHP
-//! enforces, which are the declared ones and those of what is worked out from them.
+//! enforces, which are the declared ones and those of what is worked out from them. Every other value is one of any type,
+//! which PHP's own check guards where a type is declared.
 
 use std::rc::Rc;
 
@@ -41,6 +42,7 @@ use mago_syntax::parser::parse_file_content;
 
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 /// The classes and functions of the static method `method` of the class `class` of the PHP files, each a name and its
@@ -64,7 +66,9 @@ pub fn lower(
         if program.has_errors() {
             return Err(Unsupported { file: (*file).to_owned(), offset: 0, construct: "A file that does not parse" });
         }
-        find(program.statements.as_slice(), file, &mut classes);
+        let written: Vec<u8> = source.iter().copied().filter(|byte| !byte.is_ascii_whitespace()).collect();
+        let strict = written.windows(14).any(|window| window == b"strict_types=1");
+        find(program.statements.as_slice(), file, if strict { STRICT } else { 0 }, &mut classes);
     }
 
     let mut front = Front { file: "", class: 0, classes, used: Vec::new(), called: Vec::new(), first };
@@ -96,21 +100,70 @@ pub fn lower(
 #[derive(Clone, Copy)]
 struct Declared<'program> {
     file: &'program str,
+    /// `STRICT` when the file declares `strict_types`, and nothing otherwise.
+    strict: u64,
     node: &'program Class<'program>,
 }
 
 fn find<'program>(
     statements: &'program [Statement<'program>],
     file: &'program str,
+    strict: u64,
     found: &mut Vec<Declared<'program>>,
 ) {
     for statement in statements {
         match statement {
-            Statement::Namespace(namespace) => find(namespace.statements().as_slice(), file, found),
-            Statement::Class(node) => found.push(Declared { file, node }),
+            Statement::Namespace(namespace) => find(namespace.statements().as_slice(), file, strict, found),
+            Statement::Class(node) => found.push(Declared { file, strict, node }),
             _ => {}
         }
     }
+}
+
+/// The bits of a mask of sharp/runtime's `sharp_mixed_check`.
+const NULL: u64 = 1;
+const BOOL: u64 = 2;
+const INT: u64 = 4;
+const FLOAT: u64 = 8;
+const STRING: u64 = 16;
+const ARRAY: u64 = 32;
+const OBJECT: u64 = 64;
+const STRICT: u64 = 128;
+
+/// The types a declared type takes, none for one that takes any.
+fn mask(hint: &Hint<'_>) -> Option<u64> {
+    Some(match hint {
+        Hint::Parenthesized(inner) => mask(inner.hint)?,
+        Hint::Nullable(inner) => NULL | mask(inner.hint)?,
+        Hint::Union(union) => mask(union.left)? | mask(union.right)?,
+        Hint::Null(_) => NULL,
+        Hint::True(_) | Hint::False(_) | Hint::Bool(_) => BOOL,
+        Hint::Integer(_) => INT,
+        Hint::Float(_) => FLOAT,
+        Hint::String(_) => STRING,
+        Hint::Array(_) => ARRAY,
+        Hint::Iterable(_) => ARRAY | OBJECT,
+        Hint::Callable(_) => STRING | ARRAY | OBJECT,
+        Hint::Object(_) | Hint::Identifier(_) | Hint::Self_(_) | Hint::Static(_) | Hint::Intersection(_) => OBJECT,
+        _ => return None,
+    })
+}
+
+/// Whether a declared type is held as a value of any type, which is checked where it is declared.
+fn is_checked(hint: &Hint<'_>) -> bool {
+    matches!(
+        hint,
+        Hint::Parenthesized(_)
+            | Hint::Nullable(_)
+            | Hint::Union(_)
+            | Hint::Null(_)
+            | Hint::True(_)
+            | Hint::False(_)
+            | Hint::Iterable(_)
+            | Hint::Callable(_)
+            | Hint::Object(_)
+            | Hint::Intersection(_)
+    )
 }
 
 /// A value's type, and for an object the class it is, which is one of `Front::classes`.
@@ -122,6 +175,8 @@ struct Field<'program> {
     kind: Kind,
     default: Option<&'program Expression<'program>>,
     public: bool,
+    /// The check a write runs, for a property held as a value of any type.
+    check: Option<u64>,
 }
 
 /// A class the functions make or read, by its place in the middle form.
@@ -153,6 +208,8 @@ struct Body {
     /// The variables every path to here has set. PHP reads one that is not set as null, which is not compiled.
     set: HashSet<Vec<u8>>,
     returns: Option<Kind>,
+    /// The check the function's result runs, when it is held as a value of any type.
+    checked: Option<u64>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
 }
@@ -167,6 +224,18 @@ impl Body {
 }
 
 type Value = (mir::Expression, Type);
+
+fn checked(mask: Option<u64>, value: mir::Expression) -> mir::Expression {
+    match mask {
+        Some(mask) => mir::Expression::Checked(mask, Box::new(value)),
+        None => value,
+    }
+}
+
+/// A value of the type as one of any type.
+fn boxed(kind: Type, value: mir::Expression) -> mir::Expression {
+    if kind == Type::Mixed { value } else { mir::Expression::Boxed(kind, Box::new(value)) }
+}
 
 fn is_this(expression: &Expression<'_>) -> bool {
     matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this")
@@ -212,10 +281,19 @@ impl<'program> Front<'program> {
                 Some(class) => return Ok((Type::Object, Some(class))),
                 None => return self.refuse(node, "A class that no file declares"),
             },
+            None | Some(Hint::Mixed(_)) => Type::Mixed,
+            Some(hint) if is_checked(hint) => Type::Mixed,
             _ => return self.refuse(node, "A parameter, property or return of this type"),
         };
 
         Ok((kind, None))
+    }
+
+    /// The check of a declared type that a value of any type runs, none where the type takes any value.
+    fn check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
+        let hint = hint.filter(|hint| is_checked(hint))?;
+
+        mask(hint).map(|mask| mask | self.classes[self.class].strict)
     }
 
     /// The method the class declares by the name.
@@ -293,7 +371,8 @@ impl<'program> Front<'program> {
                         };
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(property.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default, public }));
+                        let check = self.check_of(property.hint.as_ref());
+                        properties.push(Rc::new(Field { name, kind, default, public, check }));
                     }
                 }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
@@ -306,7 +385,8 @@ impl<'program> Front<'program> {
                         let name = parameter.variable.name;
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(parameter.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default: None, public }));
+                        let check = self.check_of(parameter.hint.as_ref());
+                        properties.push(Rc::new(Field { name, kind, default: None, public, check }));
                     }
                 }
                 _ => {}
@@ -349,12 +429,17 @@ impl<'program> Front<'program> {
             body.names.insert(b"$this".to_vec(), this);
             body.set.insert(b"$this".to_vec());
         }
+        let mut statements = Vec::new();
         if let Some(method) = method {
             for (parameter, kind) in method.parameter_list.parameters.iter().zip(&kinds) {
-                self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+                let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+                if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+                    let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                    statements.push(mir::Statement::Set(local, checked));
+                }
             }
+            body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         }
-        let mut statements = Vec::new();
         if constructor {
             self.initialize(&mut body, method, &mut statements)?;
         }
@@ -410,7 +495,7 @@ impl<'program> Front<'program> {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             if let Some(default) = property.default {
                 let value = self.value_as(&mut Body::default(), default, property.kind)?;
-                statements.push(set(index, value));
+                statements.push(set(index, checked(property.check, value)));
                 continue;
             }
             let promoted = method.and_then(|method| {
@@ -474,7 +559,10 @@ impl<'program> Front<'program> {
                     return self.refuse(statement, "A `return` before every property is set");
                 }
                 let value = match (r#return.value, body.returns) {
-                    (Some(value), Some(kind)) => Some(self.value_as(body, value, kind)?),
+                    (Some(value), Some(kind)) => {
+                        let value = self.value_as(body, value, kind)?;
+                        Some(checked(body.checked, value))
+                    }
                     (None, None) => None,
                     _ => return self.refuse(statement, "This `return`"),
                 };
@@ -484,14 +572,14 @@ impl<'program> Front<'program> {
                 let IfBody::Statement(branches) = &r#if.body else {
                     return self.refuse(statement, "This `if`");
                 };
-                let condition = self.value_of(body, r#if.condition, Type::Bool)?;
+                let condition = self.truth(body, r#if.condition)?;
                 let before = body.set.clone();
                 let then = self.statements(body, std::slice::from_ref(branches.statement))?;
                 let mut after = std::mem::replace(&mut body.set, before.clone());
                 let mut chain = Vec::new();
                 for clause in branches.else_if_clauses.iter() {
                     body.set = before.clone();
-                    let condition = self.value_of(body, clause.condition, Type::Bool)?;
+                    let condition = self.truth(body, clause.condition)?;
                     let then = self.statements(body, std::slice::from_ref(clause.statement))?;
                     after.retain(|name| body.set.contains(name));
                     chain.push((condition, then));
@@ -509,7 +597,7 @@ impl<'program> Front<'program> {
                 written.push(mir::Statement::If { condition, then, otherwise });
             }
             Statement::While(r#while) => {
-                let condition = self.value_of(body, r#while.condition, Type::Bool)?;
+                let condition = self.truth(body, r#while.condition)?;
                 let before = body.set.clone();
                 let turn = self.statements(body, r#while.body.statements())?;
                 body.set = before;
@@ -522,7 +610,7 @@ impl<'program> Front<'program> {
                 let mut conditions = r#for.conditions.iter();
                 let condition = match (conditions.next(), conditions.next()) {
                     (None, _) => mir::Expression::Bool(true),
-                    (Some(condition), None) => self.value_of(body, condition, Type::Bool)?,
+                    (Some(condition), None) => self.truth(body, condition)?,
                     _ => return self.refuse(statement, "A `for` with several conditions"),
                 };
                 let before = body.set.clone();
@@ -759,6 +847,8 @@ impl<'program> Front<'program> {
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
+                let any = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
+                let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
                 let local = self.store(body, target, variable.name, kind)?;
 
                 Ok(mir::Statement::Set(local, value))
@@ -778,13 +868,16 @@ impl<'program> Front<'program> {
                         };
                         match self.combined(expression, operator, (read, property.kind.0), operand)? {
                             (value, kind) if kind == property.kind.0 => value,
+                            (value, kind) if property.kind.0 == Type::Mixed => boxed(kind, value),
                             _ => return self.refuse(expression, "A property that changes its type"),
                         }
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
 
-                Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, Box::new(value))))
+                let value = Box::new(checked(property.check, value));
+
+                Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
             }
             _ => self.refuse(target, "A write to anything but a variable, a property or an array"),
         }
@@ -797,11 +890,32 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         kind: Type,
     ) -> Result<mir::Expression, Unsupported> {
+        let strict = self.classes[self.class].strict;
+        let mask = match kind {
+            Type::Bool => BOOL,
+            Type::Int => INT,
+            Type::Float => FLOAT,
+            Type::Text => STRING,
+            Type::Array => ARRAY,
+            _ => 0,
+        };
         match self.value(body, expression)? {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
-            (value, found) if kind == Type::Mixed => Ok(mir::Expression::Boxed(found, Box::new(value))),
+            (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
+            (value, Type::Mixed) if mask != 0 => {
+                Ok(mir::Expression::Cast(kind, Box::new(mir::Expression::Checked(mask | strict, Box::new(value)))))
+            }
             _ => self.refuse(expression, "A value of another type than its place"),
+        }
+    }
+
+    /// Whether PHP reads the expression as `true`.
+    fn truth(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        match self.value(body, expression)? {
+            (value, Type::Bool) => Ok(value),
+            (_, Type::Object) => self.refuse(expression, "An object as a condition"),
+            (value, kind) => Ok(mir::Expression::Cast(Type::Bool, Box::new(boxed(kind, value)))),
         }
     }
 
@@ -820,7 +934,8 @@ impl<'program> Front<'program> {
         Ok(value)
     }
 
-    /// `+`, `-`, `*` and `%`. An `int` result past its range throws here, where PHP makes a `float`.
+    /// `+`, `-`, `*` and `%`. An `int` result past its range throws here, where PHP makes a `float`, unless either side
+    /// is a value of any type.
     fn arithmetic(
         &self,
         node: &impl HasSpan,
@@ -828,12 +943,41 @@ impl<'program> Front<'program> {
         lhs: Value,
         rhs: Value,
     ) -> Result<Value, Unsupported> {
-        let (lhs, rhs, kind) = self.alike(node, lhs, rhs)?;
-        if kind == Type::Bool || (kind == Type::Float && operator == mir::Binary::Remainder) {
-            return self.refuse(node, "This operator on values of this type");
-        }
+        let number = |kind| matches!(kind, Type::Int | Type::Float);
+        let both = number(lhs.1) && number(rhs.1);
+        if both && !(operator == mir::Binary::Remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
+            let (lhs, rhs, kind) = self.alike(node, lhs, rhs)?;
 
-        Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), kind))
+            return Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), kind));
+        }
+        let mixed = match operator {
+            mir::Binary::Add => MixedOperator::Add,
+            mir::Binary::Subtract => MixedOperator::Subtract,
+            mir::Binary::Multiply => MixedOperator::Multiply,
+            mir::Binary::Remainder => MixedOperator::Remainder,
+            _ => return self.refuse(node, "This operator"),
+        };
+
+        self.mixed(node, mixed, lhs, rhs)
+    }
+
+    /// An operator on two values of any type.
+    fn mixed(
+        &self,
+        node: &impl HasSpan,
+        operator: MixedOperator,
+        (lhs, left): Value,
+        (rhs, right): Value,
+    ) -> Result<Value, Unsupported> {
+        if left == Type::Object || right == Type::Object {
+            let identity = matches!(operator, MixedOperator::Identical | MixedOperator::NotIdentical);
+            if !identity {
+                return self.refuse(node, "This operator on an object");
+            }
+        }
+        let (lhs, rhs) = (Box::new(boxed(left, lhs)), Box::new(boxed(right, rhs)));
+
+        Ok((mir::Expression::Mixed(operator, lhs, rhs), Type::Mixed))
     }
 
     /// Two values of one type, an `int` beside a `float` made one.
@@ -864,6 +1008,7 @@ impl<'program> Front<'program> {
             Expression::Literal(Literal::Float(float)) => {
                 Ok((mir::Expression::Float(float.value.into_inner()), Type::Float))
             }
+            Expression::Literal(Literal::Null(_)) => Ok((mir::Expression::Null(Type::Mixed), Type::Mixed)),
             Expression::Literal(Literal::True(_)) => Ok((mir::Expression::Bool(true), Type::Bool)),
             Expression::Literal(Literal::False(_)) => Ok((mir::Expression::Bool(false), Type::Bool)),
             Expression::Literal(Literal::String(string)) => match string.value {
@@ -898,7 +1043,7 @@ impl<'program> Front<'program> {
             }
             Expression::UnaryPrefix(unary) => match unary.operator {
                 UnaryPrefixOperator::Not(_) => {
-                    let value = self.value_of(body, unary.operand, Type::Bool)?;
+                    let value = self.truth(body, unary.operand)?;
                     Ok((mir::Expression::Unary(mir::Unary::Not, Box::new(value)), Type::Bool))
                 }
                 UnaryPrefixOperator::Negation(_) => {
@@ -914,6 +1059,12 @@ impl<'program> Front<'program> {
                     self.cast(body, unary.operand, Type::Int)
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
+                UnaryPrefixOperator::FloatCast(..) | UnaryPrefixOperator::DoubleCast(..) => {
+                    self.cast(body, unary.operand, Type::Float)
+                }
+                UnaryPrefixOperator::BoolCast(..) | UnaryPrefixOperator::BooleanCast(..) => {
+                    Ok((self.truth(body, unary.operand)?, Type::Bool))
+                }
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::Binary(binary) => self.binary(body, binary),
@@ -1077,6 +1228,7 @@ impl<'program> Front<'program> {
     fn cast(&mut self, body: &mut Body, operand: &Expression<'_>, kind: Type) -> Result<Value, Unsupported> {
         match self.value(body, operand)? {
             (value, found) if found == kind => Ok((value, kind)),
+            (value, Type::Int) if kind == Type::Float => Ok((mir::Expression::IntToFloat(Box::new(value)), kind)),
             (value, Type::Mixed) => Ok((mir::Expression::Cast(kind, Box::new(value)), kind)),
             _ => self.refuse(operand, "This cast"),
         }
@@ -1106,7 +1258,9 @@ impl<'program> Front<'program> {
         match value {
             (value, Type::Text) => Ok(value),
             (value, Type::Int) => Ok(mir::Expression::IntToText(Box::new(value))),
-            (value, Type::Mixed) => Ok(mir::Expression::Cast(Type::Text, Box::new(value))),
+            (value, kind @ (Type::Mixed | Type::Float | Type::Bool)) => {
+                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
+            }
             _ => self.refuse(node, "A value of this type as text"),
         }
     }
@@ -1114,8 +1268,8 @@ impl<'program> Front<'program> {
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
         let operator = match binary.operator {
             BinaryOperator::And(_) | BinaryOperator::Or(_) => {
-                let lhs = Box::new(self.value_of(body, binary.lhs, Type::Bool)?);
-                let rhs = Box::new(self.value_of(body, binary.rhs, Type::Bool)?);
+                let lhs = Box::new(self.truth(body, binary.lhs)?);
+                let rhs = Box::new(self.truth(body, binary.rhs)?);
                 let joined = if matches!(binary.operator, BinaryOperator::And(_)) {
                     mir::Expression::And(lhs, rhs)
                 } else {
@@ -1132,6 +1286,7 @@ impl<'program> Front<'program> {
             BinaryOperator::Subtraction(_) => mir::Binary::Subtract,
             BinaryOperator::Multiplication(_) => mir::Binary::Multiply,
             BinaryOperator::Modulo(_) => mir::Binary::Remainder,
+            BinaryOperator::Division(_) => mir::Binary::Divide,
             BinaryOperator::Equal(_) | BinaryOperator::Identical(_) => mir::Binary::Equal,
             BinaryOperator::NotEqual(_) | BinaryOperator::NotIdentical(_) => mir::Binary::NotEqual,
             BinaryOperator::LessThan(_) => mir::Binary::Less,
@@ -1146,23 +1301,35 @@ impl<'program> Front<'program> {
         {
             return self.arithmetic(binary, operator, lhs, rhs);
         }
-        let identical = matches!(binary.operator, BinaryOperator::Identical(_) | BinaryOperator::NotIdentical(_));
-        if identical && lhs.1 != rhs.1 {
-            return self.refuse(binary, "`===` on values of two types");
+        if operator == mir::Binary::Divide {
+            return self.mixed(binary, MixedOperator::Divide, lhs, rhs);
         }
-        let (lhs, rhs, kind) = self.alike(binary, lhs, rhs)?;
+        let identical = matches!(binary.operator, BinaryOperator::Identical(_) | BinaryOperator::NotIdentical(_));
         let equality = matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual);
-        let compiled = match kind {
-            Type::Int | Type::Float => true,
-            Type::Bool => equality,
+        let compiled = match (lhs.1, rhs.1) {
+            (Type::Int | Type::Float, Type::Int | Type::Float) => !identical || lhs.1 == rhs.1,
+            (Type::Bool, Type::Bool) => equality,
             // `==` compares two `string`s as numbers when both are, and two objects by their properties.
-            Type::Text | Type::Object => equality && identical,
+            (Type::Text, Type::Text) | (Type::Object, Type::Object) => equality && identical,
             _ => false,
         };
-        if !compiled {
-            return self.refuse(binary, "This comparison of values of this type");
-        }
+        if compiled {
+            let (lhs, rhs, kind) = self.alike(binary, lhs, rhs)?;
 
-        Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), Type::Bool))
+            return Ok((mir::Expression::Binary(operator, kind, Box::new(lhs), Box::new(rhs)), Type::Bool));
+        }
+        let mixed = match (operator, identical) {
+            (mir::Binary::Equal, true) => MixedOperator::Identical,
+            (mir::Binary::Equal, false) => MixedOperator::Equal,
+            (mir::Binary::NotEqual, true) => MixedOperator::NotIdentical,
+            (mir::Binary::NotEqual, false) => MixedOperator::NotEqual,
+            (mir::Binary::Less, _) => MixedOperator::Less,
+            (mir::Binary::LessOrEqual, _) => MixedOperator::LessOrEqual,
+            (mir::Binary::Greater, _) => MixedOperator::Greater,
+            _ => MixedOperator::GreaterOrEqual,
+        };
+        let (compared, _) = self.mixed(binary, mixed, lhs, rhs)?;
+
+        Ok((mir::Expression::Cast(Type::Bool, Box::new(compared)), Type::Bool))
     }
 }
