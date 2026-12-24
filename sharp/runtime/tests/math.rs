@@ -108,3 +108,20 @@ fn random_int_answers_within_its_bounds() {
     let refused = ValueError("random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)");
     assert_eq!(random_int(2, 1), Err(refused));
 }
+
+#[test]
+fn writes_and_reads_numbers_as_php_does() {
+    use sharp_runtime::math::number_format;
+    use sharp_runtime::math::number_format_int;
+
+    let formatted = |value, places| String::from_utf8(number_format(value, places, b".", b",")).ok();
+    assert_eq!(formatted(1234.5678, 0).as_deref(), Some("1,235"));
+    assert_eq!(formatted(-1234.567, 2).as_deref(), Some("-1,234.57"));
+    assert_eq!(formatted(-0.4, 0).as_deref(), Some("0"));
+    assert_eq!(formatted(1.005, 2).as_deref(), Some("1.01"));
+    assert_eq!(formatted(1e18, 2).as_deref(), Some("1,000,000,000,000,000,000.00"));
+    assert_eq!(formatted(f64::INFINITY, 2).as_deref(), Some("inf"));
+    assert_eq!(number_format(1_234_567.891, 1, b",", b"."), b"1.234.567,9");
+    assert_eq!(number_format_int(12345, -2, b".", b","), b"12,300");
+    assert_eq!(number_format_int(12, -1, b".", b","), b"10");
+}
