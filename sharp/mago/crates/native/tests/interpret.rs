@@ -1182,3 +1182,48 @@ try {
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line: a compiled `catch` takes an exception of a class the text declares by the class above it.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_catches_an_exception_of_a_class_a_text_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        $said = '';
+        try {
+            require $view;
+        } catch (RuntimeException $caught) {
+            $said = $caught->getMessage() . ' ' . $caught->getPrevious()->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Mine extends RuntimeException {}
+class Deeper extends Mine {}
+try {
+    throw new Deeper('first');
+} catch (Mine $e) {
+    echo $e->getMessage(), ';';
+}
+throw new Deeper('m', 2, new Mine('before'));
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "first;m before\n0\n");
+
+    Ok(())
+}

@@ -558,6 +558,8 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::Return { value });
             }
             Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
+            // Only a compiled exception object holds a message of its own, apart from its property.
+            Statement::Message(..) => {}
             Statement::ArraySet(Place::Local(array), key, value) => {
                 let array = self.local(*array)?.at;
                 let key = self.first_operand(key, value)?;
@@ -983,7 +985,7 @@ impl Writer<'_> {
         }
         let left = self.first_operand(left, right)?;
         let right = self.operand(right)?;
-        self.instructions.push(match kind {
+        let instruction = match kind {
             Type::Int | Type::Bool => match operator {
                 Binary::Add => Instruction::Add { to, left, right },
                 Binary::Subtract => Instruction::Subtract { to, left, right },
@@ -993,8 +995,13 @@ impl Writer<'_> {
             },
             Type::Float => Instruction::Float { operator, to, left, right },
             Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
+            Type::Text if operator == Binary::NotEqual => {
+                self.instructions.push(Instruction::TextEqual { to, left, right });
+                Instruction::Unary { operator: Unary::Not, to, from: to }
+            }
             _ => return Err("An operator on this type is not interpreted yet".to_owned()),
-        });
+        };
+        self.instructions.push(instruction);
 
         Ok(())
     }
