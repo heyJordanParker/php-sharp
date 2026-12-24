@@ -5196,7 +5196,6 @@ impl<'program> Front<'program, '_> {
             };
             let result = self.expression_as(body, result, Some(kind))?;
             body.scopes.pop();
-            body.scopes.pop();
             chain = Some(match chain {
                 Some(rest) => mir::Expression::Conditional(Box::new(test), Box::new(result), Box::new(rest)),
                 None if last => mir::Expression::Then(Box::new(test), Box::new(result)),
@@ -5227,7 +5226,6 @@ impl<'program> Front<'program, '_> {
                 PatternMatchArmBody::Expression(result) => vec![self.effect(body, result)?],
                 PatternMatchArmBody::Block(block) => self.statements(body, block.statements.as_slice())?,
             };
-            body.scopes.pop();
             body.scopes.pop();
             chain = Some(match chain {
                 Some(rest) => vec![mir::Statement::If { condition: test, then: statements, otherwise: rest }],
