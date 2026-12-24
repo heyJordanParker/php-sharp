@@ -5,7 +5,6 @@ use inkwell::IntPredicate;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
-use inkwell::types::BasicType;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::PointerValue;
 use inkwell::values::BasicValueEnum;
