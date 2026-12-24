@@ -43,6 +43,7 @@ use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
+use crate::mir::MixedOperator;
 use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -523,6 +524,10 @@ struct Arrays<'context> {
     next: FunctionValue<'context>,
     int: FunctionValue<'context>,
     text: FunctionValue<'context>,
+    bool: FunctionValue<'context>,
+    float: FunctionValue<'context>,
+    operator: FunctionValue<'context>,
+    check: FunctionValue<'context>,
 }
 
 impl<'context> Arrays<'context> {
@@ -547,6 +552,10 @@ impl<'context> Arrays<'context> {
             ),
             int: declare("sharp_mixed_int", context.i64_type().fn_type(&[word, word], false)),
             text: declare("sharp_mixed_text", object.fn_type(&[word, word], false)),
+            bool: declare("sharp_mixed_bool", context.bool_type().fn_type(&[word, word], false)),
+            float: declare("sharp_mixed_float", context.f64_type().fn_type(&[word, word], false)),
+            operator: declare("sharp_mixed_operator", nothing.fn_type(&[word, word, word, word, word, pointer], false)),
+            check: declare("sharp_mixed_check", nothing.fn_type(&[word, word, word, pointer], false)),
         }
     }
 }
@@ -1987,6 +1996,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
+            Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
+            Expression::Checked(mask, value) => self.checked(*mask, value)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2492,6 +2503,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
             Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
             Type::Array => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 1),
+            Type::Object => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 2),
             Type::Mixed => return Ok(value),
             _ => return Err(Failure::new("a value of this type is no PHP value")),
         };
@@ -2508,12 +2520,52 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let function = match kind {
             Type::Int => self.runtime.arrays.int,
             Type::Text => self.runtime.arrays.text,
+            Type::Bool => self.runtime.arrays.bool,
+            Type::Float => self.runtime.arrays.float,
+            // A checked value is an array already, so its holder becomes the array's.
+            Type::Array => {
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                return Ok(self.builder.build_int_to_ptr(word, pointer, "")?.into());
+            }
             _ => return Err(Failure::new("a cast to this type")),
         };
         let cast = self.called(function, &[word.into(), tag.into()])?;
         self.release(value)?;
 
         Ok(cast)
+    }
+
+    fn mixed_operator(
+        &mut self,
+        operator: MixedOperator,
+        one: &'body Expression,
+        two: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let one = self.value(one)?;
+        self.keep(one);
+        let two = self.value(two)?;
+        self.kept.truncate(mark);
+        let [one_word, one_tag] = self.words(one)?;
+        let [two_word, two_tag] = self.words(two)?;
+        let number = self.context.i64_type().const_int(operator as u64, false);
+        let out = self.out()?;
+        let arguments = [number.into(), one_word.into(), one_tag.into(), two_word.into(), two_tag.into(), out.into()];
+        self.builder.build_call(self.runtime.arrays.operator, &arguments, "")?;
+        self.release(one)?;
+        self.release(two)?;
+
+        Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
+    }
+
+    fn checked(&mut self, mask: u64, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let mask = self.context.i64_type().const_int(mask, false);
+        let out = self.out()?;
+        self.builder.build_call(self.runtime.arrays.check, &[word.into(), tag.into(), mask.into(), out.into()], "")?;
+
+        Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
 
     fn for_each(
