@@ -2424,7 +2424,10 @@ impl<'program> Front<'program> {
                     _ => self.refuse(expression, "A constant of this name"),
                 }
             }
-            Expression::Access(Access::ClassConstant(access)) => self.class_constant(expression, access),
+            Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
+                Some(named) => Ok((named, Type::Mixed)),
+                None => self.class_constant(expression, access),
+            },
             Expression::Access(access) => {
                 if let Some(read) = self.case_read(body, access)? {
                     return Ok(read);

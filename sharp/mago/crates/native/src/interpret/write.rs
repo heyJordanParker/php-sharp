@@ -187,7 +187,10 @@ impl Writer<'_> {
             | Expression::Boxed(..)
             | Expression::Mixed(..)
             | Expression::Checked(..)
-            | Expression::Runtime("sharp_call_function" | "sharp_call_static" | "sharp_new", ..)
+            | Expression::Runtime(
+                "sharp_call_function" | "sharp_call_static" | "sharp_new" | "sharp_call_scoped" | "sharp_class_name",
+                ..,
+            )
             | Expression::Named(..)
             | Expression::Runtime("sharp_unset" | "sharp_defined", ..)
             | Expression::New(..)
@@ -799,13 +802,23 @@ impl Writer<'_> {
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
             }
-            Expression::Runtime(symbol @ ("sharp_call_function" | "sharp_call_static" | "sharp_new"), _, passed) => {
+            Expression::Runtime(
+                symbol @ ("sharp_call_function"
+                | "sharp_call_static"
+                | "sharp_new"
+                | "sharp_call_scoped"
+                | "sharp_class_name"),
+                _,
+                passed,
+            ) => {
                 let by = match *symbol {
                     "sharp_call_static" => By::Static,
                     "sharp_new" => By::New,
+                    "sharp_call_scoped" => By::Scoped,
+                    "sharp_class_name" => By::ClassName,
                     _ => By::Function,
                 };
-                let parts = 1 + usize::from(matches!(by, By::Static));
+                let parts = 1 + usize::from(matches!(by, By::Static | By::Scoped));
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
             }
