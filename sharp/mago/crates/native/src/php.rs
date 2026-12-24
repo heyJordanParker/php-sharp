@@ -103,6 +103,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        functions: Vec::new(),
         first,
         slots: Vec::new(),
         made: HashSet::default(),
@@ -294,6 +295,8 @@ struct Front<'program> {
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
     script: bool,
+    /// The functions a script declares, which its class of no name holds.
+    functions: Vec<&'program mago_syntax::cst::Function<'program>>,
     /// The classes some function makes an object of.
     made: HashSet<usize>,
 }
@@ -994,6 +997,9 @@ impl<'program> Front<'program> {
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.file = self.classes[class].file;
         self.class = class;
+        if self.classes[class].name.is_empty() {
+            return self.script_function(name);
+        }
         if name == NEW {
             return self.new_object(class);
         }
@@ -2112,6 +2118,9 @@ impl<'program> Front<'program> {
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
+            return Ok(called);
+        }
         match (name.as_slice(), arguments.as_slice()) {
             (b"sqrt", [argument]) => {
                 let value = self.value_of(body, argument, Type::Float)?;
