@@ -1418,6 +1418,82 @@ final class ListsTheOwners implements Plugin, AfterFileAnalysisHook
 (new Worker(new Extension('owners', 'Owners', '0.0.0', analyzerPlugins: [new ListsTheOwners()])))->run();
 "#;
 
+/// A host whose before-analysis hook refuses `App\Cart` once for each of its methods named `owner*`.
+const HOST_REFUSING_THE_OWNERS: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\BeforeAnalysisContext;
+use Sharp\Analysis\Analyzer\BeforeAnalysisHook;
+use Sharp\Analysis\Analyzer\Metadata\MethodFields;
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Reporting\Issue;
+use Sharp\Analysis\Reporting\Level;
+use Sharp\Analysis\Worker;
+
+final class RefusesTheOwners implements Plugin, BeforeAnalysisHook
+{
+    public PluginDefinition $definition { get
+    {
+        return new PluginDefinition('owners', 'Owners', 'Refuses each owner method of `App\\Cart`.');
+    } }
+
+    public function register(PluginRegistry $registry): void
+    {
+        $registry->registerBeforeAnalysisHook($this);
+    }
+
+    public function beforeAnalysis(BeforeAnalysisContext $context): void
+    {
+        $location = $context->codebase->class('App\\Cart')?->location;
+        if ($location === null) {
+            return;
+        }
+
+        foreach ($context->codebase->findMethods(className: 'App\\Cart', name: 'owner*', fields: MethodFields::NAMES) as $method) {
+            $context->report(Level::Error, 'owned', Issue::at("Refused {$method->originalName}.", $location));
+        }
+    }
+}
+
+(new Worker(new Extension('owners', 'Owners', '0.0.0', analyzerPlugins: [new RefusesTheOwners()])))->run();
+"#;
+
+/// Each build prints what the before-analysis hooks report on it, as a build from an empty `.sharp/` does.
+#[test]
+fn a_before_analysis_hooks_error_lasts_only_while_the_hook_reports_it() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let cart = |method: &str| owned_model("Cart", false, false).replace("account", method);
+    write(root, "app/Cart.sharp", &cart("ownerAccount"));
+    write(root, "tools/host.php", HOST_REFUSING_THE_OWNERS);
+    sharp_settings(root, r#"{"extension-hosts": {"owners": {"file": "tools/host.php"}}}"#);
+    let refusals = |errors: &[String]| {
+        errors.iter().filter_map(|line| Some(line.split_once("Refused ")?.1.to_owned())).collect::<Vec<_>>()
+    };
+
+    let steps: [(&str, &[&str]); 4] = [
+        ("ownerAccount", &["ownerAccount."]),
+        ("ownerAccount", &["ownerAccount."]),
+        ("ownerPerson", &["ownerPerson."]),
+        ("account", &[]),
+    ];
+    for (method, expected) in steps {
+        write(root, "app/Cart.sharp", &cart(method));
+        let (errors, _) = compile_counting_analyzed(root);
+        assert_eq!(refusals(&errors), expected, "after `{method}`: {errors:?}");
+    }
+
+    let kept = compile_counting_analyzed(root).0;
+    std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+    assert_eq!(kept, compile_counting_analyzed(root).0);
+}
+
 /// `app/<class>.sharp`, whose one method is named `ownerAccount` when `owned`, else `account`, with `total` after it.
 fn owned_model(class: &str, owned: bool, total: bool) -> String {
     let method = if owned { "ownerAccount" } else { "account" };

@@ -336,6 +336,7 @@ struct Persisted<'state> {
     pass_reads: Cow<'state, ExtensionReads>,
     codebase_issues: Cow<'state, IssueCollection>,
     lifecycle_issues: Cow<'state, IssueCollection>,
+    before_issues: Cow<'state, IssueCollection>,
     namespace_classes: Cow<'state, NamespaceClasses>,
     changing_members: Cow<'state, ChangingMembers>,
     extern_namespaces: Cow<'state, ExternNamespaces>,
@@ -906,6 +907,7 @@ struct HostedProject<'state> {
     pass_reads: Option<Cow<'state, ExtensionReads>>,
     codebase_issues: Option<Cow<'state, IssueCollection>>,
     lifecycle_issues: Option<Cow<'state, IssueCollection>>,
+    before_issues: Option<Cow<'state, IssueCollection>>,
     namespace_classes: Option<Cow<'state, NamespaceClasses>>,
     changing_members: Option<Cow<'state, ChangingMembers>>,
     extern_namespaces: Option<Cow<'state, ExternNamespaces>>,
@@ -958,6 +960,7 @@ struct PlainLayer {
     pass_reads: ExtensionReads,
     codebase_issues: IssueCollection,
     lifecycle_issues: IssueCollection,
+    before_issues: IssueCollection,
     namespace_classes: NamespaceClasses,
     changing_members: ChangingMembers,
     extern_namespaces: ExternNamespaces,
@@ -1031,6 +1034,9 @@ struct SelectiveAnalysisOutput {
     per_file_call_targets: HashMap<FileId, CallTargets>,
     snapshots: Vec<Arc<FileAnalysisSnapshot>>,
     codebase_issues: IssueCollection,
+    /// The before-analysis hooks' errors, which they report on the whole codebase each time they run, or none when the
+    /// analysis had no extension host to run them.
+    before_issues: Option<IssueCollection>,
     per_file_effect_summaries: HashMap<FileId, Vec<EffectSummary>>,
     /// The errors of each package's PHP# file the analysis summarized.
     per_file_package_errors: HashMap<FileId, IssueCollection>,
@@ -1131,6 +1137,9 @@ pub struct IncrementalAnalysisService {
     initialized: bool,
     codebase_issues: IssueCollection,
     lifecycle_issues: IssueCollection,
+    /// The before-analysis hooks' errors, as the last analysis that ran them gave them. A build whose hosts' run
+    /// still stands starts no host, and reports these again.
+    before_issues: IssueCollection,
     analysis_snapshots: HashMap<FileId, Arc<FileAnalysisSnapshot>>,
     codebase_scan_plan: Option<Arc<CodebaseScanPlan>>,
     codebase_scan_files: HashMap<FileId, CodebaseScanFile>,
@@ -1257,6 +1266,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("initialized", &self.initialized)
             .field("codebase_issues", &self.codebase_issues.len())
             .field("lifecycle_issues", &self.lifecycle_issues.len())
+            .field("before_issues", &self.before_issues.len())
             .field("analysis_snapshots", &self.analysis_snapshots.len())
             .field("codebase_scan_plan", &self.codebase_scan_plan.is_some())
             .field("codebase_scan_files", &self.codebase_scan_files.len())
@@ -1407,6 +1417,7 @@ impl IncrementalAnalysisService {
             initialized: false,
             codebase_issues: IssueCollection::default(),
             lifecycle_issues: IssueCollection::default(),
+            before_issues: IssueCollection::default(),
             analysis_snapshots: HashMap::default(),
             codebase_scan_plan: None,
             codebase_scan_files: HashMap::default(),
@@ -1543,6 +1554,7 @@ impl IncrementalAnalysisService {
         self.initialized = false;
         self.codebase_issues = IssueCollection::default();
         self.lifecycle_issues = IssueCollection::default();
+        self.before_issues = IssueCollection::default();
         self.analysis_snapshots.clear();
         self.codebase_scan_plan = None;
         self.codebase_scan_unsent = false;
@@ -1798,6 +1810,7 @@ impl IncrementalAnalysisService {
         let pass_reads = plain.map_or(&self.pass_reads, |plain| &plain.pass_reads);
         let codebase_issues = plain.map_or(&self.codebase_issues, |plain| &plain.codebase_issues);
         let lifecycle_issues = plain.map_or(&self.lifecycle_issues, |plain| &plain.lifecycle_issues);
+        let before_issues = plain.map_or(&self.before_issues, |plain| &plain.before_issues);
         let namespace_classes = plain.map_or(&self.namespace_classes, |plain| &plain.namespace_classes);
         let changing_members = plain.map_or(&self.changing_members, |plain| &plain.changing_members);
         let extern_namespaces = plain.map_or(&self.extern_namespaces, |plain| &plain.extern_namespaces);
@@ -1810,6 +1823,7 @@ impl IncrementalAnalysisService {
             pass_reads: Cow::Borrowed(pass_reads),
             codebase_issues: Cow::Borrowed(codebase_issues),
             lifecycle_issues: Cow::Borrowed(lifecycle_issues),
+            before_issues: Cow::Borrowed(before_issues),
             namespace_classes: Cow::Borrowed(namespace_classes),
             changing_members: Cow::Borrowed(changing_members),
             extern_namespaces: Cow::Borrowed(extern_namespaces),
@@ -1842,6 +1856,7 @@ impl IncrementalAnalysisService {
                 pass_reads: apart(&self.pass_reads, pass_reads),
                 codebase_issues: apart(&self.codebase_issues, codebase_issues),
                 lifecycle_issues: apart(&self.lifecycle_issues, lifecycle_issues),
+                before_issues: apart(&self.before_issues, before_issues),
                 namespace_classes: apart(&self.namespace_classes, namespace_classes),
                 changing_members: apart(&self.changing_members, changing_members),
                 extern_namespaces: apart(&self.extern_namespaces, extern_namespaces),
@@ -2167,6 +2182,7 @@ impl IncrementalAnalysisService {
         self.pass_reads = state.pass_reads.into_owned();
         self.codebase_issues = state.codebase_issues.into_owned();
         self.lifecycle_issues = state.lifecycle_issues.into_owned();
+        self.before_issues = state.before_issues.into_owned();
         self.namespace_classes = state.namespace_classes.into_owned();
         self.changing_members = state.changing_members.into_owned();
         self.extern_namespaces = state.extern_namespaces.into_owned();
@@ -2267,6 +2283,7 @@ impl IncrementalAnalysisService {
             pass_reads: std::mem::take(&mut self.pass_reads),
             codebase_issues: std::mem::take(&mut self.codebase_issues),
             lifecycle_issues: std::mem::take(&mut self.lifecycle_issues),
+            before_issues: std::mem::take(&mut self.before_issues),
             namespace_classes: self.namespace_classes.clone(),
             changing_members: self.changing_members.clone(),
             extern_namespaces: self.extern_namespaces.clone(),
@@ -2352,6 +2369,7 @@ impl IncrementalAnalysisService {
             pass_reads,
             codebase_issues,
             lifecycle_issues,
+            before_issues,
             namespace_classes,
             changing_members,
             extern_namespaces,
@@ -2387,6 +2405,7 @@ impl IncrementalAnalysisService {
         self.pass_reads = or_plain(pass_reads, &plain.pass_reads);
         self.codebase_issues = or_plain(codebase_issues, &plain.codebase_issues);
         self.lifecycle_issues = or_plain(lifecycle_issues, &plain.lifecycle_issues);
+        self.before_issues = or_plain(before_issues, &plain.before_issues);
         self.namespace_classes = or_plain(namespace_classes, &plain.namespace_classes);
         self.changing_members = or_plain(changing_members, &plain.changing_members);
         self.extern_namespaces = or_plain(extern_namespaces, &plain.extern_namespaces);
@@ -2595,6 +2614,7 @@ impl IncrementalAnalysisService {
         states.sort_unstable_by_key(|(file_id, _)| **file_id);
         let total: usize = self.codebase_issues.len()
             + self.lifecycle_issues.len()
+            + self.before_issues.len()
             + self
                 .file_states
                 .values()
@@ -2605,6 +2625,7 @@ impl IncrementalAnalysisService {
         issues.reserve(total);
         issues.extend(self.codebase_issues.iter().cloned());
         issues.extend(self.lifecycle_issues.iter().cloned());
+        issues.extend(self.before_issues.iter().cloned());
         for (_, state) in states {
             if !state.analysis_issues.is_empty() {
                 issues.extend(state.analysis_issues.iter().cloned());
@@ -3243,6 +3264,7 @@ impl IncrementalAnalysisService {
             per_file_call_targets,
             snapshots,
             codebase_issues: all_codebase_issues,
+            before_issues,
             per_file_effect_summaries,
             per_file_package_errors,
             lowering_inputs,
@@ -3272,6 +3294,9 @@ impl IncrementalAnalysisService {
         self.file_states = file_states;
         self.codebase_issues = IssueCollection::default();
         self.distribute_codebase_issues(all_codebase_issues);
+        if let Some(before_issues) = before_issues {
+            self.before_issues = before_issues;
+        }
 
         for (file_id, issues) in per_file_issues {
             if let Some(state) = self.file_states.get_mut(&file_id) {
@@ -4037,6 +4062,7 @@ impl IncrementalAnalysisService {
                 per_file_call_targets,
                 snapshots,
                 codebase_issues: new_codebase_issues,
+                before_issues,
                 per_file_effect_summaries,
                 per_file_package_errors,
                 ..
@@ -4088,6 +4114,9 @@ impl IncrementalAnalysisService {
             // Keep orphan codebase issues; distribute file-attributable ones.
             self.codebase_issues = IssueCollection::default();
             self.distribute_codebase_issues(new_codebase_issues);
+            if let Some(before_issues) = before_issues {
+                self.before_issues = before_issues;
+            }
 
             for file_id in re_analyzed_unchanged {
                 if let Some(issues) = per_file_issues.remove(&file_id)
@@ -4450,6 +4479,7 @@ impl IncrementalAnalysisService {
             per_file_call_targets,
             snapshots,
             codebase_issues: new_codebase_issues,
+            before_issues,
             per_file_effect_summaries,
             per_file_package_errors,
             ..
@@ -4501,6 +4531,9 @@ impl IncrementalAnalysisService {
         // Distribute new codebase issues (from re-populated symbols) to per-file caches.
         self.codebase_issues = IssueCollection::default();
         self.distribute_codebase_issues(new_codebase_issues);
+        if let Some(before_issues) = before_issues {
+            self.before_issues = before_issues;
+        }
 
         for file_id in re_analyzed_unchanged {
             if let Some(issues) = per_file_issues.remove(&file_id)
@@ -5225,7 +5258,7 @@ impl IncrementalAnalysisService {
         }
 
         let mut aggregated_result = AnalysisResult::new(current_symbol_references);
-        aggregated_result.issues = before.issues.into_iter().filter(in_project).collect();
+        let before_issues = external_session.is_some().then(|| before.issues.into_iter().filter(in_project).collect());
         let mut per_file_issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut per_file_parse_issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut snapshots = Vec::new();
@@ -5333,6 +5366,7 @@ impl IncrementalAnalysisService {
             let late_reconciler = (!late_symbol_references.is_empty())
                 .then(|| LateSymbolReferenceIssueReconciler::new(codebase, references));
             let mut project_result = AnalysisResult::new(std::mem::take(&mut native_symbol_references));
+            project_result.issues.extend(before_issues.iter().flatten().cloned());
             project_result.issues.extend(aggregated_result.issues.iter().cloned());
             for issues in per_file_issues.values().cloned() {
                 project_result.issues.extend(match late_reconciler.as_ref() {
@@ -5412,6 +5446,7 @@ impl IncrementalAnalysisService {
             per_file_call_targets,
             snapshots,
             codebase_issues,
+            before_issues,
             per_file_effect_summaries,
             per_file_package_errors,
             lowering_inputs,
