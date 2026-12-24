@@ -2126,6 +2126,7 @@ impl<'ctx, 'arena> Escapes<'_, 'ctx, 'arena> {
             CallTarget::Element { .. } => {
                 return Some((None, None));
             }
+            CallTarget::Member { .. } | CallTarget::Unknown { .. } => return None,
         };
         // An extension's member takes its receiver as its first parameter, so the call's arguments fill those after it.
         let parameter = metadata.and_then(|metadata| {

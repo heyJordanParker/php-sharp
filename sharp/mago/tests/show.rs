@@ -1,0 +1,270 @@
+//! `sharp show <name>`: what a declaration is, by its name, and every use of it.
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Output;
+
+use mago_database::process;
+
+use crate::common::compiling::compile;
+use crate::common::compiling::printed;
+use crate::common::compiling::write;
+
+const COMPOSER: &str = "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n";
+
+const ORDER: &str = r#"namespace App.Shop;
+
+public class Order
+{
+    // The price of every line, with tax.
+    public string total(string currency)
+    {
+        return currency;
+    }
+}
+"#;
+
+const REFUND: &str = r#"namespace App.Shop;
+
+public class Refund
+{
+    public string total(string currency)
+    {
+        return currency;
+    }
+}
+"#;
+
+const INVOICE: &str = r#"namespace App.Shop;
+
+public class Invoice
+{
+    public string print(Order order, Refund refund)
+    {
+        const sum = order.total("EUR");
+        return sum + refund.total("EUR");
+    }
+}
+"#;
+
+fn shop() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    write(root, "composer.json", COMPOSER);
+    write(root, "composer.lock", "{}\n");
+    write(root, "app/Shop/Order.sharp", ORDER);
+    write(root, "app/Shop/Refund.sharp", REFUND);
+    write(root, "app/Shop/Invoice.sharp", INVOICE);
+
+    directory
+}
+
+fn show(root: &Path, name: &str) -> Output {
+    sharp(root, &["show", name])
+}
+
+fn sharp(root: &Path, arguments: &[&str]) -> Output {
+    let cache: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache");
+
+    process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never"])
+            .args(arguments)
+            .env("XDG_CACHE_HOME", cache)
+            .current_dir(root),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_method_prints_its_declaration_and_its_own_uses_alone() {
+    let project = shop();
+    let built = compile(project.path());
+    assert!(built.status.success(), "{}", printed(&built));
+
+    let output = show(project.path(), "Order.total");
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "app/Shop/Order.sharp:6\n\
+         // The price of every line, with tax.\n\
+         public string total(string currency)\n\
+         \n\
+         1 use\n\
+         app/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"
+    );
+}
+
+/// A call on a type the compiler doesn't know may be a use, so it is listed apart from the uses, and the answer has
+/// the edited files' lines with no build. A property's reads and writes are its uses.
+#[test]
+fn a_call_on_an_unknown_type_is_listed_apart_and_a_property_lists_its_reads_and_writes() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Cart.sharp",
+        "namespace App.Shop;\n\npublic class Cart\n{\n    public int count;\n\n    public int add(Ordr order)\n    \
+         {\n        const sum = order.total(\"EUR\");\n        this.count = this.count + 1;\n        \
+         return this.count;\n    }\n}\n",
+    );
+
+    let total = show(project.path(), "Order.total");
+    let count = show(project.path(), "Cart.count");
+
+    let total = String::from_utf8_lossy(&total.stdout).into_owned();
+    assert!(
+        total.ends_with(
+            "1 more place may use it, because its type is unknown:\n\
+             app/Shop/Cart.sharp:9  in Cart.add  const sum = order.total(\"EUR\");\n"
+        ),
+        "{total}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&count.stdout),
+        "app/Shop/Cart.sharp:5\n\
+         public int count\n\
+         \n\
+         3 uses\n\
+         app/Shop/Cart.sharp:10  in Cart.add  this.count = this.count + 1;\n\
+         app/Shop/Cart.sharp:10  in Cart.add  this.count = this.count + 1;\n\
+         app/Shop/Cart.sharp:11  in Cart.add  return this.count;\n",
+        "{}",
+        printed(&count)
+    );
+}
+
+#[test]
+fn a_name_two_declarations_end_in_prints_both_full_names() {
+    let project = shop();
+
+    let output = show(project.path(), "total");
+
+    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
+    // The standard library declares a `total` too.
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("error: 3 declarations end in `total`: App.Shop.Order.total, App.Shop.Refund.total and "),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_class_prints_its_members_and_every_place_that_names_it() {
+    let project = shop();
+
+    let output = show(project.path(), "Shop.Refund");
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "app/Shop/Refund.sharp:3\n\
+         public class Refund\n    \
+         public string total(string currency)\n\
+         \n\
+         1 use\n\
+         app/Shop/Invoice.sharp:5  in Invoice.print  public string print(Order order, Refund refund)\n"
+    );
+}
+
+#[test]
+fn a_namespace_prints_its_types_and_an_unknown_name_prints_the_nearest() {
+    let project = shop();
+
+    let namespace = show(project.path(), "App.Shop");
+    let misspelled = show(project.path(), "Invoise");
+
+    assert_eq!(
+        String::from_utf8_lossy(&namespace.stdout),
+        "namespace App.Shop\n    \
+         App.Shop.Invoice  app/Shop/Invoice.sharp:3\n    \
+         App.Shop.Order  app/Shop/Order.sharp:3\n    \
+         App.Shop.Refund  app/Shop/Refund.sharp:3\n",
+        "{}",
+        printed(&namespace)
+    );
+    assert_eq!(misspelled.status.code(), Some(1), "{}", printed(&misspelled));
+    let error = String::from_utf8_lossy(&misspelled.stderr);
+    assert!(error.contains("error: nothing is named `Invoise`. The nearest names are App.Shop.Invoice"), "{error}");
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_listed_apart() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Broken.sharp",
+        "namespace App.Shop;\n\npublic class Broken\n{\n    public string run(Order order) => order.total(\"EUR\"\n}\n",
+    );
+
+    let output = show(project.path(), "Order.total");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.contains("\n1 use\napp/Shop/Invoice.sharp:7"), "{}", printed(&output));
+    assert!(
+        shown.contains("may use it, because its file doesn't parse:\napp/Shop/Broken.sharp:5"),
+        "{}",
+        printed(&output)
+    );
+}
+
+/// A method that implements another lists the uses of both, each with the type it was called through, and more than 50
+/// uses print as their number until `--uses` lists them.
+#[test]
+fn an_implementation_lists_the_uses_of_both_and_many_uses_print_as_their_number() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Priced.sharp",
+        "namespace App.Shop;\n\npublic interface Priced\n{\n    int price();\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Book.sharp",
+        "namespace App.Shop;\n\npublic class Book : Priced\n{\n    public int price() => 1;\n}\n",
+    );
+    let calls = "        sum = sum + book.price();\n".repeat(50);
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        &format!(
+            "namespace App.Shop;\n\npublic class Till\n{{\n    public int add(Priced item, Book book)\n    \
+             {{\n        int sum = item.price();\n{calls}        return sum;\n    }}\n}}\n"
+        ),
+    );
+
+    let few = show(project.path(), "Book.price");
+    let all = sharp(project.path(), &["show", "Book.price", "--uses"]);
+
+    let few = String::from_utf8_lossy(&few.stdout).into_owned();
+    assert!(few.ends_with("\n51 uses in 1 file. List them with `sharp show Book.price --uses`.\n"), "{few}");
+    let all = String::from_utf8_lossy(&all.stdout).into_owned();
+    assert!(all.contains("\n51 uses\napp/Shop/Till.sharp:7"), "{all}");
+    assert!(all.contains("in Till.add through Priced  int sum = item.price();"), "{all}");
+    assert!(all.contains("in Till.add through Book    sum = sum + book.price();"), "{all}");
+}
+
+#[test]
+fn a_constructor_a_case_an_event_and_a_library_method_each_print_their_declaration() {
+    let project = shop();
+    write(project.path(), "app/Shop/Status.sharp", "namespace App.Shop;\n\npublic enum Status\n{\n    case Paid;\n}\n");
+    write(project.path(), "app/Shop/Closed.sharp", "namespace App.Shop;\n\npublic event Closed(int total);\n");
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\nimport Sharp.Encoding.Json;\n\npublic class Till\n{\n    public Till(int start)\n    {\n    }\n\n    public string close()\n    {\n        const till = new Till(1);\n        \
+         const status = Status.Paid;\n        const closed = new Closed(1);\n        return Json.encode(status);\n    }\n}\n",
+    );
+
+    for (name, declaration, used) in [
+        ("Till.Till", "public Till(int start)", "const till = new Till(1);"),
+        ("Status.Paid", "case Paid", "const status = Status.Paid;"),
+        ("Shop.Closed", "public event Closed(int total)", "const closed = new Closed(1);"),
+        ("Json.encode", "encode", "return Json.encode(status);"),
+    ] {
+        let output = show(project.path(), name);
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(shown.contains(declaration) && shown.contains(used), "{name}: {}", printed(&output));
+    }
+}
