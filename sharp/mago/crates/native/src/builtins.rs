@@ -113,21 +113,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
 /// The function of `Internal.name`.
 pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
-        b"processorCount" => {
-            Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
-        }
-        b"text" => Some(Builtin {
-            symbol: "sharp_text_of_bytes",
-            parameters: &[Type::Text],
-            returns: Type::Text,
-            missing: false,
-        }),
-        b"jsonEncode" => Some(Builtin {
-            symbol: "sharp_json_encode",
-            parameters: &[Type::Mixed, Type::Int, Type::Int],
-            returns: Type::Text,
-            missing: false,
-        }),
+        b"processorCount" => Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int }),
+        b"text" => Some(Builtin { symbol: "sharp_text_of_bytes", parameters: &[Type::Text], returns: Type::Text }),
         _ => None,
     }
 }
