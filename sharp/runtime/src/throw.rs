@@ -57,14 +57,33 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the caller's contract above.
-    let exception = unsafe { &*exception };
+    let report = unsafe { report(&*exception) };
+    crate::console::end(&format!("error: {report}"));
+}
+
+/// The class, message and place of `exception`, as the report of one no code catches gives them.
+///
+/// # Safety
+///
+/// `exception` holds an exception object.
+#[must_use]
+pub unsafe fn describe(exception: &value::Reference) -> String {
+    // SAFETY: the caller's contract above.
+    unsafe { report(&*exception.object().cast::<Exception>()) }
+}
+
+/// # Safety
+///
+/// `exception`'s name and file point at their bytes, and its message is a `string`.
+unsafe fn report(exception: &Exception) -> String {
     // SAFETY: the caller's contract above.
     let name = unsafe { exception.name.read() };
     let message = String::from_utf8_lossy(&exception.message);
     // SAFETY: the caller's contract above.
     let file = unsafe { exception.file.read() };
     let line = exception.line;
-    crate::console::end(&format!("error: {name}: {message}\n  at {file}:{line}"));
+
+    format!("{name}: {message}\n  at {file}:{line}")
 }
 
 /// Ends the process when it has no memory left, which no code catches.

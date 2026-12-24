@@ -1,4 +1,4 @@
-//! `sharp debug native`, which compiles a console project's classes under `app/` to a native executable. Only a build with the `native`
+//! `sharp debug native`, which compiles a project's classes under `app/` to a native executable. Only a build with the `native`
 //! feature holds it.
 
 use std::collections::BTreeSet;
@@ -28,7 +28,7 @@ pub struct NativeCommand {
     /// The executable to write.
     pub executable: PathBuf,
 
-    /// sharp/runtime's static library.
+    /// sharp/runtime's static library, or for a web project sharp/runtime/web's.
     #[arg(long, value_name = "ARCHIVE")]
     pub runtime: PathBuf,
 
@@ -93,8 +93,12 @@ impl NativeCommand {
             System::Musl { libraries: self.system }
         };
         let object = self.executable.with_extension("o");
-        let linked = mago_native::llvm::write_object(&program, &object)
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, &system, &self.executable));
+        let written = if mago_native::web::serves(&program) {
+            mago_native::llvm::write_web_object(&program, &serde_json::to_vec(&configuration.server)?, &object)
+        } else {
+            mago_native::llvm::write_object(&program, &object)
+        };
+        let linked = written.and_then(|()| mago_native::link::link(&object, &self.runtime, &system, &self.executable));
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
