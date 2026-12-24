@@ -114,4 +114,12 @@ fn main() {
         build.file(format!("{folder}/pcre2_{source}.c"));
     }
     build.compile("sharp_pcre2");
+    entity_tables();
+}
+
+/// PHP's entity tables, ext/standard/html_tables.h, which src/html_tables.c reads for `html`.
+fn entity_tables() {
+    println!("cargo::rerun-if-changed=../../ext/standard/html_tables.h");
+    println!("cargo::rerun-if-changed=src/html_tables.c");
+    cc::Build::new().include("../../ext/standard").file("src/html_tables.c").warnings(false).compile("sharp_html");
 }
