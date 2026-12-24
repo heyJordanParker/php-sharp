@@ -194,7 +194,63 @@ fn date_cases() {
     }
 }
 
+fn text_cases() {
+    let record = "name,\"Hello, PHP#\",42".to_owned();
+    let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
+    for (size, record, path) in [
+        ("short", record.clone(), "/srv/app/report.tar.gz".to_owned()),
+        ("long", [record.as_str(); 100].join(","), path),
+    ] {
+        answered!("str_getcsv", size, |v| v, {
+            let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(black_box(record.as_bytes()));
+            let mut row = csv::ByteRecord::new();
+            let read = reader.read_byte_record(&mut row);
+            read.map(|_| joined(&row.iter().collect::<Vec<_>>())).unwrap_or_default()
+        });
+        answered!(
+            "pathinfo",
+            size,
+            |v| v.to_vec(),
+            std::path::Path::new(black_box(&path))
+                .extension()
+                .map_or(&b""[..], |extension| extension.as_encoded_bytes())
+        );
+        answered!("is_dir", size, |v| flag(v).to_vec(), std::path::Path::new(black_box(&path)).is_dir());
+    }
+}
+
+fn stream_cases() {
+    use std::io::BufRead;
+    use std::io::Seek;
+    use std::io::Write;
+
+    let path = std::env::temp_dir().join("sharp-runtime-bench");
+    for (size, lines) in [("short", 1), ("long", 100)] {
+        let text = b"Hello, PHP# world!\n".repeat(lines);
+        case("fgets", size, Some(&text), || {
+            let open = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path);
+            let Ok(mut file) = open else {
+                return 0;
+            };
+            let written = std::fs::remove_file(&path).and_then(|()| file.write_all(black_box(&text)));
+            if written.and_then(|()| file.rewind()).is_err() {
+                return 0;
+            }
+
+            std::io::BufReader::new(file).split(b'\n').map(|line| line.map_or(0, |line| line.len() + 1)).sum::<usize>()
+        });
+    }
+    case("proc_open", "short", None, || {
+        std::process::Command::new(black_box("true"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .status()
+    });
+}
+
 fn main() {
+    stream_cases();
+    text_cases();
     date_cases();
     json_cases();
     let long = measure::long();

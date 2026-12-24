@@ -3,6 +3,7 @@
 mod array;
 mod base64;
 mod bcmath;
+mod csv;
 mod date;
 mod filter;
 mod format;
@@ -12,6 +13,8 @@ mod math;
 mod number;
 mod pack;
 mod pcre;
+mod process;
+mod stream;
 mod string;
 mod system;
 mod url;
