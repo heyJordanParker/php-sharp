@@ -530,7 +530,7 @@ impl<'program> Front<'program> {
             .zip(tables)
             .map(|(used, methods)| {
                 let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
-                let mut name = self.classes[used.declared].name.to_vec();
+                let mut name = self.classes[used.declared].full.to_vec();
                 if let Some(starts) = &used.statics {
                     name.extend_from_slice(b"::");
                     let cases = vec![starts.clone()];
@@ -1166,7 +1166,7 @@ impl<'program> Front<'program> {
         returns: Option<Kind>,
         statements: Vec<mir::Statement>,
     ) -> mir::Function {
-        let mut full = self.classes[class].name.to_vec();
+        let mut full = self.classes[class].full.to_vec();
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
 
