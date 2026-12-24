@@ -228,7 +228,7 @@ pub fn array_shift(array: &mut Array) -> Option<Mixed> {
             rest
         }
     };
-    *array = if rest.is_empty() { Array::emptied() } else { rest };
+    drop(std::mem::replace(array, if rest.is_empty() { Array::emptied() } else { rest }));
 
     Some(first)
 }
@@ -236,14 +236,14 @@ pub fn array_shift(array: &mut Array) -> Option<Mixed> {
 /// PHP's `array_unshift`, which puts `values` first and numbers the int keys anew.
 pub fn array_unshift(array: &mut Array, values: &[Mixed]) {
     if let Some(held) = array.as_list() {
-        *array = Array::list(values.iter().chain(held).cloned());
+        drop(std::mem::replace(array, Array::list(values.iter().chain(held).cloned())));
         return;
     }
     let mut joined = Array::list(values.iter().cloned());
     for (key, value) in array.iter() {
         append(&mut joined, key, value, false);
     }
-    *array = joined;
+    drop(std::mem::replace(array, joined));
 }
 
 /// PHP's `array_splice`: takes the range out of `array`, puts `replacement`'s values in its place, and gives what it
@@ -253,7 +253,7 @@ pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replace
     if let Some(values) = array.as_list() {
         let mut kept = values.to_vec();
         let removed: Vec<Mixed> = kept.splice(taken, replacement.iter().map(|(_, value)| value)).collect();
-        *array = Array::from(kept);
+        drop(std::mem::replace(array, Array::from(kept)));
 
         return Array::from(removed);
     }
@@ -272,7 +272,7 @@ pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replace
     if taken.start == array.len() {
         put(&mut kept);
     }
-    *array = kept;
+    drop(std::mem::replace(array, kept));
 
     removed
 }

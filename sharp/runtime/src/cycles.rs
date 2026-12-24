@@ -17,13 +17,18 @@ use hashbrown::HashSet;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::value;
 use crate::value::Header;
 use crate::value::Key;
 use crate::value::Table;
 use crate::value::Text;
 
-/// How many roots PHP collects at.
-const ROOTS_COLLECTED_AT: usize = 10_000;
+/// PHP's `GC_THRESHOLD_DEFAULT`, `GC_THRESHOLD_STEP`, `GC_THRESHOLD_MAX` and `GC_THRESHOLD_TRIGGER`. PHP counts from
+/// its buffer's second place, so it collects at one root fewer than the threshold.
+const THRESHOLD_LEAST: usize = 10_001;
+const THRESHOLD_STEP: usize = 10_000;
+const THRESHOLD_MOST: usize = 1_000_000_000;
+const TOO_FEW: i64 = 100;
 
 /// A count no program releases down to zero.
 const HELD_FOR_GOOD: i64 = 1 << 62;
@@ -44,6 +49,7 @@ enum Color {
 thread_local! {
     static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
     static COLLECTING: Cell<bool> = const { Cell::new(false) };
+    static THRESHOLD: Cell<usize> = const { Cell::new(THRESHOLD_LEAST) };
     static DISABLED: Cell<bool> = const { Cell::new(false) };
     static RUNS: Cell<i64> = const { Cell::new(0) };
     static COLLECTED: Cell<i64> = const { Cell::new(0) };
@@ -73,12 +79,28 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
-    let roots = ROOTS.with_borrow_mut(|roots| {
+    // A thread that ends lets go of its arrays after its roots are gone.
+    let Ok(roots) = ROOTS.try_with(|roots| {
+        let mut roots = roots.borrow_mut();
         roots.insert(object);
+        // SAFETY: the caller's contract above.
+        let table = unsafe { &object.as_ref().table };
+        if let Some(recorded) = value::recorded(table.get()) {
+            table.set(recorded);
+        }
         roots.len()
-    });
-    if roots >= ROOTS_COLLECTED_AT && !DISABLED.get() {
-        gc_collect_cycles();
+    }) else {
+        return;
+    };
+    let threshold = THRESHOLD.get();
+    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() {
+        // PHP's `gc_adjust_threshold`: runs that free little come further apart.
+        let next = if gc_collect_cycles() < TOO_FEW {
+            (threshold + THRESHOLD_STEP).min(THRESHOLD_MOST)
+        } else {
+            threshold.saturating_sub(THRESHOLD_STEP).max(THRESHOLD_LEAST)
+        };
+        THRESHOLD.set(next);
     }
 }
 
@@ -125,7 +147,7 @@ pub fn gc_status() -> Array {
         Mixed::Bool(false),
         Mixed::Int(RUNS.get()),
         Mixed::Int(COLLECTED.get()),
-        Mixed::Int(ROOTS_COLLECTED_AT as i64 + 1),
+        Mixed::Int(THRESHOLD.get() as i64),
         Mixed::Int(16 * 1024),
         Mixed::Int(ROOTS.with_borrow(HashSet::len) as i64),
         seconds(STARTED.with(Instant::elapsed)),
@@ -146,7 +168,8 @@ pub fn gc_status() -> Array {
 /// Forgets `object`, which is about to be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
-    ROOTS.with_borrow_mut(|roots| roots.remove(&object));
+    // As above: with the roots gone, there is nothing to forget.
+    let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
 
 /// Frees what the roots reach and nothing else holds.
@@ -158,6 +181,11 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
     let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
+        // SAFETY: each root is live.
+        let table = unsafe { &root.as_ref().table };
+        if let Some(seen) = value::unrecorded(table.get()) {
+            table.set(seen);
+        }
         if colors.insert(root, Color::Gray).is_none() {
             pending.push(root);
         }
@@ -193,7 +221,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
         colors.iter().filter(|(_, color)| **color == Color::White).map(|(object, _)| *object).collect();
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
-    let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: &Table::NOTHING };
+    let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };
     for &object in &garbage {
         // SAFETY: no object is freed yet.
         for (slot, _) in unsafe { children(object) } {
@@ -204,7 +232,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
     let freed = garbage.len();
     for object in garbage {
         // SAFETY: the object is live until its own table frees it, and no live object holds it.
-        let free = unsafe { object.as_ref() }.table.free;
+        let free = unsafe { object.as_ref() }.table.get().free;
         // SAFETY: as above.
         unsafe { free(object) };
     }
@@ -253,7 +281,7 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
             return;
         };
         // SAFETY: a slot's object is live while the slot holds it.
-        if unsafe { child.as_ref() }.table.visit.is_some() {
+        if unsafe { child.as_ref() }.table.get().visit.is_some() {
             // SAFETY: `context` is the list `children` passes.
             unsafe { &mut *context.cast::<Vec<(*mut *mut Header, NonNull<Header>)>>() }.push((slot, child));
         }
@@ -261,10 +289,113 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
 
     let mut found = Vec::new();
     // SAFETY: the caller's contract above.
-    if let Some(visit) = unsafe { object.as_ref() }.table.visit {
+    if let Some(visit) = unsafe { object.as_ref() }.table.get().visit {
         // SAFETY: the table is the object's own.
         unsafe { visit(object, keep, std::ptr::from_mut(&mut found).cast()) };
     }
 
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    use super::Each;
+    use super::Visit;
+    use super::gc_collect_cycles;
+    use crate::mixed::Array;
+    use crate::mixed::Mixed;
+    use crate::value;
+    use crate::value::Body;
+    use crate::value::Header;
+    use crate::value::Key;
+    use crate::value::Reference;
+    use crate::value::Text;
+
+    thread_local! {
+        static LIVE: Cell<i64> = const { Cell::new(0) };
+    }
+
+    struct Parent {
+        children: Array,
+    }
+
+    impl Body for Parent {
+        const VISIT: Option<Visit> = Some(visit_parent);
+    }
+
+    impl Drop for Parent {
+        fn drop(&mut self) {
+            LIVE.set(LIVE.get() - 1);
+        }
+    }
+
+    unsafe extern "C" fn visit_parent(object: NonNull<Header>, each: Each, context: *mut c_void) {
+        // SAFETY: only a `Parent` has this visit in its table.
+        let parent = unsafe { value::body_of::<Parent>(object) };
+        // SAFETY: an `Array` is one pointer.
+        unsafe { each(std::ptr::from_mut(&mut parent.children).cast(), context) };
+    }
+
+    /// An object whose array holds it, as a parent that lists its children is held by each of them.
+    fn cycle(listed: bool) {
+        LIVE.set(LIVE.get() + 1);
+        let parent = Reference::new(Parent { children: Array::new() });
+        let mut children = Array::new();
+        if listed {
+            children.push(Mixed::Object(parent.clone()));
+        } else {
+            let mut nested = Array::new();
+            nested.push(Mixed::Object(parent.clone()));
+            children.insert(Key::Text(Text::new(b"child".to_vec())), Mixed::Array(nested));
+        }
+        // SAFETY: the object is a `Parent`, which nothing reads now.
+        let object = unsafe { NonNull::new_unchecked(parent.object().cast_mut().cast()) };
+        // SAFETY: as above.
+        let held = unsafe { value::body_of::<Parent>(object) };
+        held.children = children;
+        drop(parent);
+    }
+
+    const CYCLES: u32 = 100_000;
+
+    fn recorded_after(array: &Array) -> usize {
+        drop(array.clone());
+        drop(array.clone());
+        super::ROOTS.with_borrow(hashbrown::HashSet::len)
+    }
+
+    #[test]
+    fn only_an_array_that_held_an_array_is_recorded_and_once() {
+        let mut list = Array::list([Mixed::Int(1), Mixed::Int(2)]);
+        let mut table = Array::new();
+        table.insert(Key::Text(Text::new(b"name".to_vec())), Mixed::text(b"value"));
+        assert_eq!((recorded_after(&list), recorded_after(&table)), (0, 0));
+
+        list.push(Mixed::Array(Array::new()));
+        table.insert(Key::Text(Text::new(b"children".to_vec())), Mixed::Array(Array::new()));
+        assert_eq!(recorded_after(&list), 1);
+        // The array, and the table that holds its entries.
+        let mut written = table.clone();
+        written.insert(Key::Word(0), Mixed::Int(1));
+        assert_eq!(recorded_after(&table), 3);
+        assert_eq!(recorded_after(&written), 4);
+        assert_eq!(gc_collect_cycles(), 0);
+        assert_eq!(recorded_after(&list), 1);
+    }
+
+    #[test]
+    fn cycles_through_arrays_are_freed_as_they_are_made() {
+        let mut most = 0;
+        for at in 0..CYCLES {
+            cycle(at % 2 == 0);
+            most = most.max(LIVE.get());
+        }
+        gc_collect_cycles();
+        assert_eq!(LIVE.get(), 0);
+        assert!(most <= 20_000, "{most} objects were live at once");
+    }
 }
