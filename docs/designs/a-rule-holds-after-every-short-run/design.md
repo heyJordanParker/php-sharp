@@ -1,4 +1,4 @@
-# A developer can have a rule tested after every short run of calls
+# `sharp test` runs stateful property tests, as Hypothesis does
 
 ## Request
 
@@ -48,9 +48,7 @@ A developer writes a loop of random calls by hand. The one I wrote for the lamp 
 
 ## Solution
 
-A test class says how the app starts, which calls a user can make, and what must stay true. `sharp test` makes every run of those calls, the shortest first, and checks the rule after each call.
-
-The first failure is a shortest one, because shorter runs came first. So nothing is random, no seed is printed, and no search has to shorten it.
+Hypothesis's stateful tests, whole. A test class declares the start, the calls and the invariants. `sharp test` generates 100 sequences of up to 50 calls, with generated arguments, and checks each invariant after each call. A sequence that fails is shrunk to the shortest one that still fails.
 
 ## User's perspective
 
@@ -65,10 +63,10 @@ public class LampsRules
 
     [Initialize] public async void open() => await this.lamps.open(3);
 
-    [Step] public async void buy(int id) when 1 <= id && id <= 3 { await this.lamps.buy(id); }
+    [Rule] public async void buy(int id) when 1 <= id && id <= 3 { await this.lamps.buy(id); }
 ```
 
-```csharp title="the same class, below a [Step] for cancel and one for refund"
+```csharp title="the same class, below a [Rule] for cancel and one for refund"
     [Invariant] public async void everyLampIsSoldOrInStock()
     {
         Expect.that(await this.lamps.left() + await this.lamps.sold() == 3);
@@ -84,22 +82,22 @@ everyLampIsSoldOrInStock failed after:
 ```
 
 ```text title="sharp test, when the rule holds"
-LampsRules passed: every run of up to 3 calls, 819 runs.
+LampsRules passed: 100 sequences.
 ```
 
-A step can use what an earlier step returned. When `buy` returns an `Order`, a step that takes an `Order` runs with each order the run has so far:
+A call can use what an earlier call returned. When `buy` returns an `Order`, a `[Rule]` that takes an `Order` gets one of those:
 
-```csharp title="a step that takes an earlier result"
-    [Step] public async Order buy(int id) when 1 <= id && id <= 3 => await this.lamps.buy(id);
+```csharp title="a rule that takes an earlier result"
+    [Rule] public async Order buy(int id) when 1 <= id && id <= 3 => await this.lamps.buy(id);
 
-    [Step] public async void cancel(Order order) => await this.lamps.cancel(order.id);
+    [Rule] public async void cancel(Order order) => await this.lamps.cancel(order.id);
 ```
 
 New UX, which the language owner has not seen: the three attributes and these two outputs.
 
 ```diff title="sharp/mago/UX.md, a new section"
-+ ## Test a rule after every short run of calls
-+ Sees: `sharp test` prints the class, how many calls its longest full set of runs has, and how many runs it made. A run that breaks a rule prints the rule and each call on its own line, and exits 1.
++ ## Run a stateful test
++ Sees: `sharp test` counts the class as one test. A sequence that breaks an invariant prints the invariant and each call of the shrunk sequence on its own line, and exits 1.
 + Goes to: the code of the last call.
 ```
 
@@ -108,29 +106,28 @@ New UX, which the language owner has not seen: the three attributes and these tw
 ```diff title="sharp test"
   the compiler
     finds each [Test]
-+   finds each class with a [Step], and refuses a parameter with no end
++   finds each class with a [Rule]
   the test runner
     runs a [Test] once, on new services
-+   makes the runs of a [Step] class, the shortest first
++   makes 100 sequences of a [Rule] class
 +     1. new services, then [Initialize]
-+     2. each call, then every [Invariant]
++     2. up to 50 calls, each followed by every [Invariant]
++     3. a failure: shrinks the sequence and its arguments
 ```
 
-- **The values of a step** come from its parameters: both of a `bool`, each case of an enum with no data, each number between the two ends its `when` states, and each result an earlier step of the run returned with that type. Any other parameter is the compile error `step-has-no-end`, which names `when`. It refuses only new code.
-- **`when` on a step** is read before the call. A run whose next call doesn't meet it isn't made, so runs that can't happen cost nothing.
-- **The limit is 2,000 runs a class.** I wrote the old re-tag code of that web app as a model with its five calls: capture, finish, tag, discard and tag again. The 168th run found the bug, with five calls. Every run of up to six calls is 1,715 runs. So 2,000 reaches the longest of the 10 bugs with one call to spare.
-- **More calls make shorter runs.** A class with 15 calls reaches only two or three of them after each other. So a class holds the calls of one rule and no others, and its output says how far it got.
+- **The arguments** come from `values`, the generator of `a-test-runs-on-many-values`, by the parameter's type and its `when`. A parameter whose type an earlier call returned takes one of those results.
+- **`when` on a call** is read before the call, so a call that can't happen is never made.
+- **The sequences are the same on every run.** Their seed is a hash of the class, as in Hypothesis's CI profile, because `sharp test` skips a test that passed.
+- **I ran both cases of `## Verification` in Hypothesis itself,** with its defaults and a fixed seed. It found the lamp bug and shrank it to buy, refund, cancel. It found the re-tag bug and shrank it to five calls. The fixed versions passed 100 sequences.
 
 The five questions:
 1. One Precedent, Hypothesis, with the deviations below.
 2. The sharp Module's Precedents stand, and one line is added.
-3. The facts are the start, the calls, their values and the rule. The runs are worked out from them.
-4. The runner makes new services for each test today, so a run is one more use of that.
+3. The facts are the start, the calls and the invariants. The sequences are worked out from them.
+4. The runner makes new services for each test today, and `values` makes and shrinks arguments.
 5. One action, `sharp test`, with no flag.
 
-**Speed.** A test with new services and a SQLite database of its own takes 0.16 ms for each start on 0.24.170, measured over 1,000 starts under a load of 40. So 2,000 starts take about 0.35 s, and `## Done when` limits the whole class. A class whose code did not change is skipped, as each test is.
-
-Decision, new: **A test makes every short run, and no random ones.** Hypothesis and tear pick runs at random and then shorten what fails. PHP# makes them all, the shortest first, so two machines give the same answer and the first failure is a shortest one. A bug that needs more calls than the limit reaches stays unseen, and the output says how far it got.
+**Speed.** A test with new services and a SQLite database of its own takes 0.16 ms for each start on 0.24.170, measured over 1,000 starts under a load of 40. So 100 starts take 16 ms, and `## Done when` limits the whole class. A class whose code did not change is skipped, as each test is.
 
 ## sharp, `sharp/mago`
 
@@ -219,7 +216,7 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
   - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
   - A PHP# developer can make an outside service fail in a test. (not built)
   - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
-+ - A PHP# developer can have a rule tested after every short run of calls.
++ - A PHP# developer can have generated sequences of an app's calls tested against an invariant. (not built)
 
   ## Data
   - A PHP# developer can add an empty migration.
@@ -239,7 +236,23 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
 
 ### Precedent
 
-Hypothesis's stateful tests, whole: `@initialize`, `@rule`, `@precondition` as `when`, `@invariant`, and bundles, which hand a step's result to a later one. Three deviations. `@rule` is `[Step]`, since a rule reads as the thing that must hold. A bundle is the result's own type, since PHP# has types where Python names each bundle. The runs are all short ones, as the Decision says.
+Hypothesis's `RuleBasedStateMachine`, whole:
+
+```text
+Hypothesis                    sharp test
+RuleBasedStateMachine         a test class with a [Rule]
+@initialize                   [Initialize]
+@rule(id=st.integers(1, 3))   [Rule], the parameter's type and `when`
+@precondition                 `when`
+@invariant                    [Invariant]
+Bundle                        the type a [Rule] returns
+max_examples = 100            100 sequences
+stateful_step_count = 50      up to 50 calls each
+shrinking                     the same
+derandomize, on in CI         always on
+```
+
+Two deviations. A result is found by its type, where Python names a `Bundle`. The seed is fixed on every machine.
 
 ### API
 
@@ -268,7 +281,7 @@ As above.
 ```diff title="Sharp.Testing, attributes"
   [Test]
 + [Initialize]
-+ [Step]
++ [Rule]
 + [Invariant]
 ```
 
@@ -284,7 +297,7 @@ Decisions:
 
 Designs:
 
-- `a-test-runs-on-many-values/design.md`: one call on many values. This is many calls on few values.
+- `a-test-runs-on-many-values/design.md`: one call on many values. This is many calls after each other, and takes its arguments from the same generator.
 - `tests-an-edit-reaches/design.md`: which tests an edit runs.
 
 ## Overlaps
@@ -292,29 +305,32 @@ Designs:
 Each mistake has one place, by what the rule is about:
 
 - **One value, and what it may do next:** a `machine`, and the build proves it. An order that is refunded can't be cancelled, when its state is that value.
-- **Several rows or tables after several calls:** a class with a `[Step]`. The number of lamps is a count over orders and stock, so no one value holds it and no `machine` can.
+- **Several rows or tables after several calls:** a class with a `[Rule]`. The number of lamps is a count over orders and stock, so no one value holds it and no `machine` can.
 - **One call on any value:** a law when the build can prove it, else a test with a parameter.
 - **Two calls at the same moment:** the test of two calls at once. Here one call ends before the next one starts.
 
 ## Plan
 
-1. The attributes, `step-has-no-end`, and the runs, with results handed on.
-2. The two outputs. All of it ships in one release.
+It is built on `a-test-runs-on-many-values`, whose generator and shrinking it uses.
+
+1. The attributes, and the sequences, with results handed on.
+2. Shrinking a sequence, and the two outputs. All of it ships in one release.
 
 It starts when `sharp test` runs in the native build.
 
 ## Verification
 
 - The lamp shop fails with `buy(1)`, `refund(1)`, `cancel(1)`, and passes once `close` changes only a paid order.
-- The old re-tag code, written as a step class in PHP#, fails after five calls, and passes with its fix.
+- The old re-tag code, written as such a class in PHP#, fails after five calls, and passes with its fix.
 
 ## Done when
 
 - `sharp test` in the lamp shop prints the first failure above and exits 1, and exits 0 on the fixed shop.
-- `benchmark/speed.php` has a class with 2,000 runs on a SQLite database, at most 0.5 s, and its other lines do not rise.
+- `benchmark/speed.php` has a class with 100 sequences of 50 calls on a SQLite database, at most 0.5 s, and its other lines do not rise.
 
 ## Revisions
 
+- 4: Hypothesis's stateful tests whole, in place of every short run.
 - 3: two sentences made exact.
 - 2: no stops, results handed on, a limit taken from real bugs, and one place for each mistake.
 - 1: the first.
