@@ -105,6 +105,8 @@ struct Declaration {
 /// A method as it was declared, and who may call it.
 struct Method {
     callable: Callable,
+    /// Whether it takes its object first.
+    instance: bool,
     visibility: Visibility,
     /// The class that declares it, as that class is named.
     declared_by: Vec<u8>,
@@ -190,6 +192,7 @@ pub fn declare_method(
     context: *const c_void,
     visibility: Visibility,
     declared_by: &[u8],
+    instance: bool,
 ) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let held = names.classes.entry(folded(class)).or_default();
@@ -198,7 +201,8 @@ pub fn declare_method(
         held.name = class.to_vec();
     }
     let callable = Callable { call, context };
-    held.methods.insert(folded(method), Method { callable, visibility, declared_by: declared_by.to_vec() });
+    let method_held = Method { callable, instance, visibility, declared_by: declared_by.to_vec() };
+    held.methods.insert(folded(method), method_held);
 }
 
 /// Declares the properties of a declared class, in PHP's order.
@@ -448,6 +452,59 @@ fn type_name(value: &Mixed) -> String {
         }
     }
     .to_owned()
+}
+
+/// The class of the object, or else `of`.
+#[must_use]
+pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
+    let Mixed::Object(object) = value else {
+        return of.to_vec();
+    };
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = match object.declared() {
+        Some(declared) => names.interpreted.get(declared as usize),
+        None => names.tables.get(&table(object.object())),
+    };
+
+    held.map_or_else(|| of.to_vec(), Clone::clone)
+}
+
+/// The class the class of the name extends, or nothing.
+#[must_use]
+pub fn parent_of(class: &[u8]) -> Vec<u8> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&folded(class)).map_or_else(Vec::new, |class| class.parent.clone())
+}
+
+/// The name as the class declares it.
+#[must_use]
+pub fn written(class: &[u8]) -> Vec<u8> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&folded(class)).filter(|held| !held.name.is_empty());
+
+    held.map_or_else(|| class.to_vec(), |held| held.name.clone())
+}
+
+/// What `self`, `static` and `parent` give where no class holds the code.
+#[must_use]
+pub fn no_scope(word: &[u8]) -> Mixed {
+    let why = format!("Cannot use \"{}\" when no class scope is active", String::from_utf8_lossy(word));
+    // SAFETY: a failed call gives a null of its own.
+    unsafe { failed(&why, &[]).take() }
+}
+
+/// Calls the method of the class as `self::` and `parent::` do: on the object of the code that calls, where the method
+/// takes one.
+#[must_use]
+pub fn invoke_scoped(class: &[u8], method: &[u8], this: Mixed, arguments: Vec<Mixed>, from: &[u8]) -> Mixed {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&folded(class)).and_then(|held| held.methods.get(&folded(method)));
+    let instance = held.is_some_and(|held| held.instance) && matches!(this, Mixed::Object(_));
+    drop(names);
+    let arguments = if instance { std::iter::once(this).chain(arguments).collect() } else { arguments };
+
+    invoke_static(class, method, arguments, from)
 }
 
 /// The exception compiled code threw at the last call by name, which is no longer on its way out.
@@ -770,18 +827,29 @@ pub extern "C" fn sharp_declare_class(
     declare_class(&name, table, make, context, &parent);
 }
 
+/// The bit of `sharp_declare_method`'s shape that says a method takes its object first.
+pub const INSTANCE: u8 = 0x80;
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_method(
     class: Text,
     method: Text,
     call: Call,
     context: *const c_void,
-    visibility: Visibility,
+    // The visibility's number, with the high bit set for a method that takes its object first.
+    shape: u8,
     declared_by: Text,
 ) {
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
 
-    declare_method(&class, &method, call, context, visibility, &std::mem::ManuallyDrop::new(declared_by));
+    let visibility = match shape & !INSTANCE {
+        1 => Visibility::Protected,
+        2 => Visibility::Private,
+        _ => Visibility::Public,
+    };
+    let (declared_by, instance) = (std::mem::ManuallyDrop::new(declared_by), shape & INSTANCE != 0);
+
+    declare_method(&class, &method, call, context, visibility, &declared_by, instance);
 }
 
 /// # Safety
