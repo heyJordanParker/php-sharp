@@ -6,6 +6,7 @@ mod bcmath;
 mod filter;
 mod format;
 mod hash;
+mod json;
 mod math;
 mod number;
 mod pack;
