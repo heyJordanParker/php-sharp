@@ -138,6 +138,11 @@ fn compile_library(database: &mut Database<'_>) {
             }
         });
         called.extend(classes);
+        // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
+        // `List`'s.
+        if Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).len() > 0 {
+            called.extend([b"sharp\\listmembers".to_vec(), b"sharp\\text\\stringmembers".to_vec()]);
+        }
     }
     // A library class's file sits at its name under the library's folder.
     let paths: Vec<Vec<u8>> = called

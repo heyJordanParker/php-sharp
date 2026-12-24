@@ -5699,6 +5699,7 @@ impl<'program> Front<'program, '_> {
 
             return Ok(match (name.value, values.next(), values.next()) {
                 (b"count", None, _) => count(list),
+                (b"toList", None, _) => *list,
                 (b"isEmpty", None, _) => {
                     mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(count(list)), zero)
                 }
