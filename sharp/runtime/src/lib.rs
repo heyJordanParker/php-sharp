@@ -46,8 +46,6 @@ pub mod random;
 pub mod record;
 pub mod resource;
 pub mod sort;
-pub mod sort;
-pub mod stream;
 pub mod stream;
 pub mod string;
 pub mod throw;
