@@ -148,6 +148,11 @@ fn key_from(value: &Mixed, warn: &mut Warn<'_>) -> Key {
     match value {
         Mixed::Int(value) => Key::Word(*value),
         Mixed::String(text) => key_of(text),
+        Mixed::Resource(resource) => {
+            let id = resource.id();
+            warn(&format!("Resource ID#{id} used as offset, casting to integer ({id})"));
+            Key::Word(id)
+        }
         _ => key_of(&Text::new(text_of(value, warn))),
     }
 }
@@ -480,6 +485,10 @@ fn summed(sum: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
             return sum;
         }
         Mixed::Object(_) => panic!("an object's number needs its class"),
+        Mixed::Resource(resource) => {
+            warn("array_sum(): Addition is not supported on type resource");
+            Mixed::Int(resource.id())
+        }
     };
 
     add(&sum, &added)

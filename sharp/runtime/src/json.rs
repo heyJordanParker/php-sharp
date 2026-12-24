@@ -29,6 +29,7 @@ pub enum JsonError {
     Syntax = 4,
     Utf8 = 5,
     InfOrNan = 7,
+    UnsupportedType = 8,
     Utf16 = 10,
 }
 
@@ -38,6 +39,7 @@ impl JsonError {
     pub fn message(self) -> &'static str {
         match self {
             JsonError::Depth => "Maximum stack depth exceeded",
+            JsonError::UnsupportedType => "Type is not supported",
             JsonError::ControlCharacter => "Control character error, possibly incorrectly encoded",
             JsonError::Syntax => "Syntax error",
             JsonError::Utf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
@@ -83,6 +85,7 @@ impl Encoder {
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => self.array(array)?,
             Mixed::Object(_) => object(),
+            Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 
         Ok(())
