@@ -74,6 +74,7 @@ done < <(sharp/bin/network gh api \
   --jq '.workflow_runs[] | select(.status != "completed" or .conclusion == "success") | "\(.id) \(.head_sha)"')
 # Only one of two runs on the same master can land, and the lost one holds the machines the other needs, so the land
 # makes no commit while another thread's run is ahead.
+held=$(sharp/bin/network git ls-remote origin refs/land/next | cut -f 1)
 sharp/bin/land-free "$thread" >&2
 version=$(sharp/bin/next-version "$title")
 git commit --quiet --allow-empty -m "release: $version" -m "Version: $version"
@@ -89,6 +90,14 @@ fi
 if [[ -n $(sharp/bin/network git ls-remote --heads origin "refs/heads/land/$thread") ]]; then
   sharp/bin/network git push --quiet origin --delete "land/$thread"
 fi
-sharp/bin/network git push --quiet origin "$made:refs/heads/land/$thread"
+if ! sharp/bin/network git push --quiet --atomic --force-with-lease="refs/land/next:$held" origin \
+  "$made:refs/heads/land/$thread" "$made:refs/land/next"; then
+  first=$(sharp/bin/network git ls-remote origin refs/land/next | cut -f 1)
+  if [[ $first != "$held" ]]; then
+    ahead=$(sharp/bin/network git ls-remote --heads origin 'refs/heads/land/*' | awk -v head="$first" '$1 == head { print $2 }')
+    echo "${ahead#refs/heads/} pushed ${first:0:11} while this land ran, so only one of you can land, and nothing is pushed." >&2
+  fi
+  exit 1
+fi
 git update-ref -d "refs/notes/$thread"
 echo "land/$thread holds $(git rev-parse --short "$made"), release $version, on origin/master $(git rev-parse --short origin/master)."

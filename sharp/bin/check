@@ -2141,6 +2141,41 @@ CASES
   fi
   return "$failed"
 }
+land_lets_one_of_two_at_once_push() {
+  local folder="$TMPDIR/land-at-once" printed
+  land_fixture "$folder"
+  cp -R "$folder/tree" "$folder/second"
+  git -C "$folder/second" commit -q --allow-empty -m "chore: second"
+  git -C "$folder/second" notes --ref=second add --message "Verified+1: sharp/bin/check pre-land"
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: first"
+  note_passed "$folder" first
+  git -C "$folder/tree" config core.hooksPath "$folder/tree/.git/hooks"
+  printf '#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE\ncd "%s" && sharp/bin/land second "chore: second" > "%s" 2>&1\necho $? > "%s"\n' \
+    "$folder/second" "$folder/second.log" "$folder/second.status" > "$folder/tree/.git/hooks/pre-push"
+  chmod +x "$folder/tree/.git/hooks/pre-push"
+  if printed="$(land_in "$folder" first "chore: first")"; then
+    echo "sharp/bin/land pushed two heads on one master, and the second to push printed: $printed" >&2
+    return 1
+  fi
+  if [[ $(cat "$folder/second.status") != 0 ]]; then
+    echo "sharp/bin/land refused the first of two lands to push: $(cat "$folder/second.log")" >&2
+    return 1
+  fi
+  not_pushed "$folder" first || return 1
+  if [[ $printed != *"land/second pushed "*", so only one of you can land"* ]]; then
+    echo "sharp/bin/land didn't name the head that was pushed first: $printed" >&2
+    return 1
+  fi
+  rm "$folder/tree/.git/hooks/pre-push"
+  git -C "$folder/tree" push -q origin --delete land/second
+  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: again"
+  note_passed "$folder" first
+  if ! printed="$(land_in "$folder" first "chore: first")"; then
+    echo "sharp/bin/land stayed refused after the head pushed first left: $printed" >&2
+    return 1
+  fi
+}
 # Writes the note sharp/bin/check pre-land writes on the fixture's commit, where its land of <thread> reads it.
 note_passed() {
   git -C "$1/tree" notes --ref="$2" add --force --message "Verified+1: sharp/bin/check pre-land"
@@ -2371,6 +2406,7 @@ gate_mago_checks() {
   step land_refuses_a_commit_with_no_note
   step land_refuses_what_spec_guard_refuses
   step land_refuses_while_a_run_is_ahead
+  step land_lets_one_of_two_at_once_push
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked
