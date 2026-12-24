@@ -1523,5 +1523,72 @@ maker size fancy maker maker size
 OUTPUT
 echo "The native program's inherited classes ran as expected."
 
+# An `Any` holds a value of each type, releases the one it held, and reads as null or not.
+cd "$project"
+"$sharp" new console any-app
+cd any-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Holder holder = new Holder();
+        int made = 0;
+        while (made < 1000000) {
+            holder.hold(`text ${made}`);
+            holder.hold(new Item());
+            holder.hold(made);
+            holder.hold(`kept ${made}`);
+            made += 1;
+        }
+        this.console.writeLine(`${holder.holds()} ${new Holder().holds()}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Any? held = null;
+
+    public void hold(Any? value)
+    {
+        this.held = value;
+    }
+
+    public bool holds() => this.held != null;
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal class Item {}
+SHARP
+"$sharp" debug native "$project/any" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "any.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/any")"
+diff - any.out <<'OUTPUT'
+true false
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 values of any type held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's values of any type held $memory MB."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
