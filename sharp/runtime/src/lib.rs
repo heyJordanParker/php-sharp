@@ -9,6 +9,7 @@ use std::ffi::c_int;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
+pub mod builtin;
 pub mod child;
 pub mod clock;
 pub mod console;

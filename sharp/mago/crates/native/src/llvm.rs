@@ -2029,6 +2029,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
                 return self.result(call.try_as_basic_value().basic());
             }
+            Expression::Throw(exception, kind) => {
+                let thrown = self.value(exception)?.into_pointer_value();
+                self.raise(thrown)?;
+                // Nothing runs here, and the code around the throw is still written.
+                let after = self.block("after_throw");
+                self.builder.position_at_end(after);
+                value_type(self.context, *kind).const_zero()
+            }
+            Expression::Runtime(symbol, returns, arguments) => {
+                let mark = self.kept.len();
+                let arguments = self.values(arguments)?;
+                self.kept.truncate(mark);
+                let function = self.module.get_function(symbol).unwrap_or_else(|| {
+                    let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                        arguments.iter().map(|argument| argument.get_type().into()).collect();
+                    let signature = value_type(self.context, *returns).fn_type(&parameters, false);
+                    self.module.add_function(symbol, signature, None)
+                });
+                let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
+                let call = self.builder.build_call(function, &arguments, "")?;
+                return Ok(call.try_as_basic_value().basic());
+            }
             Expression::IntToFloat(value) => {
                 let value = self.value(value)?.into_int_value();
                 self.builder.build_signed_int_to_float(value, self.context.f64_type(), "")?.into()

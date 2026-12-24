@@ -77,6 +77,7 @@ use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_word::word;
 
+use crate::builtins;
 use crate::mir;
 use crate::mir::Type;
 use crate::web;
@@ -1743,14 +1744,18 @@ impl<'program> Front<'program, '_> {
                         constructor.parameters.push(written);
                     }
                 }
-                ClassLikeMember::Method(method) => {
-                    let declared = self.declared_method(method, &type_parameters)?;
-                    // An interface's slot takes each argument as written, so it has no `...`.
-                    if declared.variadic && class.inheritance.is_some() {
-                        return self.refuse(method, "A `...` method of a class that names an interface");
+                ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
+                    Ok(declared) => {
+                        // An interface's slot takes each argument as written, so it has no `...`.
+                        if declared.variadic && class.inheritance.is_some() {
+                            return self.refuse(method, "A `...` method of a class that names an interface");
+                        }
+                        methods.push(declared);
                     }
-                    methods.push(declared);
-                }
+                    // A library method that is not compiled yet is left out, and a call of it is refused.
+                    Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                    Err(unsupported) => return Err(unsupported),
+                },
                 // Each case of an enum with data is a class of its own.
                 ClassLikeMember::EnumCase(_) if union => {}
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
@@ -3011,6 +3016,15 @@ impl<'program> Front<'program, '_> {
     }
 
     /// What a `throw` throws.
+    /// One side of a ternary of the type, which may throw in place of a value.
+    fn branch(&self, body: &mut Body<'_>, side: &Expression<'_>, kind: Type) -> Result<mir::Expression, Unsupported> {
+        if let Expression::Throw(throw) = side.unparenthesized() {
+            return Ok(mir::Expression::Throw(Box::new(self.thrown(body, throw.exception)?), kind));
+        }
+
+        self.expression_as(body, side, Some(kind))
+    }
+
     fn thrown(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         if matches!(expression.unparenthesized(), Expression::ConstantAccess(_)) {
             return self.expression(body, expression);
@@ -3355,6 +3369,12 @@ impl<'program> Front<'program, '_> {
                 self.safe_property(body, expression, access.object, &access.property)?
             }
             Expression::Access(Access::Property(access)) => {
+                if names_global(access.object)
+                    && let ClassLikeMemberSelector::Identifier(name) = &access.property
+                    && let Some(value) = builtins::constant(name.value)
+                {
+                    return Ok(value);
+                }
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
@@ -3468,6 +3488,16 @@ impl<'program> Front<'program, '_> {
                             _ => equal,
                         }
                     }
+                    BinaryOperator::Exponentiation(_) if matches!(self.type_of(body, expression), Ok(Type::Float)) => {
+                        let float = |side: mir::Expression, of: &Expression<'_>| -> Result<_, Unsupported> {
+                            Ok(match self.type_of(body, of)? {
+                                Type::Int => mir::Expression::IntToFloat(Box::new(side)),
+                                _ => side,
+                            })
+                        };
+                        let sides = vec![float(lhs, binary.lhs)?, float(rhs, binary.rhs)?];
+                        mir::Expression::Runtime("sharp_pow", Type::Float, sides)
+                    }
                     operator => {
                         let Some(operator) = operator_of(operator) else {
                             return self.refuse(expression, "This operator");
@@ -3557,8 +3587,8 @@ impl<'program> Front<'program, '_> {
                 let kind = self.type_of(body, expression)?;
                 mir::Expression::Conditional(
                     Box::new(self.expression(body, conditional.condition)?),
-                    Box::new(self.expression_as(body, then, Some(kind))?),
-                    Box::new(self.expression_as(body, conditional.r#else, Some(kind))?),
+                    Box::new(self.branch(body, then, kind)?),
+                    Box::new(self.branch(body, conditional.r#else, kind)?),
                 )
             }
             Expression::Array(array) if self.table_of(body, expression)?.is_some() => {
@@ -4165,6 +4195,16 @@ impl<'program> Front<'program, '_> {
         };
         let tables = body.tables;
         let safely = receiver.is_some();
+        if let Some(object) = object
+            && names_global(object)
+        {
+            let Some(builtin) = builtins::function(name.value) else {
+                return self.refuse(expression, "A call of this PHP function");
+            };
+            let values = self.arguments(body, expression, arguments, builtin.parameters)?;
+
+            return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
+        }
         // `Enum.Case(…)` makes an object of the case's class.
         if let Some(Expression::ConstantAccess(class)) = object
             && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
@@ -4662,6 +4702,11 @@ impl<'program> Front<'program, '_> {
 
         Ok(())
     }
+}
+
+/// Whether `expression` is `global`, which reaches PHP's root namespace.
+fn names_global(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::ConstantAccess(name) if name.name.value() == b"global")
 }
 
 /// How sharp/runtime reads a value of the type, or none for one it reads no such value of.
