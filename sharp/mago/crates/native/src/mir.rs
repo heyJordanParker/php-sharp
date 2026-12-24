@@ -119,6 +119,7 @@ impl Type {
                 | Type::Function(_)
                 | Type::Tuple(_)
                 | Type::Async
+                | Type::Array
                 | Type::Mixed
         )
     }
@@ -158,7 +159,8 @@ impl Type {
             | Type::Table { .. }
             | Type::Function(_)
             | Type::Tuple(_)
-            | Type::Async => Element::Counted,
+            | Type::Async
+            | Type::Array => Element::Counted,
             // The front refuses a collection of values of any type, whose elements would take two words.
             Type::Mixed => Element::Counted,
         }
