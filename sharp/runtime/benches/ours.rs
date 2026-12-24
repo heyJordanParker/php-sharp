@@ -636,6 +636,9 @@ fn stored() {
     case("extension_loaded", "short", None, || sharp_runtime::ini::extension_loaded(black_box(b"ctype")));
     case("memory_get_usage", "short", None, sharp_runtime::memory::memory_get_usage);
     case("memory_get_peak_usage", "short", None, sharp_runtime::memory::memory_get_peak_usage);
+    case("gc_collect_cycles", "short", None, sharp_runtime::cycles::gc_collect_cycles);
+    case("gc_status", "short", None, sharp_runtime::cycles::gc_status);
+    case("gc_disable", "short", None, sharp_runtime::cycles::gc_disable);
     case("mt_rand", "short", None, || sharp_runtime::mt::mt_rand_between(1, black_box(1000)));
     case("getrusage", "short", None, || clock::getrusage(black_box(0)));
 }
