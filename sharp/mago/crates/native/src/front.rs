@@ -82,6 +82,7 @@ use crate::mir;
 use crate::mir::Type;
 use crate::web;
 
+mod any;
 mod awaits;
 mod cycles;
 mod inheritance;
@@ -253,7 +254,9 @@ impl Written {
             }
             Written::List(element) => list_of(element.with(arguments)?),
             Written::Map(key, value) => {
-                Some(Concrete::Map(Box::new(key.with(arguments)?), Box::new(value.with(arguments)?)))
+                let (key, value) = (key.with(arguments)?, value.with(arguments)?);
+
+                (value.kind() != Type::Mixed).then(|| Concrete::Map(Box::new(key), Box::new(value)))
             }
             Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
             Written::Function(returns, parameters) => {
@@ -319,7 +322,8 @@ fn nullable(held: Concrete) -> Concrete {
 
 /// The `List` of `element`. A `List` of a `T?` is not compiled yet.
 fn list_of(element: Concrete) -> Option<Concrete> {
-    (!matches!(element, Concrete::Nullable(_))).then(|| Concrete::List(Box::new(element)))
+    (!matches!(element, Concrete::Nullable(_)) && element.kind() != Type::Mixed)
+        .then(|| Concrete::List(Box::new(element)))
 }
 
 /// A class with a type for each of its type parameters, which compiles to a class of its own.
@@ -2404,6 +2408,8 @@ impl<'program> Front<'program, '_> {
             Hint::Float(_) => Written::Value(Type::Float),
             Hint::Bool(_) => Written::Value(Type::Bool),
             Hint::String(_) => Written::Value(Type::Text),
+            // PHP#'s `Any`.
+            Hint::Mixed(_) => Written::Value(Type::Mixed),
             // What may not be written through a value changes nothing about how it is held.
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
@@ -3683,6 +3689,7 @@ impl<'program> Front<'program, '_> {
                         | Type::List(_)
                         | Type::Table { .. }
                         | Type::Function(_)
+                        | Type::Mixed
                         | Type::MaybeInt
                         | Type::MaybeFloat
                         | Type::MaybeBool => {
@@ -3758,6 +3765,9 @@ impl<'program> Front<'program, '_> {
             && let Expression::Literal(Literal::Null(_)) = expression.unparenthesized()
         {
             return Ok(mir::Expression::Null(kind));
+        }
+        if kind == Some(Type::Mixed) {
+            return self.boxed(body, expression);
         }
         let mut written = self.expression(body, expression)?;
         let Some(kind) = kind else {
@@ -4624,7 +4634,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => false,
+            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Mixed => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
