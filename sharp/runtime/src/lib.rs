@@ -18,6 +18,7 @@ pub mod file;
 pub mod filter;
 pub mod format;
 pub mod hash;
+pub mod html;
 pub mod math;
 pub mod mixed;
 pub mod network;
