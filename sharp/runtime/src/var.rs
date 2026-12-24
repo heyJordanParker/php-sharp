@@ -96,10 +96,10 @@ fn store(value: &Mixed, once: bool, stored: &mut Stored, written: &mut Vec<u8>) 
             written.push(b';');
         }
         Mixed::String(text) => store_text(text, written),
-        Mixed::Array(array) => store_array(array, once, stored, written),
-        Mixed::Map(table) => store_array(&Array::of_map(table), false, stored, written),
-        Mixed::Set(table) => store_array(&Array::of_set(table), false, stored, written),
-        Mixed::Object(object) => store_object(value, object, once, stored, written),
+        Mixed::Array(array) => store_array(array, written),
+        Mixed::Map(table) => store_array(&Array::of_map(table), written),
+        Mixed::Set(table) => store_array(&Array::of_set(table), written),
+        Mixed::Object(_) => panic!("an object's stored form needs its class"),
         Mixed::Resource(_) => written.extend_from_slice(b"i:0;"),
     }
 }
@@ -348,8 +348,7 @@ pub fn var_dump(value: &Mixed) {
     console::write(|output| output.write_all(&written));
 }
 
-/// `open` holds the objects being written, which PHP writes no second time inside themselves.
-fn dump(value: &Mixed, indent: usize, open: &mut Vec<Reference>, written: &mut Vec<u8>) {
+fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
     spaces(written, indent);
     match value {
         Mixed::Null => written.extend_from_slice(b"NULL"),
@@ -371,10 +370,10 @@ fn dump(value: &Mixed, indent: usize, open: &mut Vec<Reference>, written: &mut V
             written.extend_from_slice(text);
             written.push(b'"');
         }
-        Mixed::Array(array) => dump_array(array, indent, open, written),
-        Mixed::Map(table) => dump_array(&Array::of_map(table), indent, open, written),
-        Mixed::Set(table) => dump_array(&Array::of_set(table), indent, open, written),
-        Mixed::Object(object) => dump_object(value, object, indent, open, written),
+        Mixed::Array(array) => dump_array(array, indent, written),
+        Mixed::Map(table) => dump_array(&Array::of_map(table), indent, written),
+        Mixed::Set(table) => dump_array(&Array::of_set(table), indent, written),
+        Mixed::Object(_) => panic!("an object's form needs its class"),
         Mixed::Resource(resource) => {
             written.extend_from_slice(b"resource(");
             number(written, resource.id());
@@ -384,75 +383,18 @@ fn dump(value: &Mixed, indent: usize, open: &mut Vec<Reference>, written: &mut V
     written.push(b'\n');
 }
 
+fn spaces(written: &mut Vec<u8>, count: usize) {
+    written.resize(written.len() + count, b' ');
+}
+
 fn number(written: &mut Vec<u8>, value: i64) {
     written.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
 }
 
-fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<Reference>, written: &mut Vec<u8>) {
-    if open.iter().any(|held| held.same(object)) {
-        written.extend_from_slice(b"*RECURSION*");
-        return;
-    }
-    let (Some(shape), Some(handle)) = (shape(object), object.handle()) else {
-        let _ = names::raise(b"Error", "var_dump() of this object is not answered yet");
-        return;
-    };
-    let debugged = debug_info(value, &shape);
-    written.extend_from_slice(b"object(");
-    written.extend_from_slice(&shape.class);
-    written.extend_from_slice(b")#");
-    number(written, handle.into());
-    written.extend_from_slice(b" (");
-    number(written, debugged.as_ref().map_or(shape.properties.len(), Array::len) as i64);
-    written.extend_from_slice(b") {\n");
-    open.push(object.clone());
-    if let Some(debugged) = debugged {
-        dump_entries(&debugged, indent, open, written);
-    } else {
-        for property in &shape.properties {
-            spaces(written, indent + 2);
-            written.extend_from_slice(b"[\"");
-            written.extend_from_slice(&property.name);
-            written.push(b'"');
-            match property.visibility {
-                Visibility::Public => {}
-                Visibility::Protected => written.extend_from_slice(b":protected"),
-                Visibility::Private => {
-                    written.extend_from_slice(b":\"");
-                    written.extend_from_slice(&property.declared_by);
-                    written.extend_from_slice(b"\":private");
-                }
-            }
-            written.extend_from_slice(b"]=>\n");
-            dump(&property.value, indent + 2, open, written);
-        }
-    }
-    open.pop();
-    spaces(written, indent);
-    written.push(b'}');
-}
-
-/// What the class's `__debugInfo` gives to be written in place of its properties.
-fn debug_info(value: &Mixed, shape: &Shape) -> Option<Array> {
-    if !names::has_method(&shape.class, b"__debugInfo") {
-        return None;
-    }
-    match names::invoke_method(b"__debugInfo", vec![value.clone()], &shape.class) {
-        Mixed::Array(held) => Some(held),
-        _ => Some(Array::new()),
-    }
-}
-
-fn dump_array(array: &Array, indent: usize, open: &mut Vec<Reference>, written: &mut Vec<u8>) {
+fn dump_array(array: &Array, indent: usize, written: &mut Vec<u8>) {
     written.extend_from_slice(b"array(");
     number(written, array.len() as i64);
     written.extend_from_slice(b") {\n");
-    dump_entries(array, indent, open, written);
-    spaces(written, indent);
-    written.push(b'}');
-}
-
-fn dump_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, written: &mut Vec<u8>) {
     for (key, value) in array.entries() {
         spaces(written, indent + 2);
         written.push(b'[');
@@ -465,11 +407,17 @@ fn dump_entries(array: &Array, indent: usize, open: &mut Vec<Reference>, written
             }
         }
         written.extend_from_slice(b"]=>\n");
-        dump(&value, indent + 2, open, written);
+        dump(&value, indent + 2, written);
     }
+    spaces(written, indent);
+    written.push(b'}');
 }
 
-/// PHP's `print_r`: the text when `returned`, and otherwise `None` with the text written to the output.
+/// PHP's `var_export`: the text when `returned`, and otherwise `None` with the text written to the output.
+///
+/// # Panics
+///
+/// Panics for an object, whose form its class gives.
 #[must_use]
 pub fn print_r(value: &Mixed, returned: bool) -> Option<Vec<u8>> {
     let mut written = Vec::new();
@@ -597,10 +545,10 @@ fn export(value: &Mixed, level: usize, open: &mut Vec<Reference>, written: &mut 
             }
         }
         Mixed::String(text) => export_text(text, written),
-        Mixed::Array(array) => export_array(array, level, open, written),
-        Mixed::Map(table) => export_array(&Array::of_map(table), level, open, written),
-        Mixed::Set(table) => export_array(&Array::of_set(table), level, open, written),
-        Mixed::Object(object) => export_object(object, level, open, written),
+        Mixed::Array(array) => export_array(array, level, written),
+        Mixed::Map(table) => export_array(&Array::of_map(table), level, written),
+        Mixed::Set(table) => export_array(&Array::of_set(table), level, written),
+        Mixed::Object(_) => panic!("an object's form needs its class"),
         Mixed::Resource(_) => written.extend_from_slice(b"NULL"),
     }
 }
