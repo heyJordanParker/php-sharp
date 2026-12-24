@@ -30,6 +30,7 @@ pub mod html;
 pub mod math;
 pub mod mbstring;
 pub mod mixed;
+pub mod mt;
 pub mod network;
 pub mod number;
 pub mod pack;
@@ -43,6 +44,7 @@ pub mod string;
 pub mod throw;
 pub mod url;
 pub mod value;
+pub mod var;
 pub mod version;
 
 #[global_allocator]
