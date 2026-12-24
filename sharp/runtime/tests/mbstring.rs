@@ -1,0 +1,55 @@
+use sharp_runtime::mbstring as mb;
+use sharp_runtime::mixed::Mixed;
+
+fn quiet(message: &str) {
+    panic!("{message}");
+}
+
+#[test]
+fn text_is_measured_and_cut_by_characters() {
+    let text = "Héllo, 世界".as_bytes();
+    assert_eq!(mb::mb_strlen(text, None, &mut quiet), Ok(9));
+    assert_eq!(mb::mb_substr(text, -2, None, None, &mut quiet), Ok("世界".as_bytes().to_vec()));
+    assert_eq!(mb::mb_substr(text, 1, Some(4), None, &mut quiet), Ok("éllo".as_bytes().to_vec()));
+    assert_eq!(mb::mb_strwidth(text, None, &mut quiet), Ok(11));
+    assert_eq!(mb::mb_strimwidth(text, 0, 8, b"...", None, &mut quiet), Ok("Héllo...".as_bytes().to_vec()));
+    let cut = mb::mb_strimwidth(text, 0, 10, "…".as_bytes(), None, &mut quiet);
+    assert_eq!(cut, Ok("Héllo, 世…".as_bytes().to_vec()));
+    let parts = mb::mb_str_split("aé世".as_bytes(), 2, None, &mut quiet);
+    assert!(matches!(parts, Ok(parts) if parts.len() == 2));
+    let padded = mb::mb_str_pad("é".as_bytes(), 5, b"-=", 2, None, &mut quiet);
+    assert_eq!(padded, Ok("-=é-=".as_bytes().to_vec()));
+}
+
+#[test]
+fn case_and_search_follow_unicode() {
+    let text = "Straße ΑΒΓ".as_bytes();
+    assert_eq!(mb::mb_strtoupper(text, None, &mut quiet), Ok("STRASSE ΑΒΓ".as_bytes().to_vec()));
+    assert_eq!(mb::mb_strtolower(text, None, &mut quiet), Ok("straße αβγ".as_bytes().to_vec()));
+    assert_eq!(mb::mb_ucfirst("éa".as_bytes(), None, &mut quiet), Ok("Éa".as_bytes().to_vec()));
+    assert_eq!(mb::mb_stripos(text, "αβ".as_bytes(), 0, None, &mut quiet), Ok(Some(7)));
+    assert_eq!(mb::mb_strrpos(text, b"a", 0, None, &mut quiet), Ok(Some(3)));
+    assert_eq!(mb::mb_trim("\u{3000} a \u{a0}".as_bytes(), None, None, &mut quiet), Ok(b"a".to_vec()));
+}
+
+#[test]
+fn every_encoding_is_converted_by_libmbfl() {
+    let sjis = [0x82, 0xA0, 0x82, 0xA2];
+    assert_eq!(mb::mb_strlen(&sjis, Some(b"SJIS"), &mut quiet), Ok(2));
+    assert_eq!(mb::mb_ord(&sjis, Some(b"sjis"), &mut quiet), Ok(Some(0x3042)));
+    assert_eq!(mb::mb_chr(0x3042, Some(b"SJIS"), &mut quiet), Ok(Some(vec![0x82, 0xA0])));
+    assert_eq!(mb::mb_scrub(b"a\xFFb", None, &mut quiet), Ok(b"a?b".to_vec()));
+    assert_eq!(mb::mb_check_encoding(&Mixed::text(b"a\xFF"), None, &mut quiet), Ok(false));
+}
+
+#[test]
+fn a_wrong_argument_is_phps_value_error() {
+    let unknown = mb::mb_strlen(b"a", Some(b"nope"), &mut quiet);
+    let message = "mb_strlen(): Argument #2 ($encoding) must be a valid encoding, \"nope\" given";
+    assert_eq!(unknown, Err(mb::ValueError(message.to_owned())));
+}
+
+#[test]
+fn a_read_past_the_end_of_macjapanese_text_is_empty() {
+    assert_eq!(mb::mb_substr(b"abc", 5, None, Some(b"SJIS-mac"), &mut quiet), Ok(Vec::new()));
+}

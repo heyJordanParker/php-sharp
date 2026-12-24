@@ -631,6 +631,30 @@ fn main() {
         });
     }
     // PHP's array is an ordered hash table, so the twin of each is the same work on `IndexMap`.
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count);
+        let spaced = format!("  \t{text} \n ");
+        case("mb_strlen", size, None, || black_box(&text).chars().count());
+        case("mb_substr", size, None, || black_box(&text).chars().skip(7).take(8).collect::<String>());
+        case("mb_strpos", size, None, || black_box(&text).find("世界").map(|at| text[..at].chars().count()));
+        case("mb_stripos", size, None, || black_box(&text).to_lowercase().find(&"WÖRLD".to_lowercase()));
+        case("mb_strrpos", size, None, || black_box(&text).rfind("PHP").map(|at| text[..at].chars().count()));
+        case("mb_strstr", size, None, || black_box(&text).find("世").map(|at| text[at..].to_owned()));
+        case("mb_substr_count", size, None, || black_box(&text).matches('l').count());
+        case("mb_str_split", size, None, || black_box(&text).chars().map(String::from).collect::<Vec<_>>());
+        case("mb_strtoupper", size, None, || black_box(&text).to_uppercase());
+        case("mb_strtolower", size, None, || black_box(&text).to_lowercase());
+        case("mb_trim", size, None, || black_box(&spaced).trim().to_owned());
+        case("mb_str_pad", size, None, || {
+            let mut padded = black_box(&text).clone();
+            padded.extend(std::iter::repeat_n('·', (24 * count).saturating_sub(text.chars().count())));
+            padded
+        });
+        case("mb_check_encoding", size, None, || std::str::from_utf8(black_box(text.as_bytes())).is_ok());
+        case("mb_scrub", size, None, || String::from_utf8_lossy(black_box(text.as_bytes())).into_owned());
+        case("mb_ord", size, None, || black_box("世").chars().next());
+        case("mb_chr", size, None, || char::from_u32(black_box(0x4E16)).map(String::from));
+    }
     for (size, count) in [("short", 3i64), ("long", 1000)] {
         let array: IndexMap<i64, i64> = (0..count).map(|n| (n, n)).collect();
         let last = count - 1;

@@ -26,6 +26,7 @@ pub mod hash;
 pub mod json;
 pub mod html;
 pub mod math;
+pub mod mbstring;
 pub mod mixed;
 pub mod network;
 pub mod number;
