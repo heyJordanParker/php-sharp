@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -1996,6 +1996,78 @@ same
 refused
 OUTPUT
 echo "The native program's backed structs ran as expected."
+
+# An enum with data that names an interface, whose cases run its methods through the interface's slots.
+cd "$project"
+"$sharp" new console union-app
+cd union-app
+cat > app/Explained.sharp <<'SHARP'
+namespace App;
+
+internal interface Explained
+{
+    string reason { get; }
+    int code();
+    string summary() => `${this.code()}: ${this.reason}`;
+}
+SHARP
+cat > app/PaymentError.sharp <<'SHARP'
+namespace App;
+
+internal enum PaymentError : Explained
+{
+    case Declined(string bank),
+    case Expired(int year),
+    case Missing;
+
+    public string reason => match (this) {
+        PaymentError.Declined(const bank) => `declined by ${bank}`,
+        PaymentError.Expired(const year) => `expired in ${year}`,
+        PaymentError.Missing => "no card",
+    };
+
+    public int code() => match (this) {
+        PaymentError.Declined => 1,
+        PaymentError.Expired => 2,
+        PaymentError.Missing => 3,
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private void report(Explained error)
+    {
+        this.console.writeLine(error.summary());
+    }
+
+    public void main()
+    {
+        List<PaymentError> errors = [PaymentError.Declined("Acme"), PaymentError.Expired(2025), PaymentError.Missing];
+        for (const error in errors) {
+            this.report(error);
+        }
+        this.console.writeLine(errors[0] == PaymentError.Declined("Acme") ? "same" : "differs");
+    }
+}
+SHARP
+"$sharp" debug native "$project/union" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/union" > union.out
+diff - union.out <<'OUTPUT'
+1: declined by Acme
+2: expired in 2025
+3: no card
+same
+OUTPUT
+echo "The native program's enums with data and interfaces ran as expected."
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
