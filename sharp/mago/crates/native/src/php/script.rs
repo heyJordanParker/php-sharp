@@ -35,11 +35,23 @@ pub struct Script {
     /// The functions it declares, by name.
     pub declared: Vec<(Vec<u8>, mir::FunctionId)>,
     /// The classes it declares, and what runs each one's constructor where it has objects.
-    pub made: Vec<(mir::ClassId, Option<mir::FunctionId>)>,
-    /// The methods of those classes, by name, their parents' among them.
-    pub methods: Vec<(mir::ClassId, Vec<u8>, mir::FunctionId)>,
+    /// Each also says the class it extends, or nothing.
+    pub made: Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+    /// The methods of those classes, their parents' among them.
+    pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
     pub variables: Vec<(Vec<u8>, mir::Local)>,
+}
+
+/// A method of a class a text declares.
+pub struct Declaring {
+    pub class: mir::ClassId,
+    pub name: Vec<u8>,
+    pub function: mir::FunctionId,
+    /// Who may call it, as `sharp/runtime`'s visibility numbers it.
+    pub visibility: u8,
+    /// The class that declares it, by its full name.
+    pub declared_by: Vec<u8>,
 }
 
 /// The classes and functions of `text`, as `eval` takes it: with no opening tag. The first function runs the top-level
@@ -154,8 +166,8 @@ impl Front<'_> {
     fn declare_class(
         &mut self,
         class: usize,
-        made: &mut Vec<(mir::ClassId, Option<mir::FunctionId>)>,
-        methods: &mut Vec<(mir::ClassId, Vec<u8>, mir::FunctionId)>,
+        made: &mut Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+        methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
         if declared.unit != 0 || (declared.class.is_none() && declared.enumeration.is_none()) {
@@ -167,7 +179,8 @@ impl Front<'_> {
             self.made.insert(class);
             self.function_of(class, NEW)
         });
-        made.push((id, constructor));
+        let parent = self.parent_of(class)?.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
+        made.push((id, constructor, parent));
         let mut seen = HashSet::default();
         let mut at = Some(class);
         while let Some(held) = at {
@@ -182,10 +195,21 @@ impl Front<'_> {
                 if !seen.insert(name.to_ascii_lowercase()) {
                     continue;
                 }
-                let Some((holder, _)) = self.method_of(class, name) else {
+                let Some((holder, held)) = self.method_of(class, name) else {
                     continue;
                 };
-                methods.push((id, name.to_vec(), self.function_of(holder, name)));
+                let visibility = held.modifiers.iter().find_map(|modifier| match modifier {
+                    Modifier::Private(_) => Some(2),
+                    Modifier::Protected(_) => Some(1),
+                    _ => None,
+                });
+                methods.push(Declaring {
+                    class: id,
+                    name: name.to_vec(),
+                    function: self.function_of(holder, name),
+                    visibility: visibility.unwrap_or(0),
+                    declared_by: self.classes[holder].full.to_vec(),
+                });
             }
             at = self.parent_of(held)?;
         }
