@@ -2,12 +2,21 @@
 
 What a developer writes for each of the six, in a shop with Tenants.
 
-**A list that picks its columns.** The columns come from the request, as `Property` values of the class:
+**A list that picks its columns.** One method searches the rows of any class. The columns come from the request, as `Property` values:
 
 ```csharp
-data.orders
-    .filter(order => columns.any(column => (column.get(order) as string)?.contains(text, ignoreCase: true) ?? false))
-    .sortedBy(order => sort.get(order))
+public DbSet<T> search<T : Object>(DbSet<T> rows, List<Property> columns, Regex pattern, Property sort) =>
+    rows
+        .filter(row => columns.any(column => pattern.matches(column.get(row) as string ?? "")))
+        .sortedBy(row => sort.get(row));
+```
+
+`contains(text, ignoreCase: true)` stands where a plain search is enough. A relation is a `Property` too, so the list also searches a related row, or a table that holds an account's own fields:
+
+```csharp
+rows.filter(row => relation.get(row) is Object related && pattern.matches(column.get(related) as string ?? ""))
+rows.filter(row => (relation.get(row) as List<Object>)
+    ?.any(value => pattern.matches(column.get(value) as string ?? "")) ?? false)
 ```
 
 `typeof(Order).property("title")` gives such a value, and null for a name the class doesn't have. So no text from a request reaches the SQL.
@@ -39,6 +48,14 @@ protected override void onModelCreating(ModelBuilder model)
 
 The value is read again for each query, so a job that goes from one Tenant to the next never reads the wrong one. A read leaves the filter out by its name: `data.orders.ignoreQueryFilters([ShopFilter.Tenant])`. `ShopFilter` is an enum of the app.
 
+SQL that no lambda can say starts from the set, so it carries the filter too:
+
+```csharp
+data.orders.fromSql("SELECT * FROM orders WHERE extra @> ?::jsonb", [wanted]).sortedBy(order => order.id)
+```
+
+SQL given to `Database.query` carries no filter.
+
 **A status with its own fields.** `Subscription` is a sealed interface with `[Tag("status")]`, and its cases are structs with `[Key("active")]` and `[Key("paused")]`:
 
 ```csharp
@@ -47,7 +64,11 @@ public Subscription status { get; }            // columns status, status_plan, s
 public List<string> labels { get; }            // one JSON column, labels
 
 data.accounts.filter(account => account.status is Paused paused && paused.until < now)
+data.orders.filter(order => order.labels.contains("gift") && order.details.viewers > 3)
+data.orders.executeUpdate(row => row.set(order => order.details.viewers, order => order.details.viewers + 1))
 ```
+
+The last two read and change inside a JSON column.
 
 The column `status` holds the key of the case. A field the row's case doesn't have is null. `[Column("paused_until")]` on a field names its column.
 
@@ -61,7 +82,21 @@ public class KeepUsedParts : SaveChangesInterceptor
         for (const entry of context.entries<Part>()) { … }
     }
 }
-public ShopData(Database database, KeepUsedParts parts) : super(database, [parts]) {}
+public ShopData(Database database, KeepUsedParts parts, CheckOrders check) : super(database, [parts, check]) {}
+```
+
+**A rule on the final state.** A transaction may save several times, and this runs once after the last save:
+
+```csharp
+public class CheckOrders : DbTransactionInterceptor
+{
+    public async void transactionCommitting(DbContext context) uses Database, Events, Clock
+    {
+        const changed = context.entries<Order>();   // every order the transaction changed, once each
+        …                                           // throw to refuse the commit
+        emit new OrdersChanged(changed.map(entry => entry.entity.id));
+    }
+}
 ```
 
 What the rule can use:
@@ -69,19 +104,21 @@ What the rule can use:
 ```text
 savingChanges            before the rows are written, in the transaction
                          changes entities, adds rows, or refuses the save with a throw
-savedChanges             after the rows are written, before the commit
-                         each new row has its key, and it can still refuse
+transactionCommitting    once, after every save, right before the commit
+                         each new row has its key, and a throw rolls everything back
 entry.state              Added, Modified or Deleted
 entry.property(part => part.name)     isModified, originalValue
+                         in transactionCommitting, the value before the transaction
 entry.properties()       the same for every column
 ```
 
-**After the commit:** `savedChanges` emits an event of the app, as any transaction body does today. Its listeners run once, also when the transaction ran twice.
+A row that was added and deleted in the same transaction is no change. An interceptor can't call `saveChanges` of its own context.
 
-Each error names what to write instead:
+**After the commit:** the event above reaches its listeners once, with every changed order, also when the transaction ran twice.
+
+The error names what to write instead:
 
 ```text
-`order.labels` is stored as JSON, which a query lambda can't read. Read it with `Database.query`.
 `Order.labels` is a `List<string>`, which no column holds. Store it as JSON: [ToJson].
 ```
 
@@ -92,14 +129,18 @@ Each is a test that runs on SQLite, MySQL and PostgreSQL, and expects the same r
 ```text
 Lambdas      each form of UX, beside the same condition in memory
              200 rows, a null in every nullable column: the same rows
+Search       one generic method, over two classes, with a Regex
+             the rows whose own, related or listed column matches
 Counter      20 processes run executeUpdate on a stock of 10
              10 get 1, 10 get 0, and the stock is 0
 Filter       the Tenant changes between two queries
-             each reads its own rows, also by include, any and executeDelete
+             each reads its own rows, also by include, any, fromSql and executeDelete
 Cases        a row goes from one case to another
              the first case's columns are null
 Refusal      an interceptor throws, before and after the rows are written
              the database is as it was
+Final state  a transaction saves twice, and only the second save meets the rule
+             it commits, the rule ran once, and saw both saves' rows
 Second run   the database refuses the transaction once, under a rule that adds one
              the row holds one more, and the event reaches its listener once
 Migration    sharp migrations add, twice
