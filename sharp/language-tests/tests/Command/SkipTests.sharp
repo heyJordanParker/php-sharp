@@ -22,7 +22,10 @@ module : Tests.Command
 // `sharp test` runs the tests an edit can reach, says how many it skipped, and runs every one with --all.
 public class SkipTests
 {
-    public SkipTests(private Projects projects, private Files files) {}
+    public SkipTests(
+        private Projects projects,
+        private Files files,
+    ) {}
 
     [Test]
     public async void anEditRunsOnlyTheTestsItCanReach()
@@ -76,9 +79,16 @@ public class SkipTests
         }
         string methods = "";
         for (int i = 0; i < 1200; i++) {
-            methods = methods + `    [Test]\n    public void holds${padding}${i}() => Expect.that(new FakeConsole().written == []);\n`;
+            methods =
+                methods
+                + `    [Test]\n    public void holds${padding}${i}() => Expect.that(new FakeConsole().written == []);\n`;
         }
-        await hello.write("tests/LongTests.sharp", "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.FakeConsole;\nimport Sharp.Testing.Test;\n\npublic class LongTests\n{\n" + methods + "}\n");
+        await hello.write(
+            "tests/LongTests.sharp",
+            "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.FakeConsole;\nimport Sharp.Testing.Test;\n\npublic class LongTests\n{\n"
+            + methods
+            + "}\n",
+        );
         await hello.write("tests/ShortTests.sharp", `namespace Tests;
 
 import Sharp.Testing.Expect;
@@ -99,7 +109,9 @@ public class ShortTests
 
         Expect.that(await this.ran(hello) == "✔ Test run with 1,202 tests passed.");
         await this.edit(hello, "tests/ShortTests.sharp", `"a`, `"b`);
-        Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 1,201 tests this edit can't reach.");
+        Expect.that(
+            await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 1,201 tests this edit can't reach.",
+        );
         await folder.remove();
     }
 
@@ -107,9 +119,10 @@ public class ShortTests
     private async string ran(Project project)
     {
         const result = await project.sharp(["test"]);
-        const summaries = result.output
-            .split("\n")
-            .filter(line => line.startsWith("✔") || line.startsWith("✘ Test run") || line.startsWith("No test to run"));
+        const summaries =
+            result.output.split("\n").filter(
+                line => line.startsWith("✔") || line.startsWith("✘ Test run") || line.startsWith("No test to run"),
+            );
         const last = Expect.require(summaries.last());
         const parts = last.split(" after ");
 
