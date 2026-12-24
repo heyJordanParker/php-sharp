@@ -6,23 +6,30 @@ The language owner, 12-24, on a law that also runs as a test:
 
 > This leaks test logic into production & makes the two systems harder t omix up becaues they share a language pattern
 
-- The test stands in `tests/`. A law has no test in it.
+- The test stands in `tests/`, and never on a law.
 
 > okay, so tests basically start supporting our conditions?
 
 > yeah, that's fine
 
-- A test method takes a parameter with `when`, as any method does. `sharp test` picks values that meet it.
+- A test method takes a parameter with `when`, as any method does. `sharp test` picks the values.
 
 > just make sure it's fast, of course
 
-- 100 values take 24 microseconds for a plain method and 16 ms for a SQLite database, and a value ends after 1,000,000 steps. `## Done when` holds both limits.
+- 100 values take 24 microseconds for a plain method and 16 ms for a SQLite database, and one value ends after 200 ms, Hypothesis's `deadline`. `## Done when` holds the limits.
+
+> A value that takes too long fails the test
+> precedent?
+>
+> I need a system precedent for everything.
+
+- Hypothesis is copied whole, its `deadline` of 200 ms included. `### Precedent` names each part.
 
 ## Related requests
 
-- **12-24:** "I want an initial assessment & a proposal for how we can take the safety & correctness ideas from here & apply it inside php# natively". This is tear's test over values, written as a PHP# test.
-- **12-24:** "there's ONE correct way to do shit & agents don't have to use nuance to pick." `## Overlaps` says which rule is a law and which is a test.
-- **12-23:** "Tests your change can not reach are skipped." That holds for these tests too.
+- **12-24:** "take the safety & correctness ideas from here & apply it inside php# natively". This is tear's test over values.
+- **12-24:** "there's ONE correct way to do shit & agents don't have to use nuance to pick." `## Overlaps` says which is a law.
+- **12-23:** "Tests your change can not reach are skipped." These too.
 
 ## Problem
 
@@ -51,9 +58,8 @@ A test with a parameter and no list runs on 100 values that meet its `when`. The
 ## User's perspective
 
 - **They can** test a rule on values they didn't think of.
-- **They no longer** list values by hand, or write a loop that makes them up.
 - **Stays:** a test without a parameter, and one with `arguments`.
-- **They give up** a parameter with no range on a method that loops as often as its number says. The test then fails, and says to state the range.
+- **They give up** a parameter with no range on a method that loops as often as its number says.
 
 ## UX
 
@@ -77,19 +83,19 @@ public void halfIsLess(float price) when price > 0.0
 2. They decide that a price is never infinite, and write `when price > 0.0 && price.isFinite()`.
 3. The test passes. The next `sharp test` skips it, until an edit reaches it.
 
-A method that loops as often as its number says can't be tried on the largest numbers. `anyCount(int count)` then fails at once:
+`anyCount(int count)` calls a method that loops `count` times, so its largest number runs for years:
 
 ```text title="sharp test"
-✘ Test anyCount() recorded an issue at tests/Fees/CountTests.sharp:9: One value takes too long
-  still running after 1,000,000 steps for: count = 9223372036854775807
+✘ Test anyCount() recorded an issue at tests/Fees/CountTests.sharp:9: Deadline of 200 ms exceeded
+  fails for: count = 9223372036854775807
   help: state the range it takes, as in `when count <= 1000`
 ```
 
-He approved the test, its `when` and the line `fails for:` on 12-24. The second message is new, and it is what keeps the test fast, as he asked.
+He approved the test, its `when` and the line `fails for:` on 12-24. The second message is new, and copies Hypothesis's `DeadlineExceeded`.
 
 ```diff title="sharp/mago/UX.md, a new section under Run the tests"
 +## Run a test on many values
-+Sees: a test with a parameter and no `arguments` runs on 100 values that meet its `when`, and counts as one test. When it fails, `sharp test` prints the failure and "fails for: price = Infinity", the smallest value it found, with each parameter by name. It exits 1, and the same value fails again on the next run. A value whose run passes 1,000,000 steps fails the test as "still running after 1,000,000 steps for: count = 9223372036854775807", with the help to state a range.
++Sees: a test with a parameter and no `arguments` runs on 100 values that meet its `when`, and counts as one test. When it fails, `sharp test` prints the failure and "fails for: price = Infinity", the smallest value it found, with each parameter by name. It exits 1, and the same value fails again on the next run. A value that runs for more than 200 ms fails the test as "Deadline of 200 ms exceeded", with the value and the help to state a range.
 +Goes to: the line of the test.
 ```
 
@@ -113,13 +119,13 @@ sharp test
 - **The values, in this order.** First the plain ones: 0, 1, -1, the empty text, the empty list. Then the ends of each range `when` states, and the numbers and texts in the code the test reaches, each with its two neighbors. Then letters of other languages, the largest numbers, infinity and not-a-number. Then random ones.
 - **The same code gives the same values.** The random ones start from a hash of the test, so a failure comes back on the next run and on every machine. A skipped test stays correct for the same reason.
 - **A value is made to meet `when`,** where `when` compares a parameter with a constant. Any other condition is tried on each value, and a value that fails it is dropped.
-- **One value gets 1,000,000 steps.** A step is a call or one turn of a loop, which the native build already counts for a request's time limit. Steps are the same on every machine, and seconds aren't. Hypothesis fails a value after 200 ms for the same reason.
-- **Speed of a plain method.** Trying 1,000,000 prices in one test took 0.22 s more than trying one, on 0.24.170 and a Mac under a load of 16. So 100 values take 24 microseconds, beside the 50 a plain test takes.
-- **Speed of a database.** A test that creates a table, writes a row and reads it ran on 1,000 listed values. Each value had new services and a SQLite database of its own. It took 0.15 s more than on 100 values, under a load of 40. So 100 values take 16 ms, and 500 tries to make a failure smaller take 80 ms.
+- **One value gets 200 ms of processor time.** The check that ends a request at its time limit ends it. It isn't shrunk, since each try could take 200 ms.
+- **Speed of a plain method.** 1,000,000 prices in one test took 0.22 s more than one price, on 0.24.170. So 100 values take 24 microseconds, beside the 50 a plain test takes.
+- **Speed of a database.** A test that writes and reads a row, with new services and a SQLite database for each value, took 0.15 s more on 1,000 values than on 100. So 100 values take 16 ms, and 500 tries to shrink a failure take 80 ms.
 
 The five questions:
 
-1. One Precedent, Hypothesis. It has 100 values, constants from the project's own code, and one seed for each test in CI. The deviation: that seed is used on the developer's machine too, because `sharp test` skips a test that passed.
+1. One Precedent, Hypothesis, copied whole. `### Precedent` holds its parts and the deviations.
 2. The Module's Precedent holds.
 3. The facts are the parameter's type and its `when`. Both stand in the signature, and the values are worked out from them.
 4. Today's Architecture supports it: `[Test]` already runs once for each argument, and the compiler already knows what a test reaches.
@@ -238,8 +244,22 @@ The five questions:
 ### Precedent
 
 ```diff
-+- A test on many values: Hypothesis. The values come from the parameter's type, its condition and the constants of the project's code.
++- A test on many values: Hypothesis.
 ```
+
+```text
+Hypothesis                          sharp test
+@given(st.floats())                 the parameter's type
+assume, filter                      `when`
+max_examples = 100                  100 values
+constants of the project's code     the same
+shrinking                           the same, at most 500 tries
+deadline = 200 ms                   the same
+HealthCheck.filter_too_much         fewer than 100 of 1,000 values meet `when`
+derandomize, on in CI               always on
+```
+
+Deviations. The seed is fixed on every machine, because `sharp test` skips a test that passed. The deadline counts processor time, so a busy machine fails no value and it holds in CI, where Hypothesis turns it off. It stops a value while it runs, where Hypothesis measures it afterwards.
 
 ### API
 
@@ -252,7 +272,7 @@ The five questions:
 ```diff title="docs/spec.md, tests"
 +- **A test with parameters and no `arguments`** runs on 100 values of them that meet its `when`.
 +- **A parameter may be** an `int`, a `float`, a `bool`, a `string`, an enum, a `List`, a `Map`, a `Set`, a tuple, any of these that may be `null`, and a struct or a class whose public constructor takes only these. That constructor's own `when` is met. Any other type is a compile error at the parameter, which says to create the value inside the test.
-+- **A value whose run passes 1,000,000 steps** fails the test, and the message says to state the range.
++- **A value that runs for more than 200 ms** fails the test, and the message says to state the range.
 +- **A condition that almost no value meets** fails the test: 1,000 values were tried and fewer than 100 met it. The message gives the count, and says to state a range, or to build the value in the test.
 +- **`when` on a test that takes no parameter** is a compile error.
 +- **A test whose every check the build can prove** is a compile error that writes the law, as today.
@@ -280,7 +300,7 @@ Unchanged.
  - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object.
  - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other.
  - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
- - A native web program links `web`, which holds the library and the server, and calls `sharp_serve` with the function that answers a request.
+ - A native web program links `web`, which holds the library and the server, and calls `sharp_serve` with the function that answers a request. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`.
 +- The values a test or a law is tried on: `values` makes a value of a type, the plainest first, and makes a value smaller.
 ```
 
@@ -299,7 +319,7 @@ Designs:
 
 - `php-leaves-the-compiler/design.md`: tests run in the native build. This is built on it.
 - `tests-an-edit-reaches/design.md`: what a test reaches, which the constants come from.
-- `a-rule-holds-after-every-short-run/design.md`: a test over runs of calls. Its steps take every value of a range, so it doesn't use `values`.
+- `a-rule-holds-after-every-short-run/design.md`: a test over runs of calls. Its calls take their arguments from `values`.
 
 ## Overlaps
 
@@ -324,11 +344,10 @@ It starts when `sharp test` runs in the native build, so nothing is written twic
 ## Done when
 
 - The two versions of the test under `## UX` print what stands there.
-- `benchmark/speed.php` holds three limits: 1,000 such tests of a plain method take at most 0.1 s more than 1,000 plain tests, one of a SQLite database takes at most 20 ms, and `anyCount` without a range fails within 0.1 s.
+- `benchmark/speed.php` holds three limits: 1,000 such tests of a plain method take at most 0.1 s more than 1,000 plain tests, one of a SQLite database takes at most 20 ms, and `anyCount` without a range fails within 0.3 s.
 - A project without such a test runs its tests in the same time as before.
 
 ## Revisions
 
-- 3: two sentences made exact.
-- 2: a limit for one value, and the time of a database.
-- 1: the first.
+- 4: Hypothesis's deadline in place of a count of steps.
+- 1 to 3: the first, and a limit for one value.
