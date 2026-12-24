@@ -717,3 +717,69 @@ echo $magic->hidden(), ' ', $magic->inside($magic), ' ', Magic::nope();
 
     Ok(())
 }
+
+/// Throws as a compiled method does through its call by name. The test reads the address and holds nothing at it.
+unsafe extern "C" fn throws(
+    _: *const std::ffi::c_void,
+    _: *const sharp_runtime::names::Words,
+    _: usize,
+) -> sharp_runtime::names::Words {
+    sharp_runtime::throw::sharp_raise(std::ptr::dangling());
+
+    sharp_runtime::names::Words::default()
+}
+
+#[test]
+fn an_exception_a_text_s_call_throws_ends_the_text_with_its_variables_put_back() {
+    use sharp_runtime::mixed::Array;
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::value::Text;
+
+    sharp_runtime::names::declare_function(b"throws", throws, std::ptr::null());
+    let mut scope = Array::new();
+    let ran = mago_native::eval::run_in(b"$x = 2; throws(); $x = 3;", &mut scope, Mixed::Null, b"", &mut Vec::new());
+
+    assert!(matches!(ran, Err(error) if error.to_string() == "An exception left the text"));
+    assert!(!sharp_runtime::throw::sharp_thrown().is_null());
+    assert!(matches!(scope.get(&Key::Text(Text::new(b"x".to_vec()))), Some(Mixed::Int(2))));
+}
+
+/// PHP prints 2: the exception leaves the text, and the method that catches it reads what the text set.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_catches_what_a_method_the_text_calls_throws() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public function fail(): int
+    {
+        throw new Exception('no');
+    }
+
+    public function run(): int
+    {
+        $x = 1;
+        try {
+            eval('$x = 2; $this->fail(); $x = 3;');
+        } catch (Exception $caught) {
+        }
+        return (int) $x;
+    }
+
+    public static function start(int $n): int
+    {
+        return (new Made())->run();
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "2\n");
+
+    Ok(())
+}
