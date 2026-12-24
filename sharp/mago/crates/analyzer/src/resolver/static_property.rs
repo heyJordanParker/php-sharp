@@ -25,6 +25,7 @@ use mago_syntax::cst::Variable;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -371,6 +372,10 @@ fn find_static_property_in_class<'ctx, 'arena>(
         result.has_error_path = true;
         return None;
     };
+    artifacts.record_call_target(
+        name_span,
+        CallTarget::Member { class: context.codebase.class_key(declaring_class_id), member: property_name },
+    );
 
     let Some(property_metadata) = declaring_class_metadata.properties.get(&property_name) else {
         for required_class in

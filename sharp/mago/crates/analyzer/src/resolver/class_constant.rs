@@ -29,6 +29,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::dialect::Dialect;
 
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -155,6 +156,10 @@ pub fn resolve_class_constants<'ctx, 'ast, 'arena>(
                 &class_resolution.origin,
                 block_context,
             ) {
+                artifacts.record_call_target(
+                    constant_selector.span(),
+                    CallTarget::Member { class: metadata.name, member: const_name },
+                );
                 result.constants.push(resolved_const);
             } else {
                 result.has_invalid_path = true;
