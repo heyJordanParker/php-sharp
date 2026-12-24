@@ -1,4 +1,4 @@
-//! The text PHP's `eval` takes: its top-level statements, and the classes it declares.
+//! The text PHP's `eval` takes and the files it includes: their top-level statements, and what they declare.
 
 use mago_allocator::LocalArena;
 use mago_database::file::FileId;
@@ -19,22 +19,39 @@ use super::find;
 use crate::front::Unsupported;
 use crate::mir;
 
-const FILE: &str = "eval";
-
 /// The classes and functions of `text`, as `eval` takes it: with no opening tag. The first function runs the top-level
-/// statements.
+/// statements, and gives null where they end with no `return`.
 ///
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
 pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
-    let source = [b"<?php ", text].concat();
+    lower_source("eval", &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed))
+}
+
+/// The classes and functions of a PHP file, as `include` takes it. The first function runs the top-level statements, and
+/// gives 1 where they end with no `return`.
+///
+/// # Errors
+///
+/// Returns the first construct that is not compiled yet.
+pub fn lower_file(file: &str, source: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+    let one = mir::Expression::Boxed(mir::Type::Int, Box::new(mir::Expression::Int(1)));
+
+    lower_source(file, source, one)
+}
+
+fn lower_source(
+    name: &str,
+    source: &[u8],
+    end: mir::Expression,
+) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
     let mut newlines = Vec::new();
     let mut statements: &[Statement<'_>] = &[];
-    for (place, (file, source)) in [(FILE, source.as_slice()), (BUILT_IN, THROWABLE)].into_iter().enumerate() {
+    for (place, (file, source)) in [(name, source), (BUILT_IN, THROWABLE)].into_iter().enumerate() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
             return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
@@ -52,7 +69,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
     classes.push(Declared {
-        file: FILE,
+        file: name,
         strict: 0,
         name: b"",
         full: b"",
@@ -66,7 +83,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
     });
 
     let mut front = Front {
-        file: FILE,
+        file: name,
         class: top,
         text: top,
         classes,
@@ -89,14 +106,9 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
-    for statement in statements {
-        match statement {
-            Statement::OpeningTag(_) | Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
-            _ => front.statement(&mut body, statement, &mut written)?,
-        }
-    }
+    front.top_level(&mut body, statements, &mut written)?;
     // The statements are written first, since a function they call takes its place after theirs.
-    let script = scripted(FILE.as_bytes(), 0, body, written);
+    let script = scripted(name.as_bytes(), 0, body, written, end);
     let (classes, mut functions) = front.program(Vec::new())?;
     functions.insert(0, script);
 
@@ -104,6 +116,27 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
 }
 
 impl Front<'_> {
+    /// Writes the statements at a file's top, those in its namespaces among them.
+    fn top_level(
+        &mut self,
+        body: &mut Body,
+        statements: &[Statement<'_>],
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for statement in statements {
+            match statement {
+                Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
+                Statement::Use(_) | Statement::Declare(_) => {}
+                Statement::Namespace(namespace) => {
+                    self.top_level(body, namespace.statements().as_slice(), written)?;
+                }
+                _ => self.statement(body, statement, written)?,
+            }
+        }
+
+        Ok(())
+    }
+
     /// A call of a function the script declares, or none where it declares no function of the name.
     pub(super) fn script_call(
         &mut self,
@@ -161,19 +194,25 @@ impl Front<'_> {
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
         }
-        Ok(scripted(name, parameters, body, statements))
+        Ok(scripted(name, parameters, body, statements, mir::Expression::Null(mir::Type::Mixed)))
     }
 }
 
-/// A function of a script, whose variables are null until they are written, and which gives null where it ends with no
+/// A function of a script, whose variables are null until they are written, and which gives `end` where it ends with no
 /// `return`.
-fn scripted(name: &[u8], parameters: usize, body: Body, written: Vec<mir::Statement>) -> mir::Function {
+fn scripted(
+    name: &[u8],
+    parameters: usize,
+    body: Body,
+    written: Vec<mir::Statement>,
+    end: mir::Expression,
+) -> mir::Function {
     let unset = body.locals.iter().enumerate().skip(parameters).filter(|(_, kind)| **kind == mir::Type::Mixed);
     let null = || mir::Expression::Null(mir::Type::Mixed);
     let mut statements: Vec<_> = unset.map(|(at, _)| mir::Statement::Set(mir::Local(at), null())).collect();
     statements.extend(written);
     if !matches!(statements.last(), Some(mir::Statement::Return(_))) {
-        statements.push(mir::Statement::Return(Some(null())));
+        statements.push(mir::Statement::Return(Some(end)));
     }
 
     mir::Function {

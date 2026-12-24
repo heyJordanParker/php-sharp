@@ -61,6 +61,7 @@ use crate::mir::Type;
 mod closures;
 mod script;
 
+pub use script::lower_file;
 pub use script::lower_script;
 
 /// The classes and functions of the static method `method` of the class `class` of the PHP files, each a name and its
@@ -487,6 +488,10 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     };
 
     Some(found)
+}
+
+fn echoed(text: mir::Expression) -> mir::Statement {
+    mir::Statement::Evaluate(mir::Expression::Runtime("sharp_echo", Type::Bool, vec![text]))
 }
 
 fn is_this(expression: &Expression<'_>) -> bool {
@@ -1343,12 +1348,16 @@ impl<'program> Front<'program> {
             }
             Statement::Foreach(each) => self.each(body, each, written)?,
             // Only the interpreter runs a script, so only it calls `sharp_echo`.
-            Statement::Echo(echo) if self.script => {
-                for value in echo.values.iter() {
-                    let text = self.text_of(body, value)?;
-                    let echoed = mir::Expression::Runtime("sharp_echo", Type::Bool, vec![text]);
-                    written.push(mir::Statement::Evaluate(echoed));
+            Statement::Echo(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
+            Statement::EchoTag(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
+            Statement::OpeningTag(_) | Statement::ClosingTag(_) if self.script => {}
+            Statement::Inline(inline) if self.script => {
+                let mut text = inline.value;
+                // Text past the file's start follows a `?>`, which takes the newline after it.
+                if inline.span.start.offset > 0 {
+                    text = text.strip_prefix(b"\r\n").or_else(|| text.strip_prefix(b"\n")).unwrap_or(text);
                 }
+                written.push(echoed(mir::Expression::Text(text.to_vec())));
             }
             Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break),
             Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue),
@@ -1463,6 +1472,20 @@ impl<'program> Front<'program> {
         }
 
         Ok(tags)
+    }
+
+    fn echo<'argument>(
+        &mut self,
+        body: &mut Body,
+        values: impl Iterator<Item = &'argument &'argument Expression<'argument>>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for value in values {
+            let text = self.text_of(body, value)?;
+            written.push(echoed(text));
+        }
+
+        Ok(())
     }
 
     /// A `foreach` over an array, which a local holds as it was when the loop began.
@@ -1674,7 +1697,13 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
-            Expression::Construct(Construct::Eval(_)) => {
+            Expression::Construct(
+                Construct::Eval(_)
+                | Construct::Include(_)
+                | Construct::IncludeOnce(_)
+                | Construct::Require(_)
+                | Construct::RequireOnce(_),
+            ) => {
                 return Ok(mir::Statement::Evaluate(self.value(body, expression)?.0));
             }
             Expression::Assignment(assignment) => {
@@ -1928,6 +1957,18 @@ impl<'program> Front<'program> {
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
                 Ok((mir::Expression::Runtime("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
+            }
+            Expression::Construct(Construct::Include(include)) => {
+                self.included(body, include.value, "sharp_include", false)
+            }
+            Expression::Construct(Construct::IncludeOnce(include)) => {
+                self.included(body, include.value, "sharp_include", true)
+            }
+            Expression::Construct(Construct::Require(require)) => {
+                self.included(body, require.value, "sharp_require", false)
+            }
+            Expression::Construct(Construct::RequireOnce(require)) => {
+                self.included(body, require.value, "sharp_require", true)
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 let mut values = isset.values.iter();
@@ -2286,6 +2327,19 @@ impl<'program> Front<'program> {
         }
 
         Ok((mir::Expression::Runtime(symbol, returns, passed), returns))
+    }
+
+    /// A file the program includes while it runs, which the interpreter runs.
+    fn included(
+        &mut self,
+        body: &mut Body,
+        path: &Expression<'_>,
+        symbol: &'static str,
+        once: bool,
+    ) -> Result<Value, Unsupported> {
+        let path = self.text_of(body, path)?;
+
+        Ok((mir::Expression::Runtime(symbol, Type::Mixed, vec![path, mir::Expression::Bool(once)]), Type::Mixed))
     }
 
     fn array_of<'argument>(
