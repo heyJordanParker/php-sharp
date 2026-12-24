@@ -358,6 +358,8 @@ pub enum Binary {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    /// `<=>` of two `int`s: -1, 0 or 1.
+    Compare,
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
