@@ -79,6 +79,7 @@ use mago_word::word;
 
 use crate::mir;
 use crate::mir::Type;
+use crate::web;
 
 mod awaits;
 
@@ -485,6 +486,7 @@ impl Tables {
         let mut next = 0;
         let count = instances.len();
         let mut statics_layouts = Vec::new();
+        let (entry, gives_one_of) = web::entry(templates.values().map(|template| template.file.as_slice()));
         // Each body an interface gives is one function, which every class that leaves it in place runs.
         let mut bodies: Vec<(&Vec<u8>, &Declared)> = interfaces.iter().collect();
         bodies.sort_by(|left, right| left.0.cmp(right.0));
@@ -578,10 +580,10 @@ impl Tables {
                             equality_functions.push((function, carry(id, &template.name, *tag, &taken.parameters)));
                         }
                     }
-                    if template.file == PROGRAM.as_bytes()
+                    if template.file == entry.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && taken.parameters.is_empty()
-                        && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
+                        && gives_one_of.contains(&taken.gives.unwrap_or(taken.returns))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static));
                     }
@@ -646,6 +648,10 @@ impl Tables {
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
         }
+        // Each request's thread would read and write the same statics.
+        if entry != PROGRAM && !statics_layouts.is_empty() {
+            return Err("A static in a web app is not compiled yet.".to_owned());
+        }
         layouts.append(&mut statics_layouts);
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
@@ -703,9 +709,8 @@ impl Tables {
             }
         }
         let Some(start) = start else {
-            return Err(format!(
-                "{PROGRAM} declares no `main` method that takes nothing and gives an `int` or nothing."
-            ));
+            let gives = if entry == PROGRAM { "an `int` or nothing" } else { "a `string`" };
+            return Err(format!("{entry} declares no `main` method that takes nothing and gives {gives}."));
         };
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());

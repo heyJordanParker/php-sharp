@@ -50,6 +50,7 @@ use crate::mir::Type;
 use crate::mir::Unary;
 
 mod coroutine;
+mod web;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
@@ -77,6 +78,19 @@ const SHIFT: (Exception, &str) = (Exception::Overflow, "Bit shift by negative nu
 ///
 /// Returns LLVM's message when it refuses the module or can't write the file.
 pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
+    write(program, None, object)
+}
+
+/// Writes the object of a web program, which serves with `settings`, the bytes of its `server.json`.
+///
+/// # Errors
+///
+/// As [`write_object`].
+pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Result<(), String> {
+    write(program, Some(settings), object)
+}
+
+fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
@@ -96,7 +110,7 @@ pub fn write_object(program: &Program, object: &Path) -> Result<(), String> {
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    emit(&context, &module, program).map_err(|failure| failure.0)?;
+    emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
 
     module.verify().map_err(|message| message.to_string())?;
     let passes = PassBuilderOptions::create();
@@ -146,7 +160,12 @@ struct Runtime<'context> {
     tables: Tables<'context>,
 }
 
-fn emit<'context>(context: &'context Context, module: &Module<'context>, program: &Program) -> Result<(), Failure> {
+fn emit<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    program: &Program,
+    settings: Option<&[u8]>,
+) -> Result<(), Failure> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -275,6 +294,10 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             coroutine: None,
         };
         writer.write(function)?;
+    }
+
+    if let Some(settings) = settings {
+        return web::main(context, module, functions[program.main.0], settings);
     }
 
     let status = context.i32_type();
