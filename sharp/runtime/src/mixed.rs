@@ -457,15 +457,27 @@ impl Array {
 /// The key a string is in an array: an int's decimal form is that int.
 #[must_use]
 pub fn key_of(text: &Text) -> Key {
-    let digits = text.strip_prefix(b"-").unwrap_or(text);
-    let canonical = match digits {
-        [b'0'] => digits.len() == text.len(),
-        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
-        _ => false,
-    };
-    let number = canonical.then(|| std::str::from_utf8(text).ok().and_then(|text| text.parse().ok())).flatten();
+    number_key(text).map_or_else(|| Key::Text(text.clone()), Key::Word)
+}
 
-    number.map_or_else(|| Key::Text(text.clone()), Key::Word)
+/// The int a string is the decimal form of.
+fn number_key(text: &[u8]) -> Option<i64> {
+    let (negative, digits) = match text {
+        [b'-', digits @ ..] => (true, digits),
+        digits => (false, digits),
+    };
+    match digits {
+        [b'0'] if !negative => return Some(0),
+        [b'1'..=b'9', ..] => {}
+        _ => return None,
+    }
+
+    digits.iter().try_fold(0i64, |number, &digit| {
+        let digit = i64::from(digit.checked_sub(b'0').filter(|digit| *digit < 10)?);
+        let number = number.checked_mul(10)?;
+
+        if negative { number.checked_sub(digit) } else { number.checked_add(digit) }
+    })
 }
 
 /// The text PHP's `(string)` makes of a value.
