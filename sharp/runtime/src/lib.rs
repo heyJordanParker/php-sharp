@@ -46,6 +46,7 @@ pub mod resource;
 pub mod sort;
 pub mod stream;
 pub mod sort;
+pub mod stream;
 pub mod string;
 pub mod throw;
 pub mod url;
