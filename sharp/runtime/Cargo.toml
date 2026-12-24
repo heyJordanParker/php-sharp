@@ -50,6 +50,7 @@ workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 base64 = { workspace = true }
 chrono = { workspace = true }
 csv = "1"
+rand = { workspace = true }
 crc32fast = "1.5"
 email_address = "0.2"
 getrandom = "0.4"

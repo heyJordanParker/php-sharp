@@ -21,6 +21,35 @@ pub fn random_bytes(length: i64) -> Result<Vec<u8>, ValueError> {
     Ok(bytes)
 }
 
+/// PHP's `random_int`: an int from `min` to `max`, each as likely.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` when `min` is above `max`.
+pub fn random_int(min: i64, max: i64) -> Result<i64, ValueError> {
+    if min > max {
+        return Err(ValueError("random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)"));
+    }
+    let span = max.wrapping_sub(min).cast_unsigned();
+    let drawn = || {
+        let mut bytes = [0; 8];
+        fill(&mut bytes);
+
+        bytes.iter().fold(0, |value, &byte| (value << 8) | u64::from(byte))
+    };
+    let Some(count) = span.checked_add(1) else {
+        return Ok(drawn().cast_signed());
+    };
+    // The draws past the last whole run of `count` would favor the low ints.
+    let limit = u64::MAX - (u64::MAX - span) % count;
+    let mut value = drawn();
+    while value > limit {
+        value = drawn();
+    }
+
+    Ok(min.wrapping_add((value % count).cast_signed()))
+}
+
 #[cfg(target_vendor = "apple")]
 fn fill(bytes: &mut [u8]) {
     // SAFETY: the call writes `bytes`, for its length.
