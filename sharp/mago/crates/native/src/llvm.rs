@@ -564,6 +564,7 @@ impl<'context> Tables<'context> {
 #[derive(Clone, Copy)]
 struct Arrays<'context> {
     new: FunctionValue<'context>,
+    count: FunctionValue<'context>,
     get: FunctionValue<'context>,
     isset: FunctionValue<'context>,
     set: FunctionValue<'context>,
@@ -584,6 +585,7 @@ impl<'context> Arrays<'context> {
 
         Self {
             new: declare("sharp_array_new", object.fn_type(&[], false)),
+            count: declare("sharp_array_count", context.i64_type().fn_type(&[pointer], false)),
             get: declare("sharp_array_get", nothing.fn_type(&[pointer, word, word, pointer], false)),
             isset: declare("sharp_array_isset", context.bool_type().fn_type(&[pointer, word, word], false)),
             set: declare("sharp_array_set", nothing.fn_type(&[pointer, word, word, word, word], false)),
@@ -1995,9 +1997,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::ArrayIsset(array, key) => self.array_isset(array, key)?,
             Expression::ArrayCount(array) => {
                 let array = self.value(array)?;
-                let length = self.size(array.into_pointer_value())?;
+                let length = self.called(self.runtime.arrays.count, &[array.into()])?;
                 self.release(array)?;
-                length.into()
+                length
             }
             Expression::TextLength(text) => {
                 let text = self.value(text)?;
