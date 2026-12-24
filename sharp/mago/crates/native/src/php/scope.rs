@@ -4,7 +4,6 @@
 //! Such a method holds each variable as a value of any type, and an array of them by name. A call that runs text fills
 //! the array, hands it over in a slot, and reads each variable back from the array the text leaves there.
 
-use mago_span::HasSpan;
 use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
@@ -115,7 +114,7 @@ fn read_back(body: &Body, scope: Scope) -> Vec<mir::Statement> {
     held_variables(body).into_iter().map(entry).collect()
 }
 
-impl<'program> Front<'program> {
+impl Front<'_> {
     /// A call of the runtime that runs text, with what it runs first, then the scope, `$this`, the class the code is
     /// written in, and the class `static` names, which is `$this`'s where it is empty.
     pub(super) fn in_scope(
@@ -160,7 +159,7 @@ impl<'program> Front<'program> {
         &mut self,
         body: &mut Body,
         node: &Expression<'_>,
-        arguments: &[&'program Expression<'program>],
+        arguments: &[&Expression<'_>],
         scope: Scope,
     ) -> Result<Value, Unsupported> {
         let (data, kept) = match arguments {
