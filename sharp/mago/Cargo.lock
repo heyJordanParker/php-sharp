@@ -4551,6 +4551,7 @@ dependencies = [
  "rand 0.9.5",
  "regex",
  "ryu",
+ "serde",
  "serde_json",
  "sha2 0.11.0",
  "subtle",

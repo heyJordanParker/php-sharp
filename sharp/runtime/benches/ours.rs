@@ -5,7 +5,9 @@
 // Its inputs are literal arithmetic.
 #![allow(clippy::float_arithmetic, clippy::modulo_arithmetic)]
 
+use std::ffi::OsStr;
 use std::hint::black_box;
+use std::os::unix::ffi::OsStrExt;
 
 use sharp_runtime::Scalar;
 use sharp_runtime::array;
@@ -53,6 +55,27 @@ fn text(value: i64) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
+/// The functions of a file, on one of 18 bytes and one of 4 kB.
+fn file_cases() {
+    for (size, data) in [("short", SHORT.to_vec()), ("long", measure::long())] {
+        let path = format!("/tmp/sharp-runtime-bench-{size}").into_bytes();
+        let other = [path.as_slice(), b".copy"].concat();
+        answered!("file_put_contents", size, |v| text(v.unwrap()), file::file_put_contents(&path, black_box(&data), 0));
+        answered!("file_get_contents", size, |v| v.unwrap(), file::file_get_contents(black_box(&path)));
+        answered!("file_exists", size, |v| flag(v).to_vec(), file::file_exists(black_box(&path)));
+        answered!("is_readable", size, |v| flag(v).to_vec(), file::is_readable(black_box(&path)));
+        answered!("is_writable", size, |v| flag(v).to_vec(), file::is_writable(black_box(&path)));
+        answered!("realpath", size, |v| v.unwrap(), file::realpath(black_box(&path)));
+        answered!("copy", size, |v| flag(v).to_vec(), file::copy(black_box(&path), &other));
+        case("tempnam", size, None, || {
+            file::tempnam(b"/tmp", b"sharp").map(|made| std::fs::remove_file(OsStr::from_bytes(&made)))
+        });
+        for made in [path, other] {
+            drop(std::fs::remove_file(OsStr::from_bytes(&made)));
+        }
+    }
+}
+
 /// A record, and a list of 100, as JSON.
 fn documents() -> [(&'static str, String); 2] {
     let record = r#"{"name":"Hello, PHP# world!","id":42,"tags":["a","b"],"ratio":0.5,"ok":true}"#;
@@ -68,6 +91,7 @@ fn json_cases() {
         answered!("json_encode", size, |v| v.unwrap(), json::json_encode(black_box(&value), 0, json::DEPTH));
         let again = json::json_encode(&value, 0, json::DEPTH).unwrap_or_default();
         case("json_decode", size, Some(&again), || json::json_decode(black_box(text.as_bytes()), json::DEPTH));
+        answered!("json_validate", size, |v| flag(v).to_vec(), json::json_validate(black_box(text.as_bytes()), 512));
     }
 }
 
@@ -123,6 +147,7 @@ fn stream_cases() {
 
 fn main() {
     stream_cases();
+    file_cases();
     text_cases();
     date_cases();
     json_cases();
