@@ -65,7 +65,7 @@ pub extern "C" fn sharp_is_type(word: u64, tag: u64, mask: i64) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_is_numeric(word: u64, tag: u64) -> bool {
+pub extern "C" fn sharp_php_is_numeric(word: u64, tag: u64) -> bool {
     match owned(word, tag) {
         Mixed::Int(_) | Mixed::Float(_) => true,
         Mixed::String(written) => number::is_numeric(&written),
@@ -86,17 +86,17 @@ pub extern "C" fn sharp_assert(holds: bool) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_strtolower(subject: Text) -> Text {
+pub extern "C" fn sharp_php_strtolower(subject: Text) -> Text {
     Text::new(string::strtolower(&subject))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_strtoupper(subject: Text) -> Text {
+pub extern "C" fn sharp_php_strtoupper(subject: Text) -> Text {
     Text::new(string::strtoupper(&subject))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_ucfirst(subject: Text) -> Text {
+pub extern "C" fn sharp_php_ucfirst(subject: Text) -> Text {
     Text::new(string::ucfirst(&subject))
 }
 
@@ -131,17 +131,17 @@ pub extern "C" fn sharp_rtrim_of(subject: Text, characters: Text) -> Text {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_str_contains(subject: Text, needle: Text) -> bool {
+pub extern "C" fn sharp_php_str_contains(subject: Text, needle: Text) -> bool {
     string::str_contains(&subject, &needle)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_str_starts_with(subject: Text, prefix: Text) -> bool {
+pub extern "C" fn sharp_php_str_starts_with(subject: Text, prefix: Text) -> bool {
     string::str_starts_with(&subject, &prefix)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_str_ends_with(subject: Text, suffix: Text) -> bool {
+pub extern "C" fn sharp_php_str_ends_with(subject: Text, suffix: Text) -> bool {
     string::str_ends_with(&subject, &suffix)
 }
 
@@ -304,12 +304,12 @@ fn extreme(arguments: &Array, wanted: Ordering) -> Words {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_max(arguments: Array) -> Words {
+pub extern "C" fn sharp_php_max(arguments: Array) -> Words {
     extreme(&arguments, Ordering::Greater)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_min(arguments: Array) -> Words {
+pub extern "C" fn sharp_php_min(arguments: Array) -> Words {
     extreme(&arguments, Ordering::Less)
 }
 
@@ -393,11 +393,6 @@ pub extern "C" fn sharp_is_file(path: Text) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_getcwd() -> Words {
     words(file::getcwd().map_or(Mixed::Bool(false), |path| Mixed::text(&path)))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_is_finite(value: f64) -> bool {
-    math::is_finite(value)
 }
 
 #[unsafe(no_mangle)]
