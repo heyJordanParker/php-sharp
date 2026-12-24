@@ -14,6 +14,7 @@ use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::throw;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
@@ -538,6 +539,8 @@ struct Written {
 enum Fault {
     Overflow,
     DivideByZero,
+    /// An exception compiled code threw, which the runtime holds for the compiled code that runs this.
+    Thrown,
     /// A state no middle form the front writes reaches.
     Form,
     Output,
@@ -548,6 +551,7 @@ impl Fault {
         match self {
             Fault::Overflow => "OverflowException",
             Fault::DivideByZero => "DivideByZeroException",
+            Fault::Thrown => "An exception left the text",
             Fault::Form => "An instruction met a value of another type",
             Fault::Output => "The output can't be written",
         }
@@ -772,6 +776,9 @@ fn run_frames(
                         (By::New, [class, ..]) => names::invoke_new(class, given),
                         _ => return Err(Fault::Form),
                     };
+                    if throw::throwing() {
+                        return Err(Fault::Thrown);
+                    }
                     value!(to) = returned;
                 }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
