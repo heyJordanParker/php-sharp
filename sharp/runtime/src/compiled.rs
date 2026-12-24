@@ -16,6 +16,8 @@ use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
 use crate::value::Key;
+use crate::value::Keyed;
+use crate::value::List;
 use crate::value::Slot;
 use crate::value::Text;
 
@@ -416,4 +418,88 @@ pub fn float_of(value: &Mixed) -> f64 {
         }
         _ => int(value) as f64,
     }
+}
+
+/// What `HttpHeaders` refuses in `values`, as the engine words it, or an empty `string` when it takes each header.
+///
+/// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
+    let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
+    for (name, value) in values.strings() {
+        if breaks(name) {
+            return refusal(&[b"HttpRequest: a header name holds a line break"]);
+        }
+        if breaks(&value) {
+            return refusal(&[b"HttpRequest: the value of the header \"", name, b"\" holds a line break"]);
+        }
+        if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(name)) {
+            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", name, b"` differ only in case"]);
+        }
+        held.push(name.to_vec());
+    }
+
+    Text::new(Vec::new())
+}
+
+/// The two words a value of any type passes between compiled code and the runtime.
+#[repr(C)]
+pub struct Words {
+    word: u64,
+    tag: u64,
+}
+
+/// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
+    let mut table = Array::new();
+    for (name, value) in values.strings() {
+        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
+    }
+    let [word, tag] = Mixed::Array(table).into_slot();
+
+    Words { word, tag }
+}
+
+/// The value of the header `name`, written in any case, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_header(word: u64, tag: u64, name: ManuallyDrop<Text>) -> Option<Text> {
+    let Mixed::Array(table) = Mixed::of_slot(&[word, tag]) else {
+        return None;
+    };
+    match table.get(&Key::Text(Text::new(name.to_ascii_lowercase()))) {
+        Some(Mixed::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// The name of each header of the table, in its order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_header_names(word: u64, tag: u64) -> List<Text> {
+    let Mixed::Array(table) = Mixed::of_slot(&[word, tag]) else {
+        return List::new(Vec::new());
+    };
+    let names = table.iter().map(|(key, _)| match key {
+        Key::Text(name) => name,
+        // PHP keys a name such as `1` by its number.
+        Key::Word(word) => Text::new(word.to_string().into_bytes()),
+    });
+
+    List::new(names.collect())
+}
+
+/// The value of each header of the table, in its order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_header_values(word: u64, tag: u64) -> List<Text> {
+    let Mixed::Array(table) = Mixed::of_slot(&[word, tag]) else {
+        return List::new(Vec::new());
+    };
+    let values = table.iter().filter_map(|(_, value)| match value {
+        Mixed::String(value) => Some(value),
+        _ => None,
+    });
+
+    List::new(values.collect())
 }

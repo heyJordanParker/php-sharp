@@ -65,6 +65,9 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
         b"processorCount" => Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int }),
         b"text" => Some(Builtin { symbol: "sharp_text_of_bytes", parameters: &[Type::Text], returns: Type::Text }),
+        b"header" => {
+            Some(Builtin { symbol: "sharp_header", parameters: &[Type::Mixed, Type::Text], returns: Type::Text })
+        }
         _ => None,
     }
 }
