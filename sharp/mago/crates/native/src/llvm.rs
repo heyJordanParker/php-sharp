@@ -320,11 +320,14 @@ fn emit<'context>(
         })
         .collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, then the method of each interface slot.
+    // part in no cycle, what `Json.encode` writes for it, or null, then the method of each interface slot.
     let literal = literal_table(context, module)?;
     for (class, layout) in program.classes.iter().zip(&mut classes) {
-        let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, numbered];
+        let json = match &class.json {
+            Some(json) => any::described(context, module, layout, json)?,
+            None => pointer.const_null(),
+        };
+        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json];
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -624,9 +627,11 @@ impl<'context> ExceptionLayout<'context> {
         counting.give_number(&builder, object, held)?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
-        let drop_entry = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop_entry, pointer.const_null(), word]);
+        let entries = pointer.const_array(&[
+            drop.as_global_value().as_pointer_value(),
+            pointer.const_null(),
+            pointer.const_null(),
+        ]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -695,7 +700,8 @@ fn literal_table<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(drop, "entry"));
     builder.build_return(None)?;
-    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
+    let entries =
+        pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null(), pointer.const_null()]);
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
     table.set_constant(true);
@@ -1834,6 +1840,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
 
         Ok([word, tag])
+    }
+
+    /// A value of the type as one of any type, which takes its holder.
+    fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let value = self.value(value)?;
+        let (word, tag) = match kind {
+            Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
+            Type::Int => (value.into_int_value(), 2),
+            Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
+            Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
+            Type::Object => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 2),
+            Type::Mixed => return Ok(value),
+            _ => return Err(Failure::new("a value of this type is no PHP value")),
+        };
+        let mut tag = integer.const_int(tag, false);
+        // A counted `T?` is the pointer a `T` is, null for none.
+        if value.is_pointer_value() {
+            let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
+            tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
+        }
+        let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
+        let held = self.builder.build_insert_value(empty, word, 0, "")?;
+        let held = self.builder.build_insert_value(held, tag, 1, "")?;
+
+        Ok(held.into_struct_value().into())
     }
 
     /// Whether two `T?`s are both null or hold equal values. A null one holds zero.
@@ -3395,7 +3427,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // The table's first three entries are `layouts::table`'s, so the slots start after them.
+        // The table's first two entries free and visit an object, so the slots start after them.
         let position = self.context.i64_type().const_int(slot as u64 + 3, false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
