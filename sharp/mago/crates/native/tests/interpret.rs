@@ -783,3 +783,60 @@ class Made
 
     Ok(())
 }
+
+/// PHP prints "from the page": `$title` is set only after the text runs, so `extract` keeps the page's.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_leaves_a_variable_not_yet_set_out_of_a_text_s_scope() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public function render(array $data): string
+    {
+        extract($data, EXTR_SKIP);
+        $r = eval('$fresh = null; return $title ?? \\'no title\\';');
+        $title = 'later';
+        return (string) $r;
+    }
+
+    public static function start(string $title): int
+    {
+        return strlen((new Made())->render(array_combine(['title'], [$title])));
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(b"from the page".to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "13\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_adds_a_variable_it_sets_to_null_and_drops_one_it_unsets() -> Result<(), Box<dyn std::error::Error>> {
+    use sharp_runtime::mixed::Array;
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::value::Text;
+
+    let key = |name: &str| Key::Text(Text::new(name.as_bytes().to_vec()));
+    let mut scope = Array::new();
+    scope.insert(key("gone"), Mixed::Int(1));
+    let mut output = Vec::new();
+    let code =
+        b"$fresh = null; unset($gone); unset($never); $list[] = 2; echo $missing ?? 'none', isset($gone) ? 1 : 0;";
+    mago_native::eval::run_in(code, &mut scope, Mixed::Null, b"", &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "none0");
+    assert!(matches!(scope.get(&key("fresh")), Some(Mixed::Null)));
+    assert!(scope.get(&key("gone")).is_none());
+    assert!(scope.get(&key("never")).is_none());
+    assert!(scope.get(&key("missing")).is_none());
+    assert!(matches!(scope.get(&key("list")), Some(Mixed::Array(_))));
+
+    Ok(())
+}
