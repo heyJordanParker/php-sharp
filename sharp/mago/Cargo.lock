@@ -4503,6 +4503,7 @@ dependencies = [
  "crc32fast",
  "email_address",
  "foldhash 0.2.0",
+ "hashbrown 0.17.1",
  "getrandom 0.4.3",
  "hex",
  "itoa",
