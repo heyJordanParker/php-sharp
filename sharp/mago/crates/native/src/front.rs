@@ -4204,7 +4204,7 @@ impl<'program> Front<'program, '_> {
             let Some(builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
-            let values = self.arguments(body, expression, arguments, builtin.parameters)?;
+            let values = self.arguments(body, expression, arguments, builtin.parameters, None)?;
 
             return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
         }
