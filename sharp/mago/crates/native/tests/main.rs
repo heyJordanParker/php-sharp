@@ -302,6 +302,48 @@ class Mixer
     Ok(())
 }
 
+#[test]
+fn a_package_s_calls_of_php_functions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Words
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $words = explode(' ', trim('  the quick brown fox  '));
+            assert(count($words) === 4);
+            if (in_array('quick', $words) && array_key_exists(2, $words) && is_array($words) && !is_string($words)) {
+                $out = implode(',', array_reverse($words));
+            }
+            $out = str_replace(['quick', 'brown'], 'slow', $out);
+            $out .= sprintf(' %05.1f|%s|%d', 3.14159, strtoupper(substr($out, 0, 3)), strpos($out, 'slow'));
+            $out .= ' ' . max(3, 11, 7) . ' ' . min([4, 2, 9]) . ' ' . str_repeat('-', 3);
+            $merged = array_merge($words, ['jumps'], array_values(array_flip($words)));
+            if (str_contains($out, 'fox') && str_starts_with($out, 'fox') && is_numeric('12')) {
+                $out .= ' ' . count($merged) . ' ' . implode('', array_keys(array_slice($merged, 1, 3)));
+            }
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Words.php", &source[..])], b"Words", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 003.1|FOX|4 11 2 --- 9 012\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
