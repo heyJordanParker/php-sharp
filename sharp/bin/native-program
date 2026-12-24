@@ -793,5 +793,116 @@ if [[ $status != 101 ]]; then
 fi
 echo "The native program's numbers, control flow, methods and exceptions ran as expected."
 
+# A project of its own: the classes above are dead code once the commands change.
+cd "$project"
+"$sharp" new console tasks-app
+cd tasks-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        const plan = this.label("later");
+        this.console.writeLine("planned");
+        string now = await this.label("now");
+        string later = await plan;
+        this.console.writeLine(`${now}, ${later}`);
+        int sum = await this.sum(100);
+        this.console.writeLine(`sum ${sum}`);
+        const shared = this.label("shared");
+        this.console.writeLine(await this.pass(shared));
+        try {
+            this.console.writeLine(await this.pass(shared));
+        } catch (InvalidOperationException twice) {
+            this.console.writeLine(twice.getMessage());
+        }
+        try {
+            await this.fail();
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        } finally {
+            this.console.writeLine("finally");
+        }
+        this.drop(this.label("dropped"));
+        Source source = new Shelf("shelf");
+        this.console.writeLine(await source.name());
+        this.console.writeLine("done");
+    }
+
+    private async string label(string name)
+    {
+        this.console.writeLine(`running ${name}`);
+
+        return `label ${name}`;
+    }
+
+    private async int sum(int n)
+    {
+        if (n == 0) {
+            return 0;
+        }
+
+        return n + await this.sum(n - 1);
+    }
+
+    private async string pass(Async<string> plan) => await plan;
+
+    private async void fail()
+    {
+        const label = await this.label("failing");
+
+        throw new ArgumentException(label);
+    }
+
+    private void drop(Async<string> plan) {}
+}
+SHARP
+cat > app/Source.sharp <<'SHARP'
+namespace App;
+
+internal interface Source
+{
+    async string name();
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf : Source
+{
+    public Shelf(
+        private string label,
+    ) {}
+
+    public async string name() => this.label;
+}
+SHARP
+"$sharp" debug native "$project/tasks" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/tasks" > tasks.out
+diff - tasks.out <<'OUTPUT'
+planned
+running now
+running later
+label now, label later
+sum 5050
+running shared
+label shared
+An Async runs once, and this one has run or is running.
+running failing
+label failing
+finally
+shelf
+done
+OUTPUT
+echo "The native program's async methods ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
