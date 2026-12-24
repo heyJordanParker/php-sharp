@@ -534,18 +534,23 @@ pub extern "C" fn sharp_mixed_operator(
     out: &mut Slot,
 ) {
     let (one, two) = (Mixed::of_slot(&[one_word, one_tag]), Mixed::of_slot(&[two_word, two_tag]));
-    let result = match operator {
-        0..=4 => arithmetic(operator, &one, &two),
-        5 => Mixed::Bool(one.equals(&two)),
-        6 => Mixed::Bool(!one.equals(&two)),
-        7 => Mixed::Bool(one.identical(&two)),
-        8 => Mixed::Bool(!one.identical(&two)),
-        9 => Mixed::Bool(order(&one, &two) == Some(Ordering::Less)),
-        10 => Mixed::Bool(matches!(order(&one, &two), Some(Ordering::Less | Ordering::Equal))),
-        11 => Mixed::Bool(order(&one, &two) == Some(Ordering::Greater)),
-        _ => Mixed::Bool(matches!(order(&one, &two), Some(Ordering::Greater | Ordering::Equal))),
-    };
-    *out = result.into_slot();
+    *out = self::operator(operator, &one, &two).into_slot();
+}
+
+/// PHP's operator on two values, which `operator` numbers as compiled code does.
+#[must_use]
+pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
+    match operator {
+        0..=4 => arithmetic(operator, one, two),
+        5 => Mixed::Bool(one.equals(two)),
+        6 => Mixed::Bool(!one.equals(two)),
+        7 => Mixed::Bool(one.identical(two)),
+        8 => Mixed::Bool(!one.identical(two)),
+        9 => Mixed::Bool(order(one, two) == Some(Ordering::Less)),
+        10 => Mixed::Bool(matches!(order(one, two), Some(Ordering::Less | Ordering::Equal))),
+        11 => Mixed::Bool(order(one, two) == Some(Ordering::Greater)),
+        _ => Mixed::Bool(matches!(order(one, two), Some(Ordering::Greater | Ordering::Equal))),
+    }
 }
 
 const NULL: u64 = 1;
@@ -565,7 +570,16 @@ const STRICT: u64 = 128;
 /// Panics where PHP throws a `TypeError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot) {
-    let value = owned(word, tag);
+    *out = check(owned(word, tag), mask).into_slot();
+}
+
+/// The value a declared type, which `mask` names, reads the value as.
+///
+/// # Panics
+///
+/// Panics where PHP throws a `TypeError`.
+#[must_use]
+pub fn check(value: Mixed, mask: u64) -> Mixed {
     let takes = |bit: u64| mask & bit != 0;
     let own = match value {
         Mixed::Null => NULL,
@@ -577,8 +591,7 @@ pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Sl
         Mixed::Object(_) => OBJECT,
     };
     if takes(own) {
-        *out = value.into_slot();
-        return;
+        return value;
     }
     let weak = !takes(STRICT);
     let read = match &value {
@@ -598,7 +611,7 @@ pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Sl
         Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => Some(Mixed::Bool(value.to_bool())),
         _ => None,
     };
-    *out = read.unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take")).into_slot();
+    read.unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
 }
 
 #[unsafe(no_mangle)]
@@ -609,11 +622,17 @@ pub extern "C" fn sharp_mixed_bool(word: u64, tag: u64) -> bool {
 /// PHP's `(float)` of a value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_float(word: u64, tag: u64) -> f64 {
-    match Mixed::of_slot(&[word, tag]) {
-        Mixed::Float(value) => value,
+    float_of(&Mixed::of_slot(&[word, tag]))
+}
+
+/// PHP's `(float)` of a value.
+#[must_use]
+pub fn float_of(value: &Mixed) -> f64 {
+    match value {
+        Mixed::Float(value) => *value,
         Mixed::String(text) => {
-            crate::number::numeric_prefix(&text).and_then(|(written, _)| written.parse().ok()).unwrap_or(0.0)
+            crate::number::numeric_prefix(text).and_then(|(written, _)| written.parse().ok()).unwrap_or(0.0)
         }
-        _ => sharp_mixed_int(word, tag) as f64,
+        _ => int(value) as f64,
     }
 }
