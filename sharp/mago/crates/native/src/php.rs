@@ -72,8 +72,16 @@ pub fn lower(
         find(program.statements.as_slice(), file, if strict { STRICT } else { 0 }, &mut classes);
     }
 
-    let mut front =
-        Front { file: "", class: 0, classes, used: Vec::new(), called: Vec::new(), first, slots: Vec::new() };
+    let mut front = Front {
+        file: "",
+        class: 0,
+        classes,
+        used: Vec::new(),
+        called: Vec::new(),
+        first,
+        slots: Vec::new(),
+        made: HashSet::default(),
+    };
     let Some(class) = front.class_named(class) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
@@ -118,6 +126,8 @@ struct Declared<'program> {
     implements: Vec<&'program [u8]>,
     /// The class's node, none for an interface.
     class: Option<&'program Class<'program>>,
+    /// The class it extends.
+    parent: Option<&'program [u8]>,
 }
 
 fn find<'program>(
@@ -138,6 +148,7 @@ fn find<'program>(
                     members: node.members.as_slice(),
                     implements: implements.collect(),
                     class: Some(node),
+                    parent: node.extends.iter().flat_map(|list| list.types.iter()).map(|name| name.value()).next(),
                 });
             }
             Statement::Interface(node) => {
@@ -149,6 +160,7 @@ fn find<'program>(
                     members: node.members.as_slice(),
                     implements: extends.collect(),
                     class: None,
+                    parent: None,
                 });
             }
             _ => {}
@@ -211,6 +223,7 @@ struct Field<'program> {
     kind: Kind,
     default: Option<&'program Expression<'program>>,
     public: bool,
+    private: bool,
     /// The check a write runs, for a property held as a value of any type.
     check: Option<u64>,
 }
@@ -222,6 +235,8 @@ struct Used<'program> {
 }
 
 const CONSTRUCTOR: &[u8] = b"__construct";
+/// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
+const NEW: &[u8] = b"new object";
 
 struct Front<'program> {
     /// The file and the class of the function being written.
@@ -232,8 +247,11 @@ struct Front<'program> {
     /// The classes and methods the functions call, in the order their ids are taken.
     called: Vec<(usize, Vec<u8>)>,
     first: usize,
-    /// The interface methods the functions call, in the order their slots are taken.
+    /// The methods the functions call by the object's class, each with the class or interface that declares it first, in
+    /// the order their slots are taken.
     slots: Vec<(usize, Vec<u8>)>,
+    /// The classes some function makes an object of.
+    made: HashSet<usize>,
 }
 
 /// The locals of the function being written.
@@ -394,16 +412,28 @@ impl<'program> Front<'program> {
         mask(hint).map(|mask| mask | self.classes[self.class].strict)
     }
 
-    /// The class or interface itself, then each interface it implements, and theirs.
+    /// The class it extends, which a file must declare.
+    fn parent_of(&self, declared: usize) -> Result<Option<usize>, Unsupported> {
+        match self.classes[declared].parent {
+            None => Ok(None),
+            Some(name) => match self.class_named(name) {
+                Some(parent) => Ok(Some(parent)),
+                None => Err(self.unsupported("A class that extends one no file declares")),
+            },
+        }
+    }
+
+    /// The class or interface itself, then each class it extends and each interface it implements, and theirs.
     fn closure(&self, declared: usize) -> Vec<usize> {
         let mut found = vec![declared];
         let mut read = 0;
         while let Some(next) = found.get(read).copied() {
-            for name in &self.classes[next].implements {
-                if let Some(interface) = self.class_named(name)
-                    && !found.contains(&interface)
+            let held = &self.classes[next];
+            for name in held.parent.iter().chain(&held.implements) {
+                if let Some(above) = self.class_named(name)
+                    && !found.contains(&above)
                 {
-                    found.push(interface);
+                    found.push(above);
                 }
             }
             read += 1;
@@ -412,21 +442,52 @@ impl<'program> Front<'program> {
         found
     }
 
+    /// The method a class or interface has by the name, its own or one it inherits, and which declares it.
+    fn method_of(&self, declared: usize, name: &[u8]) -> Option<(usize, &'program Method<'program>)> {
+        self.closure(declared).into_iter().find_map(|at| {
+            // A class's own concrete method comes before an interface's declaration of it.
+            self.find_method(at, name).map(|method| (at, method))
+        })
+    }
+
+    /// Whether a class below this one declares the method again, so the object's class picks which runs.
+    fn overridden(&self, declared: usize, name: &[u8]) -> bool {
+        (0..self.classes.len()).any(|below| {
+            below != declared && self.find_method(below, name).is_some() && self.closure(below).contains(&declared)
+        })
+    }
+
+    /// The slot of a method the object's class picks.
+    fn slot_of(&mut self, declared: usize, name: &[u8]) -> usize {
+        let first = self.closure(declared).into_iter().rfind(|at| self.find_method(*at, name).is_some());
+        let first = first.unwrap_or(declared);
+        let place = self.slots.iter().position(|(at, called)| *at == first && called.eq_ignore_ascii_case(name));
+
+        place.unwrap_or_else(|| {
+            self.slots.push((first, name.to_vec()));
+            self.slots.len() - 1
+        })
+    }
+
     /// The table of each class that has objects: the function each slot runs on them.
     fn fill_tables(&mut self) -> Result<Vec<Vec<Option<mir::FunctionId>>>, Unsupported> {
         let mut tables = Vec::new();
         for place in 0..self.used.len() {
             let class = self.used[place].declared;
-            let implements = self.closure(class);
+            let implements = if self.made.contains(&class) { self.closure(class) } else { Vec::new() };
             let mut table = Vec::new();
             for slot in 0..self.slots.len() {
-                let (interface, name) = self.slots[slot].clone();
-                if !implements.contains(&interface) {
+                let (declaring, name) = self.slots[slot].clone();
+                if !implements.contains(&declaring) {
                     table.push(None);
                     continue;
                 }
-                self.same_signature(interface, class, &name)?;
-                table.push(Some(self.function_of(class, &name)));
+                let found = self.method_of(class, &name).filter(|(_, method)| !method.is_abstract());
+                let Some((held, _)) = found else {
+                    return Err(self.unsupported("A method an object's class does not have"));
+                };
+                self.same_signature(declaring, held, &name)?;
+                table.push(Some(self.function_of(held, &name)));
             }
             tables.push(table);
         }
@@ -437,7 +498,8 @@ impl<'program> Front<'program> {
     /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes.
     fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<(), Unsupported> {
         self.file = self.classes[class].file;
-        let (Some(declared), Some(method)) = (self.find_method(interface, name), self.find_method(class, name)) else {
+        let found = (self.method_of(interface, name), self.find_method(class, name));
+        let (Some((interface, declared)), Some(method)) = found else {
             return Err(self.unsupported("A method the class does not declare itself"));
         };
         let (wanted, given) = (self.signature(interface, declared)?, self.signature(class, method)?);
@@ -507,13 +569,16 @@ impl<'program> Front<'program> {
         let Some(node) = self.classes[declared].class else {
             return Err(self.unsupported("An object of an interface"));
         };
-        if node.extends.is_some() {
-            return self.refuse(node, "A class that extends another");
-        }
         let public = |modifiers: &[Modifier<'_>]| {
             !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
         };
-        let mut properties = Vec::new();
+        let inherited = match self.parent_of(declared)? {
+            Some(parent) => self.properties(parent)?,
+            None => Vec::new(),
+        };
+        let private =
+            |modifiers: &[Modifier<'_>]| modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_)));
+        let mut properties: Vec<Rc<Field<'program>>> = Vec::new();
         for member in node.members.iter() {
             match member {
                 ClassLikeMember::TraitUse(_) => return self.refuse(member, "A trait"),
@@ -530,7 +595,8 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
-                        properties.push(Rc::new(Field { name, kind, default, public, check }));
+                        let private = private(property.modifiers.as_slice());
+                        properties.push(Rc::new(Field { name, kind, default, public, private, check }));
                     }
                 }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
@@ -544,14 +610,27 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
-                        properties.push(Rc::new(Field { name, kind, default: None, public, check }));
+                        let private = private(parameter.modifiers.as_slice());
+                        properties.push(Rc::new(Field { name, kind, default: None, public, private, check }));
                     }
                 }
                 _ => {}
             }
         }
 
-        Ok(properties)
+        // A child's properties follow its parent's, whose places a parent's method reads.
+        let mut all = inherited;
+        for property in properties {
+            match all.iter().position(|held| held.name == property.name) {
+                Some(at) if all[at].private => {
+                    return Err(self.unsupported("A private property of one name in a class and its parent"));
+                }
+                Some(at) => all[at] = property,
+                None => all.push(property),
+            }
+        }
+
+        Ok(all)
     }
 
     /// The function's id, the same for each call of one method.
@@ -569,17 +648,16 @@ impl<'program> Front<'program> {
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         self.file = self.classes[class].file;
         self.class = class;
-        let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
-        let method = self.find_method(class, name);
-        if method.is_none() && !constructor {
-            return Err(self.unsupported("A call of a method the class does not declare"));
+        if name == NEW {
+            return self.new_object(class);
         }
-        let (kinds, returns) = match method {
-            Some(method) => self.signature(class, method)?,
-            None => (Vec::new(), None),
+        let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
+        let Some(method) = self.find_method(class, name) else {
+            return Err(self.unsupported("A call of a method the class does not declare"));
         };
+        let (kinds, returns) = self.signature(class, method)?;
         let mut body = Body { returns, ..Body::default() };
-        let instance = method.is_none_or(|method| !method.modifiers.iter().any(Modifier::is_static));
+        let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
         if instance {
             parameters += 1;
@@ -588,85 +666,127 @@ impl<'program> Front<'program> {
             body.set.insert(b"$this".to_vec());
         }
         let mut statements = Vec::new();
-        if let Some(method) = method {
-            for (parameter, kind) in method.parameter_list.parameters.iter().zip(&kinds) {
-                let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
-                if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                    let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
-                    statements.push(mir::Statement::Set(local, checked));
-                }
+        for (parameter, kind) in method.parameter_list.parameters.iter().zip(&kinds) {
+            let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                statements.push(mir::Statement::Set(local, checked));
             }
-            body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         }
+        body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if constructor {
-            self.initialize(&mut body, method, &mut statements)?;
+            self.promote(&mut body, method, &mut statements)?;
         }
-        if let Some(method) = method {
-            let MethodBody::Concrete(block) = &method.body else {
-                return self.refuse(method, "A method with no body");
-            };
-            for statement in block.statements.iter() {
-                let before = statements.len();
-                self.statement(&mut body, statement, &mut statements)?;
-                for written in &statements[before..] {
-                    if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = written
-                        && matches!(**object, mir::Expression::Local(mir::Local(0)))
-                    {
-                        body.unset.remove(index);
-                    }
+        let MethodBody::Concrete(block) = &method.body else {
+            return self.refuse(method, "A method with no body");
+        };
+        for statement in block.statements.iter() {
+            let before = statements.len();
+            self.statement(&mut body, statement, &mut statements)?;
+            for written in &statements[before..] {
+                if let mir::Statement::Evaluate(mir::Expression::SetField(object, _, index, _)) = written
+                    && matches!(**object, mir::Expression::Local(mir::Local(0)))
+                {
+                    body.unset.remove(index);
                 }
             }
-            if body.returns.is_some() && !matches!(statements.last(), Some(mir::Statement::Return(Some(_)))) {
-                return self.refuse(method, "A method whose last statement is no `return`");
-            }
+        }
+        if body.returns.is_some() && !matches!(statements.last(), Some(mir::Statement::Return(Some(_)))) {
+            return self.refuse(method, "A method whose last statement is no `return`");
         }
         if !body.unset.is_empty() {
             return Err(self.unsupported("A property the constructor may leave unset"));
         }
+
+        Ok(self.written(class, name, parameters, body, returns, statements))
+    }
+
+    fn written(
+        &self,
+        class: usize,
+        name: &[u8],
+        parameters: usize,
+        body: Body,
+        returns: Option<Kind>,
+        statements: Vec<mir::Statement>,
+    ) -> mir::Function {
         let mut full = self.classes[class].name.to_vec();
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
 
-        Ok(mir::Function {
+        mir::Function {
             asynchronous: false,
             name: full,
             parameters,
             locals: body.locals,
             returns: returns.map(|kind| kind.0),
             body: statements,
-        })
+        }
     }
 
-    /// What a constructor does before its body: it sets each property's default, then each promoted parameter.
-    fn initialize(
+    /// What `new` runs: each property's default, then the constructor the class has or inherits.
+    fn new_object(&mut self, class: usize) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let constructor = self.method_of(class, CONSTRUCTOR);
+        let kinds = match constructor {
+            Some((held, method)) => self.signature(held, method)?.0,
+            None => Vec::new(),
+        };
+        let mut body = Body::default();
+        let this = body.temporary((Type::Object, Some(class)));
+        let arguments: Vec<_> = std::iter::once(this)
+            .chain(kinds.iter().map(|kind| body.temporary(*kind)))
+            .map(mir::Expression::Local)
+            .collect();
+        let mut statements = Vec::new();
+        for index in 0..self.used[id.0].properties.len() {
+            let property = Rc::clone(&self.used[id.0].properties[index]);
+            let Some(default) = property.default else {
+                // The constructor that runs checks the ones its own class declares.
+                let held = constructor.map(|(held, _)| self.use_class(held)).transpose()?;
+                if held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
+                    return Err(self.unsupported("A property the constructor may leave unset"));
+                }
+                continue;
+            };
+            let value = self.value_as(&mut Body::default(), default, property.kind)?;
+            let value = Box::new(checked(property.check, value));
+            let object = Box::new(mir::Expression::Local(this));
+            statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
+        }
+        if let Some((held, _)) = constructor {
+            let call = mir::Expression::Call(self.function_of(held, CONSTRUCTOR), arguments);
+            statements.push(mir::Statement::Evaluate(call));
+        }
+
+        Ok(self.written(class, NEW, kinds.len() + 1, body, None, statements))
+    }
+
+    /// What a constructor does before its body: it sets each promoted parameter's property.
+    fn promote(
         &mut self,
         body: &mut Body,
-        method: Option<&Method<'_>>,
+        method: &Method<'_>,
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         let id = self.use_class(self.class)?;
-        let this = mir::Expression::Local(mir::Local(0));
-        let set = |index, value| {
-            mir::Statement::Evaluate(mir::Expression::SetField(Box::new(this.clone()), id, index, Box::new(value)))
-        };
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
-            if let Some(default) = property.default {
-                let value = self.value_as(&mut Body::default(), default, property.kind)?;
-                statements.push(set(index, checked(property.check, value)));
-                continue;
-            }
-            let promoted = method.and_then(|method| {
-                method.parameter_list.parameters.iter().find(|parameter| {
-                    parameter.modifiers.iter().next().is_some()
-                        && parameter.variable.name.strip_prefix(b"$") == Some(property.name)
-                })
+            let promoted = method.parameter_list.parameters.iter().find(|parameter| {
+                parameter.modifiers.iter().next().is_some()
+                    && parameter.variable.name.strip_prefix(b"$") == Some(property.name)
             });
             match promoted.and_then(|parameter| body.names.get(parameter.variable.name)) {
-                Some(local) => statements.push(set(index, mir::Expression::Local(*local))),
-                None => {
+                Some(local) => {
+                    let object = Box::new(mir::Expression::Local(mir::Local(0)));
+                    let value = Box::new(mir::Expression::Local(*local));
+                    let set = mir::Expression::SetField(object, id, index, value);
+                    statements.push(mir::Statement::Evaluate(set));
+                }
+                None if property.default.is_none() => {
                     body.unset.insert(index);
                 }
+                None => {}
             }
         }
 
@@ -845,15 +965,15 @@ impl<'program> Front<'program> {
             mir::Expression::New(class, ..) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
                 let (interface, name) = self.slots.get(*slot)?.clone();
-                let method = self.find_method(interface, &name)?;
+                let (held, method) = self.method_of(interface, &name)?;
 
-                self.signature(interface, method).ok()?.1?.1
+                self.signature(held, method).ok()?.1?.1
             }
             mir::Expression::Call(function, _) => {
                 let (class, name) = self.called.get(function.0.checked_sub(self.first)?)?.clone();
-                let method = self.find_method(class, &name)?;
+                let (held, method) = self.method_of(class, &name)?;
 
-                self.signature(class, method).ok()?.1?.1
+                self.signature(held, method).ok()?.1?.1
             }
             _ => None,
         }
@@ -878,7 +998,8 @@ impl<'program> Front<'program> {
             return self.refuse(access.object, "A property the class does not declare");
         };
         let property = Rc::clone(&self.used[id.0].properties[index]);
-        if !property.public && class != self.class {
+        let below = self.closure(class).contains(&self.class) || self.closure(self.class).contains(&class);
+        if !property.public && !below {
             return self.refuse(access.object, "A property PHP lets no other class reach");
         }
 
@@ -1262,6 +1383,8 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        // `parent::` runs the parent's method on this object, whatever the object's class declares.
+        let mut above = false;
         let (receiver, class, selector, list) = match expression {
             Expression::Call(Call::Method(call)) => {
                 if !body.unset.is_empty() {
@@ -1271,117 +1394,111 @@ impl<'program> Front<'program> {
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
-                (None, self.class_of_name(call.class)?, &call.method, &call.argument_list)
+                let class = match call.class {
+                    Expression::Parent(_) => {
+                        above = true;
+                        match self.parent_of(self.class)? {
+                            Some(parent) => parent,
+                            None => return self.refuse(expression, "`parent` in a class with none"),
+                        }
+                    }
+                    // PHP's `static` is the class the method was called on, which a class below changes.
+                    Expression::Static(_) if self.extended(self.class) => {
+                        return self.refuse(expression, "`static` in a class that another extends");
+                    }
+                    named => self.class_of_name(named)?,
+                };
+                (None, class, &call.method, &call.argument_list)
             }
             _ => return self.refuse(expression, "This call"),
         };
         let ClassLikeMemberSelector::Identifier(name) = selector else {
             return self.refuse(expression, "A call of a computed method");
         };
-        if self.classes[class].class.is_none() {
-            let Some(object) = receiver else {
-                return self.refuse(expression, "A static call on an interface");
-            };
-            return self.invoke(body, expression, class, name.value, object, list.arguments.as_slice());
-        }
-        let Some(method) = self.find_method(class, name.value) else {
+        let Some((mut held, mut method)) = self.method_of(class, name.value) else {
             return self.refuse(expression, "A call of a method the class does not declare");
         };
-        if method.modifiers.iter().any(Modifier::is_static) == receiver.is_some() {
+        let is_private = |method: &Method<'_>| method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
+        // A private method of the class being written is the one its own methods call.
+        if receiver.is_some()
+            && let Some(own) = self.find_method(self.class, name.value).filter(|own| is_private(own))
+            && self.closure(class).contains(&self.class)
+        {
+            (held, method) = (self.class, own);
+        }
+        let is_static = method.modifiers.iter().any(Modifier::is_static);
+        let mut receiver = receiver;
+        // `parent::` and `self::` call an instance method on this object.
+        if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
+            if !above
+                && !matches!(expression, Expression::Call(Call::StaticMethod(call)) if matches!(call.class, Expression::Self_(_)))
+            {
+                return self.refuse(expression, "A call of an instance method by its class");
+            }
+            receiver = Some(mir::Expression::Local(mir::Local(0)));
+        }
+        if is_static == receiver.is_some() {
             return self.refuse(expression, "A call of a static method on an object, or the reverse");
         }
-        let private = |modifier: &Modifier<'_>| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_));
-        if class != self.class && method.modifiers.iter().any(private) {
+        let hidden = |m: &Modifier<'_>| matches!(m, Modifier::Private(_) | Modifier::Protected(_));
+        let related = self.closure(self.class).contains(&held) || self.closure(held).contains(&self.class);
+        if method.modifiers.iter().any(hidden) && !related {
             return self.refuse(expression, "A method PHP lets no other class call");
         }
-        let (parameters, returns) = self.signature(class, method)?;
-        let arguments = self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((class, method)))?;
-        let function = self.function_of(class, name.value);
+        let (parameters, returns) = self.signature(held, method)?;
+        let arguments = self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?;
+        let by_object = receiver.is_some()
+            && !above
+            && !is_private(method)
+            && (self.classes[held].class.is_none() || method.is_abstract() || self.overridden(class, name.value));
         let arguments = receiver.into_iter().chain(arguments).collect();
+        if by_object {
+            let slot = self.slot_of(held, name.value);
+            return Ok((mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments), returns));
+        }
+        if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
+            return self.refuse(expression, "A call of a method with no body");
+        }
+        // A parent constructor called on this object sets the parent's own properties.
+        if above && name.value.eq_ignore_ascii_case(CONSTRUCTOR) {
+            let set = self.use_class(held)?;
+            let count = self.used[set.0].properties.len();
+            body.unset.retain(|index| *index >= count);
+        }
+        let function = self.function_of(held, name.value);
 
         Ok((mir::Expression::Call(function, arguments), returns))
     }
 
+    /// Whether some class extends this one.
+    fn extended(&self, declared: usize) -> bool {
+        (0..self.classes.len()).any(|below| below != declared && self.closure(below).contains(&declared))
+    }
+
     /// The arguments of a call, then the default of each parameter the call leaves out.
-    /// A call of an interface's method, which the object's class picks.
-    fn invoke(
-        &mut self,
-        body: &mut Body,
-        expression: &Expression<'_>,
-        interface: usize,
-        name: &[u8],
-        object: mir::Expression,
-        arguments: &[Argument<'_>],
-    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        let declaring = self.closure(interface).into_iter().find(|found| self.find_method(*found, name).is_some());
-        let Some((declaring, method)) = declaring.and_then(|found| Some((found, self.find_method(found, name)?)))
-        else {
-            return self.refuse(expression, "A call of a method the interface does not declare");
-        };
-        let (parameters, returns) = self.signature(declaring, method)?;
-        let passed = self.passed(body, expression, arguments, &parameters, Some((declaring, method)))?;
-        let place = self.slots.iter().position(|(at, called)| *at == declaring && called.eq_ignore_ascii_case(name));
-        let slot = place.unwrap_or_else(|| {
-            self.slots.push((declaring, name.to_vec()));
-            self.slots.len() - 1
-        });
-        let arguments = std::iter::once(object).chain(passed).collect();
-
-        Ok((mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments), returns))
-    }
-
-    fn passed(
-        &mut self,
-        body: &mut Body,
-        node: &Expression<'_>,
-        arguments: &[Argument<'_>],
-        parameters: &[Kind],
-        method: Option<(usize, &Method<'_>)>,
-    ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let arguments = self.arguments(arguments)?;
-        if arguments.len() > parameters.len() {
-            return self.refuse(node, "A call with more arguments than parameters");
-        }
-        let given = arguments.len();
-        let mut values = arguments
-            .into_iter()
-            .zip(parameters)
-            .map(|(argument, kind)| self.value_as(body, argument, *kind))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (position, kind) in parameters.iter().enumerate().skip(given) {
-            let found = method.and_then(|(class, method)| {
-                let parameter = method.parameter_list.parameters.iter().nth(position)?;
-                Some((class, parameter.default_value.as_ref()?.value))
-            });
-            let Some((class, default)) = found else {
-                return self.refuse(node, "A call with fewer arguments than parameters");
-            };
-            // The default reads the names of the method's own class.
-            let outer = std::mem::replace(&mut self.class, class);
-            let value = self.value_as(&mut Body::default(), default, *kind);
-            self.class = outer;
-            values.push(value?);
-        }
-
-        Ok(values)
-    }
-
     fn instantiation(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
         new: &Instantiation<'_>,
     ) -> Result<Value, Unsupported> {
+        if matches!(new.class, Expression::Static(_)) && self.extended(self.class) {
+            return self.refuse(expression, "`static` in a class that another extends");
+        }
         let class = self.class_of_name(new.class)?;
         let id = self.use_class(class)?;
-        let method = self.find_method(class, CONSTRUCTOR);
+        if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+            return self.refuse(expression, "An object of an abstract class");
+        }
+        let method = self.method_of(class, CONSTRUCTOR);
         let parameters = match method {
-            Some(method) => self.signature(class, method)?.0,
+            Some((held, method)) => self.signature(held, method)?.0,
             None => Vec::new(),
         };
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-        let arguments = self.passed(body, expression, written, &parameters, method.map(|method| (class, method)))?;
-        let constructor = self.function_of(class, CONSTRUCTOR);
+        let arguments = self.passed(body, expression, written, &parameters, method)?;
+        self.made.insert(class);
+        let constructor = self.function_of(class, NEW);
 
         Ok((mir::Expression::New(id, constructor, arguments), Type::Object))
     }
