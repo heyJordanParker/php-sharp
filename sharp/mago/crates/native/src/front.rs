@@ -7272,9 +7272,8 @@ impl<'program> Front<'program, '_> {
             match argument {
                 Argument::Positional(argument) => given.push((argument.ellipsis.is_some(), argument.value)),
                 Argument::Named(argument) => {
-                    let span = argument.span();
-                    let filled = self.checked.types().named_arguments.get(&(span.start.offset, span.end.offset));
-                    let Some(&parameter) = filled.filter(|&&parameter| parameter < fixed) else {
+                    let filled = self.checked.types().named_parameter(argument);
+                    let Some(parameter) = filled.filter(|&parameter| parameter < fixed) else {
                         return self.refuse(expression, "A named argument that fills no parameter of its own");
                     };
                     named.push((parameter, argument.value));
