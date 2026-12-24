@@ -2,3 +2,5 @@ decision-004-chosen
 enum-operators
 integer-division
 internal-struct
+static-constructor
+static-constructor-failure
