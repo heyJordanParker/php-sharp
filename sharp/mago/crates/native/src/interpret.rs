@@ -587,11 +587,14 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                     array_mut(&mut value!(array))?.insert(key, value);
                 }
                 Instruction::Increment { array, key } => {
-                    let key = compiled::key(&value!(key));
-                    compiled::increment(array_mut(&mut value!(array))?, key);
+                    let mut held = std::mem::replace(&mut value!(array), Mixed::Null);
+                    let written = array_mut(&mut held)?;
+                    compiled::with_key(&value!(key), |key| compiled::increment(written, key));
+                    value!(array) = held;
                 }
                 Instruction::Get { to, array, key } => {
-                    let found = array_of(&value!(array))?.get(&compiled::key(&value!(key)));
+                    let held = array_of(&value!(array))?;
+                    let found = compiled::with_key(&value!(key), |key| held.get(key));
                     value!(to) = found.unwrap_or(Mixed::Null);
                 }
                 Instruction::Isset { to, array, key } => {
@@ -649,7 +652,9 @@ fn text(value: &Mixed) -> Result<&[u8], Fault> {
 /// PHP's `isset($array[$key])`.
 #[inline]
 fn isset(array: &Mixed, key: &Mixed) -> Result<bool, Fault> {
-    Ok(array_of(array)?.get(&compiled::key(key)).is_some_and(|value| !matches!(value, Mixed::Null)))
+    let held = array_of(array)?;
+
+    Ok(compiled::with_key(key, |key| held.is_set(key)))
 }
 
 #[inline]
