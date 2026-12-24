@@ -128,6 +128,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
+        b"header" => Some(Builtin {
+            symbol: "sharp_header",
+            parameters: &[Type::Mixed, Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
         _ => None,
     }
 }
