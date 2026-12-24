@@ -9441,7 +9441,7 @@ fn numbered_class(n: usize) -> (String, String) {
     )
 }
 
-/// After each of 12 edits of a project of 60 classes, a build over the last build's answers gives the errors and the
+/// After each of 14 edits of a project of 60 classes, a build over the last build's answers gives the errors and the
 /// compiled files of a first build, byte for byte.
 #[test]
 fn each_edit_of_60_classes_gives_the_errors_and_compiled_files_of_a_first_build() {
@@ -9453,6 +9453,7 @@ fn each_edit_of_60_classes_gives_the_errors_and_compiled_files_of_a_first_build(
     files.push(("app/Base.sharp".to_owned(), base.to_owned()));
     files.push(("app/Other.sharp".to_owned(), other.to_owned()));
     files.push(("app/Sum.sharp".to_owned(), lawful.to_owned()));
+    files.push(("app/Joined.sharp".to_owned(), "namespace App;\n\npublic class Zed\n{\n}\n".to_owned()));
     let given: Vec<(&str, &str)> = files.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
     let directory = lawful_project(&given);
     let root = directory.path();
@@ -9484,12 +9485,43 @@ fn each_edit_of_60_classes_gives_the_errors_and_compiled_files_of_a_first_build(
         // A renamed method, which its caller still calls.
         ("app/C9.sharp".into(), Some(code(9).replace("int value(", "int worth("))),
     ];
+    // Each file of the thirteenth edit names one thing no file declares yet, and the fourteenth declares all six.
+    let user = |name: &str, imports: &str, member: &str| {
+        let code = format!("namespace App;\n\n{imports}public class {name}\n{{\n    {member}\n}}\n");
+        (format!("app/{name}.sharp"), Some(code))
+    };
+    let class = |name: &str, member: &str| format!("namespace App;\n\npublic class {name}\n{{\n    {member}\n}}\n");
+    let php = |namespace: &str, declaration: &str| {
+        Some(format!("<?php\n\nnamespace App\\{namespace};\n\n{declaration}\n"))
+    };
+    let one = "public static int value() => 1;";
+    let users = vec![
+        user("Calls", "", "public static int value() => Called.value();"),
+        user("Reads", "", "public static int value() => Held.limit;"),
+        user("Proves", "", "law holds(int x) => Proved.value() == 1;"),
+        user("Helps", "import App.Tools;\n\n", "public static int value() => Tools.helper();"),
+        user("Limits", "import App.Bounds;\n\n", "public static int value() => Bounds.LIMIT;"),
+        user("Joins", "", "public static int value() => Joined.value();"),
+    ];
+    let declarations = vec![
+        ("app/Called.sharp".to_owned(), Some(class("Called", one))),
+        ("app/Held.sharp".to_owned(), Some(class("Held", "public const int limit = 1;"))),
+        ("app/Proved.sharp".to_owned(), Some(class("Proved", one))),
+        ("app/Tools/functions.php".to_owned(), php("Tools", "function helper(): int { return 1; }")),
+        ("app/Bounds/constants.php".to_owned(), php("Bounds", "const LIMIT = 1;")),
+        // A class written into a file that declared another one.
+        ("app/Joined.sharp".to_owned(), Some(class("Joined", one))),
+    ];
+    let edits = edits.into_iter().map(|edit| vec![edit]).chain([users, declarations]);
     compile_counting_analyzed(root);
 
-    for (number, (name, edit)) in edits.into_iter().enumerate() {
-        match edit {
-            Some(contents) => write(root, &name, &contents),
-            None => std::fs::remove_file(root.join(&name)).unwrap(),
+    for (number, files) in edits.enumerate() {
+        let name = files[0].0.clone();
+        for (name, edit) in files {
+            match edit {
+                Some(contents) => write(root, &name, &contents),
+                None => std::fs::remove_file(root.join(&name)).unwrap(),
+            }
         }
         let (reported, _) = compile_counting_analyzed(root);
         let compiled = compiled_files(root);
@@ -9500,7 +9532,7 @@ fn each_edit_of_60_classes_gives_the_errors_and_compiled_files_of_a_first_build(
         std::fs::remove_dir_all(root.join(".sharp")).unwrap();
         std::fs::rename(root.join(".sharp-saved"), root.join(".sharp")).unwrap();
 
-        assert_eq!(reported, expected_errors, "the errors after edit {number}, of {name}");
-        assert!(compiled == expected_files, "the compiled files after edit {number}, of {name}");
+        assert_eq!(reported, expected_errors, "the errors after edit {number}, from {name}");
+        assert!(compiled == expected_files, "the compiled files after edit {number}, from {name}");
     }
 }

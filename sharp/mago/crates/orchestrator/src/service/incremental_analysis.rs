@@ -3970,20 +3970,26 @@ impl IncrementalAnalysisService {
                         }),
                 ),
             );
-            // A name no file declares is referenced in lowercase, as a plain PHP class is found in any case, so a type
-            // declared or removed changes its lowercase name too.
-            let types = |signatures: &CodebaseMetadata| -> WordSet {
+            // A name no file declares is referenced in lowercase, as a plain PHP class is found in any case, so a
+            // declaration added or removed changes its lowercase name too, and the name of each namespace it is in,
+            // which a file may have read as a class that didn't exist.
+            let declarations = |signatures: &CodebaseMetadata| -> HashSet<(mago_word::Word, bool)> {
                 let nodes = signatures.file_signatures.values().flat_map(|file| &file.ast_nodes);
 
-                nodes.filter(|node| !node.is_function).map(|node| node.name).collect()
+                nodes.map(|node| (node.name, node.is_function)).collect()
             };
-            diff.extend(
-                CodebaseDiff::new().with_changed(
-                    types(&old_sigs)
-                        .symmetric_difference(&types(&new_sigs))
-                        .map(|name| (mago_word::ascii_lowercase_word(name.as_bytes()), mago_word::empty_word())),
-                ),
-            );
+            let (before, after) = (declarations(&old_sigs), declarations(&new_sigs));
+            diff.extend(CodebaseDiff::new().with_changed(before.symmetric_difference(&after).flat_map(
+                |(name, is_function)| {
+                    let bytes = name.as_bytes();
+                    let namespaces = (0..bytes.len()).filter(|end| bytes[*end] == b'\\').map(|end| &bytes[..end]);
+
+                    namespaces
+                        .chain((!is_function).then_some(bytes))
+                        .map(|name| (mago_word::ascii_lowercase_word(name), mago_word::empty_word()))
+                        .collect::<Vec<_>>()
+                },
+            )));
             diff
         };
 
