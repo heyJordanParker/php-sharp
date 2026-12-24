@@ -525,9 +525,9 @@ fn release(value: Slot) {
 /// A `Map` or a `Set`, one pointer as a `List` is, whose keys and values compiled code knows the types of.
 #[repr(transparent)]
 #[derive(Debug, Clone)]
-pub struct Table(Reference);
+pub struct Keyed(Reference);
 
-impl Table {
+impl Keyed {
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
@@ -607,8 +607,8 @@ pub unsafe extern "C" fn sharp_table_new(
     count: usize,
     text: bool,
     counted: bool,
-) -> Table {
-    let mut table = Table::new(counted);
+) -> Keyed {
+    let mut table = Keyed::new(counted);
     for index in 0..count {
         // SAFETY: the caller's contract above.
         let key = unsafe { keys.add(index).read() };
@@ -622,7 +622,7 @@ pub unsafe extern "C" fn sharp_table_new(
 
 /// The slot of the key's value, or null when the table has no such key.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_find(table: &Table, key: i64, text: bool) -> *const Slot {
+pub extern "C" fn sharp_table_find(table: &Keyed, key: i64, text: bool) -> *const Slot {
     table.find(&borrowed(text, key)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
@@ -632,7 +632,7 @@ pub extern "C" fn sharp_table_find(table: &Table, key: i64, text: bool) -> *cons
 ///
 /// `value` points at a slot, or is null for a `Set`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_table_put(table: &mut Table, key: i64, text: bool, value: *const Slot) -> bool {
+pub unsafe extern "C" fn sharp_table_put(table: &mut Keyed, key: i64, text: bool, value: *const Slot) -> bool {
     // SAFETY: the caller's contract above.
     let value = if value.is_null() { [0; 2] } else { unsafe { value.read() } };
 
@@ -640,7 +640,7 @@ pub unsafe extern "C" fn sharp_table_put(table: &mut Table, key: i64, text: bool
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_remove(table: &mut Table, key: i64, text: bool) -> bool {
+pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) -> bool {
     table.remove(&borrowed(text, key))
 }
 
@@ -651,7 +651,7 @@ pub extern "C" fn sharp_table_clear(table: &mut Table) {
 
 /// The `List` of the keys, in the order they were added.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_keys(table: &Table, text: bool) -> Reference {
+pub extern "C" fn sharp_table_keys(table: &Keyed, text: bool) -> Reference {
     if text {
         let keys = table.iter().filter_map(|(key, _)| match key {
             Key::Text(text) => Some(text.0.clone()),
@@ -670,7 +670,7 @@ pub extern "C" fn sharp_table_keys(table: &Table, text: bool) -> Reference {
 
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_values(table: &Table, size: usize) -> Reference {
+pub extern "C" fn sharp_table_values(table: &Keyed, size: usize) -> Reference {
     let values = table.iter().map(|(_, value)| *value);
     if table.entries().counted {
         let values = values.filter_map(|value| {

@@ -6,9 +6,9 @@ use std::mem::ManuallyDrop;
 use crate::console;
 use crate::number::float_text;
 use crate::value::Key;
+use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
-use crate::value::Table;
 use crate::value::Text;
 
 /// Writes the value of an example's line to standard output, as a record.
@@ -152,7 +152,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
         }
         [b'S', element @ ..] => {
             // SAFETY: a `Set` is a `Table`.
-            let table = unsafe { read::<ManuallyDrop<Table>>(value) };
+            let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
             out.extend_from_slice(b"array (\n");
             for (index, (key, _)) in table.iter().enumerate() {
                 entry(&index.to_string().into_bytes(), indent, out);
@@ -164,7 +164,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
         }
         [b'M', key_shape, held @ ..] => {
             // SAFETY: a `Map` is a `Table`.
-            let table = unsafe { read::<ManuallyDrop<Table>>(value) };
+            let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
             out.extend_from_slice(b"array (\n");
             for (key, slot) in table.iter() {
                 let mut name = Vec::new();
