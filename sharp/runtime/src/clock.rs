@@ -68,6 +68,7 @@ pub fn getrusage(who: i64) -> Option<Array> {
     }
     // SAFETY: a zeroed rusage is one, and getrusage filled it.
     let used = unsafe { used.assume_init() };
+    #[cfg_attr(target_os = "linux", expect(clippy::useless_conversion, reason = "tv_usec is an i64 only on Linux"))]
     let values = [
         used.ru_oublock,
         used.ru_inblock,
