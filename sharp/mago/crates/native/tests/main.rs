@@ -346,6 +346,80 @@ class Words
     Ok(())
 }
 
+#[test]
+fn a_package_s_calls_through_an_interface_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Named
+{
+    public function name(): string;
+}
+
+interface Shape extends Named
+{
+    public function area(int $scale = 1): int;
+}
+
+final class Square implements Shape
+{
+    public function __construct(private int $side) {}
+
+    public function name(): string
+    {
+        return 'square';
+    }
+
+    public function area(int $scale = 1): int
+    {
+        return $this->side * $this->side * $scale;
+    }
+}
+
+final class Line implements Shape
+{
+    public function name(): string
+    {
+        return 'line';
+    }
+
+    public function area(int $scale = 1): int
+    {
+        return $scale;
+    }
+}
+
+class Shapes
+{
+    private static function read(Shape $shape): string
+    {
+        return $shape->name() . $shape->area() . '/' . $shape->area(3);
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = self::read(new Square(4)) . ' ' . self::read(new Line());
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Shapes.php", &source[..])], b"Shapes", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "square16/48 line1/3\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
