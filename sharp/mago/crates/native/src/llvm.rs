@@ -139,6 +139,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
             context.ptr_type(AddressSpace::default()).into()
         }
+        Type::Mixed => context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false).into(),
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
                 Type::MaybeInt => context.i64_type().into(),
@@ -149,6 +150,20 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         }
     }
 }
+
+/// Whether a value is a PHP value of any type, the one struct of two words.
+fn is_mixed(value: BasicValueEnum<'_>) -> bool {
+    let BasicValueEnum::StructValue(held) = value else {
+        return false;
+    };
+
+    held.get_type()
+        .get_field_type_at_index(1)
+        .is_some_and(|kind| matches!(kind, BasicTypeEnum::IntType(integer) if integer.get_bit_width() == 64))
+}
+
+/// The least tag of a value of any type that is a counted object, as sharp/runtime writes it.
+const COUNTED_TAG: u64 = 4;
 
 /// The functions of sharp/runtime a program calls.
 #[derive(Clone, Copy)]
@@ -595,7 +610,18 @@ impl<'context, 'module> Counting<'context, 'module> {
             pointer.const_null()
         };
         for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
-            if kind.is_counted() {
+            if kind == Type::Mixed {
+                let integer = self.context.i64_type();
+                let slot = builder.build_struct_gep(object, held, index, "")?;
+                let value = builder.build_load(value_type(self.context, kind), slot, "")?.into_struct_value();
+                let word = builder.build_extract_value(value, 0, "")?.into_int_value();
+                let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
+                let first = integer.const_int(COUNTED_TAG, false);
+                let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
+                let word = builder.build_int_to_ptr(word, pointer, "")?;
+                let field = builder.build_select(counted, word, pointer.const_null(), "")?;
+                builder.build_call(self.release, &[field.into()], "")?;
+            } else if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
                 builder.build_call(self.release, &[field.into()], "")?;
@@ -658,7 +684,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             if kind.is_counted() {
                 if parameter.is_none() {
-                    let nothing = self.context.ptr_type(AddressSpace::default()).const_null();
+                    let nothing = value_type(self.context, *kind).const_zero();
                     self.builder.build_store(local, nothing)?;
                 }
                 self.objects.push(local);
@@ -669,6 +695,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_store(local, parameter)?;
         }
         if function.asynchronous {
+            // An `Async` holds each value in one word.
+            if function.returns == Some(Type::Mixed) || function.locals[..function.parameters].contains(&Type::Mixed) {
+                return Err(Failure::new("an `async` method that takes or gives an `Any`"));
+            }
             let given: Vec<(PointerValue<'context>, Type)> = self.locals[..function.parameters]
                 .iter()
                 .copied()
@@ -1126,7 +1156,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Holds `value`, an object or not, until the code that consumes it, so a throw before that releases it.
     fn keep(&mut self, value: BasicValueEnum<'context>) {
-        if value.is_pointer_value() {
+        if value.is_pointer_value() || is_mixed(value) {
             self.kept.push(value);
         }
     }
@@ -1302,9 +1332,63 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.release(value)?;
             return Ok(missing);
         }
+        if is_mixed(value) {
+            // The tag of null is 0.
+            let [_, tag] = self.words(value)?;
+            let missing = self.builder.build_int_compare(IntPredicate::EQ, tag, tag.get_type().const_zero(), "")?;
+            self.release(value)?;
+            return Ok(missing);
+        }
         let there = self.builder.build_extract_value(value.into_struct_value(), 1, "")?.into_int_value();
 
         Ok(self.builder.build_not(there, "")?)
+    }
+
+    /// The object a value holds: a reference itself, and the one a value of any type is when its tag says so, or null.
+    fn counted(&self, value: BasicValueEnum<'context>) -> Result<Option<PointerValue<'context>>, Failure> {
+        if let BasicValueEnum::PointerValue(object) = value {
+            return Ok(Some(object));
+        }
+        if !is_mixed(value) {
+            return Ok(None);
+        }
+        let integer = self.context.i64_type();
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let [word, tag] = self.words(value)?;
+        let first = integer.const_int(COUNTED_TAG, false);
+        let counted = self.builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
+        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
+
+        Ok(Some(self.builder.build_select(counted, object, pointer.const_null(), "")?.into_pointer_value()))
+    }
+
+    /// The two words of a value of any type.
+    fn words(&self, value: BasicValueEnum<'context>) -> Result<[IntValue<'context>; 2], Failure> {
+        let held = value.into_struct_value();
+        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+
+        Ok([word, tag])
+    }
+
+    /// A value of the type as one of any type, which takes its holder.
+    fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+        let integer = self.context.i64_type();
+        let value = self.value(value)?;
+        let (word, tag) = match kind {
+            Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
+            Type::Int => (value.into_int_value(), 2),
+            Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
+            Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
+            Type::Object => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 2),
+            Type::Mixed => return Ok(value),
+            _ => return Err(Failure::new("a value of this type is no PHP value")),
+        };
+        let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
+        let held = self.builder.build_insert_value(empty, word, 0, "")?;
+        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
+
+        Ok(held.into_struct_value().into())
     }
 
     /// Whether two `T?`s are both null or hold equal values. A null one holds zero.
@@ -1857,6 +1941,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 values
             }
             Expression::Null(kind) => value_type(self.context, *kind).const_zero(),
+            Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Some(value) => {
                 let value = self.value(value)?;
                 self.some(value)?
@@ -1999,8 +2084,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
-                        return Err(Failure::new("an operator on collections, functions or an `Async`"));
+                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Mixed => {
+                        return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
@@ -2110,17 +2195,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn retain(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        // The only values that are pointers are objects.
-        if value.is_pointer_value() {
-            self.builder.build_call(self.counting.retain, &[value.into()], "")?;
+        if let Some(object) = self.counted(value)? {
+            self.builder.build_call(self.counting.retain, &[object.into()], "")?;
         }
 
         Ok(())
     }
 
     fn release(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        if value.is_pointer_value() {
-            self.builder.build_call(self.counting.release, &[value.into()], "")?;
+        if let Some(object) = self.counted(value)? {
+            self.builder.build_call(self.counting.release, &[object.into()], "")?;
         }
 
         Ok(())
@@ -2128,8 +2212,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Writes `value`, whose holder the slot becomes, and releases the object the slot held.
     fn store(&self, slot: PointerValue<'context>, value: BasicValueEnum<'context>) -> Result<(), Failure> {
-        let held =
-            if value.is_pointer_value() { Some(self.builder.build_load(value.get_type(), slot, "")?) } else { None };
+        let held = if value.is_pointer_value() || is_mixed(value) {
+            Some(self.builder.build_load(value.get_type(), slot, "")?)
+        } else {
+            None
+        };
         self.builder.build_store(slot, value)?;
         if let Some(held) = held {
             self.release(held)?;
@@ -2139,9 +2226,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release_locals(&self) -> Result<(), Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
         for local in &self.objects {
-            let held = self.builder.build_load(pointer, *local, "")?;
+            let kind: BasicTypeEnum<'context> = local
+                .as_instruction()
+                .and_then(|alloca| alloca.get_allocated_type().ok())
+                .ok_or(Failure::new("a local is no alloca"))?;
+            let held = self.builder.build_load(kind, *local, "")?;
             self.release(held)?;
         }
 
