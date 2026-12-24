@@ -2448,7 +2448,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn square_root(&self, operand: FloatValue<'context>) -> Result<FloatValue<'context>, Failure> {
         let missing = || Failure::new("LLVM lacks the square root intrinsic");
         let declared = Intrinsic::find("llvm.sqrt")
-            .and_then(|found| found.get_declaration(&self.module, &[operand.get_type().into()]))
+            .and_then(|found| found.get_declaration(self.module, &[operand.get_type().into()]))
             .ok_or_else(missing)?;
         let call = self.builder.build_call(declared, &[operand.into()], "")?;
 

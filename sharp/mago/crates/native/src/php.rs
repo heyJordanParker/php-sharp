@@ -30,8 +30,10 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
-/// The functions of the static method `method` of the class `class` of the PHP file, and of each static method of the
-/// class it calls. The method is the first of them, at `first`, and the others follow it.
+/// The functions of the static method `method` of the class `class` of the PHP file.
+///
+/// Each static method of the class it calls is one too. The method is the first of them, at `first`, and the others
+/// follow it.
 ///
 /// # Errors
 ///
