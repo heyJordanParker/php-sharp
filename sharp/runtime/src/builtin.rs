@@ -1,6 +1,14 @@
-//! PHP's functions as compiled code calls them, by C's calling convention.
+//! PHP's functions as compiled code calls them, by C's calling convention. A `string` a function takes stays its
+//! caller's.
 
+use std::mem::ManuallyDrop;
+
+use crate::base64;
 use crate::math;
+use crate::number;
+use crate::string;
+use crate::url;
+use crate::value::Text;
 
 /// The functions of one float that give one.
 macro_rules! of_one_float {
@@ -56,4 +64,66 @@ pub extern "C" fn sharp_is_nan(value: f64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_pow(base: f64, exponent: f64) -> f64 {
     base.powf(exponent)
+}
+
+/// The functions of one `string` that give a new one.
+macro_rules! of_one_string {
+    ($($symbol:ident $function:path,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(text: ManuallyDrop<Text>) -> Text {
+            Text::new($function(&text))
+        }
+    )* };
+}
+
+of_one_string! {
+    sharp_base64_encode base64::base64_encode,
+    sharp_bin2hex string::bin2hex,
+    sharp_rawurldecode url::rawurldecode,
+    sharp_rawurlencode url::rawurlencode,
+    sharp_strtolower string::strtolower,
+    sharp_strtoupper string::strtoupper,
+    sharp_ucfirst string::ucfirst,
+}
+
+/// The functions of one `string` that give an int.
+macro_rules! int_of_a_string {
+    ($($symbol:ident $function:path,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(text: ManuallyDrop<Text>) -> i64 {
+            $function(&text)
+        }
+    )* };
+}
+
+int_of_a_string! {
+    sharp_crc32 string::crc32,
+    sharp_ord string::ord,
+    sharp_strlen string::strlen,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
+    number::intval(&text, 10)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_numeric(text: ManuallyDrop<Text>) -> bool {
+    number::is_numeric(&text)
+}
+
+/// The questions one `string` answers of another.
+macro_rules! of_two_strings {
+    ($($symbol:ident $function:path,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(text: ManuallyDrop<Text>, part: ManuallyDrop<Text>) -> bool {
+            $function(&text, &part)
+        }
+    )* };
+}
+
+of_two_strings! {
+    sharp_str_contains string::str_contains,
+    sharp_str_ends_with string::str_ends_with,
+    sharp_str_starts_with string::str_starts_with,
 }

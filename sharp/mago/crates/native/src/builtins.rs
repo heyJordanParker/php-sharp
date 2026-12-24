@@ -14,6 +14,8 @@ pub(crate) struct Builtin {
 
 pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
     const FLOAT: &[Type] = &[Type::Float];
+    const TEXT: &[Type] = &[Type::Text];
+    const TEXTS: &[Type] = &[Type::Text, Type::Text];
     let (symbol, parameters, returns): (_, &[Type], _) = match name {
         b"abs" => ("sharp_abs_float", FLOAT, Type::Float),
         b"acos" => ("sharp_acos", FLOAT, Type::Float),
@@ -32,6 +34,21 @@ pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
         b"sin" => ("sharp_sin", FLOAT, Type::Float),
         b"sqrt" => ("sharp_sqrt", FLOAT, Type::Float),
         b"tan" => ("sharp_tan", FLOAT, Type::Float),
+        b"base64_encode" => ("sharp_base64_encode", TEXT, Type::Text),
+        b"bin2hex" => ("sharp_bin2hex", TEXT, Type::Text),
+        b"crc32" => ("sharp_crc32", TEXT, Type::Int),
+        b"intval" => ("sharp_intval", TEXT, Type::Int),
+        b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
+        b"ord" => ("sharp_ord", TEXT, Type::Int),
+        b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
+        b"rawurlencode" => ("sharp_rawurlencode", TEXT, Type::Text),
+        b"str_contains" => ("sharp_str_contains", TEXTS, Type::Bool),
+        b"str_ends_with" => ("sharp_str_ends_with", TEXTS, Type::Bool),
+        b"str_starts_with" => ("sharp_str_starts_with", TEXTS, Type::Bool),
+        b"strlen" => ("sharp_strlen", TEXT, Type::Int),
+        b"strtolower" => ("sharp_strtolower", TEXT, Type::Text),
+        b"strtoupper" => ("sharp_strtoupper", TEXT, Type::Text),
+        b"ucfirst" => ("sharp_ucfirst", TEXT, Type::Text),
         _ => return None,
     };
 

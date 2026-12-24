@@ -2047,8 +2047,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let signature = value_type(self.context, *returns).fn_type(&parameters, false);
                     self.module.add_function(symbol, signature, None)
                 });
-                let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
-                let call = self.builder.build_call(function, &arguments, "")?;
+                let passed: Vec<BasicMetadataValueEnum<'context>> = arguments.iter().copied().map(Into::into).collect();
+                let call = self.builder.build_call(function, &passed, "")?;
+                // The function reads each `string` it takes and keeps none.
+                for argument in arguments {
+                    self.release(argument)?;
+                }
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::IntToFloat(value) => {
