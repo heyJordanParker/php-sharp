@@ -55,11 +55,7 @@ impl JsonError {
 ///
 /// # Errors
 ///
-/// Returns the error where PHP returns false.
-///
-/// # Panics
-///
-/// Panics for an object, which needs its class's properties.
+/// Returns the error where PHP returns false, and for an object of a class compiled code describes none of.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
     let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
@@ -160,8 +156,12 @@ impl Encoder {
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         let base = object.object().cast::<u8>();
-        // SAFETY: the object holds a value of the field's shape at its offset.
-        let held = |field: &DescribedField| unsafe { boxed(base.add(field.offset), field.shape.get()) };
+        let held = |field: &DescribedField| {
+            // SAFETY: the offset is of a slot the object has.
+            let at = unsafe { base.add(field.offset) };
+            // SAFETY: the slot holds a value of the field's shape.
+            unsafe { boxed(at, field.shape.get()) }
+        };
         if class.value != 0 {
             return match fields.first() {
                 Some(field) => self.value(&held(field)),
@@ -383,10 +383,6 @@ impl Encoder {
             self.out.push(digits[usize::from((unit >> shift) & 0xF)]);
         }
     }
-}
-
-fn object() -> ! {
-    panic!("encoding an object needs its class's properties")
 }
 
 /// The bytes a JSON string holds as they are under every flag.
