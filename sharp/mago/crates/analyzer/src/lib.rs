@@ -72,6 +72,7 @@ mod async_lambda;
 
 pub use async_lambda::ASYNC_PARAMETER;
 mod async_safety;
+mod check_runs_app;
 mod common;
 mod context;
 mod exception_names;
@@ -258,6 +259,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
             effects::check::check_uses(&mut context, &block_context, &mut artifacts, program);
             readonly_types::check_readonly_types(&mut context, program);
             visibility::check_test_file_classes(&mut context);
+            check_runs_app::check_runs_app(&mut context, program);
             visibility::check_dev_package_classes(&mut context, program);
             statement::function_like::write_only_local::check_write_only_locals(&mut context, program);
             statement::function_like::unowned_disposable::check_unowned_disposables(&mut context, &artifacts, program);

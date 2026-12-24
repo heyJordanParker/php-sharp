@@ -921,7 +921,7 @@ public int count { get; didSet => this.touch(); } = 0;            // compile err
 
 ### 6.3 Typed property references
 
-`nameof(Order.total)` names a property, a field or a method that `Order` declares or inherits, instance or static, readable where `nameof` is written, and gives its name as a string. The reference is typed, and the checker rejects a misspelled or removed member wherever it is used. It sits beside `typeof(Order)` (section 25).
+`nameof(Order.total)` names a property, a field or a method that `Order` declares or inherits, instance or static, readable where `nameof` is written, and gives its name as a string. It names a case of an enum the same way, as `nameof(Audience.Owner)` is `"Owner"`. The reference is typed, and the checker rejects a misspelled or removed member wherever it is used. It sits beside `typeof(Order)` (section 25).
 
 **`nameof(Order.total)` has the type `keyof Order`,** the names of `Order`'s readable members (section 11). A `keyof Order` is a `string`, so it goes wherever a string goes: a `string` parameter, a template, a `Map` key and `==`. A `keyof Order` parameter takes only a member name, so a raw string is refused, and a typo fails the build where the name is written:
 
@@ -959,7 +959,7 @@ import Illuminate.Database.Eloquent.Model;
 ```csharp
 nameof(OrdersController.index);    // "index"
 nameof(OrdersController.show);     // "show"
-nameof(OrdersController.indx);     // compile error: OrdersController declares or inherits no property, field or method indx
+nameof(OrdersController.indx);     // compile error: OrdersController declares or inherits no property, field, method or enum case indx
 nameof(OrdersController.audit);    // compile error: audit is private, so nameof can't name it here
 nameof(Model.save);                // "save": a method of a plain PHP class
 ```
