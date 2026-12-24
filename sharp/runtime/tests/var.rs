@@ -1,6 +1,11 @@
+use sharp_runtime::console::ob_get_clean;
+use sharp_runtime::console::ob_start;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::value::Key;
+use sharp_runtime::value::Text;
 use sharp_runtime::var::serialize;
+use sharp_runtime::var::var_dump;
 use sharp_runtime::var::var_export;
 
 fn nested() -> Mixed {
@@ -17,4 +22,19 @@ fn serialize_writes_phps_stored_form() {
 fn var_export_writes_phps_code() {
     let written = "array (\n  0 => true,\n  1 => \n  array (\n    0 => 1.0,\n    1 => NULL,\n  ),\n  2 => 'a\\\'' . \"\\0\" . '',\n)";
     assert_eq!(var_export(&nested(), true), Some(written.as_bytes().to_vec()));
+}
+
+#[test]
+fn var_dump_writes_each_type_as_php_does() {
+    let mut array = Array::new();
+    array.insert(Key::Text(Text::new(b"x".to_vec())), Mixed::Array(Array::list([Mixed::text(b"a\0b")])));
+    array.insert(Key::Word(5), Mixed::Float(1.0));
+    array.insert(Key::Word(6), Mixed::Array(Array::new()));
+    array.insert(Key::Word(7), Mixed::Bool(false));
+    array.insert(Key::Word(8), Mixed::Null);
+    ob_start();
+    var_dump(&Mixed::Array(array));
+    let written = "array(5) {\n  [\"x\"]=>\n  array(1) {\n    [0]=>\n    string(3) \"a\0b\"\n  }\n  [5]=>\n  float(1)\n\
+                   \x20 [6]=>\n  array(0) {\n  }\n  [7]=>\n  bool(false)\n  [8]=>\n  NULL\n}\n";
+    assert_eq!(ob_get_clean(), Some(written.as_bytes().to_vec()));
 }
