@@ -38,6 +38,7 @@ use mago_syntax::cst::Literal;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
@@ -332,6 +333,18 @@ impl Body {
 }
 
 type Value = (mir::Expression, Type);
+
+/// Whether the code names `$this`, or `parent`, which calls on it.
+fn reads_this(node: Node<'_, '_>) -> bool {
+    let mut reads = match node {
+        Node::DirectVariable(variable) => variable.name == b"$this",
+        Node::StaticMethodCall(_) => true,
+        _ => false,
+    };
+    node.visit_children(&mut |child| reads |= reads_this(child));
+
+    reads
+}
 
 /// Whether no path runs past the statements.
 fn ends(statements: &[mir::Statement]) -> bool {
@@ -1721,9 +1734,6 @@ impl<'program> Front<'program> {
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
             Expression::Call(Call::Method(call)) => {
-                if !body.unset.is_empty() {
-                    return self.refuse(expression, "A call before every property is set");
-                }
                 let (object, class) = self.object(body, call.object)?;
                 (Some(object), class, &call.method, &call.argument_list)
             }
@@ -1785,6 +1795,13 @@ impl<'program> Front<'program> {
             && !above
             && !is_private(method)
             && (self.classes[held].class.is_none() || method.is_abstract() || self.overridden(class, name.value));
+        // A method called on `$this` while a property is unset must not read `$this`, or it could read that property.
+        if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
+            && !body.unset.is_empty()
+            && (by_object || reads_this(Node::Method(method)))
+        {
+            return self.refuse(expression, "A call before every property is set");
+        }
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {
             let slot = self.slot_of(held, name.value);
