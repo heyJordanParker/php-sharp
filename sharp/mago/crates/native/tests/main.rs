@@ -90,12 +90,9 @@ class Integer
 }
 ";
     let count = Expression::Call(FunctionId(1), vec![int(100_000)]);
-    let main = main_of(
-        vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))],
-        Vec::new(),
-    );
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
     let mut functions = vec![main];
-    functions.extend(mago_native::php::lower("Integer.php", source, b"Integer", b"primesBelow", 1)?);
+    functions.extend(mago_native::php::lower(&[("Integer.php", &source[..])], b"Integer", b"primesBelow", 1)?);
 
     let program = Program { classes: Vec::new(), functions, main: FunctionId(0) };
 
@@ -106,6 +103,63 @@ class Integer
     assert_eq!(String::from_utf8(output.stdout)?, "9592\n");
     assert_eq!(String::from_utf8(interpreted)?, "9592\n");
     assert_eq!(status, 0);
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_function_over_a_php_array_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let package = br"<?php
+
+namespace Vendor\Statistics;
+
+class Distribution
+{
+    public static function frequency(array $values): array
+    {
+        $frequencies = array();
+        foreach ($values as $value) {
+            if (!isset($frequencies[$value])) {
+                $frequencies[$value] = 1;
+            } else {
+                $frequencies[$value]++;
+            }
+        }
+        return $frequencies;
+    }
+}
+";
+    let driver = br"<?php
+
+class Driver
+{
+    public static function run(int $turns): int
+    {
+        $names = ['alpha', 'beta', 'gamma', 'delta', '7'];
+        $values = [];
+        for ($i = 0; $i < 60; $i++) {
+            $values[] = $names[$i * $i % 5] . ($i % 3);
+        }
+        $total = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            foreach (Distribution::frequency($values) as $word => $count) {
+                $total += (int) $count * \strlen((string) $word) + \count($values);
+            }
+        }
+        return $total;
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(3)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let mut functions = vec![main];
+    let sources = [("Distribution.php", &package[..]), ("Driver.php", &driver[..])];
+    functions.extend(mago_native::php::lower(&sources, b"Driver", b"run", 1)?);
+
+    let output = run(&Program { classes: Vec::new(), functions, main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "2340\n");
+    assert!(output.status.success());
 
     Ok(())
 }
