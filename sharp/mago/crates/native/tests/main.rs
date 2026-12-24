@@ -687,6 +687,49 @@ class Picker
     Ok(())
 }
 
+#[test]
+fn a_package_s_calls_of_the_runtime_s_php_functions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "<?php
+
+class Text
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $parts = preg_split('/[ ,]+/', 'a, b c,d');
+            $out = (string) count($parts) . ' ' . preg_replace('/c/', 'C', 'abc') . ' ' . (string) preg_match('/b+/', 'abbb');
+            $out .= ' ' . dirname('/a/b/c.txt') . ' ' . basename('/a/b/c.txt', '.txt') . ' ' . strtr('abc', 'ab', 'xy');
+            $out .= ' ' . md5('x') . ' ' . (string) array_sum([1, 2, 3]) . ' ' . gettype($out) . ' ' . serialize([1, 'a']);
+            ob_start();
+            $out .= ' ' . (string) ob_get_level() . ' ' . (string) ob_get_clean() . var_export([true, null], true);
+            $out .= ' ' . (string) mb_strlen('héllo') . ' ' . (string) version_compare('1.2', '1.10') . ' ' . (string) floor(2.5);
+            $out .= ' ' . (string) count(explode(',', 'a,b,c', 2)) . ' ' . (string) strpos('abab', 'a', 1);
+        }
+
+        return $out;
+    }
+}
+"
+        .as_bytes();
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Text.php", source)], b"Text", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    let expected = concat!(
+        "4 abC 1 /a/b c xyc 9dd4e461268c8034f5c8564e155c67a6 6 string a:2:{i:0;i:1;i:1;s:1:\"a\";} ",
+        "1 array (\n  0 => true,\n  1 => NULL,\n) 5 -1 2 2 2\n"
+    );
+    assert_eq!(String::from_utf8(output.stdout)?, expected);
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
