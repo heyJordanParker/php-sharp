@@ -540,7 +540,7 @@ impl<'program> Front<'program> {
             }
             // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
             let tables = self.fill_tables()?;
-            self.reach_by_name();
+            self.reach_by_name()?;
             if functions.len() == self.called.len() && tables.len() == self.used.len() {
                 break tables;
             }
@@ -631,9 +631,20 @@ impl<'program> Front<'program> {
     }
 
     /// Has every method a call by name can reach written, of each class that is used.
-    fn reach_by_name(&mut self) {
+    fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         if self.script || (self.named.is_empty() && !self.runs_text) {
-            return;
+            return Ok(());
+        }
+        // A check of a `private` or `protected` method follows each class's parent, so the table needs every one.
+        let mut place = 0;
+        while let Some(used) = self.used.get(place) {
+            let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
+            if used.statics.is_none()
+                && let Some(parent) = parent
+            {
+                self.use_class(parent)?;
+            }
+            place += 1;
         }
         for place in 0..self.used.len() {
             if self.used[place].statics.is_some() {
@@ -665,6 +676,8 @@ impl<'program> Front<'program> {
                 }
             }
         }
+
+        Ok(())
     }
 
     fn refuse<T>(&self, node: &impl HasSpan, construct: &'static str) -> Result<T, Unsupported> {
@@ -2348,19 +2361,36 @@ impl<'program> Front<'program> {
                 .collect();
             return Ok((mir::Expression::ArrayOf(cases), Some((Type::Array, None))));
         }
-        let Some((mut held, mut method)) = self.method_of(class, name.value) else {
+        // A method the caller cannot reach goes to `__call` or `__callStatic`, as one the class lacks does.
+        let reached = self.method_of(class, name.value).filter(|(held, method)| self.reaches(*held, method));
+        let magic = match reached {
+            Some(_) => None,
+            None => self.magic(body, class, receiver.is_some()),
+        };
+        let mut receiver = receiver;
+        let mut called = name.value;
+        let found = match magic {
+            Some((this, name, found)) => {
+                called = name;
+                if this {
+                    receiver = Some(mir::Expression::Local(mir::Local(0)));
+                }
+                Some(found)
+            }
+            None => self.method_of(class, name.value),
+        };
+        let Some((mut held, mut method)) = found else {
             return self.refuse(expression, "A call of a method the class does not declare");
         };
         let is_private = |method: &Method<'_>| method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
         // A private method of the class being written is the one its own methods call.
         if receiver.is_some()
-            && let Some(own) = self.find_method(self.class, name.value).filter(|own| is_private(own))
+            && let Some(own) = self.find_method(self.class, called).filter(|own| is_private(own))
             && self.closure(class).contains(&self.class)
         {
             (held, method) = (self.class, own);
         }
         let is_static = method.modifiers.iter().any(Modifier::is_static);
-        let mut receiver = receiver;
         // `parent::` and `self::` call an instance method on this object.
         if receiver.is_none() && !is_static && body.names.contains_key(b"$this".as_slice()) {
             if !above
@@ -2373,17 +2403,18 @@ impl<'program> Front<'program> {
         if is_static == receiver.is_some() {
             return self.refuse(expression, "A call of a static method on an object, or the reverse");
         }
-        let hidden = |m: &Modifier<'_>| matches!(m, Modifier::Private(_) | Modifier::Protected(_));
-        let related = self.closure(self.class).contains(&held) || self.closure(held).contains(&self.class);
-        if method.modifiers.iter().any(hidden) && !related {
+        if !self.reaches(held, method) {
             return self.refuse(expression, "A method PHP lets no other class call");
         }
         let (parameters, returns) = self.signature(held, method)?;
-        let arguments = self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?;
+        let arguments = match magic {
+            Some(_) => self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?,
+            None => self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?,
+        };
         let by_object = receiver.is_some()
             && !above
             && !is_private(method)
-            && (self.is_interface(held) || method.is_abstract() || self.overridden(class, name.value));
+            && (self.is_interface(held) || method.is_abstract() || self.overridden(class, called));
         // A method called on `$this` while a property is unset must not read `$this`, or it could read that property.
         if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
             && !body.unset.is_empty()
@@ -2393,21 +2424,72 @@ impl<'program> Front<'program> {
         }
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {
-            let slot = self.slot_of(held, name.value);
+            let slot = self.slot_of(held, called);
             return Ok((mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
             return self.refuse(expression, "A call of a method with no body");
         }
         // A parent constructor called on this object sets the parent's own properties.
-        if above && name.value.eq_ignore_ascii_case(CONSTRUCTOR) {
+        if above && called.eq_ignore_ascii_case(CONSTRUCTOR) {
             let set = self.use_class(held)?;
             let count = self.used[set.0].properties.len();
             body.unset.retain(|index| *index >= count);
         }
-        let function = self.function_of(held, name.value);
+        let function = self.function_of(held, called);
 
         Ok((mir::Expression::Call(function, arguments), returns))
+    }
+
+    /// Whether the class being written may call the method that `held` declares.
+    fn reaches(&self, held: usize, method: &Method<'_>) -> bool {
+        let hidden = |m: &Modifier<'_>| matches!(m, Modifier::Private(_) | Modifier::Protected(_));
+
+        !method.modifiers.iter().any(hidden)
+            || self.closure(self.class).contains(&held)
+            || self.closure(held).contains(&self.class)
+    }
+
+    /// The method PHP runs for a call the class does not take, its name, and whether it runs on `$this`, which a call
+    /// by a class of the caller's own inside an object does.
+    fn magic(
+        &self,
+        body: &Body,
+        class: usize,
+        object: bool,
+    ) -> Option<(bool, &'static [u8], (usize, &'program Method<'program>))> {
+        let this = !object
+            && body.names.contains_key(b"$this".as_slice())
+            && self.closure(self.class).contains(&class)
+            && self.method_of(class, b"__call").is_some();
+        let name: &'static [u8] = if object || this { b"__call" } else { b"__callStatic" };
+
+        Some((this, name, self.method_of(class, name)?))
+    }
+
+    /// The arguments of `__call` and `__callStatic`: the name the call wrote, then an array of its arguments.
+    fn packed(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        name: &[u8],
+        arguments: &[Argument<'_>],
+        parameters: &[Kind],
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let [called, passed] = parameters else {
+            return self.refuse(node, "A `__call` that does not take a name and an array");
+        };
+        let items = self
+            .arguments(arguments)?
+            .into_iter()
+            .map(|argument| Ok(mir::Item::Next(self.value_of(body, argument, Type::Mixed)?)))
+            .collect::<Result<_, _>>()?;
+        let given = |value, found: Type, wanted: Type| if wanted == Type::Mixed { boxed(found, value) } else { value };
+
+        Ok(vec![
+            given(mir::Expression::Text(name.to_vec()), Type::Text, called.0),
+            given(mir::Expression::ArrayOf(items), Type::Array, passed.0),
+        ])
     }
 
     /// Whether some class extends this one.
