@@ -37,6 +37,7 @@ use sharp_runtime::pcre;
 use sharp_runtime::random;
 use sharp_runtime::sort;
 use sharp_runtime::stream;
+use sharp_runtime::sort;
 use sharp_runtime::string;
 use sharp_runtime::url;
 use sharp_runtime::value::Key;
