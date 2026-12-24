@@ -2643,6 +2643,16 @@ mod tests {
         }
     }
 
+    /// What the server sends until it closes the connection. The close can reach the client a moment after what the
+    /// server wrote before it, so this waits for the close, up to 10 s.
+    fn until_close(client: &mut std::net::TcpStream) -> String {
+        client.set_nonblocking(false).expect("a blocking client");
+        client.set_read_timeout(Some(Duration::from_secs(10))).expect("a limit on the wait");
+        let mut bytes = Vec::new();
+        client.read_to_end(&mut bytes).expect("the server closes the connection");
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     fn status_line(received: &str) -> &str {
         received.lines().next().unwrap_or_default()
     }
@@ -2822,10 +2832,10 @@ mod tests {
             advance(129).await;
             let before = received(&mut client);
             advance(2).await;
-            let after = received(&mut client);
+            let after = until_close(&mut client);
 
             assert_eq!(before, (String::new(), false));
-            assert_eq!(after, (String::new(), true));
+            assert_eq!(after, "");
         });
     }
 
@@ -2839,10 +2849,10 @@ mod tests {
             advance(29).await;
             let before = received(&mut client);
             advance(2).await;
-            let (after, closed) = received(&mut client);
+            let after = until_close(&mut client);
 
             assert_eq!(before, (String::new(), false));
-            assert_eq!((status_line(&after), closed), ("HTTP/1.1 408 Request Timeout", true));
+            assert_eq!(status_line(&after), "HTTP/1.1 408 Request Timeout");
         });
     }
 
@@ -2858,10 +2868,10 @@ mod tests {
             advance(9).await;
             let before = received(&mut client);
             advance(2).await;
-            let (after, closed) = received(&mut client);
+            let after = until_close(&mut client);
 
             assert_eq!(before, (String::new(), false));
-            assert_eq!((status_line(&after), closed), ("HTTP/1.1 408 Request Timeout", true));
+            assert_eq!(status_line(&after), "HTTP/1.1 408 Request Timeout");
         });
     }
 
