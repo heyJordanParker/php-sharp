@@ -791,6 +791,21 @@ impl Array {
         }
     }
 
+    /// The key `$array[] =` takes next, which a sort keeps.
+    pub(crate) fn next_key(&self) -> Option<i64> {
+        match self.store() {
+            Store::List(_) => None,
+            Store::Table(table) => Some(table.next_key()),
+        }
+    }
+
+    /// Numbers the next `$array[] =` as the array these entries came from did.
+    pub(crate) fn keep_next_key(&mut self, next: i64) {
+        if let Store::Table(table) = self.own() {
+            table.set_next_key(next);
+        }
+    }
+
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (Key, Mixed)> {
         let (list, table) = match self.store() {
