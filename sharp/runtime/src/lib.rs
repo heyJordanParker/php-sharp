@@ -22,6 +22,7 @@ mod email;
 pub mod file;
 pub mod filter;
 pub mod format;
+pub mod functions;
 pub mod hash;
 pub mod json;
 pub mod math;
