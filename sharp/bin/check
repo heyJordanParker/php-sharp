@@ -2311,6 +2311,7 @@ pre_land_notes_only_the_commit_it_checked() {
   no_crate_version() { :; }
   no_build_id_below_root() { :; }
   workspace_hack() { :; }
+  linux_runtime_clippy() { :; }
   gate_pre_land
   if [[ $(git -C "$root" notes --ref=review show HEAD) != "Verified+1: sharp/bin/check pre-land" ]]; then
     echo "sharp/bin/check pre-land passed on a clean tree and wrote no note." >&2
