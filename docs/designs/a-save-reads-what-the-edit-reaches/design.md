@@ -22,7 +22,7 @@ On 12-23:
 
 - **"FULL coverage of any issue":** a save prints the errors a first build prints.
 
-**Where this falls short:** an edit that many files are checked again for, under `### Limits`.
+**Where this falls short:** a save that proves a law. It waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
 
 ## Related requests
 
@@ -36,14 +36,14 @@ On 12-12, on a check of every file after each save:
 
 This design follows the newer words. As today, a save keeps each answer with the hash of what it read, and no server stays alive. The first build uses no stored answer.
 
-- 11-23: "proving laws is no different from compilation for us."
+- 11-23: "proving laws is no different from compilation for us." "The goals apply to the entire time agents need for their code change to be validated. Not to PART of that."
 - 12-05: "agents shouldn't be *forced* to use copies of the application for parallel workers to work"
 - 12-11, on the first build: "3 seconds on THIS machine while having moderate load."
 - 12-11: `.sharp/` holds at most 800 MB. It holds 647 today.
 
 ## Problem
 
-An agent waits for the compiler after each edit. The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. One above a method takes 19.5 to 21.3 billion instructions and 1,180 MB.
+The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. An agent that puts one above a method waits for 19.5 to 21.3 billion instructions and 1,180 MB.
 
 ## Why
 
@@ -107,34 +107,28 @@ sharp build
 
 ### Limits
 
-A prototype of this store ran edits spread over the frozen project. Each row times the whole command on the test host, at a load of 6 to 15 on 20 cores.
+**Every save takes at most 0.25 s, 5 billion instructions and under 100 MB,** also one of the most used constructor.
+
+A prototype of this store ran 141 edits spread over the frozen project and that constructor. It asked single methods, once. Each number times the whole command on the test host, at a load of 3 to 8 on 20 cores.
 
 | Edits, median / nine in ten under | Seconds | Billion instructions | MB |
 | --- | --- | --- | --- |
-| 50 inside a method | 0.12 / 0.19 | 1.1 / 1.6 | 76 / 90 |
-| 91 of a signature | 0.14 / 0.26 | 1.2 / 1.9 | 79 / 112 |
-| the widest of those, 40 files | 0.28 | 5.3 | 222 |
-| the most used constructor, 523 files | 0.83 | 22.5 | 471 |
+| 50 inside a method | 0.11 / 0.12 | 1.2 / 1.3 | 62 / 73 |
+| 91 of a signature | 0.11 / 0.14 | 1.2 / 1.6 | 67 / 94 |
+| the most used constructor, 523 files | 0.36 | 6.4 | 181 |
+| an empty project | 0.02 | 0.2 | 29 |
 
-46 of the 50 and 64 of the 91 met all three limits. Today the last row takes 4.85 s, 92 billion and 1,300 MB.
+All 50 and 85 of the 91 met the three limits. The six missed on memory alone, at most 147 MB.
 
-| Part of a save | Seconds | Billion instructions | MB |
-| --- | --- | --- | --- |
-| Start, and looking at the files | 0.06 | 0.5 | 20 |
-| The questions | 0.10 | 3.3 | 65 |
-| Writing and printing | 0.04 | 0.4 | 10 |
-| The project's own checks | 0.05 | 0.8 | 5 |
+**What holds the memory:** the prototype reads each asked file's answers whole, and every thread keeps what it freed. In groups of 20, the 523 files took 119 MB, and each later group took less. So a save needs nothing of the first file at the last one. The build reads only the asked methods' rows, frees each group, and uses at most 8 threads.
 
-- **These limits hold for every edit inside a method,** and for a signature that up to 4 files use. Those are nine in ten of 21,749 members.
-- **For a wider signature** the last two rows are the limits: the first for up to 42 files, 99 in 100 members, the second for the rest.
-- **A law to prove** adds 0.4 s today, most of it Lean's start, which has its own task.
-- **An empty project:** 0.04 s and 61 MB, 24 of them the library's answers read whole. The limit is 50.
+**The widest edit is just over.** Reading, joining and writing whole answers took 1.6 billion and 0.10 s of it, which go in the build. The compiled code of its 547 methods adds 0.3 billion. That leaves 5.1 billion and 0.26 s. Push 2 tests it before the store changes: asking those methods takes at most 3.2 billion and 0.12 s, against 3.3 and 0.13. A miss sends the design back.
 
-**What the prototype leaves open:** it proves no law, starts no check and writes no rows. It asks whole files, each once to check and once to compile. Asking single methods once has to bring the edits that missed under the limits, and push 5 measures that. It also guesses which declarations a file needs, so it printed 4 wrong errors for one method and nearly 200 for the constructor. The build reads each when asked.
+**The prototype leaves out two things.** The project's own checks add 0.01 s, and their program holds 45 MB of its own, as today. The prototype also guesses which declarations an answer needs. One level more of them took 17 MB and left 2 wrong errors of 4, and the table holds that cost. The build reads each when asked.
 
 ### The five questions
 
-1. **One Precedent?** rust-analyzer's salsa, for what is asked again. It holds answers in memory. No process may stay alive here, so they lie in our store, which copies Git: its packs, and its split commit-graph for the layers.
+1. **One Precedent?** rust-analyzer's salsa, for what is asked again. Its answers stay in memory. Ours lie in our store, which copies Git, because no process may stay alive.
 2. **For the whole Module?** Yes, once the project-wide answers are gone.
 3. **What does the work need?** The changed text, the declarations before it, and who uses them.
 4. **Does today's Architecture support it?** No. It holds the project as one value, which goes.
@@ -148,7 +142,7 @@ A prototype of this store ran edits spread over the frozen project. Each row tim
 
 `docs/decisions/105`, "An answer belongs to one method, one declaration or one file":
 
-> The compiler works out no answer for the whole project, because a save would read and write it whole for one line. One index says who uses each declaration. A save reads its rows and adds a layer, and never writes it whole. A process that stays alive was refused, because every checkout would keep one.
+> The compiler works out no answer for the whole project, because a save would read and write it whole for one line. One index says who uses each declaration. A process that stays alive was refused, because every checkout would keep one.
 
 ## sharp, `sharp/mago`
 
@@ -240,8 +234,9 @@ A prototype of this store ran edits spread over the frozen project. Each row tim
 
 ### Precedent
 
+The line on salsa stays.
+
 ```diff
-  - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
 + - Where those answers lie: Git's object store, with its packs, and its split commit-graph for the index.
 ```
 
@@ -269,11 +264,11 @@ As today: the engine, the standard library, Composer and Lean.
 
 Each push keeps every error and compiled file the same.
 
-1. `benchmark/speed.php` adds a statement inside a method.
-2. No answer holds a line, and what a method can do is its own answer.
-3. The index replaces `inputs.json` and `compiled.bin`.
-4. Declarations are read when asked for, the library's too.
-5. A save asks only the methods the index names, each once.
+1. `benchmark/speed.php` edits inside a method, and the most used constructor.
+2. A save asks only the methods that use a changed declaration, each once.
+3. No answer holds a line, and what a method can do is its own answer.
+4. The index replaces `inputs.json` and `compiled.bin`.
+5. Declarations are read when asked for, the library's too.
 
 ## Verification
 
@@ -283,9 +278,10 @@ Each push keeps every error and compiled file the same.
 
 ## Done when
 
-On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, prints at most 0.25 s, 5 billion instructions and under 100 MB, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
+On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, and for a parameter added to its constructor, prints at most 0.25 s, 5 billion instructions and under 100 MB, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
 
 ## Revisions
 
-2. A limit for each kind of edit, from a prototype. Refused in 1: limits with no measurement, and files a save read whole.
+3. His numbers are the limit of every save. Refused in 2: the prototype's misses as limits.
+2. A prototype's numbers. Refused in 1: limits with no measurement.
 1. First version.
