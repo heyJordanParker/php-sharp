@@ -32,6 +32,7 @@ pub fn key(value: &Mixed) -> Key {
         Mixed::Int(value) => Key::Word(*value),
         Mixed::Float(value) => Key::Word(*value as i64),
         Mixed::String(text) => key_of(text),
+        Mixed::Resource(resource) => Key::Word(resource.id()),
         Mixed::Array(_) | Mixed::Object(_) => panic!("Illegal offset type"),
     }
 }
@@ -183,6 +184,7 @@ pub fn int(value: &Mixed) -> i64 {
         }
         Mixed::Array(array) => i64::from(!array.is_empty()),
         Mixed::Object(_) => 1,
+        Mixed::Resource(resource) => resource.id(),
     }
 }
 
