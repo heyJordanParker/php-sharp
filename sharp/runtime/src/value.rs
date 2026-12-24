@@ -1202,16 +1202,8 @@ impl Drop for Entries {
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
 
-/// Makes another holder of what a slot of a value of any type holds, for a copy of its two words.
-#[inline]
-pub(crate) fn hold(value: Slot) {
-    if counts(false, true, value) {
-        retain(value);
-    }
-}
-
 /// Releases the holder a slot of a value of any type is.
-pub fn give_up(value: Slot) {
+pub(crate) fn give_up(value: Slot) {
     if counts(false, true, value) {
         release(value);
     }
@@ -1634,6 +1626,17 @@ impl Keyed {
         &self.entries().listed
     }
 
+    /// The first entry at or after `position`, and where it is.
+    #[inline]
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+        let listed = self.entries().listed.get(position..)?;
+
+        listed
+            .iter()
+            .enumerate()
+            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
+    }
+
     fn entries(&self) -> &Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
@@ -1694,6 +1697,14 @@ impl Keyed {
         let place = entries.place(Entries::hash(key), key)?;
 
         Some(&mut entries.listed[place].value)
+    }
+
+    /// The value of the key, when the table has it. A table with other holders becomes a copy first.
+    pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
+        let entries = self.own();
+        let place = entries.place(Entries::hash(key), key)?;
+
+        entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
