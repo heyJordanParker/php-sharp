@@ -6894,16 +6894,15 @@ fn stalling_cache(folder: &Path, work: &str) -> PathBuf {
 
 /// Lean work that runs past the processor-time limit, or waits until the deadline, stops there once instead of holding
 /// the compile, and refuses the law whose code it was checking with what stopped it. Each row runs after a compile that
-/// built the runtime library. Work that never ends runs under a limit of 2 seconds, and costs the compile less than two
-/// limits, which leaves room for the rest of the compile on a slow machine. It spins, and an alarm on the clock makes
-/// it write a line each second, as the runner reports each module and check it starts, so the deadline, which counts
-/// from the last thing written or the last processor time used, never stops it, however little of a core a busy
-/// machine gives it. It spins with no
-/// system call, since macOS lets a process that spends its time in system calls run past its limit. It ends with no
-/// answer once it has used 10 processor seconds, so a limit that no longer stops it fails the row. Work that waits runs
-/// under a limit of 2 seconds, so its deadline is 8 seconds, and it ends with no answer after 60 seconds, so a deadline
-/// that no longer stops it fails the row. It uses almost no processor time, so it runs on its own thread meanwhile.
-/// Each limit holds the whole compile too, so it stays above the processor seconds the compile itself uses.
+/// built the runtime library. Each limit holds the whole compile too, so both rows run under 3 processor seconds, twice
+/// the most the compile itself used beside the rest of this test binary, rounded up. Work that never ends costs the
+/// compile less than two limits. It spins, and an alarm on the clock makes it write a line each second, as the runner
+/// reports each module and check it starts, so the deadline, which counts from the last thing written or the last
+/// processor time used, never stops it, however little of a core a busy machine gives it. It spins with no system call,
+/// since macOS lets a process that spends its time in system calls run past its limit. It ends with no answer once it
+/// has used 15 processor seconds, so a limit that no longer stops it fails the row. The deadline of work that waits is
+/// four times the limit, 12 seconds, and it ends with no answer after 60 seconds, so a deadline that no longer stops it
+/// fails the row. It uses almost no processor time, so it runs on its own thread meanwhile.
 #[cfg(unix)]
 #[test]
 fn lean_work_that_never_ends_stops_once_at_its_limit_or_deadline() {
@@ -6926,11 +6925,11 @@ fn lean_work_that_never_ends_stops_once_at_its_limit_or_deadline() {
     };
 
     std::thread::scope(|scope| {
-        let waits = scope.spawn(|| stops(2, "sleep 60", &refused("it did not finish within 8 seconds")));
+        let waits = scope.spawn(|| stops(3, "sleep 60", &refused("it did not finish within 12 seconds")));
         stops(
-            2,
-            "exec perl -e '$| = 1; $SIG{ALRM} = sub { exit if (times)[0] + (times)[1] >= 10; print time, qq(\\n); alarm 1 }; alarm 1; 1 while 1'",
-            &refused("it ran past 2 processor seconds, the processor-time limit Mago runs under"),
+            3,
+            "exec perl -e '$| = 1; $SIG{ALRM} = sub { exit if (times)[0] + (times)[1] >= 15; print time, qq(\\n); alarm 1 }; alarm 1; 1 while 1'",
+            &refused("it ran past 3 processor seconds, the processor-time limit Mago runs under"),
         );
         waits.join().unwrap();
     });
