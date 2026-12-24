@@ -2109,5 +2109,56 @@ same
 OUTPUT
 echo "The native program's string backed enums ran as expected."
 
+# `**` of two `int`s, which throws past an `int` and for a negative power.
+cd "$project"
+"$sharp" new console power-app
+cd power-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private int raise(int base, int exponent) => base ** exponent;
+
+    private void attempt(int base, int exponent)
+    {
+        try {
+            this.console.writeLine(`${this.raise(base, exponent)}`);
+        } catch (OverflowException) {
+            this.console.writeLine("overflow");
+        }
+    }
+
+    public void main()
+    {
+        this.attempt(3, 2);
+        this.attempt(2, 62);
+        this.attempt(-3, 3);
+        this.attempt(0, 0);
+        this.attempt(2, 63);
+        this.attempt(2, -1);
+        this.attempt(10, 19);
+    }
+}
+SHARP
+"$sharp" debug native "$project/power" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/power" > power.out
+diff - power.out <<'OUTPUT'
+9
+4611686018427387904
+-27
+1
+overflow
+overflow
+overflow
+OUTPUT
+echo "The native program's powers ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
