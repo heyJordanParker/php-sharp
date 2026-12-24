@@ -629,6 +629,62 @@ class Counter
     Ok(())
 }
 
+#[test]
+fn a_package_s_enums_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Sized
+{
+    public function size(): int;
+}
+
+enum Level: string implements Sized
+{
+    case Small = 'small';
+    case Large = 'large';
+
+    public const PICKED = self::Large;
+
+    public function size(): int
+    {
+        return $this === self::Large ? 10 : 1;
+    }
+}
+
+class Picker
+{
+    private static function measured(Sized $sized): int
+    {
+        return $sized->size();
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $level = Level::PICKED;
+            $out = $level->name . ' ' . $level->value . ' ' . (string) self::measured(Level::Small)
+                . ' ' . (string) count(Level::cases());
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Picker.php", &source[..])], b"Picker", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "Large large 1 2\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
