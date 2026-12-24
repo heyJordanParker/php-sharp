@@ -77,7 +77,7 @@ pub struct CopiedInstall {
 }
 
 pub fn copied_install() -> CopiedInstall {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
     let sharp = folder.path().join("sharp");
     std::fs::hard_link(built, &sharp).unwrap();
@@ -101,7 +101,7 @@ fn copy_code_beside(built: &Path, copy: &Path) {
 /// A copy of the `sharp` under test laid out as a release's archive lays it out: `bin/sharp`, the standard library in
 /// `libexec/sharp/library`, and `bin/library` linking to it.
 pub fn linked_install() -> CopiedInstall {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
     std::fs::create_dir_all(folder.path().join("bin")).unwrap();
     std::fs::create_dir_all(folder.path().join("libexec/sharp")).unwrap();
