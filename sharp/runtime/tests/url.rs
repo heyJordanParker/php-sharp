@@ -1,7 +1,13 @@
+use sharp_runtime::url::PHP_QUERY_RFC1738;
+use sharp_runtime::url::PHP_QUERY_RFC3986;
 use sharp_runtime::url::Url;
+use sharp_runtime::url::http_build_query;
+use sharp_runtime::url::parse_str;
 use sharp_runtime::url::parse_url;
 use sharp_runtime::url::rawurldecode;
 use sharp_runtime::url::rawurlencode;
+use sharp_runtime::url::urldecode;
+use sharp_runtime::url::urlencode;
 
 fn text(value: &str) -> Option<Vec<u8>> {
     Some(value.as_bytes().to_vec())
@@ -48,4 +54,16 @@ fn parse_url_reads_high_bytes_as_the_c_library_does() {
 fn rawurlencode_and_rawurldecode_follow_rfc_3986() {
     assert_eq!(rawurlencode(b"a b+c/~\xC3\xA9"), b"a%20b%2Bc%2F~%C3%A9");
     assert_eq!(rawurldecode(b"a%20b+c%2F%zz%4"), b"a b+c/%zz%4");
+}
+
+#[test]
+fn a_query_is_built_from_an_array_and_read_back() {
+    let mut warn = |_: &str| {};
+    assert_eq!(urlencode(b"a b~+"), b"a+b%7E%2B");
+    assert_eq!(urldecode(b"a+b%7e%2"), b"a b~%2");
+    let parsed = parse_str(b"a[x]=1+2&a[]=3&b.c=%26&&d", &mut warn);
+    let query = http_build_query(&parsed, b"", None, PHP_QUERY_RFC1738, &mut warn);
+    assert_eq!(query, b"a%5Bx%5D=1+2&a%5B0%5D=3&b_c=%26&d=");
+    let spaced = http_build_query(&parsed, b"", Some(b";"), PHP_QUERY_RFC3986, &mut warn);
+    assert_eq!(spaced, b"a%5Bx%5D=1%202;a%5B0%5D=3;b_c=%26;d=");
 }
