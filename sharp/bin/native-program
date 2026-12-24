@@ -1725,5 +1725,85 @@ if [[ $output != "true false" ]]; then
 fi
 echo "The native program's class values ran as expected."
 
+# A tuple is a local, a parameter, a result, a field and an element of a `List` or a `Map`, and comes apart.
+cd "$project"
+"$sharp" new console tuples-app
+cd tuples-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    private [string name, int count] held = ["held", 1];
+
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const [name, count] = this.pair("unpacked", 2);
+        const whole = this.pair("whole", 3);
+        this.console.writeLine(`${name} ${count} ${whole.name} ${whole.count} ${this.read(whole)}`);
+        this.held = this.pair("field", this.held.count + 3);
+        this.console.writeLine(`${this.held.name} ${this.held.count}`);
+        List<[string, int]> pairs = [["a", 1], this.pair("b", 2)];
+        pairs.add(["c", 3]);
+        for (const [key, value] of pairs) {
+            this.console.writeLine(`${key}=${value}`);
+        }
+        const x = this.first(["x", 0]);
+        Map<string, [string, int]> byName = [x: ["ex", 24]];
+        const found = byName.values()[0];
+        const [foundName, foundCount] = found;
+        this.console.writeLine(`${foundName} ${foundCount} ${this.first(pairs[1])}`);
+        Map<string, int> ages = [this.first(["ada", 0]): 36, this.first(["bo", 0]): 7];
+        for (const entry of ages) {
+            const [who, age] = entry;
+            this.console.writeLine(`${who}:${age}`);
+        }
+        const listed = ages.toList();
+        for (const [who, age] of listed) {
+            this.console.writeLine(`${who} is ${age}`);
+        }
+        this.console.writeLine(`${listed.count()} ${listed.map(entry => this.first(entry)).count()}`);
+        const nested = this.nested();
+        const [inner, flag] = nested;
+        this.console.writeLine(`${inner.name} ${inner.count} ${flag}`);
+    }
+
+    private [string name, int count] pair(string name, int count) => [name, count];
+
+    private int read([string name, int count] pair) => pair.count * 10;
+
+    private string first([string, int] pair)
+    {
+        const [name, _] = pair;
+        return name;
+    }
+
+    private [[string name, int count], bool] nested() => [["in", 9], true];
+}
+SHARP
+"$sharp" debug native "$project/tuples" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/tuples" > tuples.out
+diff - tuples.out <<'OUTPUT'
+unpacked 2 whole 3 30
+field 4
+a=1
+b=2
+c=3
+ex 24 b
+ada:36
+bo:7
+ada is 36
+bo is 7
+2 2
+in 9 true
+OUTPUT
+echo "The native program's tuples ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
