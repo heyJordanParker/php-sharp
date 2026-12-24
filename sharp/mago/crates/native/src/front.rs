@@ -769,6 +769,7 @@ impl Tables {
                 exception: template.exception,
                 cyclic: false,
                 properties: Vec::new(),
+                inherited: Vec::new(),
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
@@ -882,6 +883,7 @@ impl Tables {
                     exception: None,
                     cyclic: false,
                     properties: Vec::new(),
+                    inherited: Vec::new(),
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
@@ -1038,6 +1040,7 @@ impl Tables {
                 exception: None,
                 cyclic,
                 properties: Vec::new(),
+                inherited: Vec::new(),
             };
             added.classes.push(class);
             added.classes.len() - 1
