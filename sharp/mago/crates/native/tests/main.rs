@@ -568,7 +568,7 @@ class Guard
 
 #[test]
 fn a_package_s_constants_and_static_properties_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = r"<?php
 
 class Counter
 {
