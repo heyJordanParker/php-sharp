@@ -235,6 +235,8 @@ fn a_file_that_does_not_parse_is_listed_apart() {
         "{}",
         printed(&output)
     );
+    // The `parse` PHP# adds to a class holds no code, so it names no line.
+    assert!(!shown.contains("Broken.parse"), "{}", printed(&output));
 }
 
 /// A method that implements another lists the uses of both, each with the type it was called through, and more than 50
@@ -334,5 +336,8 @@ fn a_constructor_a_case_an_event_and_a_library_method_each_print_their_declarati
         let output = show(project.path(), name);
         let shown = String::from_utf8_lossy(&output.stdout);
         assert!(shown.contains(declaration) && shown.contains(used), "{name}: {}", printed(&output));
+        // A field written on the line of its event is a member of its own, without the text before it.
+        assert!(!shown.contains("\n    public event"), "{name}: {}", printed(&output));
+        assert!(name != "Shop.Closed" || shown.contains("\n    int total\n"), "{name}: {}", printed(&output));
     }
 }

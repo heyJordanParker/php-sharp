@@ -416,11 +416,30 @@ fn written(contents: &str, declaration: &Declaration) -> String {
     let start = declaration.span.start.offset as usize;
     // A property's or a constant's span may start at its name, so its declaration is read from the start of its line.
     let from = match declaration.what {
-        What::Member { .. } => contents[..start].rfind('\n').map_or(0, |at| at + 1),
+        What::Member { .. } => member_start(contents, start),
         _ => start,
     };
 
     signature(&contents[from..declaration.span.end.offset as usize])
+}
+
+/// Where the declaration of the member that starts at `start` of `contents` begins: at the start of its line, or, for
+/// a parameter on the line of its parameter list, after the `(` or the `,` before it.
+fn member_start(contents: &str, start: usize) -> usize {
+    let line = contents[..start].rfind('\n').map_or(0, |at| at + 1);
+    let mut depth = 0_i32;
+    let mut comma = None;
+    for (at, byte) in contents.as_bytes()[line..start].iter().enumerate().rev() {
+        match byte {
+            b')' | b']' | b'>' => depth += 1,
+            b'(' if depth == 0 => return comma.unwrap_or(line + at + 1),
+            b'(' | b'[' | b'<' => depth -= 1,
+            b',' if depth == 0 => comma = comma.or(Some(line + at + 1)),
+            _ => {}
+        }
+    }
+
+    line
 }
 
 /// What `declaration`, a function's or a method's source, writes before its body, on one line.
@@ -473,6 +492,10 @@ fn name_offset(contents: &[u8], start: u32, end: u32) -> u32 {
 /// The short name of the innermost function or method that holds `offset` of the file `file_id`, as `Invoice.print`.
 fn within(server: &Server, file_id: FileId, offset: u32) -> String {
     let codebase = server.codebase();
+    // What PHP# adds to a class, as its `parse`, stands where the class does and holds no code.
+    let written = |class: &Word, metadata: &FunctionLikeMetadata| {
+        codebase.class_likes.get(class).is_none_or(|owner| owner.span != metadata.span)
+    };
     let holds = |metadata: &FunctionLikeMetadata| {
         metadata.name_span.is_some()
             && metadata.span.file_id == file_id
@@ -482,7 +505,7 @@ fn within(server: &Server, file_id: FileId, offset: u32) -> String {
     let innermost = codebase
         .function_likes
         .iter()
-        .filter(|(_, metadata)| holds(metadata))
+        .filter(|((class, _), metadata)| holds(metadata) && written(class, metadata))
         .min_by_key(|(_, metadata)| metadata.span.end.offset - metadata.span.start.offset);
     let Some(((class, _), metadata)) = innermost else {
         return String::new();
