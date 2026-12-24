@@ -1674,6 +1674,9 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
+            Expression::Construct(Construct::Eval(_)) => {
+                return Ok(mir::Statement::Evaluate(self.value(body, expression)?.0));
+            }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
@@ -1920,6 +1923,11 @@ impl<'program> Front<'program> {
                 let array = Box::new(self.value_of(body, access.array, Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
                 Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
+            }
+            // The text runs in the interpreter, which a program that evals links.
+            Expression::Construct(Construct::Eval(eval)) => {
+                let text = self.text_of(body, eval.value)?;
+                Ok((mir::Expression::Runtime("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 let mut values = isset.values.iter();
