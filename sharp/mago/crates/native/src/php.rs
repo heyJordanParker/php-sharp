@@ -977,9 +977,9 @@ impl<'program> Front<'program> {
         if self.classes[declared].enumeration.is_some() {
             return Ok(Vec::new());
         }
-        let Some(node) = self.classes[declared].class else {
+        if self.classes[declared].class.is_none() {
             return Err(self.unsupported("An object of an interface"));
-        };
+        }
         let public = |modifiers: &[Modifier<'_>]| {
             !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
         };
