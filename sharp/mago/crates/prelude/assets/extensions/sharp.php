@@ -29,6 +29,8 @@ final class List
      * The list itself, or a list holding the one value. PHP# writes this instead of PHP's `(array)` cast. The analyzer
      * refuses a `.sharp` call when `T` could itself be a list, because a `List` is returned as it is.
      *
+     * PHP#: `public static List<T> wrap<T>(T|List<T> value)`
+     *
      * @template T
      *
      * @param T|list<T> $value
@@ -43,6 +45,8 @@ final class Class
     /**
      * The class of the object `$value` holds, which may be a subclass of its type. PHP# writes this instead of PHP's
      * `$value::class`, because `typeof` takes a type only. Plain PHP receives it as the class name.
+     *
+     * PHP#: `public static Class<T> of<T>(T value)`
      *
      * @template T of object
      *
