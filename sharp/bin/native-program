@@ -529,7 +529,7 @@ internal class Pen : Priced
 {
     public int cents => 120;
 
-    public override string describe() => "a pen";
+    public override string describe() => `a pen that ${super<Priced>.describe()}`;
 }
 SHARP
 cat > app/Ledger.sharp <<'SHARP'
@@ -780,8 +780,8 @@ pending
 declined, lost
 none few many
 900 printed, 900 costs printed, 900
-120 120 cents a pen
-printed, 900 costs printed, 900 printed, 900 a pen
+120 120 cents a pen that costs 120 cents
+printed, 900 costs printed, 900 printed, 900 a pen that costs 120 cents
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
