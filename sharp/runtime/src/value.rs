@@ -1703,6 +1703,18 @@ impl Keyed {
         Some(&entries.listed[*place].value)
     }
 
+    /// Each entry of a `Map<string, string>`, its value held once more.
+    pub(crate) fn strings(&self) -> impl Iterator<Item = (&Text, Text)> {
+        self.iter().filter_map(|(key, value)| match key {
+            Key::Text(name) => {
+                retain(*value);
+
+                ManuallyDrop::into_inner(held(*value)).map(|value| (name, Text(value)))
+            }
+            Key::Word(_) => None,
+        })
+    }
+
     /// The entries, in the order they were added.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
         self.entries().listed.iter().filter_map(Entry::pair)
