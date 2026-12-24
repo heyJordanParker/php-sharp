@@ -9,12 +9,18 @@ interface Throwable
     public function getCode();
 
     public function getPrevious(): ?Throwable;
+
+    public function getFile(): string;
+
+    public function getLine(): int;
 }
 
 class Exception implements Throwable
 {
     protected $message = '';
     protected $code = 0;
+    protected string $file = '';
+    protected int $line = 0;
     private ?Throwable $previous = null;
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
@@ -41,6 +47,16 @@ class Exception implements Throwable
     public function getPrevious(): ?Throwable
     {
         return $this->previous;
+    }
+
+    public function getFile(): string
+    {
+        return $this->file;
+    }
+
+    public function getLine(): int
+    {
+        return $this->line;
     }
 }
 
@@ -64,6 +80,8 @@ class Error implements Throwable
 {
     protected $message = '';
     protected $code = 0;
+    protected string $file = '';
+    protected int $line = 0;
     private ?Throwable $previous = null;
 
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
@@ -90,6 +108,16 @@ class Error implements Throwable
     public function getPrevious(): ?Throwable
     {
         return $this->previous;
+    }
+
+    public function getFile(): string
+    {
+        return $this->file;
+    }
+
+    public function getLine(): int
+    {
+        return $this->line;
     }
 }
 
