@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::mem::offset_of;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
@@ -20,6 +21,7 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 
 /// The start of every object, as compiled code lays it out.
@@ -44,6 +46,18 @@ impl Table {
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
+
+pub const HEADER: Layout = Layout {
+    name: "header",
+    offsets: &[offset_of!(Header, holders), offset_of!(Header, table)],
+    size: Some(size_of::<Header>()),
+};
+
+pub const TABLE: Layout = Layout {
+    name: "table",
+    offsets: &[offset_of!(Table, free), offset_of!(Table, visit)],
+    size: Some(size_of::<Table>()),
+};
 
 /// The tables of an object that can be in a cycle only once it holds an array or an object, as PHP's array is. It
 /// stands on one of them, so compiled code asks nothing more of an object the collector need not record.
@@ -304,6 +318,19 @@ struct Bytes {
 
 impl Body for Bytes {}
 
+pub const STRING: Layout = Layout {
+    name: "string",
+    offsets: &[
+        offset_of!(Object<Bytes>, header.holders),
+        offset_of!(Object<Bytes>, header.table),
+        offset_of!(Object<Bytes>, body.start),
+        offset_of!(Object<Bytes>, body.length),
+        offset_of!(Object<Bytes>, body.of),
+        offset_of!(Object<Bytes>, body.hash),
+    ],
+    size: Some(size_of::<Object<Bytes>>()),
+};
+
 impl Drop for Bytes {
     fn drop(&mut self) {
         if self.of.is_none() {
@@ -417,6 +444,17 @@ struct Elements<T> {
     length: usize,
     capacity: usize,
 }
+
+pub const LIST: Layout = Layout {
+    name: "List",
+    offsets: &[
+        offset_of!(Object<Elements<u64>>, header.holders),
+        offset_of!(Object<Elements<u64>>, header.table),
+        offset_of!(Object<Elements<u64>>, body.start),
+        offset_of!(Object<Elements<u64>>, body.length),
+    ],
+    size: None,
+};
 
 impl<T> Elements<T> {
     fn new(elements: Vec<T>) -> Self {
@@ -664,6 +702,8 @@ impl std::hash::Hash for Key {
 /// is there.
 pub type Slot = [u64; 2];
 
+pub const SLOT: Layout = Layout { name: "Map value's slot", offsets: &[], size: Some(size_of::<Slot>()) };
+
 /// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
 #[derive(Debug, Clone)]
 struct Entry {
@@ -699,6 +739,16 @@ struct Entries {
     /// The key PHP's `$array[] =` takes next.
     next: i64,
 }
+
+pub const KEYED: Layout = Layout {
+    name: "Map and Set",
+    offsets: &[
+        offset_of!(Object<Entries>, header.holders),
+        offset_of!(Object<Entries>, header.table),
+        offset_of!(Object<Entries>, body.length),
+    ],
+    size: None,
+};
 
 impl Entries {
     fn hash(key: &Key) -> u64 {

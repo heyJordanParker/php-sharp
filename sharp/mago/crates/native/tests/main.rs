@@ -11,6 +11,7 @@ use std::process::Output;
 
 use mago_database::process;
 use mago_native::link::System;
+use mago_native::llvm::measured;
 use mago_native::mir::Binary;
 use mago_native::mir::Expression;
 use mago_native::mir::Function;
@@ -20,6 +21,7 @@ use mago_native::mir::Part;
 use mago_native::mir::Program;
 use mago_native::mir::Statement;
 use mago_native::mir::Type;
+use sharp_runtime::layout;
 
 fn run(program: &Program) -> Result<Output, Box<dyn std::error::Error>> {
     let runtime = PathBuf::from(std::env::var("SHARP_RUNTIME_ARCHIVE")?);
@@ -122,6 +124,33 @@ fn a_runtime_function_reads_a_string_and_gives_a_new_one() -> Result<(), Box<dyn
 
     assert_eq!(String::from_utf8(output.stdout)?, "PHP\n");
     assert_eq!(output.status.code(), Some(3));
+
+    Ok(())
+}
+
+#[test]
+fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String> {
+    let runtime = [
+        layout::HEADER,
+        layout::TABLE,
+        layout::STRING,
+        layout::LIST,
+        layout::KEYED,
+        layout::SLOT,
+        layout::EXCEPTION_TEXT,
+        layout::EXCEPTION,
+    ];
+    let compiled = measured()?;
+    assert_eq!(compiled.len(), runtime.len(), "an object one side lays out and the other does not");
+
+    for (built, held) in compiled.iter().zip(runtime) {
+        assert_eq!(built.name, held.name);
+        let offsets: Vec<u64> = held.offsets.iter().map(|offset| *offset as u64).collect();
+        assert_eq!(built.offsets, offsets, "the offsets of the {} object's fields", held.name);
+        if let Some(size) = held.size {
+            assert_eq!(built.size, size as u64, "the size of the {} object", held.name);
+        }
+    }
 
     Ok(())
 }

@@ -27,6 +27,7 @@ pub mod hash;
 pub mod html;
 pub mod ini;
 pub mod json;
+pub mod layout;
 pub mod math;
 pub mod mbstring;
 pub mod memory;

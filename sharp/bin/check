@@ -2009,6 +2009,7 @@ pre_land_in() {
     no_crate_version() { :; }
     no_build_id_below_root() { :; }
     workspace_hack() { :; }
+    linux_runtime_clippy() { :; }
     gate_pre_land 2>&1
   )
 }
@@ -2632,7 +2633,9 @@ sharp_files_are_formatted() {
 
 # What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
 # whose formatting, generated files, lockfiles or workspace-hack crate differ from what their generators write fails the
-# same step of the land run minutes after every job started. A pass is kept as Gerrit's review notes keep a vote, a Git
+# same step of the land run minutes after every job started. It lints sharp-runtime on Linux too, through build-mago,
+# which runs the crate's tests first, since clippy sees code and libc types there that no Mac build compiles. A pass is
+# kept as Gerrit's review notes keep a vote, a Git
 # note on the commit in refs/notes/review, which the land fetches. It is true of that commit alone, so it is written only
 # when the tree was that commit at the start and at the end.
 gate_pre_land() {
@@ -2641,6 +2644,7 @@ gate_pre_land() {
   step rust_is_formatted
   step sharp_files_are_formatted
   generated_without_build_output
+  step linux_runtime_clippy
   cd "$root/sharp/mago"
   # The two steps of mago-checks that only read text.
   step no_crate_version
