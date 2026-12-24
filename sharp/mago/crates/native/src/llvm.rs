@@ -1578,26 +1578,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok([word, tag])
     }
 
-    /// A value of the type as one of any type, which takes its holder.
-    fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
-        let integer = self.context.i64_type();
-        let value = self.value(value)?;
-        let (word, tag) = match kind {
-            Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
-            Type::Int => (value.into_int_value(), 2),
-            Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
-            Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
-            Type::Object => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 2),
-            Type::Mixed => return Ok(value),
-            _ => return Err(Failure::new("a value of this type is no PHP value")),
-        };
-        let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
-        let held = self.builder.build_insert_value(empty, word, 0, "")?;
-        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
-
-        Ok(held.into_struct_value().into())
-    }
-
     /// Whether two `T?`s are both null or hold equal values. A null one holds zero.
     fn both(
         &self,
@@ -2464,33 +2444,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(())
-    }
-
-    /// The object a value holds: a reference itself, and the one a value of any type is when its tag says so, or null.
-    fn counted(&self, value: BasicValueEnum<'context>) -> Result<Option<PointerValue<'context>>, Failure> {
-        if let BasicValueEnum::PointerValue(object) = value {
-            return Ok(Some(object));
-        }
-        if !is_mixed(value) {
-            return Ok(None);
-        }
-        let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let [word, tag] = self.words(value)?;
-        let counted =
-            self.builder.build_int_compare(IntPredicate::UGE, tag, integer.const_int(COUNTED_TAG, false), "")?;
-        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
-
-        Ok(Some(self.builder.build_select(counted, object, pointer.const_null(), "")?.into_pointer_value()))
-    }
-
-    /// The two words of a value of any type.
-    fn words(&self, value: BasicValueEnum<'context>) -> Result<[IntValue<'context>; 2], Failure> {
-        let held = value.into_struct_value();
-        let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
-        let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
-
-        Ok([word, tag])
     }
 
     /// Writes `value`, whose holder the slot becomes, and releases the object the slot held.
