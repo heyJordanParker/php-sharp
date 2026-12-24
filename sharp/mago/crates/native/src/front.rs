@@ -2415,7 +2415,11 @@ impl<'program> Front<'program, '_> {
                     let types = known.values().map(|(_, element)| self.concrete(element, arguments));
                     let types = types.collect::<Option<Vec<_>>>()?;
                     let first = types.first()?;
-                    if types.iter().all(|other| other == first) { first.clone() } else { self.one_enum(&types)? }
+                    if types.iter().all(|other| other == first) {
+                        first.clone()
+                    } else {
+                        self.one_enum(known.values().flat_map(|(_, element)| element.types.iter()), arguments)?
+                    }
                 }
                 _ => self.concrete(&list.element_type, arguments)?,
             };
@@ -2465,14 +2469,10 @@ impl<'program> Front<'program, '_> {
 
             return Some(Concrete::Object(Instance { class, arguments: types }));
         }
-        let objects = found.types.iter().map(|atomic| match atomic {
-            TAtomic::Object(TObject::Named(_)) => self.concrete(&TUnion::from_atomic(atomic.clone()), arguments),
-            _ => None,
-        });
         if found.types.len() > 1
-            && let Some(objects) = objects.collect::<Option<Vec<_>>>()
+            && let Some(owner) = self.one_enum(found.types.iter(), arguments)
         {
-            return self.one_enum(&objects);
+            return Some(owner);
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
@@ -2482,18 +2482,23 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The enum with data whose value each of `types` is, when they are cases of one and the enum itself.
-    fn one_enum(&self, types: &[Concrete]) -> Option<Concrete> {
-        let mut owners = types.iter().map(|found| {
-            let Concrete::Object(instance) = found else {
+    fn one_enum<'types>(
+        &self,
+        types: impl Iterator<Item = &'types TAtomic>,
+        arguments: &[(Vec<u8>, Concrete)],
+    ) -> Option<Concrete> {
+        let mut owners = types.map(|atomic| {
+            let TAtomic::Object(TObject::Named(object)) = atomic else {
                 return None;
             };
-            let class = self.codebase.get_class_like(word(&instance.class))?;
-            let owner = match class.direct_parent_class.filter(|_| class.flags.is_enum_case_class()) {
-                Some(owner) => owner.as_bytes().to_ascii_lowercase(),
-                None => instance.class.clone(),
-            };
+            let class = self.codebase.get_class_like(object.name)?;
+            let owner = class.direct_parent_class.filter(|_| class.flags.is_enum_case_class()).unwrap_or(object.name);
+            let types = object.type_parameters.iter().flatten().map(|found| self.concrete(found, arguments));
 
-            Some(Instance { class: owner, arguments: instance.arguments.clone() })
+            Some(Instance {
+                class: owner.as_bytes().to_ascii_lowercase(),
+                arguments: types.collect::<Option<Vec<_>>>()?,
+            })
         });
         let first = owners.next()??;
 
