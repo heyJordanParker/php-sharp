@@ -130,3 +130,31 @@ class Driver
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_function_over_values_of_any_type_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Sums
+{
+    public static function run(int $turns): int
+    {
+        $values = [1, '2', 3.5, true, null];
+        $total = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            foreach ($values as $value) {
+                if ($value == '2' || $value === true) {
+                    $total += 100;
+                }
+                $total += (int) ($value * 2);
+            }
+        }
+        return $total;
+    }
+}
+";
+
+    assert_eq!(interpreted(&[("Sums.php", source)], b"Sums", b"run", 2)?, "430\n");
+
+    Ok(())
+}
