@@ -5937,6 +5937,11 @@ impl<'program> Front<'program, '_> {
             && !self.runs_library(expression, name.value)
         {
             let element = self.element_of(body, object)?;
+            // The runtime has no other function over values of any type.
+            if element == Type::Mixed && !matches!(name.value, b"count" | b"isEmpty" | b"isNotEmpty" | b"add" | b"set")
+            {
+                return self.refuse(expression, "This method of a `List` of `Any?`");
+            }
             let null_safe = receiver.is_some();
             let list = Box::new(match receiver {
                 Some(receiver) => receiver,
@@ -6016,7 +6021,7 @@ impl<'program> Front<'program, '_> {
                         mir::Element::Word => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
                         mir::Element::Counted => "sharp_list_insert_references",
-                        mir::Element::Mixed => "sharp_list_insert_mixed",
+                        mir::Element::Mixed => return self.refuse(expression, "`insert` of a `List` of `Any?`"),
                     };
                     let inserted = mir::Expression::Mutate(
                         symbol,
@@ -6052,6 +6057,7 @@ impl<'program> Front<'program, '_> {
                         mir::Element::Word => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
                         mir::Element::Counted => "sharp_list_set_references",
+                        mir::Element::Mixed => "sharp_list_set_mixed",
                     };
                     let index = mir::Expression::Local(held);
                     let replaced = mir::Expression::Mutate(symbol, place, vec![index, value], Some(element));
@@ -6323,6 +6329,7 @@ impl<'program> Front<'program, '_> {
             mir::Element::Word => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted => 2,
+            mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of `Any?`"),
         };
 
         Ok(Some(match (name, values.get(1), values.get(2)) {
