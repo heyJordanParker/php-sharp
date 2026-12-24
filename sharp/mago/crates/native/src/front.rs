@@ -530,21 +530,7 @@ impl Tables {
                     equality_functions.push((function, getter(id, &template.name, *field, returns)));
                     function
                 } else {
-                    // The body the most derived interface gives it.
-                    let given: Vec<&Vec<u8>> = implemented
-                        .iter()
-                        .copied()
-                        .filter(|given| interfaces.get(*given).is_some_and(|given| given.defaults.contains(name)))
-                        .collect();
-                    let most = given.iter().find(|most| {
-                        let extended = closure(&interfaces, std::slice::from_ref(**most));
-                        given.iter().all(|other| extended.contains(other))
-                    });
-                    let body = most.and_then(|most| {
-                        let instance = Instance { class: (*most).clone(), arguments: Vec::new() };
-
-                        signatures.get(&(instance, name.clone(), Vec::new()))
-                    });
+                    let body = given_body(&interfaces, &signatures, &template.implements, name);
                     let Some(body) = body else {
                         return Err(format!(
                             "`{}` declares no `{}`, and no one interface gives it a body.",
@@ -701,6 +687,26 @@ fn closure<'name>(interfaces: &'name HashMap<Vec<u8>, Declared>, direct: &'name 
     }
 
     found
+}
+
+/// The body that the most derived of `direct` and the interfaces they extend gives `name`.
+fn given_body<'signature>(
+    interfaces: &HashMap<Vec<u8>, Declared>,
+    signatures: &'signature HashMap<(Instance, Vec<u8>, Vec<Concrete>), Arc<Signature>>,
+    direct: &[Vec<u8>],
+    name: &[u8],
+) -> Option<&'signature Arc<Signature>> {
+    let given: Vec<&Vec<u8>> = closure(interfaces, direct)
+        .into_iter()
+        .filter(|given| interfaces.get(*given).is_some_and(|given| given.defaults.iter().any(|body| body == name)))
+        .collect();
+    let most = given.iter().find(|most| {
+        let extended = closure(interfaces, std::slice::from_ref(**most));
+        given.iter().all(|other| extended.contains(other))
+    })?;
+    let instance = Instance { class: (*most).clone(), arguments: Vec::new() };
+
+    signatures.get(&(instance, name.to_vec(), Vec::new()))
 }
 
 /// The read of a field as the property an interface states.
@@ -3669,6 +3675,18 @@ impl<'program> Front<'program, '_> {
 
                 return Ok(mir::Expression::New(case.id, constructor.id, values));
             }
+        }
+        // `super<Interface>.name(…)` runs the body the interface gives, on this object.
+        if let Some(Expression::SuperOf(of)) = object {
+            let interface = self.checked.names().get(&of.interface).to_ascii_lowercase();
+            let direct = std::slice::from_ref(&interface);
+            let Some(taken) = given_body(&tables.interfaces, &tables.signatures, direct, name.value) else {
+                return self.refuse(expression, "A call of a base method");
+            };
+            let mut values = vec![mir::Expression::Local(mir::Local(0))];
+            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters)?);
+
+            return Ok(mir::Expression::Call(taken.id, values));
         }
         if let Some(object) = object
             && let Some((key, value)) = self.table_of(body, object)?
