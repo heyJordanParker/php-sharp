@@ -17,6 +17,7 @@ use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
+use crate::value::Chars;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -335,15 +336,22 @@ fn named(
 }
 
 /// The text of a valid UTF-8 string in an encoding of UTF-8's family.
-fn as_utf8<'text>(text: &'text [u8], encoding: &Encoding) -> Option<&'text str> {
-    (encoding.kind() & UTF8_ITSELF != 0).then(|| std::str::from_utf8(text).ok()).flatten()
+fn as_utf8<'text, T>(text: &'text T, encoding: &Encoding) -> Option<&'text str>
+where
+    T: Chars + ?Sized,
+{
+    (encoding.kind() & UTF8_ITSELF != 0).then(|| text.utf8()).flatten()
 }
 
-fn length(text: &[u8], encoding: &Encoding) -> usize {
+fn length<T>(chars: &T, encoding: &Encoding) -> usize
+where
+    T: Chars + ?Sized,
+{
+    let text = chars.chars_bytes();
     if encoding.width() != 0 {
         return text.len() / encoding.width();
     }
-    if as_utf8(text, encoding).is_some() {
+    if as_utf8(chars, encoding).is_some() {
         return code_points(text);
     }
     let mut length = 0;
@@ -368,7 +376,10 @@ fn code_points(text: &[u8]) -> usize {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_strlen(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<i64, ValueError> {
+pub fn mb_strlen<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<i64, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(length(text, encoding_of(encoding, "mb_strlen", 2, warn)?) as i64)
 }
 
@@ -615,26 +626,27 @@ part_functions! {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an empty needle, or an encoding PHP does not know.
-pub fn mb_substr_count(
-    haystack: &[u8],
+pub fn mb_substr_count<T>(
+    chars: &T,
     needle: &[u8],
     encoding: Option<&[u8]>,
     warn: &mut Warn<'_>,
-) -> Result<i64, ValueError> {
+) -> Result<i64, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let empty = || ValueError("mb_substr_count(): Argument #2 ($needle) must not be empty".to_owned());
+    let haystack = chars.chars_bytes();
     if needle.is_empty() {
         return Err(empty());
     }
     let encoding = encoding_of(encoding, "mb_substr_count", 3, warn)?;
     let family = encoding.kind() & UTF8_FAMILY != 0;
-    let as_search = |text| {
-        if as_utf8(text, encoding).is_some() {
-            Cow::Borrowed(text)
-        } else {
-            Cow::Owned(convert(text, encoding, utf8(), SUBSTITUTE_BAD_UTF8, 0).0)
-        }
+    let searched = |text, valid: bool| {
+        if valid { Cow::Borrowed(text) } else { Cow::Owned(convert(text, encoding, utf8(), SUBSTITUTE_BAD_UTF8, 0).0) }
     };
-    let (haystack, needle): (Cow<'_, [u8]>, Cow<'_, [u8]>) = (as_search(haystack), as_search(needle));
+    let haystack: Cow<'_, [u8]> = searched(haystack, as_utf8(chars, encoding).is_some());
+    let needle: Cow<'_, [u8]> = searched(needle, as_utf8(needle, encoding).is_some());
     // Bytes may convert to no code point at all, such as an escape sequence.
     if !family && needle.is_empty() {
         return Err(empty());
@@ -895,16 +907,20 @@ trim_functions! {
 ///
 /// Returns PHP's `ValueError` for an empty pad, a pad type that is none of `STR_PAD_*`, or an encoding PHP does not
 /// know.
-pub fn mb_str_pad(
-    text: &[u8],
+pub fn mb_str_pad<T>(
+    chars: &T,
     width: i64,
     pad: &[u8],
     pad_type: i64,
     encoding: Option<&[u8]>,
     warn: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let encoding = encoding_of(encoding, "mb_str_pad", 5, warn)?;
-    let held = length(text, encoding);
+    let held = length(chars, encoding);
+    let text = chars.chars_bytes();
     if width < 0 || width as u64 <= held as u64 {
         return Ok(text.to_vec());
     }
@@ -1193,9 +1209,13 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_scrub(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_scrub<T>(chars: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let encoding = encoding_of(encoding, "mb_scrub", 2, warn)?;
-    if as_utf8(text, encoding).is_some() {
+    let text = chars.chars_bytes();
+    if as_utf8(chars, encoding).is_some() {
         return Ok(text.to_vec());
     }
     let settings = settings();
@@ -1203,10 +1223,14 @@ pub fn mb_scrub(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Re
     Ok(convert(text, encoding, encoding, settings.mode, settings.substitute).0)
 }
 
-fn valid(text: &[u8], encoding: &Encoding) -> bool {
-    if as_utf8(text, encoding).is_some() {
+fn valid<T>(chars: &T, encoding: &Encoding) -> bool
+where
+    T: Chars + ?Sized,
+{
+    if as_utf8(chars, encoding).is_some() {
         return true;
     }
+    let text = chars.chars_bytes();
     if let Some(check) = encoding.check {
         let ended = [text, b"\0"].concat();
         // SAFETY: the check reads the text.
