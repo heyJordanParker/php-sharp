@@ -9420,3 +9420,87 @@ fn format_writes_the_php_sharp_exception_type_in_place_of_a_host_exception_name(
         "{built}"
     );
 }
+
+/// Class `n` of a project of 60: `value` calls the class before it, and `print` calls the `print` of the class before
+/// it down to a class that writes, so what that one does reaches nine calls up.
+fn numbered_class(n: usize) -> (String, String) {
+    let below = (!n.is_multiple_of(10)).then(|| n - 1);
+    let value = below.map_or_else(|| format!("extra + {n}"), |below| format!("C{below}.value(extra) + 1"));
+    let print = below.map_or_else(
+        || "console.writeLine(\"leaf\")".to_owned(),
+        |below| format!("C{below}.print(console)"),
+    );
+    let parent = if n >= 50 { " : Base" } else { "" };
+
+    (
+        format!("app/C{n}.sharp"),
+        format!(
+            "namespace App;\n\nimport Sharp.IO.Console;\n\npublic class C{n}{parent}\n{{\n    public static int \
+             value(int extra) => {value};\n\n    public static void print(Console console) => {print};\n}}\n"
+        ),
+    )
+}
+
+/// After each of 12 edits of a project of 60 classes, a build over the last build's answers gives the errors and the
+/// compiled files of a first build, byte for byte.
+#[test]
+fn each_edit_of_60_classes_gives_the_errors_and_compiled_files_of_a_first_build() {
+    let base = "namespace App;\n\npublic abstract class Base\n{\n    public int kind() => 1;\n}\n";
+    let other = "namespace App;\n\npublic abstract class Other\n{\n    public int kind() => 2;\n}\n";
+    let lawful = "namespace App;\n\npublic class Sum\n{\n    public static int of(int left) => C9.value(left) - \
+                  C9.value(left);\n\n    law cancels(int left) => Sum.of(left) == 0;\n}\n";
+    let mut files: Vec<(String, String)> = (0..60).map(numbered_class).collect();
+    files.push(("app/Base.sharp".to_owned(), base.to_owned()));
+    files.push(("app/Other.sharp".to_owned(), other.to_owned()));
+    files.push(("app/Sum.sharp".to_owned(), lawful.to_owned()));
+    let given: Vec<(&str, &str)> = files.iter().map(|(name, code)| (name.as_str(), code.as_str())).collect();
+    let directory = lawful_project(&given);
+    let root = directory.path();
+    let code = |n: usize| numbered_class(n).1;
+    // Each edit by the file it writes and its new code, or none to delete the file. Each stays for the edits after it.
+    let edits: Vec<(String, Option<String>)> = vec![
+        // A body.
+        ("app/C0.sharp".into(), Some(code(0).replace("extra + 0", "extra + 100"))),
+        // A moved line.
+        ("app/C10.sharp".into(), Some(code(10).replace("public class", "\n\npublic class"))),
+        // A new parameter with a default.
+        ("app/C20.sharp".into(), Some(code(20).replace("int extra)", "int extra, int more = 1)"))),
+        // A new parameter each caller lacks, which is an error in another file.
+        ("app/C30.sharp".into(), Some(code(30).replace("int extra)", "int extra, int more)"))),
+        // Another return type.
+        ("app/C40.sharp".into(), Some(code(40).replace("static int value", "static string value"))),
+        // Another parent.
+        ("app/C50.sharp".into(), Some(code(50).replace(" : Base", " : Other"))),
+        // A deleted class another one calls.
+        ("app/C35.sharp".into(), None),
+        // A new class.
+        ("app/C35.sharp".into(), Some(code(35))),
+        // A member of a parent.
+        ("app/Base.sharp".into(), Some(base.replace("int kind() => 1", "string kind() => \"one\""))),
+        // A law.
+        ("app/Sum.sharp".into(), Some(lawful.replace("== 0", "== 1"))),
+        // An effect nine calls below what it reaches.
+        ("app/C0.sharp".into(), Some(code(0).replace("console.writeLine(\"leaf\")", "{}").replace("=> {};", "{}"))),
+        // A renamed method, which its caller still calls.
+        ("app/C9.sharp".into(), Some(code(9).replace("int value(", "int worth("))),
+    ];
+    compile_counting_analyzed(root);
+
+    for (number, (name, edit)) in edits.into_iter().enumerate() {
+        match edit {
+            Some(contents) => write(root, &name, &contents),
+            None => std::fs::remove_file(root.join(&name)).unwrap(),
+        }
+        let (reported, _) = compile_counting_analyzed(root);
+        let compiled = compiled_files(root);
+        // The next edit is saved over this build's answers, not over the first build's.
+        std::fs::rename(root.join(".sharp"), root.join(".sharp-saved")).unwrap();
+        let (expected_errors, _) = compile_counting_analyzed(root);
+        let expected_files = compiled_files(root);
+        std::fs::remove_dir_all(root.join(".sharp")).unwrap();
+        std::fs::rename(root.join(".sharp-saved"), root.join(".sharp")).unwrap();
+
+        assert_eq!(reported, expected_errors, "the errors after edit {number}, of {name}");
+        assert!(compiled == expected_files, "the compiled files after edit {number}, of {name}");
+    }
+}
