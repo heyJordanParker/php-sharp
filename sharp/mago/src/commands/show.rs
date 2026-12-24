@@ -1,0 +1,703 @@
+//! `sharp show <name>`: what a declaration is, by its name, and every use of it.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::process::ExitCode;
+
+use clap::ColorChoice;
+use clap::Parser;
+
+use mago_analyzer::artifacts::CallTarget;
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_database::DatabaseReader;
+use mago_database::file::File;
+use mago_database::file::FileId;
+use mago_database::file::FileType;
+use mago_hash::HashSet;
+use mago_server::Server;
+use mago_span::Span;
+use mago_word::Word;
+use rayon::prelude::*;
+
+use crate::commands::compile::restored_server;
+use crate::commands::compile::whole_workspace;
+use crate::config::Configuration;
+use crate::error::Error;
+
+/// The most uses an answer lists without `--uses`.
+const LISTED: usize = 50;
+
+/// Show a declaration and every use of it.
+#[derive(Parser, Debug)]
+#[command(
+    name = "show",
+    about = "Show a declaration and every use of it.",
+    long_about = "Show what a declaration is, by its name, and every use of it.\n\n\
+                  The name is the full one, as `App.Shop.Order.total`, or any ending of it that names one thing, as \
+                  `Order.total`."
+)]
+pub struct ShowCommand {
+    /// The declaration's name.
+    pub name: String,
+
+    /// List every use, when there are more than 50.
+    #[arg(long)]
+    pub uses: bool,
+}
+
+/// A declaration the project, its packages or the standard library makes.
+struct Declaration {
+    /// The full name, as PHP# writes it, as `App.Shop.Order.total`.
+    name: String,
+    what: What,
+    span: Span,
+    line_of: Span,
+}
+
+/// What a declaration is, as a use of it names it.
+#[derive(Clone, Copy)]
+enum What {
+    /// A function or method, which a call's target names.
+    Callee(FunctionLikeIdentifier),
+    /// A property, a constant or an enum case of the class `class`.
+    Member { class: Word, member: Word },
+    /// A class, an interface, a trait or an enum, by its name as PHP writes it.
+    Class(Word),
+}
+
+/// One place that uses a declaration.
+struct Use {
+    path: String,
+    line: u32,
+    within: String,
+    text: String,
+}
+
+impl ShowCommand {
+    /// Prints the declaration the name ends, then every use of it, from the analysis the last compile left, brought up
+    /// to date in memory with the files that changed since. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of loading or analyzing the project.
+    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let orchestrator = whole_workspace(&configuration, color_choice, false)?;
+        let mut server = restored_server(&configuration, &orchestrator, None)?;
+        server.analyze_changed()?;
+
+        let last = self.name.rsplit('.').next().unwrap_or_default().as_bytes();
+        let mut found: Vec<Declaration> = declarations(&server, move |short, _| short == last)
+            .filter(|declaration| ends_in(&declaration.name, &self.name))
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let declaration = match found.as_slice() {
+            [declaration] => declaration,
+            [] => {
+                if let Some(shown) = namespace(&server, &self.name)? {
+                    print!("{shown}");
+
+                    return Ok(ExitCode::SUCCESS);
+                }
+
+                let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), &self.name);
+                let near = if near.is_empty() { near } else { format!(" The nearest names are {near}.") };
+                eprintln!("error: nothing is named `{}`.{near}", self.name);
+
+                return Ok(ExitCode::FAILURE);
+            }
+            several => {
+                let names = several.iter().map(|declaration| declaration.name.clone()).collect::<Vec<_>>();
+                eprintln!("error: {} declarations end in `{}`: {}.", names.len(), self.name, listed(&names));
+
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+
+        let mut shown = declared(&server, declaration)?;
+        if matches!(declaration.what, What::Class(_)) {
+            shown.push_str(&member_list(&server, declaration)?);
+        }
+
+        let found = uses(&server, declaration);
+        let list = format!("List them with `sharp show {} --uses`.", self.name);
+        let many = found.uses.len() > LISTED && !self.uses;
+        let count = counted(found.uses.len(), "use", "uses");
+        if many {
+            let files = found.uses.iter().map(|used| used.path.as_str()).collect::<HashSet<_>>().len();
+            let _ = writeln!(shown, "\n{count} in {}. {list}", counted(files, "file", "files"));
+        } else {
+            let _ = writeln!(shown, "\n{count}");
+            shown.push_str(&table(&found.uses));
+        }
+
+        let groups = [
+            (&found.unknown, "its type is unknown", "their type is unknown"),
+            (&found.unparsed, "its file doesn't parse", "their file doesn't parse"),
+        ];
+        for (places, one, several) in groups {
+            if places.is_empty() {
+                continue;
+            }
+
+            let count = counted(places.len(), "more place", "more places");
+            let why = if places.len() == 1 { one } else { several };
+            if places.len() > LISTED && !self.uses {
+                let _ = writeln!(shown, "{count} may use it, because {why}. {list}");
+            } else {
+                let _ = writeln!(shown, "{count} may use it, because {why}:");
+                shown.push_str(&table(places));
+            }
+        }
+        print!("{shown}");
+        // The process ends here, so the analysis is left for the system to free.
+        std::mem::forget(server);
+
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// `count` of a thing, as `1 use` or `5,507 uses`.
+fn counted(count: usize, one: &str, several: &str) -> String {
+    let digits = count.to_string();
+    let mut written = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+
+    format!("{written} {}", if count == 1 { one } else { several })
+}
+
+/// The names as a sentence lists them: `A, B and C`.
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, first)) => format!("{} and {last}", first.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The three names whose last part is nearest the last part of `name`, among those near enough to be a slip of it.
+fn nearest(names: impl Iterator<Item = String>, name: &str) -> String {
+    let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    let wanted = short(name);
+    let most = (wanted.len() / 3).max(2);
+    let mut near: Vec<(usize, String)> = names
+        .filter_map(|name| {
+            let distance = distance(&short(&name), &wanted);
+
+            (distance <= most && distance < wanted.len()).then_some((distance, name))
+        })
+        .collect();
+    near.sort();
+    near.dedup();
+
+    listed(&near.into_iter().take(3).map(|(_, name)| name).collect::<Vec<_>>())
+}
+
+/// How many letters to add, remove or change to turn `from` into `to`.
+fn distance(from: &str, to: &str) -> usize {
+    let to: Vec<u8> = to.bytes().collect();
+    let mut row: Vec<usize> = (0..=to.len()).collect();
+    for (at, letter) in from.bytes().enumerate() {
+        let mut before = row[0];
+        row[0] = at + 1;
+        for (column, other) in to.iter().enumerate() {
+            let changed = before + usize::from(letter != *other);
+            before = row[column + 1];
+            row[column + 1] = changed.min(before + 1).min(row[column] + 1);
+        }
+    }
+
+    row[to.len()]
+}
+
+/// Whether `name` is `full` or an ending of it that starts after a `.`.
+fn ends_in(full: &str, name: &str) -> bool {
+    full.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('.'))
+}
+
+/// A name of the codebase as PHP# writes it.
+fn dotted(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).replace('\\', ".")
+}
+
+/// Every function, method, property, constant and enum case of the codebase that has a name.
+fn declarations<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
+    classes(server, keep).chain(functions(server, keep)).chain(members(server, keep))
+}
+
+/// Whether to make the declaration of this short name, as the answer writes it, at this span. A codebase holds far more
+/// declarations than one answer reads, and each one made is a new name.
+trait Keep: Fn(&[u8], Span) -> bool + Copy {}
+
+impl<F: Fn(&[u8], Span) -> bool + Copy> Keep for F {}
+
+/// The part of the PHP name `name` after its last namespace.
+fn short(name: &[u8]) -> &[u8] {
+    name.rsplit(|byte| *byte == b'\\').next().unwrap_or(name)
+}
+
+/// Every class, interface, trait and enum of the codebase that has a name.
+fn classes<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
+    server.codebase().class_likes.values().filter_map(move |metadata| {
+        let line_of = metadata.name_span?;
+        if !keep(short(metadata.original_name.as_bytes()), metadata.span) {
+            return None;
+        }
+        let name = dotted(metadata.original_name.as_bytes());
+
+        Some(Declaration { name, what: What::Class(metadata.original_name), span: metadata.span, line_of })
+    })
+}
+
+/// The classes and functions of the namespace `name` ends, each with its place, or none when no namespace ends so.
+fn namespace(server: &Server, name: &str) -> Result<Option<String>, Error> {
+    let held: Vec<Declaration> = classes(server, |_, _| true)
+        .chain(
+            functions(server, |_, _| true)
+                .filter(|declaration| matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Function(_)))),
+        )
+        .collect();
+    let outer = |full: &str| full.rsplit_once('.').map_or(String::new(), |(outer, _)| outer.to_owned());
+    let namespaces: BTreeSet<String> =
+        held.iter().map(|declaration| outer(&declaration.name)).filter(|full| ends_in(full, name)).collect();
+
+    let mut shown = String::new();
+    for full in namespaces {
+        let mut inside: Vec<&Declaration> =
+            held.iter().filter(|declaration| outer(&declaration.name) == full).collect();
+        inside.sort_by(|a, b| a.name.cmp(&b.name));
+        let _ = writeln!(shown, "namespace {full}");
+        for declaration in inside {
+            let file = file_of(server, declaration.span)?;
+            let line = file.line_number(declaration.line_of.start.offset) + 1;
+            let _ = writeln!(shown, "    {}  {}:{line}", declaration.name, String::from_utf8_lossy(&file.name));
+        }
+    }
+
+    Ok((!shown.is_empty()).then_some(shown))
+}
+
+/// The signature of each member the class `class` declares, in the order it writes them.
+fn member_list(server: &Server, class: &Declaration) -> Result<String, Error> {
+    let prefix = format!("{}.", class.name);
+    let (file_id, start, end) = (class.span.file_id, class.span.start.offset, class.span.end.offset);
+    let inside =
+        move |_: &[u8], span: Span| span.file_id == file_id && start <= span.start.offset && span.end.offset <= end;
+    let mut held: Vec<Declaration> = functions(server, inside)
+        .chain(members(server, inside))
+        .filter(|member| member.name.starts_with(&prefix))
+        .collect();
+    held.sort_by_key(|member| member.span.start.offset);
+
+    let file = file_of(server, class.span)?;
+    let contents = String::from_utf8_lossy(file.contents());
+    let mut shown = String::new();
+    for member in held {
+        let _ = writeln!(shown, "    {}", written(&contents, &member));
+    }
+
+    Ok(shown)
+}
+
+/// Every property, constant and enum case, under the class that declares it.
+fn members<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
+    server.codebase().class_likes.iter().flat_map(move |(class, metadata)| {
+        let declaration = move |member: Word, span: Span, line_of: Span| {
+            let written = member.as_bytes();
+            let written = written.strip_prefix(b"$").unwrap_or(written);
+            if !keep(written, span) {
+                return None;
+            }
+            let name = format!("{}.{}", dotted(metadata.original_name.as_bytes()), dotted(written));
+
+            Some(Declaration { name, what: What::Member { class: *class, member }, span, line_of })
+        };
+        let properties = metadata
+            .properties
+            .iter()
+            .filter(|(name, _)| metadata.declaring_property_ids.get(*name) == Some(&metadata.name))
+            .filter_map(|(name, property)| Some((*name, property.span.or(property.name_span)?, property.name_span?)));
+        let constants = metadata
+            .constants
+            .iter()
+            .filter(|(_, constant)| {
+                metadata.span.file_id == constant.span.file_id
+                    && metadata.span.start.offset <= constant.span.start.offset
+                    && constant.span.end.offset <= metadata.span.end.offset
+            })
+            .map(|(name, constant)| (*name, constant.span, constant.span));
+        let cases = metadata.enum_cases.iter().map(|(name, case)| (*name, case.span, case.name_span));
+
+        properties
+            .chain(constants)
+            .chain(cases)
+            .filter_map(move |(name, span, line_of)| declaration(name, span, line_of))
+    })
+}
+
+/// Every function and method of the codebase that has a name.
+fn functions<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item = Declaration> + 's {
+    let codebase = server.codebase();
+
+    codebase.function_likes.iter().filter_map(move |((class, member), metadata)| {
+        let line_of = metadata.name_span?;
+        let original = metadata.original_name.as_bytes();
+        let (name, callee) = if class.is_empty() {
+            if !keep(short(original), metadata.span) {
+                return None;
+            }
+
+            (dotted(original), FunctionLikeIdentifier::Function(*member))
+        } else {
+            // A constructor is written with its class's name, so its own name never matches.
+            if original != b"__construct" && !keep(original, metadata.span) {
+                return None;
+            }
+            let owner = codebase.class_likes.get(class)?;
+            // The constructor a class doesn't write stands where the class does.
+            if owner.span == metadata.span {
+                return None;
+            }
+            let owner = owner.original_name;
+            let written = if original == b"__construct" { short(owner.as_bytes()) } else { original };
+            if original == b"__construct" && !keep(written, metadata.span) {
+                return None;
+            }
+
+            let name = format!("{}.{}", dotted(owner.as_bytes()), dotted(written));
+
+            (name, FunctionLikeIdentifier::Method(*class, *member))
+        };
+
+        Some(Declaration { name, what: What::Callee(callee), span: metadata.span, line_of })
+    })
+}
+
+/// The file that holds `span`.
+fn file_of(server: &Server, span: Span) -> Result<std::sync::Arc<File>, Error> {
+    Ok(server.database().get(&span.file_id)?)
+}
+
+/// The path, comment and signature of `declaration`, each on lines of its own.
+fn declared(server: &Server, declaration: &Declaration) -> Result<String, Error> {
+    let file = file_of(server, declaration.span)?;
+    let contents = String::from_utf8_lossy(file.contents());
+    let line = file.line_number(declaration.line_of.start.offset);
+    let mut shown = format!("{}:{}\n", String::from_utf8_lossy(&file.name), line + 1);
+
+    let start = declaration.span.start.offset as usize;
+    let before: Vec<&str> = contents[..start].lines().collect();
+    // The last of these lines is the indentation before the declaration on its own line.
+    let above = before.len().saturating_sub(usize::from(!contents[..start].ends_with('\n')));
+    let comment = before[..above]
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .take_while(|line| line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
+        .collect::<Vec<_>>();
+    for line in comment.iter().rev() {
+        let _ = writeln!(shown, "{line}");
+    }
+
+    let _ = writeln!(shown, "{}", written(&contents, declaration));
+
+    Ok(shown)
+}
+
+/// The signature `contents` writes for `declaration`.
+fn written(contents: &str, declaration: &Declaration) -> String {
+    let start = declaration.span.start.offset as usize;
+    // A property's or a constant's span may start at its name, so its declaration is read from the start of its line.
+    let from = match declaration.what {
+        What::Member { .. } => contents[..start].rfind('\n').map_or(0, |at| at + 1),
+        _ => start,
+    };
+
+    signature(&contents[from..declaration.span.end.offset as usize])
+}
+
+/// What `declaration`, a function's or a method's source, writes before its body, on one line.
+fn signature(declaration: &str) -> String {
+    let bytes = declaration.as_bytes();
+    let mut depth = 0_i32;
+    let mut end = bytes.len();
+    for (at, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'{' | b';' if depth == 0 => {
+                end = at;
+                break;
+            }
+            b'=' if depth == 0 && bytes.get(at + 1) == Some(&b'>') => {
+                end = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    declaration[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where the name of the call written at `start..end` of `contents` stands: before the parentheses of its arguments,
+/// which end the call.
+fn name_offset(contents: &[u8], start: u32, end: u32) -> u32 {
+    let call = &contents[start as usize..end as usize];
+    let mut depth = 0_i32;
+    for (at, byte) in call.iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    let name_end = call[..at].trim_ascii_end().len();
+
+                    return start + u32::try_from(name_end.saturating_sub(1)).unwrap_or_default();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    start
+}
+
+/// The short name of the innermost function or method that holds `offset` of the file `file_id`, as `Invoice.print`.
+fn within(server: &Server, file_id: FileId, offset: u32) -> String {
+    let codebase = server.codebase();
+    let holds = |metadata: &FunctionLikeMetadata| {
+        metadata.name_span.is_some()
+            && metadata.span.file_id == file_id
+            && metadata.span.start.offset <= offset
+            && offset < metadata.span.end.offset
+    };
+    let innermost = codebase
+        .function_likes
+        .iter()
+        .filter(|(_, metadata)| holds(metadata))
+        .min_by_key(|(_, metadata)| metadata.span.end.offset - metadata.span.start.offset);
+    let Some(((class, _), metadata)) = innermost else {
+        return String::new();
+    };
+    let last = |name: &[u8]| dotted(name).rsplit('.').next().unwrap_or_default().to_owned();
+    let member = last(metadata.original_name.as_bytes());
+
+    match codebase.class_likes.get(class) {
+        Some(class) => format!("{}.{member}", last(class.original_name.as_bytes())),
+        None => member,
+    }
+}
+
+/// The places of the project that use a declaration, and those that may.
+struct Found {
+    uses: Vec<Use>,
+    /// Places that name the member on a value whose type is unknown.
+    unknown: Vec<Use>,
+    /// Places that write the name in a file that doesn't parse.
+    unparsed: Vec<Use>,
+}
+
+/// The declaring class of a method and the classes it overrides or implements it from, and those that override it.
+fn family(server: &Server, what: What) -> HashSet<Word> {
+    let mut family = HashSet::default();
+    let What::Callee(FunctionLikeIdentifier::Method(declaring, method)) = what else {
+        return family;
+    };
+    if method.as_bytes().eq_ignore_ascii_case(b"__construct") {
+        return family;
+    }
+
+    let codebase = server.codebase();
+    let declares = |class: &Word| {
+        codebase.function_likes.get(&(*class, method)).is_some_and(|metadata| metadata.name_span.is_some())
+    };
+    let ancestors = |class: &Word| {
+        codebase
+            .class_likes
+            .get(class)
+            .into_iter()
+            .flat_map(|metadata| metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces))
+            .copied()
+    };
+    // The classes that first declare the method, then every class under one of them.
+    let mut roots: HashSet<Word> = ancestors(&declaring).filter(declares).collect();
+    roots.insert(declaring);
+    for (class, _) in &codebase.class_likes {
+        if roots.contains(class) || ancestors(class).any(|ancestor| roots.contains(&ancestor)) {
+            family.insert(*class);
+        }
+    }
+
+    family
+}
+
+/// The line `offset` of `file` stands on, as a use.
+fn used_at(server: &Server, file: &File, offset: u32) -> Use {
+    let line = file.line_number(offset);
+    let text =
+        String::from_utf8_lossy(file.contents()).lines().nth(line as usize).unwrap_or_default().trim().to_owned();
+
+    Use {
+        path: String::from_utf8_lossy(&file.name).into_owned(),
+        line: line + 1,
+        within: within(server, file.id, offset),
+        text,
+    }
+}
+
+/// Where `contents` writes `word` on its own.
+fn words<'a>(contents: &'a [u8], word: &'a [u8]) -> impl Iterator<Item = u32> + 'a {
+    let is_part = |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+
+    contents.windows(word.len().max(1)).enumerate().filter_map(move |(at, window)| {
+        let alone = window == word
+            && !is_part(at.checked_sub(1).and_then(|before| contents.get(before)))
+            && !is_part(contents.get(at + word.len()));
+
+        if alone { u32::try_from(at).ok() } else { None }
+    })
+}
+
+/// Every place of the project that uses `declaration`, or may, in order of its path and line.
+fn uses(server: &Server, declaration: &Declaration) -> Found {
+    let short = declaration.name.rsplit('.').next().unwrap_or_default();
+    let family = family(server, declaration.what);
+    let files = server.database().files().filter(|file| file.file_type == FileType::Host).collect::<Vec<_>>();
+    // A class's uses are read from each file that writes its name, which is many files for a common name.
+    let per_file = files.par_iter().map(|file| {
+        let mut found = Found { uses: Vec::new(), unknown: Vec::new(), unparsed: Vec::new() };
+        if let What::Class(name) = declaration.what
+            && words(file.contents(), short.as_bytes()).next().is_some()
+        {
+            for (start, _) in server.name_references(file.id, name.as_bytes()) {
+                if file.id != declaration.line_of.file_id || start != declaration.line_of.start.offset {
+                    found.uses.push(used_at(server, file, start));
+                }
+            }
+        }
+
+        // A `new` records no call, so a constructor's uses are the names of its class that follow `new`.
+        if let What::Callee(FunctionLikeIdentifier::Method(class, method)) = declaration.what
+            && method.as_bytes().eq_ignore_ascii_case(b"__construct")
+            && words(file.contents(), short.as_bytes()).next().is_some()
+            && let Some(class) = server.codebase().class_likes.get(&class)
+        {
+            for (start, _) in server.name_references(file.id, class.original_name.as_bytes()) {
+                if file.contents()[..start as usize].trim_ascii_end().ends_with(b"new") {
+                    found.uses.push(used_at(server, file, start));
+                }
+            }
+        }
+
+        for ((start, end), targets) in server.call_targets(file.id) {
+            let target = targets.iter().find(|target| is_of(target, declaration.what, &family));
+            let unknown = targets.iter().any(
+                |target| matches!(target, CallTarget::Unknown { member } if member.as_bytes() == short.as_bytes()),
+            );
+
+            if let Some(target) = target {
+                let offset = match target {
+                    CallTarget::FunctionLike { .. } => name_offset(file.contents(), start, end),
+                    _ => start,
+                };
+                let mut used = used_at(server, file, offset);
+                if family.len() > 1
+                    && let Some(through) = called_through(server, target)
+                {
+                    let _ = write!(used.within, " through {through}");
+                }
+                found.uses.push(used);
+            } else if unknown && !matches!(declaration.what, What::Class(_)) {
+                found.unknown.push(used_at(server, file, start));
+            }
+        }
+
+        if server.parse_failed(file.id) {
+            let listed: HashSet<u32> = found
+                .uses
+                .iter()
+                .filter(|used| used.path.as_bytes() == file.name.as_ref())
+                .map(|used| used.line)
+                .collect();
+            for offset in words(file.contents(), short.as_bytes()) {
+                let used = used_at(server, file, offset);
+                if !listed.contains(&used.line) {
+                    found.unparsed.push(used);
+                }
+            }
+        }
+
+        found
+    });
+    let mut found = per_file.reduce(
+        || Found { uses: Vec::new(), unknown: Vec::new(), unparsed: Vec::new() },
+        |mut all, part| {
+            all.uses.extend(part.uses);
+            all.unknown.extend(part.unknown);
+            all.unparsed.extend(part.unparsed);
+            all
+        },
+    );
+    for places in [&mut found.uses, &mut found.unknown, &mut found.unparsed] {
+        places.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    }
+    // A file that doesn't parse lists a line once, however often it writes the word.
+    found.unparsed.dedup_by(|a, b| a.path == b.path && a.line == b.line);
+
+    found
+}
+
+/// The short name of the class a call names, which it was called through.
+fn called_through(server: &Server, target: &CallTarget) -> Option<String> {
+    let CallTarget::FunctionLike { callee, class } = target else {
+        return None;
+    };
+    let class = class.or(match callee {
+        FunctionLikeIdentifier::Method(class, _) => Some(*class),
+        _ => None,
+    })?;
+    let name = dotted(server.codebase().class_likes.get(&class)?.original_name.as_bytes());
+
+    Some(name.rsplit('.').next().unwrap_or_default().to_owned())
+}
+
+/// Whether `target` is a use of the declaration `what`, whose overrides and overridden stand in `family`.
+fn is_of(target: &CallTarget, what: What, family: &HashSet<Word>) -> bool {
+    match (target, what) {
+        (CallTarget::FunctionLike { callee, .. }, What::Callee(declared)) => match (callee, declared) {
+            (FunctionLikeIdentifier::Method(class, method), FunctionLikeIdentifier::Method(_, name)) => {
+                *callee == declared || (*method == name && family.contains(class))
+            }
+            _ => *callee == declared,
+        },
+        (
+            CallTarget::Member { class, member } | CallTarget::Property { class, property: member },
+            What::Member { class: declared_in, member: declared },
+        ) => {
+            let bare = |name: &Word| dotted(name.as_bytes()).trim_start_matches('$').to_owned();
+
+            *class == declared_in && bare(member) == bare(&declared)
+        }
+        _ => false,
+    }
+}
+
+/// One line for each use: its place, what holds it and its text, in columns.
+fn table(uses: &[Use]) -> String {
+    let places: Vec<String> = uses.iter().map(|used| format!("{}:{}", used.path, used.line)).collect();
+    let place_width = places.iter().map(String::len).max().unwrap_or_default();
+    let within_width = uses.iter().map(|used| used.within.len()).max().unwrap_or_default();
+    let mut table = String::new();
+    for (used, place) in uses.iter().zip(&places) {
+        let _ = writeln!(table, "{place:place_width$}  in {:within_width$}  {}", used.within, used.text);
+    }
+
+    table
+}
