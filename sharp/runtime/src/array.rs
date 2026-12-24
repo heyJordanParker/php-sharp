@@ -478,7 +478,7 @@ pub fn array_key_first(array: &Array) -> Mixed {
 /// Panics for an object, whose number its class gives.
 #[must_use]
 pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
-    if let Some(values) = array.listed() {
+    if let Some(values) = array.as_list() {
         let mut whole = 0i64;
         let ints = values.iter().take_while(|value| match value {
             Mixed::Int(value) => whole.checked_add(*value).map(|sum| whole = sum).is_some(),
