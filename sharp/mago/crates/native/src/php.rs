@@ -509,6 +509,11 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
+/// A variable of a text's script, which is null where it is not set.
+fn defined(local: mir::Local) -> mir::Expression {
+    mir::Expression::Runtime("sharp_defined", mir::Type::Mixed, vec![mir::Expression::Local(local)])
+}
+
 fn echoed(text: mir::Expression) -> mir::Statement {
     mir::Statement::Evaluate(mir::Expression::Given("sharp_echo", Type::Bool, vec![text]))
 }
@@ -1371,6 +1376,11 @@ impl<'program> Front<'program> {
         self.scoped || (self.script && self.classes[self.class].name.is_empty())
     }
 
+    /// Whether the body being written is a script's own, whose variables may be unset while it runs.
+    fn interpreted(&self) -> bool {
+        self.script && self.classes[self.class].name.is_empty()
+    }
+
     fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
         body.set.insert(name.to_vec());
         if let Some(local) = body.names.get(name) {
@@ -1408,6 +1418,17 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Unset(unset) if self.interpreted() => {
+                for value in unset.values.iter() {
+                    let Expression::Variable(Variable::Direct(variable)) = value else {
+                        return self.refuse(*value, "`unset` of more than a variable");
+                    };
+                    let local = self.store(body, *value, variable.name, (mir::Type::Mixed, None))?;
+                    body.set.remove(variable.name);
+                    let unset = mir::Expression::Runtime("sharp_unset", mir::Type::Mixed, Vec::new());
+                    written.push(mir::Statement::Set(local, unset));
+                }
+            }
             Statement::Expression(statement) => match statement.expression {
                 Expression::Throw(throw) => written.push(self.throw(body, throw.exception)?),
                 expression => written.push(self.effect(body, expression)?),
@@ -2163,6 +2184,16 @@ impl<'program> Front<'program> {
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 let mut values = isset.values.iter();
+                if self.script
+                    && isset.values.len() == 1
+                    && let Some(variable @ Expression::Variable(Variable::Direct(_))) =
+                        isset.values.iter().next().copied()
+                {
+                    let held = self.value_of(body, variable, mir::Type::Mixed)?;
+                    let null = Box::new(mir::Expression::IsNull(Box::new(held)));
+
+                    return Ok((mir::Expression::Unary(mir::Unary::Not, null), Type::Bool));
+                }
                 let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
                     return self.refuse(expression, "An `isset` of anything but one array's entry");
                 };
@@ -2177,11 +2208,16 @@ impl<'program> Front<'program> {
                 let set = self.dynamic() || body.set.contains(variable.name);
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
+                    Some((local, _)) if self.interpreted() => Ok((defined(local), mir::Type::Mixed)),
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
                     // The code that runs a text may hold the variable.
                     None if self.dynamic() => {
                         let local = self.store(body, expression, variable.name, (mir::Type::Mixed, None))?;
-                        Ok((mir::Expression::Local(local), mir::Type::Mixed))
+                        if !self.interpreted() {
+                            return Ok((mir::Expression::Local(local), mir::Type::Mixed));
+                        }
+                        body.set.remove(variable.name);
+                        Ok((defined(local), mir::Type::Mixed))
                     }
                     None => self.refuse(expression, "A variable that may not be set"),
                 }
@@ -2633,6 +2669,19 @@ impl<'program> Front<'program> {
     }
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
+        if self.script && binary.operator.is_null_coalesce() {
+            let left = self.value_of(body, binary.lhs, mir::Type::Mixed)?;
+            let right = self.value_of(body, binary.rhs, mir::Type::Mixed)?;
+            // The left side runs once, and the right one only where it is null.
+            let held = body.temporary((mir::Type::Mixed, None));
+            let null = mir::Expression::IsNull(Box::new(mir::Expression::Assign(held, Box::new(left))));
+            let taken = mir::Expression::Local(held);
+
+            return Ok((
+                mir::Expression::Conditional(Box::new(null), Box::new(right), Box::new(taken)),
+                mir::Type::Mixed,
+            ));
+        }
         let operator = match binary.operator {
             BinaryOperator::And(_) | BinaryOperator::Or(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
