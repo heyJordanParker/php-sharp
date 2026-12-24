@@ -6,17 +6,19 @@ use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
-use inkwell::values::PointerValue;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
+use inkwell::values::PointerValue;
 
 use super::COUNTED_TAG;
+use super::Counting;
 use super::Failure;
 use super::Layout;
 use super::Writer;
 use super::value_type;
-use crate::mir::ClassId;
 use crate::mir;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Type;
 
@@ -128,30 +130,29 @@ pub(super) fn described<'context>(
     module: &Module<'context>,
     layout: &Layout<'context>,
     json: &mir::Json<(usize, Vec<u8>)>,
+    counting: &Counting<'context, '_>,
+    functions: &[FunctionValue<'context>],
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
-    let words = |bytes: &[u8]| {
-        let held = context.const_string(bytes, false);
-        let global = module.add_global(held.get_type(), None, "json");
-        global.set_initializer(&held);
-        global.set_constant(true);
-        global.set_linkage(Linkage::Private);
-
-        [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
-    };
     let field = |key: &[u8], (slot, shape): &(usize, Vec<u8>), omits_null: bool| -> Result<_, Failure> {
         let index = u32::try_from(*slot).map_err(|_| Failure::new("a class has too many fields"))? + layout.header;
         let indices = [integer.const_zero(), context.i32_type().const_int(u64::from(index), false)];
         // SAFETY: the address is of a slot the object has, counted from no object, so it is the slot's offset.
         let offset = unsafe { pointer.const_null().const_gep(layout.object, &indices) }.const_to_int(integer);
-        let [key, key_length]: [BasicValueEnum<'context>; 2] = words(key);
-        let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
+        let [key, key_length]: [BasicValueEnum<'context>; 2] = words(context, module, key);
+        let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(context, module, shape);
         let omits_null = integer.const_int(u64::from(omits_null), false);
 
         Ok(context.const_struct(&[key, key_length, shape, shape_length, offset.into(), omits_null.into()], false))
     };
     let (value, tag, fields) = match json {
+        mir::Json::Computed(method, gives) => {
+            let method = functions.get(method.0).copied().ok_or(Failure::new("a method is missing"))?;
+            let writer = computed(context, module, counting, method, *gives)?;
+
+            return Ok(global(context, module, 2, [b"", b""], 0, writer));
+        }
         mir::Json::Value(held) => (1, None, vec![field(b"", held, false)?]),
         mir::Json::Object { tag, fields } => (
             0,
@@ -172,18 +173,91 @@ pub(super) fn described<'context>(
     list.set_initializer(&held);
     list.set_constant(true);
     list.set_linkage(Linkage::Private);
-    let [tag_key, tag_key_length] = words(tag_key);
-    let [tag, tag_length] = words(tag);
+    let count = fields.len();
+
+    Ok(global(context, module, value, [tag_key, tag], count, list.as_pointer_value()))
+}
+
+/// The constant of `json::Described`, whose `fields` is the list of them, or the function that writes a computed value.
+fn global<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    value: u64,
+    tags: [&[u8]; 2],
+    count: usize,
+    fields: PointerValue<'context>,
+) -> PointerValue<'context> {
+    let integer = context.i64_type();
+    let [tag_key, tag_key_length] = words(context, module, tags[0]);
+    let [tag, tag_length] = words(context, module, tags[1]);
     let value = integer.const_int(value, false);
-    let count = integer.const_int(fields.len() as u64, false);
-    let described = context.const_struct(
-        &[value.into(), tag_key, tag_key_length, tag, tag_length, count.into(), list.as_pointer_value().into()],
-        false,
-    );
+    let count = integer.const_int(count as u64, false);
+    let described = context
+        .const_struct(&[value.into(), tag_key, tag_key_length, tag, tag_length, count.into(), fields.into()], false);
     let global = module.add_global(described.get_type(), None, "json");
     global.set_initializer(&described);
     global.set_constant(true);
     global.set_linkage(Linkage::Private);
 
-    Ok(global.as_pointer_value())
+    global.as_pointer_value()
+}
+
+/// The bytes as a constant of the program: where they are, and how many.
+fn words<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    bytes: &[u8],
+) -> [BasicValueEnum<'context>; 2] {
+    let held = context.const_string(bytes, false);
+    let global = module.add_global(held.get_type(), None, "json");
+    global.set_initializer(&held);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+
+    [global.as_pointer_value().into(), context.i64_type().const_int(bytes.len() as u64, false).into()]
+}
+
+/// The function `Json.encode` calls for a computed value: it writes what `method` gives of the object into the slot of
+/// an `Any`, or gives what the method threw.
+fn computed<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    counting: &Counting<'context, '_>,
+    method: FunctionValue<'context>,
+    gives: Type,
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let integer = context.i64_type();
+    let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
+    let writer = module.add_function("json.value", signature, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(writer, "entry"));
+    let taken = |index| writer.get_nth_param(index).ok_or(Failure::new("a writer takes an object and a slot"));
+    let (object, slot) = (taken(0)?.into_pointer_value(), taken(1)?.into_pointer_value());
+    // The method releases the object it takes, which the encoder keeps.
+    builder.build_call(counting.retain, &[object.into()], "")?;
+    let gave = builder.build_call(method, &[object.into()], "")?.try_as_basic_value().basic();
+    let pair = gave.ok_or(Failure::new("a method gives no result"))?.into_struct_value();
+    let value = builder.build_extract_value(pair, 0, "")?;
+    let thrown = builder.build_extract_value(pair, 1, "")?.into_pointer_value();
+    let (throws, gives_value) =
+        (context.append_basic_block(writer, "throws"), context.append_basic_block(writer, "gives"));
+    let fine = builder.build_is_null(thrown, "")?;
+    builder.build_conditional_branch(fine, gives_value, throws)?;
+    builder.position_at_end(throws);
+    builder.build_return(Some(&thrown))?;
+    builder.position_at_end(gives_value);
+    let (word, tag) = match gives {
+        Type::Int => (value.into_int_value(), 2),
+        Type::Float => (builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
+        Type::Text => (builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
+        _ => return Err(Failure::new("a struct is backed by a value of this type")),
+    };
+    builder.build_store(slot, word)?;
+    // SAFETY: a slot of an `Any` is two words, and this is its second.
+    let second = unsafe { builder.build_gep(integer, slot, &[integer.const_int(1, false)], "")? };
+    builder.build_store(second, integer.const_int(tag, false))?;
+    builder.build_return(Some(&pointer.const_null()))?;
+
+    Ok(writer.as_global_value().as_pointer_value())
 }

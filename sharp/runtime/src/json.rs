@@ -1,5 +1,9 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+
 use crate::any::boxed;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -7,6 +11,7 @@ use crate::mixed::key_of;
 use crate::number;
 use crate::value::Key;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
 
 pub const HEX_TAG: u32 = 1;
@@ -74,11 +79,28 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
     Ok(encoder.out)
 }
 
+/// The object writes as a JSON object of its fields, as its one field's value, or as what a method computes.
+const FIELD: u64 = 1;
+const COMPUTED: u64 = 2;
+
+/// Writes what a method computes of an object into the slot of a value of any type, or gives what it threw.
+type Computes = unsafe extern "C" fn(*const c_void, *mut Slot) -> *const c_void;
+
+thread_local! {
+    /// What a method threw while the last value was written.
+    static THROWN: Cell<*const c_void> = const { Cell::new(std::ptr::null()) };
+}
+
+/// Takes what a method threw while the last value was written, or null.
+pub(crate) fn thrown() -> *const c_void {
+    THROWN.replace(std::ptr::null())
+}
+
 /// What `Json.encode` writes for the objects of a class, as compiled code lays it out.
 #[repr(C)]
 pub(crate) struct Described {
-    /// 1 when the object writes as its one field's value, and 0 when it writes as a JSON object.
-    value: u64,
+    /// 0 for a JSON object, [`FIELD`] or [`COMPUTED`].
+    kind: u64,
     /// The family's key and the variant's name, both empty for a class that is no variant.
     tag_key: Words,
     tag: Words,
@@ -153,6 +175,22 @@ impl Encoder {
 
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
         let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        if class.kind == COMPUTED {
+            let mut slot: Slot = [0, 0];
+            // SAFETY: compiled code writes a function of this signature as the fields of a computed value.
+            let computes = unsafe { std::mem::transmute::<*const DescribedField, Computes>(class.fields) };
+            // SAFETY: the object is of the function's class, and the slot takes what it gives.
+            let thrown = unsafe { computes(object.object(), &raw mut slot) };
+            if !thrown.is_null() {
+                THROWN.set(thrown);
+
+                return Err(JsonError::UnsupportedType);
+            }
+            // The slot held the value, and this takes its place.
+            let value = ManuallyDrop::into_inner(Mixed::in_slot(&slot));
+
+            return self.value(&value);
+        }
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         let base = object.object().cast::<u8>();
@@ -162,7 +200,7 @@ impl Encoder {
             // SAFETY: the slot holds a value of the field's shape.
             unsafe { boxed(at, field.shape.get()) }
         };
-        if class.value != 0 {
+        if class.kind == FIELD {
             return match fields.first() {
                 Some(field) => self.value(&held(field)),
                 None => Err(JsonError::UnsupportedType),

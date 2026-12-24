@@ -894,6 +894,10 @@ impl Tables {
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
+            if template.computes_value {
+                let value = signatures.get(&(instance.clone(), b"value".to_vec(), Vec::new()));
+                layout.json = value.and_then(|value| Some(mir::Json::Computed(value.id, value.returns?)));
+            }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
         }
@@ -2841,8 +2845,9 @@ impl<'program> Front<'program, '_> {
     }
 
     /// What `Json.encode` writes for an object of `class`: the fields its `parse` reads, spec section 10. None for a
-    /// class it does not write yet: one with no generated `parse`, an enum with data or with no backing, a backed
-    /// struct that computes its value, and a `Secret` or a `Hashed`, which are never written as they are held.
+    /// class it does not write yet: one with no generated `parse`, an enum with no backing, and a `Secret` or a
+    /// `Hashed`, which are never written as they are held. An enum with data writes by the classes of its cases, and a
+    /// backed struct that computes its value by the method that does.
     fn json_of(&self, class: Item<'program>) -> Option<mir::Json<Vec<u8>>> {
         let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
         if self.key(class).starts_with(b"sharp\\security\\") || carries_data(class) {
@@ -2854,8 +2859,15 @@ impl<'program> Front<'program, '_> {
             Kind::Struct if class.backing.is_some() => return holds_value(class).then(value),
             _ => {}
         }
+        self.json_object(name, false)
+    }
+
+    /// The JSON object `Json.encode` writes for an object of the class `name`: its family's key and its name when it is
+    /// a variant, then each field its `parse` reads. None for one with neither, unless it is `bare`, a case that carries
+    /// no data, which writes an empty object.
+    fn json_object(&self, name: Word, bare: bool) -> Option<mir::Json<Vec<u8>>> {
         let family = self.codebase.family_of(self.codebase.get_class_like(name)?);
-        if !self.codebase.parses(name) && family.is_none() {
+        if !self.codebase.parses(name) && family.is_none() && !bare {
             return None;
         }
         let tag = match family {
@@ -2945,7 +2957,13 @@ impl<'program> Front<'program, '_> {
                 base: None,
                 constructs: false,
                 computes_value: false,
-                json: None,
+                json: {
+                    let of: &[u8] = self.checked.names().get(class.name);
+                    let name = [of, b"\\", case.item.name().value].concat();
+                    let bare = matches!(case.item, EnumCaseItem::Unit(_));
+
+                    self.json_object(self.codebase.class_key(word(&name)), bare)
+                },
                 exception: None,
                 is_interface: false,
                 kind: Kind::Union,
@@ -5775,7 +5793,16 @@ impl<'program> Front<'program, '_> {
             if builtin.symbol == "sharp_json_encode" {
                 let held = body.temporary(builtin.returns);
                 let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
-                let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+                let failed = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+                // A method that computes a value may have thrown, and that goes on in its place.
+                let method = body.temporary(Type::Object);
+                let taken = mir::Expression::Runtime("sharp_json_thrown", Type::Object, Vec::new());
+                let taken = mir::Expression::Assign(method, Box::new(taken));
+                let thrown = mir::Expression::Conditional(
+                    Box::new(mir::Expression::IsNull(Box::new(taken))),
+                    Box::new(failed),
+                    Box::new(mir::Expression::Local(method)),
+                );
                 let written = mir::Expression::Assign(held, Box::new(called));
 
                 return Ok(mir::Expression::Conditional(

@@ -26,6 +26,8 @@ pub enum CaseValue {
 pub enum Json<F> {
     /// The value of one field, as a backed struct and a backed enum write.
     Value(F),
+    /// What the method gives of the type, as a backed struct that computes its value writes.
+    Computed(FunctionId, Type),
     /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
     /// without one that `[Key(omitNull: true)]` marks and that holds null.
     Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
@@ -36,6 +38,7 @@ impl<F> Json<F> {
     pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
         Some(match self {
             Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Computed(method, gives) => Json::Computed(*method, *gives),
             Json::Object { tag, fields } => Json::Object {
                 tag: tag.clone(),
                 fields: fields
