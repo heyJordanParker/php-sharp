@@ -116,7 +116,7 @@ if [[ $output != *"Undefined array key $processors"$'\n'* ]]; then
 fi
 echo "The native program of a native ran as expected."
 
-# A `List`'s `contains` compares each value as `==` does.
+# A `List`'s `contains` compares each value as `==` does, and `reversed` gives a new `List`.
 (cd .. && "$sharp" new console lists)
 cat > ../lists/app/Commands.sharp <<'SHARP'
 namespace App;
@@ -139,12 +139,15 @@ public class Commands
         this.console.writeLine(`${numbers.contains(9)} ${numbers.contains(5)}`);
         this.console.writeLine(`${shares.contains(0.25)} ${shares.contains(1.0)}`);
         this.console.writeLine(`${names.contains(wanted)} ${names.contains(other)}`);
+        const back = numbers.reversed();
+        const backwards = names.reversed();
+        this.console.writeLine(`${back[0]} ${back[2]} ${numbers[0]} ${backwards[0]} ${names[0]}`);
     }
 }
 SHARP
 (cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 output="$("$project/lists.out")"
-if [[ $output != $'true false\ntrue false\ntrue false' ]]; then
+if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada' ]]; then
   echo "The native program of lists printed: $output" >&2
   exit 1
 fi
