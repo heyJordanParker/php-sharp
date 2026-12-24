@@ -61,6 +61,15 @@ where
     T::clone(&value)
 }
 
+/// The value a slot holds, without another holder of it, so it is never dropped.
+pub(crate) fn borrowed(&[value, tag]: &Slot) -> ManuallyDrop<Mixed> {
+    ManuallyDrop::new(match tag {
+        // SAFETY: the tag says what `into_slot` wrote, and the slot holds it for as long as the caller reads it.
+        STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
+        _ => return ManuallyDrop::new(Mixed::of_slot(&[value, tag])),
+    })
+}
+
 impl Mixed {
     #[must_use]
     pub fn text(bytes: &[u8]) -> Self {
@@ -334,6 +343,19 @@ impl Array {
         }
     }
 
+    /// PHP's `isset($array[$key])`: whether the array has the key, with a value that is not null.
+    #[must_use]
+    pub fn is_set(&self, key: &Key) -> bool {
+        match (self.store(), key) {
+            (Store::List(values), Key::Word(word)) => usize::try_from(*word)
+                .ok()
+                .and_then(|at| values.get(at))
+                .is_some_and(|value| !matches!(value, Mixed::Null)),
+            (Store::List(_), Key::Text(_)) => false,
+            (Store::Table(table), _) => table.find(key).is_some_and(|slot| slot[1] != NULL),
+        }
+    }
+
     /// The array as a hash table, which it becomes when a key stops counting from 0.
     fn table(&mut self) -> &mut Keyed {
         let store = self.own();
@@ -365,19 +387,24 @@ impl Array {
     }
 
     /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
-    pub(crate) fn update(&mut self, key: Key, change: impl FnOnce(Option<Mixed>) -> Mixed) {
-        if let (Store::List(values), Key::Word(word)) = (self.own(), &key)
-            && let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at))
-        {
-            *held = change(Some(held.clone()));
-            return;
-        }
-        let table = self.table();
-        if let Some(slot) = table.find_mut(&key) {
+    pub(crate) fn update(&mut self, key: &Key, change: impl FnOnce(Option<Mixed>) -> Mixed) {
+        let table = match self.own() {
+            Store::Table(table) => table,
+            Store::List(values) => {
+                if let Key::Word(word) = key
+                    && let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at))
+                {
+                    *held = change(Some(held.clone()));
+                    return;
+                }
+                self.table()
+            }
+        };
+        if let Some(slot) = table.find_mut(key) {
             let changed = change(Some(Mixed::of_slot(slot))).into_slot();
             give_up(std::mem::replace(slot, changed));
         } else {
-            table.put(key, change(None).into_slot());
+            table.put(key.clone(), change(None).into_slot());
         }
     }
 
@@ -498,7 +525,7 @@ pub fn key_of(text: &Text) -> Key {
 }
 
 /// The int a string is the decimal form of.
-fn number_key(text: &[u8]) -> Option<i64> {
+pub(crate) fn number_key(text: &[u8]) -> Option<i64> {
     let (negative, digits) = match text {
         [b'-', digits @ ..] => (true, digits),
         digits => (false, digits),
