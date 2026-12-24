@@ -26,6 +26,8 @@ use mago_syntax::settings::ParserSettings;
 use mago_syntax::walker::Walker;
 use rayon::prelude::*;
 
+use crate::utils::temp_file_in;
+
 include!(concat!(env!("OUT_DIR"), "/extension_symbols.rs"));
 
 pub(crate) const EXTENSIONS: &str = "extensions.json";
@@ -464,9 +466,7 @@ pub(crate) fn extensions_json(
     checker: [u8; 16],
 ) -> Result<ExtensionList, serde_json::Error> {
     let owners = Owners::new();
-    let started = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX));
+    let started = scan_start(root);
     let previous =
         previous.and_then(|bytes| bytes.strip_prefix(checker.as_slice())).and_then(decode_scan).unwrap_or_default();
     let walk = Walk { root, listed: folders, last: &previous.kept, started };
@@ -494,6 +494,18 @@ pub(crate) fn extensions_json(
     json.push(b'\n');
 
     Ok(ExtensionList { json, scan: encode_scan(checker, packages, &kept, &scanned) })
+}
+
+/// The start of a scan of the project at `root`: the modification time of a file written now in its `.sharp` folder,
+/// which the file system stamps by the clock it stamps the scanned files with, or 0, which keeps nothing of the scan,
+/// when the file can't be written.
+fn scan_start(root: &Path) -> i64 {
+    let folder = root.join(unit::COMPILED_FOLDER);
+
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| temp_file_in(&folder))
+        .and_then(|file| file.as_file().metadata())
+        .map_or(0, |metadata| Status::of(&metadata).1)
 }
 
 #[cfg(test)]
@@ -550,6 +562,18 @@ mod tests {
         std::fs::write(path, source).unwrap();
     }
 
+    /// Dates `path` and all it holds a second back, so a scan that starts now takes none of them for a change in its
+    /// own tick.
+    fn settle(path: &Path) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                settle(&entry.unwrap().path());
+            }
+        }
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        std::fs::File::open(path).unwrap().set_modified(earlier).unwrap();
+    }
+
     #[test]
     fn a_build_after_an_edit_lists_the_extensions_the_files_use_now() {
         let project = tempfile::tempdir().unwrap();
@@ -561,6 +585,7 @@ mod tests {
         assert!(loaded(&first).is_empty());
 
         write(root, "app/b.phtml", "<?php\n$image = imagecreate(1, 1);\n");
+        settle(root);
         let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
         assert_eq!(loaded(&second), ["gd"]);
 
@@ -605,6 +630,7 @@ mod tests {
         assert!(loaded(&second).is_empty());
 
         write(root, "vendor/composer/installed.json", "{\"packages\": []}\n");
+        settle(root);
         let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["redis"]);
 
@@ -629,6 +655,22 @@ mod tests {
         write(root, "tools/deep/er/kv.php", "<?php\nnew \\Redis();\n");
         let third = extensions_json(root, &folders, Some(&second.scan), CHECKER).unwrap();
         assert_eq!(loaded(&third), ["gd", "redis"]);
+    }
+
+    #[test]
+    fn a_file_added_in_the_tick_a_build_starts_in_changes_the_list() {
+        for _ in 0..200 {
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path();
+            let folders = ListedFolders::default();
+            write(root, "tools/deep/a.php", "<?php\necho 1;\n");
+            let first = extensions_json(root, &folders, None, CHECKER).unwrap();
+
+            write(root, "tools/deep/made.php", "<?php\nimagecreate(1, 1);\n");
+            let second = extensions_json(root, &folders, Some(&first.scan), CHECKER).unwrap();
+
+            assert_eq!(loaded(&second), ["gd"]);
+        }
     }
 
     #[test]
