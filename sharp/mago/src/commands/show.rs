@@ -84,6 +84,7 @@ impl ShowCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let orchestrator = whole_workspace(&configuration, color_choice, false)?;
         let mut server = restored_server(&configuration, &orchestrator, None)?;
+        server.keep_restored_analysis();
         server.analyze_changed()?;
 
         let last = self.name.rsplit('.').next().unwrap_or_default().as_bytes();
