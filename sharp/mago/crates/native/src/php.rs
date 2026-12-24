@@ -256,6 +256,30 @@ fn mask(hint: &Hint<'_>) -> Option<u64> {
     })
 }
 
+/// A declared type as PHP's messages write it.
+fn type_written(hint: &Hint<'_>) -> Vec<u8> {
+    match hint {
+        Hint::Parenthesized(inner) => type_written(inner.hint),
+        Hint::Nullable(inner) => [b"?".as_slice(), &type_written(inner.hint)].concat(),
+        Hint::Union(union) => [type_written(union.left), type_written(union.right)].join(&b'|'),
+        Hint::Identifier(name) => name.value().to_vec(),
+        Hint::Null(_) => b"null".to_vec(),
+        Hint::True(_) => b"true".to_vec(),
+        Hint::False(_) => b"false".to_vec(),
+        Hint::Bool(_) => b"bool".to_vec(),
+        Hint::Integer(_) => b"int".to_vec(),
+        Hint::Float(_) => b"float".to_vec(),
+        Hint::String(_) => b"string".to_vec(),
+        Hint::Array(_) => b"array".to_vec(),
+        Hint::Iterable(_) => b"iterable".to_vec(),
+        Hint::Callable(_) => b"callable".to_vec(),
+        Hint::Object(_) => b"object".to_vec(),
+        Hint::Self_(_) => b"self".to_vec(),
+        Hint::Static(_) => b"static".to_vec(),
+        _ => b"mixed".to_vec(),
+    }
+}
+
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     matches!(
@@ -288,6 +312,9 @@ struct Field<'program> {
     /// The check a write runs, for a property held as a value of any type.
     check: Option<u64>,
 }
+
+/// What a call by name takes for each method function of each used class.
+type Signatures = HashMap<usize, Vec<(mir::FunctionId, Vec<mir::Taken>)>>;
 
 /// A class the functions make or read, by its place in the middle form.
 struct Used<'program> {
@@ -536,7 +563,7 @@ impl<'program> Front<'program> {
         &mut self,
         mut functions: Vec<mir::Function>,
     ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
-        let tables = loop {
+        let (tables, mut signatures) = loop {
             while let Some((class, name)) = self.called.get(functions.len()).cloned() {
                 // A closure's function was written where the call that takes it was.
                 let written = self.closures.remove(&functions.len());
@@ -549,8 +576,9 @@ impl<'program> Front<'program> {
             // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
             let tables = self.fill_tables()?;
             self.reach_by_name()?;
+            let signatures = self.signatures()?;
             if functions.len() == self.called.len() && tables.len() == self.used.len() {
-                break tables;
+                break (tables, signatures);
             }
         };
         let classes = self
@@ -577,6 +605,7 @@ impl<'program> Front<'program> {
                         inherited,
                         parent,
                         restricted,
+                        signatures: Vec::new(),
                     };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
@@ -613,6 +642,7 @@ impl<'program> Front<'program> {
                     inherited,
                     parent,
                     restricted,
+                    signatures: signatures.remove(&used.declared).unwrap_or_default(),
                 }
             })
             .collect();
@@ -636,6 +666,70 @@ impl<'program> Front<'program> {
                 Some((mir::FunctionId(self.first + place), visibility))
             })
             .collect()
+    }
+
+    /// What each method of each used class takes of a call by name, in a program that calls by name.
+    fn signatures(&mut self) -> Result<Signatures, Unsupported> {
+        let mut signatures = HashMap::default();
+        if self.script || (self.named.is_empty() && !self.runs_text) {
+            return Ok(signatures);
+        }
+        for place in 0..self.used.len() {
+            let declared = self.used[place].declared;
+            if self.used[place].statics.is_some() {
+                continue;
+            }
+            let classes = self.closure(declared);
+            let written: Vec<_> = self
+                .called
+                .iter()
+                .enumerate()
+                .filter(|(_, (class, _))| classes.contains(class))
+                .map(|(place, (class, name))| (mir::FunctionId(self.first + place), *class, name.clone()))
+                .collect();
+            let mut taken = Vec::new();
+            for (function, class, name) in written {
+                // What makes an object takes what the constructor takes.
+                let name = if name == NEW { CONSTRUCTOR.to_vec() } else { name };
+                let held = self.method_of(class, &name);
+                let Some((held, method)) = held else {
+                    continue;
+                };
+                taken.push((function, self.taken(held, method)?));
+            }
+            signatures.insert(declared, taken);
+        }
+
+        Ok(signatures)
+    }
+
+    fn taken(&mut self, class: usize, method: &Method<'_>) -> Result<Vec<mir::Taken>, Unsupported> {
+        let (kinds, _) = self.signature(class, method)?;
+        let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+        let outer = self.enter((class, text));
+        let taken = method
+            .parameter_list
+            .parameters
+            .iter()
+            .zip(kinds)
+            .map(|(parameter, kind)| {
+                let hint = parameter.hint.as_ref();
+                let default = match &parameter.default_value {
+                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind)?),
+                    None => None,
+                };
+
+                Ok(mir::Taken {
+                    name: parameter.variable.name.to_vec(),
+                    written: hint.map_or_else(Vec::new, type_written),
+                    mask: hint.and_then(mask),
+                    default,
+                })
+            })
+            .collect();
+        self.enter(outer);
+
+        taken
     }
 
     /// Has every method a call by name can reach written, of each class that is used.
