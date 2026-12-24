@@ -928,7 +928,7 @@ impl Reference {
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
-        let header = Header { holders: Cell::new(1), table: &FIELDS };
+        let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         let object = Object { header, body: Fields { class, declared, values } };
 
@@ -937,7 +937,7 @@ impl Reference {
 
     fn fields(&self) -> Option<&Fields> {
         // SAFETY: only an object of `Fields` has this table.
-        std::ptr::eq(self.header().table, &raw const FIELDS).then(|| unsafe { self.body::<Fields>() })
+        std::ptr::eq(self.header().table.get(), &raw const FIELDS).then(|| unsafe { self.body::<Fields>() })
     }
 
     /// The class of an object `instance` made.
