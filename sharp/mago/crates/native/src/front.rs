@@ -2859,11 +2859,11 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The JSON object `Json.encode` writes for an object of the class `name`: its family's key and its name when it is
-    /// a variant, then each field its `parse` reads. None for one with neither, unless it is `bare`, a case that carries
-    /// no data, which writes an empty object.
-    fn json_object(&self, name: mago_word::Word, bare: bool) -> Option<mir::Json<Vec<u8>>> {
+    /// a variant, then each field its `parse` reads. None for one with neither, unless it is the class of an enum's `case`,
+    /// whose fields are what it carries.
+    fn json_object(&self, name: mago_word::Word, case: bool) -> Option<mir::Json<Vec<u8>>> {
         let family = self.codebase.family_of(self.codebase.get_class_like(name)?);
-        if !self.codebase.parses(name) && family.is_none() && !bare {
+        if !self.codebase.parses(name) && family.is_none() && !case {
             return None;
         }
         let tag = match family {
@@ -2874,7 +2874,8 @@ impl<'program> Front<'program, '_> {
             }
             None => None,
         };
-        let fields = if self.codebase.parses(name) { self.codebase.struct_parse_fields(name) } else { Vec::new() };
+        let fields =
+            if self.codebase.parses(name) || case { self.codebase.struct_parse_fields(name) } else { Vec::new() };
         let fields = fields
             .into_iter()
             .filter(|field| {
@@ -2956,9 +2957,7 @@ impl<'program> Front<'program, '_> {
                 json: {
                     let of: &[u8] = self.checked.names().get(class.name);
                     let name = [of, b"\\", case.item.name().value].concat();
-                    let bare = matches!(case.item, EnumCaseItem::Unit(_));
-
-                    self.json_object(self.codebase.class_key(word(&name)), bare)
+                    self.json_object(self.codebase.class_key(word(&name)), true)
                 },
                 exception: None,
                 is_interface: false,
