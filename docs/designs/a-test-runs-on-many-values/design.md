@@ -16,7 +16,7 @@ The language owner, 12-24, on a law that also runs as a test:
 
 > just make sure it's fast, of course
 
-- 100 values take 24 microseconds for a plain method and 16 ms for a SQLite database, and no value can hang the test. `## Done when` holds both limits.
+- 100 values take 24 microseconds for a plain method and 16 ms for a SQLite database, and a value ends after 1,000,000 steps. `## Done when` holds both limits.
 
 ## Related requests
 
@@ -179,6 +179,7 @@ The five questions:
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
  - A PHP# developer can have a project's laws proven.
+ - A PHP# developer can see the smallest value tried that breaks a law. (not built)
  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
  - A PHP# developer can write checks of their own, which run in every build.
@@ -298,7 +299,7 @@ Designs:
 
 - `php-leaves-the-compiler/design.md`: tests run in the native build. This is built on it.
 - `tests-an-edit-reaches/design.md`: what a test reaches, which the constants come from.
-- `a-rule-holds-after-every-short-run/design.md`: a test over runs of calls. Its steps take their arguments from `values`.
+- `a-rule-holds-after-every-short-run/design.md`: a test over runs of calls. Its steps take every value of a range, so it doesn't use `values`.
 
 ## Overlaps
 
@@ -328,5 +329,6 @@ It starts when `sharp test` runs in the native build, so nothing is written twic
 
 ## Revisions
 
+- 3: two sentences made exact.
 - 2: a limit for one value, and the time of a database.
 - 1: the first.
