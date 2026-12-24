@@ -57,7 +57,9 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     // SAFETY: the caller's contract above.
-    let report = unsafe { report(&*exception) };
+    let exception = unsafe { &*exception };
+    // SAFETY: the caller's contract above.
+    let report = unsafe { report(exception) };
     crate::console::end(&format!("error: {report}"));
 }
 
@@ -69,7 +71,9 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
 #[must_use]
 pub unsafe fn describe(exception: &value::Reference) -> String {
     // SAFETY: the caller's contract above.
-    unsafe { report(&*exception.object().cast::<Exception>()) }
+    let exception = unsafe { &*exception.object().cast::<Exception>() };
+    // SAFETY: the caller's contract above.
+    unsafe { report(exception) }
 }
 
 /// # Safety

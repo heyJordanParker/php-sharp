@@ -88,7 +88,7 @@ impl Reference {
     }
 
     /// Where the object is, which compiled code lays out.
-    pub(crate) fn object(&self) -> *const u8 {
+    pub(crate) fn object(&self) -> *const c_void {
         self.0.as_ptr().cast()
     }
 
