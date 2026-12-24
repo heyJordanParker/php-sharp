@@ -233,3 +233,61 @@ list_sorted! {
     sharp_list_sorted_bytes_by_texts bool, Text, texts;
     sharp_list_sorted_references_by_texts Reference, Text, texts;
 }
+
+/// The functions that change a `List`. Compiled code asks each only for an index the list has.
+macro_rules! list_changes {
+    ($($element:ty: $clear:ident $remove_at:ident $insert:ident $extend:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $clear(list: &mut List<$element>) {
+            list.change(Vec::clear);
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $remove_at(list: &mut List<$element>, index: usize) -> $element {
+            list.change(|values| values.remove(index))
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $insert(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> bool {
+            let value = <$element>::clone(&value);
+            list.change(|values| values.insert(index, value));
+
+            true
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $extend(list: &mut List<$element>, more: ManuallyDrop<List<$element>>) {
+            list.change(|values| values.extend_from_slice(&more));
+        }
+    )* };
+}
+
+list_changes! {
+    i64: sharp_list_clear_words sharp_list_remove_at_words sharp_list_insert_words sharp_list_extend_words,
+    bool: sharp_list_clear_bytes sharp_list_remove_at_bytes sharp_list_insert_bytes sharp_list_extend_bytes,
+    Reference: sharp_list_clear_references sharp_list_remove_at_references sharp_list_insert_references
+        sharp_list_extend_references,
+}
+
+/// The functions that remove the first value of a `List` that equals one, and say whether it held one.
+macro_rules! list_remove {
+    ($($symbol:ident $element:ty,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(list: &mut List<$element>, value: $element) -> bool {
+            let found = list.iter().position(|held| *held == value);
+            found.map(|at| list.change(|values| values.remove(at))).is_some()
+        }
+    )* };
+}
+
+list_remove! {
+    sharp_list_remove_int i64,
+    sharp_list_remove_float f64,
+    sharp_list_remove_bool bool,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyDrop<Text>) -> bool {
+    let found = list.iter().position(|held| **held == **value);
+    found.map(|at| list.change(|values| values.remove(at))).is_some()
+}

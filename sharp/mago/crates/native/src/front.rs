@@ -135,6 +135,59 @@ fn function_type(taken: FunctionType) -> Type {
     Type::Function(u32::try_from(found).unwrap_or(u32::MAX))
 }
 
+fn empty_set(element: Type) -> mir::Expression {
+    mir::Expression::Table { key: element, counted: false, entries: Vec::new() }
+}
+
+fn is_empty(list: mir::Expression) -> mir::Expression {
+    let count = Box::new(mir::Expression::Count(Box::new(list)));
+
+    mir::Expression::Binary(mir::Binary::Equal, Type::Int, count, Box::new(mir::Expression::Int(0)))
+}
+
+/// What throws where a `List` with no value is asked for one of the `kind`.
+fn empty_list(kind: Type) -> mir::Expression {
+    let message = Box::new(mir::Expression::Text(b"The list is empty.".to_vec()));
+    let exception = mir::Expression::Exception(mir::Exception::InvalidOperation, message);
+
+    mir::Expression::Throw(Box::new(exception), kind)
+}
+
+/// Keeps `index` in `held`, and says whether it is below 0, or `past` the count of `list`.
+fn outside(held: mir::Local, index: mir::Expression, list: mir::Expression, past: mir::Binary) -> mir::Expression {
+    let kept = Box::new(mir::Expression::Assign(held, Box::new(index)));
+    let below = mir::Expression::Binary(mir::Binary::Less, Type::Int, kept, Box::new(mir::Expression::Int(0)));
+    let count = Box::new(mir::Expression::Count(Box::new(list)));
+    let over = mir::Expression::Binary(past, Type::Int, Box::new(mir::Expression::Local(held)), count);
+
+    mir::Expression::Or(Box::new(below), Box::new(over))
+}
+
+/// What throws for the index in `held`, which a `List` doesn't have.
+fn missing_index(held: mir::Local, kind: Type) -> mir::Expression {
+    let index = Box::new(mir::Expression::IntToText(Box::new(mir::Expression::Local(held))));
+    let message = mir::Expression::Join(vec![mir::Expression::Text(b"Undefined array key ".to_vec()), *index]);
+    let exception = mir::Expression::Exception(mir::Exception::ArgumentOutOfRange, Box::new(message));
+
+    mir::Expression::Throw(Box::new(exception), kind)
+}
+
+fn clearing(element: Type) -> &'static str {
+    match element.element() {
+        mir::Element::Word => "sharp_list_clear_words",
+        mir::Element::Byte => "sharp_list_clear_bytes",
+        mir::Element::Counted => "sharp_list_clear_references",
+    }
+}
+
+fn removing(element: Type) -> &'static str {
+    match element.element() {
+        mir::Element::Word => "sharp_list_remove_at_words",
+        mir::Element::Byte => "sharp_list_remove_at_bytes",
+        mir::Element::Counted => "sharp_list_remove_at_references",
+    }
+}
+
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
 fn sorting(element: Type, key: Type) -> Option<&'static str> {
     let [words, bytes, references] = match key {
@@ -1027,6 +1080,46 @@ impl Tables {
                     Some(mir::Expression::List(given.element(), Vec::new())),
                     Some(vec![mir::Statement::Append(mir::Place::Local(result), answer())]),
                     vec![returned(sorted)],
+                )
+            }
+            (b"flatMap", true) if matches!(given, Type::List(_)) => {
+                let Type::List(gathered) = given else {
+                    return None;
+                };
+                let extending = match gathered {
+                    mir::Element::Word => "sharp_list_extend_words",
+                    mir::Element::Byte => "sharp_list_extend_bytes",
+                    mir::Element::Counted => "sharp_list_extend_references",
+                };
+                let place = Box::new(mir::Place::Local(result));
+                let extend = mir::Expression::Mutate(extending, place, vec![answer()], None);
+                (
+                    given,
+                    Some(mir::Expression::List(gathered, Vec::new())),
+                    Some(vec![mir::Statement::Evaluate(extend)]),
+                    vec![returned(*read(result))],
+                )
+            }
+            (b"union" | b"intersect" | b"subtract", true) => {
+                text(element)?;
+                let has = mir::Expression::Has(read(taken), read(held), element);
+                let added = put(*read(held), None, element);
+                let (start, turn) = match name {
+                    b"union" => (*read(taken), added),
+                    b"intersect" => (empty_set(element), found(has, added)),
+                    _ => (empty_set(element), found(mir::Expression::Unary(mir::Unary::Not, Box::new(has)), added)),
+                };
+                (kind, Some(start), Some(vec![turn]), vec![returned(*read(result))])
+            }
+            (b"isSubsetOf", true) => {
+                text(element)?;
+                let has = Box::new(mir::Expression::Has(read(taken), read(held), element));
+                let lacks = mir::Expression::Unary(mir::Unary::Not, has);
+                (
+                    Type::Bool,
+                    None,
+                    Some(vec![found(lacks, returned(mir::Expression::Bool(false)))]),
+                    vec![returned(mir::Expression::Bool(true))],
                 )
             }
             (b"toSet", false) => {
@@ -4727,6 +4820,18 @@ impl<'program> Front<'program, '_> {
                     let source = mir::Expression::Keys(table, key);
                     return self.walked(body, expression, walked, source, key, Some(argument));
                 }
+                (b"union" | b"intersect" | b"subtract" | b"isSubsetOf", None, [other]) => {
+                    let set = Type::Table { text: key == Type::Text, counted: false };
+                    let other = self.expression_as(body, other, Some(set))?;
+                    let keys = |table| mir::Expression::Keys(Box::new(table), key);
+                    // A union adds the other set's values to this one. Each other member walks this set's values.
+                    let (source, taken) =
+                        if name.value == b"union" { (keys(other), *table) } else { (keys(*table), other) };
+                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key))) else {
+                        return self.refuse(expression, "This method of a `Set` of these values");
+                    };
+                    mir::Expression::Call(walk, vec![source, taken])
+                }
                 _ => return self.refuse(expression, "This method of a `Map` or a `Set`"),
             });
         }
@@ -4734,6 +4839,7 @@ impl<'program> Front<'program, '_> {
             && self.is_list(body, object)
         {
             let element = self.element_of(body, object)?;
+            let null_safe = receiver.is_some();
             let list = Box::new(match receiver {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
@@ -4755,6 +4861,87 @@ impl<'program> Front<'program, '_> {
                     mir::Expression::Find(list, index, element)
                 }
                 (b"last", None, _) => return self.walked(body, expression, b"last", *list, element, None),
+                (extreme @ (b"max" | b"min"), None, _) if element == Type::Int => {
+                    let symbol = if extreme == b"max" { "sharp_max" } else { "sharp_min" };
+                    let empty = is_empty((*list).clone());
+                    let extreme = mir::Expression::Runtime(symbol, Type::Int, vec![*list]);
+                    mir::Expression::Conditional(Box::new(empty), Box::new(empty_list(element)), Box::new(extreme))
+                }
+                (b"clear", None, _) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    mir::Expression::Mutate(clearing(element), place, Vec::new(), None)
+                }
+                (b"removeLast" | b"removeFirst", None, _) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let at = if name.value == b"removeFirst" {
+                        mir::Expression::Int(0)
+                    } else {
+                        let count = Box::new(mir::Expression::Count(list.clone()));
+                        mir::Expression::Binary(
+                            mir::Binary::Subtract,
+                            Type::Int,
+                            count,
+                            Box::new(mir::Expression::Int(1)),
+                        )
+                    };
+                    let removed = mir::Expression::Mutate(removing(element), place, vec![at], Some(element));
+                    let empty = Box::new(is_empty(*list));
+                    mir::Expression::Conditional(empty, Box::new(empty_list(element)), Box::new(removed))
+                }
+                (b"removeAt", Some(Argument::Positional(at)), None) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let held = body.temporary(Type::Int);
+                    let at = self.expression_as(body, at.value, Some(Type::Int))?;
+                    let past = outside(held, at, (*list).clone(), mir::Binary::GreaterOrEqual);
+                    let removed = mir::Expression::Mutate(
+                        removing(element),
+                        place,
+                        vec![mir::Expression::Local(held)],
+                        Some(element),
+                    );
+                    let removed = mir::Expression::Conditional(
+                        Box::new(past),
+                        Box::new(missing_index(held, element)),
+                        Box::new(removed),
+                    );
+                    let empty = Box::new(is_empty(*list));
+                    mir::Expression::Conditional(empty, Box::new(empty_list(element)), Box::new(removed))
+                }
+                (b"insert", Some(Argument::Positional(at)), Some(Argument::Positional(value))) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let held = body.temporary(Type::Int);
+                    let at = self.expression_as(body, at.value, Some(Type::Int))?;
+                    let past = outside(held, at, *list, mir::Binary::Greater);
+                    let value = self.expression_as(body, value.value, Some(element))?;
+                    let symbol = match element.element() {
+                        mir::Element::Word => "sharp_list_insert_words",
+                        mir::Element::Byte => "sharp_list_insert_bytes",
+                        mir::Element::Counted => "sharp_list_insert_references",
+                    };
+                    let inserted = mir::Expression::Mutate(
+                        symbol,
+                        place,
+                        vec![mir::Expression::Local(held), value],
+                        Some(Type::Bool),
+                    );
+                    mir::Expression::Conditional(
+                        Box::new(past),
+                        Box::new(missing_index(held, Type::Bool)),
+                        Box::new(inserted),
+                    )
+                }
+                (b"remove", Some(Argument::Positional(value)), None) => {
+                    let symbol = match element {
+                        Type::Int => "sharp_list_remove_int",
+                        Type::Float => "sharp_list_remove_float",
+                        Type::Bool => "sharp_list_remove_bool",
+                        Type::Text => "sharp_list_remove_text",
+                        _ => return self.refuse(expression, "`remove` of a `List` of these values"),
+                    };
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let value = self.expression_as(body, value.value, Some(element))?;
+                    mir::Expression::Mutate(symbol, place, vec![value], Some(Type::Bool))
+                }
                 (walked @ (b"toSet" | b"entries"), None, _) => {
                     return self.walked(body, expression, walked, *list, element, None);
                 }
@@ -4770,7 +4957,8 @@ impl<'program> Front<'program, '_> {
                     | b"maxBy"
                     | b"associateBy"
                     | b"sortedBy"
-                    | b"sortedByDescending"),
+                    | b"sortedByDescending"
+                    | b"flatMap"),
                     Some(Argument::Positional(argument)),
                     None,
                 ) => return self.walked(body, expression, walked, *list, element, Some(argument.value)),
@@ -4930,6 +5118,21 @@ impl<'program> Front<'program, '_> {
     }
 
     /// Calls the function value `callee` of the function type `kind`.
+    /// The place of the `List` that a member which changes it is called on.
+    fn changed(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: &Expression<'_>,
+        null_safe: bool,
+    ) -> Result<Box<mir::Place>, Unsupported> {
+        if null_safe {
+            return self.refuse(expression, "A change after `?.`");
+        }
+
+        Ok(Box::new(self.place(body, object)?))
+    }
+
     /// A call of the member `name` of a `List` of `element`s that [`Tables::walk`] writes, on the list `source`.
     fn walked(
         &self,

@@ -2062,6 +2062,36 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 return Ok(call.try_as_basic_value().basic());
             }
+            Expression::Mutate(symbol, place, arguments, returns) => {
+                let (object, slot) = self.place(place)?;
+                let mark = self.kept.len();
+                if let Some(object) = object {
+                    self.keep(object);
+                }
+                let arguments = self.values(arguments)?;
+                self.kept.truncate(mark);
+                let passed: Vec<BasicValueEnum<'context>> =
+                    std::iter::once(slot.into()).chain(arguments.iter().copied()).collect();
+                let function = self.module.get_function(symbol).unwrap_or_else(|| {
+                    let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                        passed.iter().map(|argument| argument.get_type().into()).collect();
+                    let signature = match returns {
+                        Some(returns) => value_type(self.context, *returns).fn_type(&parameters, false),
+                        None => self.context.void_type().fn_type(&parameters, false),
+                    };
+                    self.module.add_function(symbol, signature, None)
+                });
+                let passed: Vec<BasicMetadataValueEnum<'context>> = passed.into_iter().map(Into::into).collect();
+                let call = self.builder.build_call(function, &passed, "")?;
+                // The function keeps what it takes by holding it once more.
+                for argument in arguments {
+                    self.release(argument)?;
+                }
+                if let Some(object) = object {
+                    self.release(object)?;
+                }
+                return Ok(call.try_as_basic_value().basic());
+            }
             Expression::IntToFloat(value) => {
                 let value = self.value(value)?.into_int_value();
                 self.builder.build_signed_int_to_float(value, self.context.f64_type(), "")?.into()
