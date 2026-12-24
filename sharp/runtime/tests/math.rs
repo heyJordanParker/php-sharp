@@ -41,7 +41,7 @@ fn max_and_min_need_a_value() {
 
 #[test]
 fn round_keeps_the_places_it_is_asked_for_as_php_does() {
-    let cases = [
+    let cases: [(f64, i64, f64); 8] = [
         (0.285, 2, 0.29),
         (1.005, 2, 1.01),
         (-2.5, 0, -3.0),
