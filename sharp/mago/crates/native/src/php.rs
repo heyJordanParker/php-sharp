@@ -410,19 +410,19 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     use Type::Text;
 
     let found: (&'static str, &'static [Type], Type) = match (name, count) {
-        (b"is_numeric", 1) => ("sharp_is_numeric", &[Mixed], Bool),
-        (b"strtolower", 1) => ("sharp_strtolower", &[Text], Text),
-        (b"strtoupper", 1) => ("sharp_strtoupper", &[Text], Text),
-        (b"ucfirst", 1) => ("sharp_ucfirst", &[Text], Text),
+        (b"is_numeric", 1) => ("sharp_php_is_numeric", &[Mixed], Bool),
+        (b"strtolower", 1) => ("sharp_php_strtolower", &[Text], Text),
+        (b"strtoupper", 1) => ("sharp_php_strtoupper", &[Text], Text),
+        (b"ucfirst", 1) => ("sharp_php_ucfirst", &[Text], Text),
         (b"trim", 1) => ("sharp_trim", &[Text], Text),
         (b"ltrim", 1) => ("sharp_ltrim", &[Text], Text),
         (b"rtrim", 1) => ("sharp_rtrim", &[Text], Text),
         (b"trim", 2) => ("sharp_trim_of", &[Text, Text], Text),
         (b"ltrim", 2) => ("sharp_ltrim_of", &[Text, Text], Text),
         (b"rtrim", 2) => ("sharp_rtrim_of", &[Text, Text], Text),
-        (b"str_contains", 2) => ("sharp_str_contains", &[Text, Text], Bool),
-        (b"str_starts_with", 2) => ("sharp_str_starts_with", &[Text, Text], Bool),
-        (b"str_ends_with", 2) => ("sharp_str_ends_with", &[Text, Text], Bool),
+        (b"str_contains", 2) => ("sharp_php_str_contains", &[Text, Text], Bool),
+        (b"str_starts_with", 2) => ("sharp_php_str_starts_with", &[Text, Text], Bool),
+        (b"str_ends_with", 2) => ("sharp_php_str_ends_with", &[Text, Text], Bool),
         (b"str_repeat", 2) => ("sharp_str_repeat", &[Text, Int], Text),
         (b"substr", 2) => ("sharp_substr", &[Text, Int], Text),
         (b"substr", 3) => ("sharp_substr_of", &[Text, Int, Int], Text),
@@ -491,7 +491,7 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
 }
 
 fn echoed(text: mir::Expression) -> mir::Statement {
-    mir::Statement::Evaluate(mir::Expression::Runtime("sharp_echo", Type::Bool, vec![text]))
+    mir::Statement::Evaluate(mir::Expression::Given("sharp_echo", Type::Bool, vec![text]))
 }
 
 fn is_this(expression: &Expression<'_>) -> bool {
@@ -1956,7 +1956,7 @@ impl<'program> Front<'program> {
             // The text runs in the interpreter, which a program that evals links.
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
-                Ok((mir::Expression::Runtime("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
+                Ok((mir::Expression::Given("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
             }
             Expression::Construct(Construct::Include(include)) => {
                 self.included(body, include.value, "sharp_include", false)
@@ -2284,16 +2284,16 @@ impl<'program> Front<'program> {
         if let ([value], Some(mask)) = (arguments.as_slice(), type_test(&name)) {
             let value = self.value_of(body, value, Type::Mixed)?;
             let arguments = vec![value, mir::Expression::Int(mask)];
-            return Ok((mir::Expression::Runtime("sharp_is_type", Type::Bool, arguments), Type::Bool));
+            return Ok((mir::Expression::Given("sharp_is_type", Type::Bool, arguments), Type::Bool));
         }
         if name == b"assert" && matches!(arguments.len(), 1 | 2) {
             let holds = self.truth(body, arguments[0])?;
-            return Ok((mir::Expression::Runtime("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
+            return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
         // The functions that take any count of values get them as one array.
         let spread = match name.as_slice() {
-            b"max" => Some(("sharp_max", Type::Mixed, 0)),
-            b"min" => Some(("sharp_min", Type::Mixed, 0)),
+            b"max" => Some(("sharp_php_max", Type::Mixed, 0)),
+            b"min" => Some(("sharp_php_min", Type::Mixed, 0)),
             b"array_merge" => Some(("sharp_array_merge", Type::Array, 0)),
             b"sprintf" => Some(("sharp_sprintf", Type::Text, 1)),
             _ => None,
@@ -2311,7 +2311,7 @@ impl<'program> Front<'program> {
                 .map(|argument| self.value_of(body, argument, Type::Mixed))
                 .collect::<Result<_, _>>()?;
             passed.push(mir::Expression::ArrayOf(rest));
-            return Ok((mir::Expression::Runtime(symbol, returns, passed), returns));
+            return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
         let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
             return self.refuse(expression, "A call of this function");
@@ -2326,7 +2326,7 @@ impl<'program> Front<'program> {
             passed.push(mir::Expression::Bool(false));
         }
 
-        Ok((mir::Expression::Runtime(symbol, returns, passed), returns))
+        Ok((mir::Expression::Given(symbol, returns, passed), returns))
     }
 
     /// A file the program includes while it runs, which the interpreter runs.
@@ -2339,7 +2339,7 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         let path = self.text_of(body, path)?;
 
-        Ok((mir::Expression::Runtime(symbol, Type::Mixed, vec![path, mir::Expression::Bool(once)]), Type::Mixed))
+        Ok((mir::Expression::Given(symbol, Type::Mixed, vec![path, mir::Expression::Bool(once)]), Type::Mixed))
     }
 
     fn array_of<'argument>(
