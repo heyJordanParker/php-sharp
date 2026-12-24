@@ -145,7 +145,6 @@ pub(super) fn called<'context>(
     module: &Module<'context>,
     wrapper: FunctionValue<'context>,
     taken: &[Type],
-    uncaught: FunctionValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -201,8 +200,11 @@ pub(super) fn called<'context>(
     let fine = builder.build_is_null(thrown, "")?;
     builder.build_conditional_branch(fine, returns, ends)?;
     builder.position_at_end(ends);
-    builder.build_call(uncaught, &[thrown.into()], "")?;
-    builder.build_unreachable()?;
+    let raise = module.get_function("sharp_raise").unwrap_or_else(|| {
+        module.add_function("sharp_raise", context.void_type().fn_type(&[pointer.into()], false), None)
+    });
+    builder.build_call(raise, &[thrown.into()], "")?;
+    builder.build_return(Some(&mixed.into_struct_type().const_zero()))?;
     builder.position_at_end(returns);
     builder.build_return(Some(&builder.build_extract_value(pair, 0, "")?))?;
 
