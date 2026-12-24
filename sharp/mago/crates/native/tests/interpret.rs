@@ -285,6 +285,7 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
+    std::fs::copy(&object, concat!(env!("CARGO_MANIFEST_DIR"), "/../../../build/probe.o"))?;
     mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
