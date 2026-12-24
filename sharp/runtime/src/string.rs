@@ -490,7 +490,14 @@ pub fn strcasecmp(first: &[u8], second: &[u8]) -> i64 {
     let shared = first.len().min(second.len());
     let (blocks, _) = first[..shared].as_chunks::<32>();
     // Equal blocks go 32 bytes at a time, which the compiler compares in vectors.
-    let same = blocks.iter().zip(second.as_chunks::<32>().0).take_while(|(one, two)| one.eq_ignore_ascii_case(*two));
+    let same = blocks.iter().zip(second.as_chunks::<32>().0).take_while(|(one, two)| {
+        // Every byte is looked at, so the compiler compares them in vectors.
+        let differ = one
+            .iter()
+            .zip(*two)
+            .fold(0, |differ, (one, two)| differ | (one.to_ascii_lowercase() ^ two.to_ascii_lowercase()));
+        differ == 0
+    });
     let from = 32 * same.count();
     let differ =
         first[from..shared].iter().zip(&second[from..shared]).find(|(one, two)| !one.eq_ignore_ascii_case(two));

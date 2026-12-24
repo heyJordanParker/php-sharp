@@ -163,3 +163,19 @@ fn int(value: &Mixed) -> i64 {
         _ => 0,
     }
 }
+
+#[test]
+fn a_list_becomes_keyed_and_a_copy_keeps_what_it_held() {
+    let mut list = Array::list([Mixed::Int(1), Mixed::Int(2), Mixed::Int(3)]);
+    let held = list.clone();
+    list.insert(Key::Word(1), Mixed::Int(9));
+    assert_eq!((shown(&list), shown(&held)), ("0=1 1=9 2=3".to_owned(), "0=1 1=2 2=3".to_owned()));
+    list.remove(&Key::Word(2));
+    list.push(Mixed::Int(4));
+    assert_eq!(shown(&list), "0=1 1=9 3=4");
+    let mut emptied = Array::list([Mixed::Int(1)]);
+    emptied.pop();
+    emptied.insert(Key::Word(-5), Mixed::Int(1));
+    emptied.push(Mixed::Int(2));
+    assert_eq!(shown(&emptied), "-5=1 0=2");
+}
