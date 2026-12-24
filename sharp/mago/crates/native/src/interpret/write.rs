@@ -194,6 +194,7 @@ impl Writer<'_> {
                 | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
                 | Instruction::JumpIfIsset { to, .. }
                 | Instruction::JumpUnlessIsset { to, .. }
+                | Instruction::IncrementSet { to, .. }
                 | Instruction::Next { to, .. },
             ) = self.instructions.get_mut(jump)
             {
@@ -241,6 +242,16 @@ impl Writer<'_> {
                 }
                 self.instructions.extend(line);
                 self.instructions.push(Instruction::EndLine);
+            }
+            Statement::If { condition, then, otherwise } if counted(condition, otherwise).is_some() => {
+                let Some((array, key)) = counted(condition, otherwise) else {
+                    return Err("A count that is none".to_owned());
+                };
+                let array = self.local(array)?.at;
+                let key = self.local(key)?.at;
+                let done = self.jump(Instruction::IncrementSet { array, key, to: 0 });
+                self.statements(then)?;
+                self.land(&[done], self.here());
             }
             Statement::If { condition, then, otherwise } => {
                 let mut no = Vec::new();
@@ -674,5 +685,24 @@ impl Writer<'_> {
         });
 
         Ok(())
+    }
+}
+
+/// The array and the key of `if (!isset($array[$key])) .. else { $array[$key]++; }`, both locals.
+fn counted(condition: &Expression, otherwise: &[Statement]) -> Option<(Local, Local)> {
+    let Expression::Unary(Unary::Not, held) = condition else {
+        return None;
+    };
+    let Expression::ArrayIsset(array, key) = &**held else {
+        return None;
+    };
+    let (Expression::Local(array), Expression::Local(key)) = (&**array, &**key) else {
+        return None;
+    };
+    match otherwise {
+        [Statement::ArrayIncrement(Place::Local(counted), Expression::Local(at))] if counted == array && at == key => {
+            Some((*array, *key))
+        }
+        _ => None,
     }
 }
