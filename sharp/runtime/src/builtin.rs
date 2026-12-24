@@ -149,3 +149,24 @@ pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
 pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {
     math::min(&values).unwrap_or_default()
 }
+
+/// The functions of a `List` and a value that say whether it holds one that equals it, as `==` does.
+macro_rules! list_has {
+    ($($symbol:ident $element:ty,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>, value: $element) -> bool {
+            values.contains(&value)
+        }
+    )* };
+}
+
+list_has! {
+    sharp_list_has_int i64,
+    sharp_list_has_float f64,
+    sharp_list_has_bool bool,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: ManuallyDrop<Text>) -> bool {
+    values.iter().any(|held| **held == **value)
+}
