@@ -1912,6 +1912,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
                 return self.result(call.try_as_basic_value().basic());
             }
+            Expression::Throw(exception, kind) => {
+                let thrown = self.value(exception)?.into_pointer_value();
+                self.raise(thrown)?;
+                // Nothing runs here, and the code around the throw is still written.
+                let after = self.block("after_throw");
+                self.builder.position_at_end(after);
+                value_type(self.context, *kind).const_zero()
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
