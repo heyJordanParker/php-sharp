@@ -97,6 +97,33 @@ pub extern "C" fn sharp_array_push(array: &mut Array, word: u64, tag: u64) {
     array.push(owned(word, tag));
 }
 
+/// PHP's `...$values` in an array literal, which takes them.
+///
+/// # Panics
+///
+/// Panics for a value that is no array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_spread(array: &mut Array, word: u64, tag: u64) {
+    spread(array, &owned(word, tag));
+}
+
+/// Adds each value under an `int` key at the next key of the array, and sets each under a `string` key at its own.
+///
+/// # Panics
+///
+/// Panics for a value that is no array, as PHP's `Error` does.
+pub fn spread(array: &mut Array, values: &Mixed) {
+    let Mixed::Array(values) = values else {
+        panic!("Only arrays and Traversables can be unpacked");
+    };
+    for (key, value) in values.iter() {
+        match key {
+            Key::Word(_) => array.push(value),
+            key => array.insert(key, value),
+        }
+    }
+}
+
 /// PHP's `$array[$key]++`.
 ///
 /// # Panics
