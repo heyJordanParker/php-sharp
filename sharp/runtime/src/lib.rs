@@ -9,6 +9,8 @@ use std::ffi::c_int;
 pub mod array;
 pub mod base64;
 pub mod bcmath;
+#[cfg(feature = "budget")]
+pub mod budget;
 pub mod builtin;
 pub mod child;
 pub mod clock;
@@ -47,8 +49,13 @@ pub mod value;
 pub mod var;
 pub mod version;
 
+#[cfg(not(feature = "budget"))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "budget")]
+#[global_allocator]
+static ALLOCATOR: budget::Counted = budget::Counted;
 
 /// mimalloc's `mi_option_arena_eager_commit`.
 const ARENA_EAGER_COMMIT: c_int = 4;

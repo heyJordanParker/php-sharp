@@ -2,7 +2,8 @@
 //! [`sharp_serve`] with the function that answers each request.
 //!
 //! A request past `request-timeout` ends where the program next looks: each function and each turn of a loop reads
-//! [`SHARP_ENDING`], and asks [`sharp_request_ended`] once it isn't 0.
+//! [`SHARP_ENDING`], and asks [`sharp_request_ended`] once it isn't 0. A request that allocates while the process holds
+//! more than `heap-hard-limit` ends the same way.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int};
@@ -10,8 +11,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use sharp_runtime::throw;
 use sharp_runtime::value::Reference;
+use sharp_runtime::{budget, throw};
 use sharp_server::{App, Request, Serving, Settings};
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
@@ -22,6 +23,9 @@ thread_local! {
     static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// Whether the request this thread answers ran past `request-timeout`, which the server's heartbeat sets.
     static ENDED: AtomicBool = const { AtomicBool::new(false) };
+    /// Whether this thread is answering a request, and whether that request took the process past its memory budget.
+    static ANSWERING: Cell<bool> = const { Cell::new(false) };
+    static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
     /// `request-timeout`'s seconds, which the log names.
     static SECONDS: Cell<i64> = const { Cell::new(0) };
 }
@@ -66,6 +70,14 @@ pub extern "C" fn sharp_response_write_int(value: i64) {
     RESPONSE.with_borrow_mut(|response| response.extend_from_slice(value.to_string().as_bytes()));
 }
 
+/// Ends the request this thread answers, which allocated past the memory budget. It runs inside an allocation.
+fn exhausted() {
+    if ANSWERING.get() {
+        EXHAUSTED.set(true);
+        ENDED.with(|ended| set_ended(ended, true));
+    }
+}
+
 /// Serves the program's `handle` until a stop signal, and gives the exit code `main` returns. `--listen <address>`
 /// takes the place of the settings' address.
 ///
@@ -105,13 +117,19 @@ pub unsafe extern "C" fn sharp_serve(
         }
     };
     let serving = Serving { listen, public: None, builds: None };
+    let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
+    budget::limit_to(limit, exhausted);
     c_int::from(
-        sharp_server::run_replaceable(Box::leak(Box::new(Program(handle))), settings, serving) != ExitCode::SUCCESS,
+        sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, limit })), settings, serving)
+            != ExitCode::SUCCESS,
     )
 }
 
 /// The compiled program, as the server's app.
-struct Program(Handle);
+struct Program {
+    handle: Handle,
+    limit: usize,
+}
 
 /// The problem details a request past `request-timeout` answers with, and those a failed one does, as ASP.NET Core's
 /// exception handler writes them.
@@ -142,9 +160,16 @@ impl App for Program {
     fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
         RESPONSE.with_borrow_mut(Vec::clear);
+        ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
-        unsafe { (self.0)(&raw mut thrown) };
+        unsafe { (self.handle)(&raw mut thrown) };
+        ANSWERING.set(false);
         let body = RESPONSE.take();
+        if EXHAUSTED.replace(false) {
+            ENDED.with(|ended| set_ended(ended, false));
+            eprintln!("error: Allowed memory size of {} bytes exhausted", self.limit);
+            return end(500, PROBLEM, INTERNAL_ERROR);
+        }
         if sharp_request_ended() {
             let seconds = SECONDS.get();
             let plural = if seconds == 1 { "" } else { "s" };
