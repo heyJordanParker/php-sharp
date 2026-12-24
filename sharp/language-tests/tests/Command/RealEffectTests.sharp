@@ -93,6 +93,9 @@ public class Web
         // The databases, the files, the server, and the one test of the new project.
         Expect.that(result.exitCode == 0);
         Expect.that(result.output.contains(`Test run with ${tests + 3} tests passed`));
+        // With nothing changed, each test on a real effect runs again, and only the new project's own test is skipped.
+        const again = await hello.sharp(["test"]);
+        Expect.that(again.output.contains(`Test run with ${tests + 2} tests passed`));
         await running.kill();
         await web.remove();
         await scratch.remove();
