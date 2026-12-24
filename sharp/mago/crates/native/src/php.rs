@@ -63,6 +63,7 @@ mod closures;
 mod scope;
 mod script;
 
+pub use script::Compiled;
 pub use script::Declaring;
 pub use script::Script;
 pub use script::lower_file;
@@ -119,6 +120,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        foreign: HashSet::default(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -337,6 +339,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// The classes of PHP's own that a text takes from the program that runs it.
+    foreign: HashSet<usize>,
 }
 
 /// The locals of the function being written.
@@ -540,7 +544,7 @@ impl<'program> Front<'program> {
             }
             // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
             let tables = self.fill_tables()?;
-            self.reach_by_name();
+            self.reach_by_name()?;
             if functions.len() == self.called.len() && tables.len() == self.used.len() {
                 break tables;
             }
@@ -631,9 +635,20 @@ impl<'program> Front<'program> {
     }
 
     /// Has every method a call by name can reach written, of each class that is used.
-    fn reach_by_name(&mut self) {
+    fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         if self.script || (self.named.is_empty() && !self.runs_text) {
-            return;
+            return Ok(());
+        }
+        // A text makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
+        if self.runs_text {
+            for declared in 0..self.classes.len() {
+                if self.classes[declared].file != BUILT_IN || self.classes[declared].class.is_none() {
+                    continue;
+                }
+                self.use_class(declared)?;
+                self.made.insert(declared);
+                self.function_of(declared, NEW);
+            }
         }
         for place in 0..self.used.len() {
             if self.used[place].statics.is_some() {
@@ -665,6 +680,8 @@ impl<'program> Front<'program> {
                 }
             }
         }
+
+        Ok(())
     }
 
     fn refuse<T>(&self, node: &impl HasSpan, construct: &'static str) -> Result<T, Unsupported> {
@@ -1530,6 +1547,10 @@ impl<'program> Front<'program> {
     }
 
     fn throw(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
+        // A text's exception may be of a class only the program knows, so what it throws is checked while it runs.
+        if self.script {
+            return Ok(mir::Statement::Throw(self.value_of(body, expression, Type::Mixed)?));
+        }
         let value = self.value_of(body, expression, Type::Object)?;
         if !self.class_of(body, &value).is_some_and(|class| self.thrown_class(class)) {
             return self.refuse(expression, "A `throw` of an object of no known exception class");
