@@ -8,6 +8,7 @@
 use std::hint::black_box;
 
 use sharp_runtime::Scalar;
+use sharp_runtime::array;
 use sharp_runtime::base64;
 use sharp_runtime::bcmath;
 use sharp_runtime::clock;
@@ -16,6 +17,8 @@ use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
 use sharp_runtime::math;
+use sharp_runtime::mixed::Array;
+use sharp_runtime::mixed::Mixed;
 use sharp_runtime::network;
 use sharp_runtime::number;
 use sharp_runtime::pack;
@@ -238,6 +241,32 @@ fn main() {
     }
     for (size, length) in [("short", 16), ("long", 4096)] {
         case("random_bytes", size, None, || random::random_bytes(black_box(length)));
+    }
+    for (size, count) in [("short", 3), ("long", 1000)] {
+        let array = Array::list((0..count).map(Mixed::Int));
+        let last = Mixed::Int(count - 1);
+        let other = Array::list((0..count).map(Mixed::Int));
+        answered!("in_array", size, |v| flag(v).to_vec(), array::in_array(black_box(&last), &array, true));
+        answered!("array_search", size, |v| flag(v.is_some()).to_vec(), array::array_search(&last, &array, true));
+        answered!("array_keys", size, |v| text(v.len() as i64), array::array_keys(black_box(&array), None, false));
+        answered!("array_values", size, |v| text(v.len() as i64), array::array_values(black_box(&array)));
+        answered!("array_merge", size, |v| text(v.len() as i64), array::array_merge(&[array.clone(), other.clone()]));
+        answered!("array_reverse", size, |v| text(v.len() as i64), array::array_reverse(black_box(&array), false));
+        answered!("array_slice", size, |v| text(v.len() as i64), array::array_slice(&array, 1, None, false));
+        answered!("array_flip", size, |v| text(v.len() as i64), array::array_flip(black_box(&array), &mut |_| {}));
+        answered!(
+            "array_fill_keys",
+            size,
+            |v| text(v.len() as i64),
+            array::array_fill_keys(&array, &last, &mut |_| {})
+        );
+        answered!(
+            "array_combine",
+            size,
+            |v| text(v.unwrap().len() as i64),
+            array::array_combine(black_box(&array), &other, &mut |_| {})
+        );
+        answered!("array_implode", size, |v| v, array::implode(b",", black_box(&array), &mut |_| {}));
     }
 }
 

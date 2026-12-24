@@ -406,6 +406,10 @@ struct Entries {
     hasher: foldhash::fast::RandomState,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
+    /// Whether each slot holds a PHP value of any type, whose own tag says whether it is counted.
+    mixed: bool,
+    /// The key PHP's `$array[] =` takes next.
+    next: i64,
 }
 
 impl Entries {
@@ -428,12 +432,15 @@ impl Entries {
         if let Some(place) = self.place(hash, &key) {
             if let Some(entry) = &mut self.listed[place] {
                 let held = std::mem::replace(&mut entry.value, value);
-                if self.counted {
+                if counts(self.counted, self.mixed, held) {
                     release(held);
                 }
             }
 
             return false;
+        }
+        if let Key::Word(word) = key {
+            self.next = self.next.max(word.saturating_add(1));
         }
         let place = self.listed.len();
         self.listed.push(Some(Entry { hash, key, value }));
@@ -454,7 +461,7 @@ impl Entries {
         }
         if let Some(entry) = self.listed[place].take() {
             self.length -= 1;
-            if self.counted {
+            if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
         }
@@ -479,7 +486,7 @@ impl Clone for Entries {
     fn clone(&self) -> Self {
         let listed = self.listed.iter().map(|entry| {
             entry.as_ref().map(|entry| {
-                if self.counted {
+                if counts(self.counted, self.mixed, entry.value) {
                     retain(entry.value);
                 }
 
@@ -493,18 +500,27 @@ impl Clone for Entries {
             places: self.places.clone(),
             hasher: self.hasher.clone(),
             counted: self.counted,
+            mixed: self.mixed,
+            next: self.next,
         }
     }
 }
 
 impl Drop for Entries {
     fn drop(&mut self) {
-        if self.counted {
-            for entry in self.listed.iter().flatten() {
+        for entry in self.listed.iter().flatten() {
+            if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
         }
     }
+}
+
+/// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
+pub(crate) const COUNTED_TAG: u64 = 4;
+
+fn counts(counted: bool, mixed: bool, value: Slot) -> bool {
+    counted || (mixed && value[1] >= COUNTED_TAG)
 }
 
 /// The object a slot of a counted value holds, none for a null `T?`, without taking its holder.
@@ -535,7 +551,37 @@ impl Keyed {
             places: HashTable::new(),
             hasher: foldhash::fast::RandomState::default(),
             counted,
+            mixed: false,
+            next: 0,
         }))
+    }
+
+    /// A table whose slots hold PHP values of any type, as `mixed` writes them.
+    pub(crate) fn of_mixed() -> Self {
+        let mut table = Self::new(false);
+        table.own().mixed = true;
+
+        table
+    }
+
+    /// How many entries there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries().length
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether both are holders of one table.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0.0 == other.0.0
+    }
+
+    pub(crate) fn next_key(&self) -> i64 {
+        self.entries().next
     }
 
     fn entries(&self) -> &Entries {
@@ -577,7 +623,7 @@ impl Keyed {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::new(self.entries().counted);
+        *self = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
     }
 }
 

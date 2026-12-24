@@ -19,6 +19,7 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use email_address::EmailAddress;
+use indexmap::IndexMap;
 use percent_encoding::AsciiSet;
 use percent_encoding::NON_ALPHANUMERIC;
 use percent_encoding::percent_decode;
@@ -462,6 +463,37 @@ fn main() {
         case("random_bytes", size, None, || {
             let mut bytes = vec![0; black_box(length)];
             getrandom::fill(&mut bytes).map(|()| bytes)
+        });
+    }
+    // PHP's array is an ordered hash table, so the twin of each is the same work on `IndexMap`.
+    for (size, count) in [("short", 3i64), ("long", 1000)] {
+        let array: IndexMap<i64, i64> = (0..count).map(|n| (n, n)).collect();
+        let last = count - 1;
+        let listed = |values: &mut dyn Iterator<Item = i64>| -> IndexMap<i64, i64> {
+            values.enumerate().map(|(at, value)| (at as i64, value)).collect()
+        };
+        answered!("in_array", size, |v| flag(v).to_vec(), black_box(&array).values().any(|&value| value == last));
+        answered!("array_search", size, |v| flag(v.is_some()).to_vec(), {
+            black_box(&array).iter().find(|&(_, &value)| value == last).map(|(&key, _)| key)
+        });
+        answered!("array_keys", size, |v| text(v.len()), listed(&mut black_box(&array).keys().copied()));
+        answered!("array_values", size, |v| text(v.len()), listed(&mut black_box(&array).values().copied()));
+        answered!("array_merge", size, |v| text(v.len()), {
+            listed(&mut black_box(&array).values().chain(array.values()).copied())
+        });
+        answered!("array_reverse", size, |v| text(v.len()), listed(&mut black_box(&array).values().rev().copied()));
+        answered!("array_slice", size, |v| text(v.len()), listed(&mut black_box(&array).values().skip(1).copied()));
+        answered!("array_flip", size, |v| text(v.len()), {
+            black_box(&array).iter().map(|(&key, &value)| (value, key)).collect::<IndexMap<_, _>>()
+        });
+        answered!("array_fill_keys", size, |v| text(v.len()), {
+            black_box(&array).values().map(|&key| (key, last)).collect::<IndexMap<_, _>>()
+        });
+        answered!("array_combine", size, |v| text(v.len()), {
+            black_box(&array).values().copied().zip(array.values().copied()).collect::<IndexMap<_, _>>()
+        });
+        answered!("array_implode", size, |v| v.into_bytes(), {
+            black_box(&array).values().map(i64::to_string).collect::<Vec<_>>().join(",")
         });
     }
 }
