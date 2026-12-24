@@ -595,6 +595,15 @@ impl Array {
         }
     }
 
+    /// Whether an entry is under `key`, which reads no value.
+    pub(crate) fn holds(&self, key: &Key) -> bool {
+        match (self.store(), key) {
+            (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
+            (Store::List(_), Key::Text(_)) => false,
+            (Store::Table(table), _) => table.find(key).is_some(),
+        }
+    }
+
     /// The array as a hash table, which it becomes when a key stops counting from 0.
     fn table(&mut self) -> &mut Keyed {
         let store = self.own();

@@ -278,3 +278,32 @@ fn a_value_is_of_a_byte_class_when_every_byte_is() {
     assert!(ctype_digit(&Mixed::Int(1000)));
     assert!(!ctype_alpha(&Mixed::Float(1.5)));
 }
+
+#[test]
+fn compares_pads_wraps_and_measures_as_php_does() {
+    use sharp_runtime::string::levenshtein;
+    use sharp_runtime::string::natural_order;
+    use sharp_runtime::string::str_pad;
+    use sharp_runtime::string::strcmp;
+    use sharp_runtime::string::strncasecmp;
+    use sharp_runtime::string::wordwrap;
+
+    assert_eq!([strcmp(b"a", b"d"), strcmp(b"abc", b"a"), strcmp(b"", b"")], [-3, 1, 0]);
+    assert_eq!(
+        [strncasecmp(b"AB", b"ad", 2), strncasecmp(b"abc", b"a", 5), strncasecmp(b"abc", b"abd", 2)],
+        [Ok(-2), Ok(1), Ok(0)]
+    );
+    assert_eq!(str_pad(b"5", 4, b"0", 0), Ok(b"0005".to_vec()));
+    assert_eq!(str_pad(b"ab", 7, b"xy", 2), Ok(b"xyabxyx".to_vec()));
+    assert!(str_pad(b"a", 4, b"", 1).is_err() && str_pad(b"a", 4, b" ", 7).is_err());
+    assert_eq!(
+        wordwrap(b"A very long woooooooooooord.", 8, b"\n", true),
+        Ok(b"A very\nlong\nwooooooo\nooooord.".to_vec())
+    );
+    assert_eq!(wordwrap(b"abc def", 1, b"<>", false), Ok(b"abc<>def".to_vec()));
+    let natural = [("img12", "IMG10"), ("a1", "a01"), ("1.5", "1.05"), (" 5", "5"), ("", "a"), ("x", "x"), ("00", "0")];
+    assert_eq!(natural.map(|(one, two)| natural_order(one.as_bytes(), two.as_bytes(), true)), [1, 1, 1, 0, -1, 0, 0]);
+    assert_eq!(natural_order(b"a ", b"a", false), 1);
+    assert_eq!(levenshtein(b"kitten", b"sitting", 1, 1, 1), 3);
+    assert_eq!([levenshtein(b"abc", b"abd", 2, 3, 4), levenshtein(b"abc", b"", 2, 3, 4)], [3, 12]);
+}
