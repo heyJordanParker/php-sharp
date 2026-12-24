@@ -990,6 +990,26 @@ impl<'program> Front<'program, '_> {
         class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
     }
 
+    /// The value of a constant read through its class's name, which the checker gives as the type of the read.
+    fn constant(&self, expression: &Expression<'_>, access: &PropertyAccess<'_>) -> Option<mir::Expression> {
+        let Expression::ConstantAccess(name) = access.object else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let found = self.checked.types().expression_type(expression);
+        if found.is_true() || found.is_false() {
+            return Some(mir::Expression::Bool(found.is_true()));
+        }
+
+        found
+            .get_single_literal_int_value()
+            .map(mir::Expression::Int)
+            .or_else(|| found.get_single_literal_float_value().map(mir::Expression::Float))
+            .or_else(|| found.get_single_literal_string_value().map(|text| mir::Expression::Text(text.to_vec())))
+    }
+
     fn declared(&self, class: Item<'program>) -> Result<Declared, Unsupported> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -1029,8 +1049,9 @@ impl<'program> Front<'program, '_> {
                 }
                 ClassLikeMember::Method(method) => methods.push(self.declared_method(method, &type_parameters)?),
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
-                // A law is proven when the program is checked, and runs no code.
-                ClassLikeMember::Law(_) => {}
+                // A law is proven when the program is checked, and a constant's value stands where it is read, so neither
+                // runs code.
+                ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
                 ClassLikeMember::Operator(operator) => {
                     methods.push(self.declared_operator(operator, &type_parameters)?)
                 }
@@ -2266,13 +2287,15 @@ impl<'program> Front<'program, '_> {
             Expression::Access(Access::Property(access)) if self.chains(body, access.object) => {
                 self.safe_property(body, expression, access.object, &access.property)?
             }
-            Expression::Access(Access::Property(access)) => match self.case(body, access) {
-                Some(case) => case,
-                None => {
-                    let (object, class, index, kind) = self.field(body, access)?;
-                    self.narrowed(body, expression, kind, mir::Expression::Field(Box::new(object), class, index))
+            Expression::Access(Access::Property(access)) => {
+                match self.case(body, access).or_else(|| self.constant(expression, access)) {
+                    Some(found) => found,
+                    None => {
+                        let (object, class, index, kind) = self.field(body, access)?;
+                        self.narrowed(body, expression, kind, mir::Expression::Field(Box::new(object), class, index))
+                    }
                 }
-            },
+            }
             Expression::Instantiation(instantiation) => {
                 if instantiation.constructor.is_some() {
                     return self.refuse(expression, "A `new` with a name");
