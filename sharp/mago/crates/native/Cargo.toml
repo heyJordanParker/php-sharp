@@ -44,4 +44,5 @@ cc = { workspace = true, optional = true }
 
 [dev-dependencies]
 mago-database = { workspace = true }
+sharp-runtime = { path = "../../../runtime" }
 tempfile = { workspace = true }

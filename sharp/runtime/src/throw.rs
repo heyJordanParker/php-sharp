@@ -1,5 +1,8 @@
 //! How an exception no code catches ends the program.
 
+use std::mem::offset_of;
+
+use crate::layout::Layout;
 use crate::value;
 
 /// An exception object, as compiled code lays it out.
@@ -19,6 +22,26 @@ struct Text {
     bytes: *const u8,
     length: usize,
 }
+
+pub const EXCEPTION: Layout = Layout {
+    name: "exception",
+    offsets: &[
+        offset_of!(Exception, count),
+        offset_of!(Exception, table),
+        offset_of!(Exception, kind),
+        offset_of!(Exception, name),
+        offset_of!(Exception, message),
+        offset_of!(Exception, file),
+        offset_of!(Exception, line),
+    ],
+    size: Some(size_of::<Exception>()),
+};
+
+pub const EXCEPTION_TEXT: Layout = Layout {
+    name: "exception's text",
+    offsets: &[offset_of!(Text, bytes), offset_of!(Text, length)],
+    size: Some(size_of::<Text>()),
+};
 
 impl Text {
     /// # Safety
