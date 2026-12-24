@@ -109,6 +109,9 @@ use mago_semantics::drop_follow_on_issues;
 use mago_sharp_bridge::unit;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_sharp_lean::Reach;
+use mago_syntax::cst::Hint;
+use mago_syntax::cst::Node;
+use mago_syntax::cst::built_in_generic_arity;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
@@ -2551,7 +2554,20 @@ impl IncrementalAnalysisService {
             &self.extern_namespaces,
         );
 
-        resolved_names.references_to(name, None)
+        let mut references = resolved_names.references_to(name, None);
+        // A PHP# `List<string>` names no class, so the places that write such a type are read from the code's types.
+        if let Some(written) = name.strip_prefix(b"Sharp\\")
+            && built_in_generic_arity(written).is_some()
+        {
+            references.extend(Node::Program(program).filter_map(|node| match node {
+                Node::Hint(Hint::Generic(generic)) if generic.name.value == written => {
+                    Some((generic.name.span.start.offset, generic.name.span.end.offset))
+                }
+                _ => None,
+            }));
+        }
+
+        references
     }
 
     /// Whether the last analysis of the file `file_id` found that it doesn't parse.

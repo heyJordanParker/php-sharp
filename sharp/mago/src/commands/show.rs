@@ -653,6 +653,8 @@ fn within(server: &Server, file_id: FileId, offset: u32) -> String {
     let member = last(metadata.original_name.as_bytes());
 
     match codebase.class_likes.get(class) {
+        // A constructor is named after its class, spec section 3.
+        Some(class) if metadata.original_name.as_bytes() == b"__construct" => last(class.original_name.as_bytes()),
         Some(class) => format!("{}.{member}", last(class.original_name.as_bytes())),
         None => member,
     }
@@ -784,6 +786,8 @@ fn uses(server: &Server, declaration: &Declaration) -> Found {
         }
 
         if server.parse_failed(file.id) {
+            // The parse error is why a type here is unknown, so such a place is listed under it alone.
+            found.unknown.clear();
             let listed: HashSet<u32> = found
                 .uses
                 .iter()
