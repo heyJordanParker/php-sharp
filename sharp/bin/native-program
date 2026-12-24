@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -1864,6 +1864,83 @@ bo is 7
 in 9 true
 OUTPUT
 echo "The native program's tuples ran as expected."
+
+# Structs backed by a built-in type: one that holds its value and one that computes it, each equal by the value alone.
+cd "$project"
+"$sharp" new console backed-app
+cd backed-app
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+internal struct Email : string
+{
+    public Email(string value)
+    {
+        if (value == "") {
+            throw new ArgumentException("no email address");
+        }
+    }
+}
+SHARP
+cat > app/UserId.sharp <<'SHARP'
+namespace App;
+
+internal struct UserId : int {}
+SHARP
+cat > app/Cents.sharp <<'SHARP'
+namespace App;
+
+internal struct Cents : int
+{
+    public Cents(
+        private int units { get; },
+        public string label { get; },
+    ) {}
+
+    public int value => this.units * 100;
+
+    public static Result<Cents, ParseError> parse(int value) => Result.Ok(new Cents(value, "read"));
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Email email = new Email("a@b.c");
+        UserId id = new UserId(7);
+        Cents one = new Cents(1, "one");
+        Cents other = new Cents(1, "other");
+        this.console.writeLine(`${email.value} ${id.value} ${one.value} ${other.label}`);
+        this.console.writeLine(email == new Email("a@b.c") ? "same" : "differs");
+        this.console.writeLine(id == new UserId(8) ? "same" : "differs");
+        this.console.writeLine(one == other ? "same" : "differs");
+        try {
+            new Email("");
+        } catch (ArgumentException refused) {
+            this.console.writeLine(refused.message);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/backed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/backed" > backed.out
+diff - backed.out <<'OUTPUT'
+a@b.c 7 100 other
+same
+differs
+same
+no email address
+OUTPUT
+echo "The native program's backed structs ran as expected."
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
