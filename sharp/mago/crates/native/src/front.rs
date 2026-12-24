@@ -2861,7 +2861,7 @@ impl<'program> Front<'program, '_> {
     /// The JSON object `Json.encode` writes for an object of the class `name`: its family's key and its name when it is
     /// a variant, then each field its `parse` reads. None for one with neither, unless it is `bare`, a case that carries
     /// no data, which writes an empty object.
-    fn json_object(&self, name: Word, bare: bool) -> Option<mir::Json<Vec<u8>>> {
+    fn json_object(&self, name: mago_word::Word, bare: bool) -> Option<mir::Json<Vec<u8>>> {
         let family = self.codebase.family_of(self.codebase.get_class_like(name)?);
         if !self.codebase.parses(name) && family.is_none() && !bare {
             return None;
