@@ -2088,6 +2088,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     }
                     Unary::NegateFloat => self.builder.build_float_neg(operand.into_float_value(), "")?.into(),
                     Unary::Not | Unary::BitwiseNot => self.builder.build_not(operand.into_int_value(), "")?.into(),
+                    Unary::SquareRoot => self.square_root(operand.into_float_value())?.into(),
                 }
             }
             Expression::Binary(operator, kind, lhs, rhs) => {
@@ -2420,6 +2421,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         phi.add_incoming(&[(&left, left_end), (&second, right_end)]);
 
         Ok(phi.as_basic_value())
+    }
+
+    fn square_root(&self, operand: FloatValue<'context>) -> Result<FloatValue<'context>, Failure> {
+        let missing = || Failure::new("LLVM lacks the square root intrinsic");
+        let declared = Intrinsic::find("llvm.sqrt")
+            .and_then(|found| found.get_declaration(&self.module, &[operand.get_type().into()]))
+            .ok_or_else(missing)?;
+        let call = self.builder.build_call(declared, &[operand.into()], "")?;
+
+        Ok(call.try_as_basic_value().basic().ok_or_else(missing)?.into_float_value())
     }
 
     /// The result of an overflow intrinsic such as `llvm.sadd.with.overflow`, which throws when it overflows.
