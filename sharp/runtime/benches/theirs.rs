@@ -184,7 +184,18 @@ fn json_cases() {
     }
 }
 
+fn date_cases() {
+    let long = "%a, %d %b %Y %H:%M:%S|".repeat(20);
+    for (size, format) in [("short", "%a, %d %b %Y %H:%M:%S GMT"), ("long", long.as_str())] {
+        answered!("gmdate", size, |v| v.into_bytes(), {
+            let time = chrono::DateTime::from_timestamp(black_box(1_798_113_600), 0).unwrap_or_default();
+            time.format(black_box(format)).to_string()
+        });
+    }
+}
+
 fn main() {
+    date_cases();
     json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
