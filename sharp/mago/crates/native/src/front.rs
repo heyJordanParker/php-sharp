@@ -3619,7 +3619,9 @@ impl<'program> Front<'program, '_> {
             if matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })));
 
         // `super<Interface>` is this object, which the analysis gives no type.
-        !names && !matches!(object, Expression::SuperOf(_) | Expression::Parent(_)) && self.may_be_null(body, object)
+        // A type written with its arguments, as `List<int>`, is a name, which the analysis gives no type.
+        let unnamed = matches!(object, Expression::SuperOf(_) | Expression::Parent(_) | Expression::GenericClass(_));
+        !names && !unnamed && self.may_be_null(body, object)
     }
 
     /// The call at `expression`, which runs only when `object` is not null.
@@ -5676,6 +5678,9 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
+        if let Some(Expression::GenericClass(_)) = object {
+            return self.refuse(expression, "A call on a type with type arguments, as `List<int>.parse(…)`,");
+        }
         let tables = body.tables;
         let safely = receiver.is_some();
         if let Some(object) = object
