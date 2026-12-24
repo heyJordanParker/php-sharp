@@ -126,6 +126,7 @@ impl Front<'_> {
         for statement in statements {
             match statement {
                 Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
+                Statement::Enum(_) | Statement::Trait(_) => {}
                 Statement::Use(_) | Statement::Declare(_) => {}
                 Statement::Namespace(namespace) => {
                     self.top_level(body, namespace.statements().as_slice(), written)?;
