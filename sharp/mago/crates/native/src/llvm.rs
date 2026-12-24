@@ -180,10 +180,10 @@ struct Runtime<'context> {
     text_compare: FunctionValue<'context>,
     exception_class: FunctionValue<'context>,
     /// By [`Element`]: what builds a list, and what adds to one.
-    lists: [FunctionValue<'context>; 3],
-    adds: [FunctionValue<'context>; 3],
-    joins: [FunctionValue<'context>; 3],
-    sets: [FunctionValue<'context>; 3],
+    lists: [FunctionValue<'context>; 4],
+    adds: [FunctionValue<'context>; 4],
+    joins: [FunctionValue<'context>; 4],
+    sets: [FunctionValue<'context>; 4],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
@@ -199,14 +199,16 @@ fn emit<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
     let text = [pointer.into(), integer.into()];
-    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references"]
+    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references", "sharp_list_mixed"]
         .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
-    let joins = ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references"]
-        .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
+    let joins =
+        ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references", "sharp_list_join_mixed"]
+            .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
     let adds = [
         ("sharp_list_add_word", integer.into()),
         ("sharp_list_add_byte", context.bool_type().into()),
         ("sharp_list_add_reference", pointer.into()),
+        ("sharp_list_add_mixed", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), value], false), None)
@@ -215,6 +217,7 @@ fn emit<'context>(
         ("sharp_list_set_word", integer.into()),
         ("sharp_list_set_byte", context.bool_type().into()),
         ("sharp_list_set_reference", pointer.into()),
+        ("sharp_list_set_mixed", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
@@ -546,7 +549,10 @@ impl<'context> Tables<'context> {
         let declare = |name: &str, signature| module.add_function(name, signature, None);
 
         Self {
-            new: declare("sharp_table_new", object.fn_type(&[pointer, pointer, integer, flag, flag], false)),
+            new: declare(
+                "sharp_table_new",
+                object.fn_type(&[pointer, pointer, integer, flag, context.i8_type().into()], false),
+            ),
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
@@ -1267,6 +1273,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Word => self.context.i64_type().into(),
             Element::Byte => self.context.bool_type().into(),
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
+            Element::Mixed => value_type(self.context, Type::Mixed),
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
@@ -1549,7 +1556,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn table(
         &mut self,
         key: Type,
-        counted: bool,
+        held: Element,
         entries: &'body [(Expression, Option<Expression>)],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -1581,8 +1588,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             slots
         };
-        let counted = self.context.bool_type().const_int(u64::from(counted), false);
-        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), counted.into()];
+        // As `sharp_table_new` reads it.
+        let kind = match held {
+            Element::Word | Element::Byte => 0,
+            Element::Counted => 1,
+            Element::Mixed => 2,
+        };
+        let kind = self.context.i8_type().const_int(kind, false);
+        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), kind.into()];
 
         // The table becomes the holder of each key and value.
         self.called(self.runtime.tables.new, &arguments)
@@ -1633,7 +1646,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(found);
         let mut read = self.builder.build_load(held, slot, "")?;
         self.retain(read)?;
-        if !read.is_pointer_value() && !value.is_maybe() {
+        if !read.is_pointer_value() && !value.is_maybe() && value != Type::Mixed {
             read = self.some(read)?;
         }
         let found_end = self.current()?;
@@ -1736,6 +1749,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The runtime's form of a value a list takes: how the list holds it, and a `float` as its bits.
     fn element(&self, value: BasicValueEnum<'context>) -> Result<(Element, BasicValueEnum<'context>), Failure> {
         Ok(match value {
+            // The runtime reads the two words where they stand.
+            _ if is_mixed(value) => (Element::Mixed, self.array(value.get_type(), &[value])?.into()),
             BasicValueEnum::PointerValue(_) => (Element::Counted, value),
             BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => (Element::Byte, value),
             BasicValueEnum::FloatValue(number) => {
@@ -1950,7 +1965,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
-            Expression::Table { key, counted, entries } => self.table(*key, *counted, entries)?,
+            Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
