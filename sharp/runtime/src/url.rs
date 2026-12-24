@@ -395,7 +395,7 @@ impl Query<'_, '_> {
     fn fields(&mut self, data: &Array, numeric_prefix: &[u8], prefix: Option<&[u8]>) {
         for (key, value) in data.iter() {
             match value {
-                Mixed::Null => continue,
+                Mixed::Null | Mixed::Resource(_) => continue,
                 Mixed::Object(_) => panic!("http_build_query() of an object needs its class"),
                 _ => {}
             }

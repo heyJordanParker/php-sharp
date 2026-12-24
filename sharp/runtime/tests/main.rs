@@ -23,6 +23,7 @@ mod output;
 mod pack;
 mod pcre;
 mod process;
+mod resource;
 mod stream;
 mod string;
 mod system;

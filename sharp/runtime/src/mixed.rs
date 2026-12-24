@@ -10,6 +10,7 @@ use crate::Scalar;
 use crate::Warn;
 use crate::cycles::Each;
 use crate::number;
+use crate::resource::Resource;
 use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
@@ -31,6 +32,7 @@ pub enum Mixed {
     String(Text),
     Array(Array),
     Object(Reference),
+    Resource(Resource),
 }
 
 const NULL: u64 = 0;
@@ -40,6 +42,7 @@ const FLOAT: u64 = 3;
 const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
 const OBJECT: u64 = COUNTED_TAG + 2;
+const RESOURCE: u64 = COUNTED_TAG + 3;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
@@ -83,6 +86,7 @@ impl Mixed {
             Mixed::String(text) => [word(text), STRING],
             Mixed::Array(array) => [word(array.0), ARRAY],
             Mixed::Object(object) => [word(object), OBJECT],
+            Mixed::Resource(resource) => [word(resource), RESOURCE],
         }
     }
 
@@ -98,6 +102,8 @@ impl Mixed {
             // SAFETY: as above.
             ARRAY => Mixed::Array(Array(unsafe { held(value) })),
             // SAFETY: as above.
+            RESOURCE => Mixed::Resource(unsafe { held(value) }),
+            // SAFETY: as above.
             _ => Mixed::Object(unsafe { held(value) }),
         }
     }
@@ -111,6 +117,8 @@ impl Mixed {
             ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) })),
             // SAFETY: as above.
             OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
+            // SAFETY: as above.
+            RESOURCE => Mixed::Resource(unsafe { std::mem::transmute_copy::<u64, Resource>(&value) }),
             _ => Mixed::of_slot(&[value, tag]),
         })
     }
@@ -126,6 +134,8 @@ impl Mixed {
             Mixed::String(_) => b"string",
             Mixed::Array(_) => b"array",
             Mixed::Object(_) => b"object",
+            Mixed::Resource(resource) if resource.is_open() => b"resource",
+            Mixed::Resource(_) => b"resource (closed)",
         }
     }
 
@@ -139,7 +149,7 @@ impl Mixed {
             Mixed::Float(value) => *value != 0.0,
             Mixed::String(text) => !matches!(&**text, b"" | b"0"),
             Mixed::Array(array) => !array.is_empty(),
-            Mixed::Object(_) => true,
+            Mixed::Object(_) | Mixed::Resource(_) => true,
         }
     }
 
@@ -152,7 +162,7 @@ impl Mixed {
             Mixed::Int(value) => Some(Scalar::Int(*value)),
             Mixed::Float(value) => Some(Scalar::Float(*value)),
             Mixed::String(text) => Some(Scalar::String(text)),
-            Mixed::Array(_) | Mixed::Object(_) => None,
+            Mixed::Array(_) | Mixed::Object(_) | Mixed::Resource(_) => None,
         }
     }
 
@@ -172,6 +182,7 @@ impl Mixed {
                         && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.identical(&two.1))
             }
             (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
+            (Mixed::Resource(one), Mixed::Resource(two)) => one.same(two),
             _ => false,
         }
     }
@@ -186,6 +197,12 @@ impl Mixed {
         // `ZEND_THREEWAY_COMPARE`, where a `NAN` is greater than what it meets.
         let floats = |one: f64, two: f64| one.partial_cmp(&two).unwrap_or(Ordering::Greater);
         match (self, other) {
+            (Mixed::Resource(one), Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) | Mixed::Resource(_)) => {
+                Mixed::Int(one.id()).compare(other)
+            }
+            (Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_), Mixed::Resource(two)) => {
+                self.compare(&Mixed::Int(two.id()))
+            }
             (Mixed::Int(one), Mixed::Int(two)) => one.cmp(two),
             (Mixed::Float(one), Mixed::Int(two)) => floats(*one, *two as f64),
             (Mixed::Int(one), Mixed::Float(two)) => floats(*one as f64, *two),
@@ -224,6 +241,12 @@ impl Mixed {
     #[must_use]
     pub fn equals(&self, other: &Self) -> bool {
         match (self, other) {
+            (Mixed::Resource(one), Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) | Mixed::Resource(_)) => {
+                Mixed::Int(one.id()).equals(other)
+            }
+            (Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_), Mixed::Resource(two)) => {
+                self.equals(&Mixed::Int(two.id()))
+            }
             (Mixed::Int(one), Mixed::Int(two)) => one == two,
             (Mixed::Float(one), Mixed::Float(two)) => one == two,
             (Mixed::Int(int), Mixed::Float(float)) | (Mixed::Float(float), Mixed::Int(int)) => *int as f64 == *float,
@@ -368,7 +391,12 @@ unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *
                 let held = match value {
                     Mixed::Array(array) => slot(&mut array.0),
                     Mixed::Object(object) => slot(object),
-                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) => continue,
+                    Mixed::Null
+                    | Mixed::Bool(_)
+                    | Mixed::Int(_)
+                    | Mixed::Float(_)
+                    | Mixed::String(_)
+                    | Mixed::Resource(_) => continue,
                 };
                 // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
                 unsafe { each(held, context) };
@@ -665,6 +693,9 @@ fn number_key(text: &[u8]) -> Option<i64> {
 pub fn text_of(value: &Mixed, warn: &mut Warn<'_>) -> Vec<u8> {
     if let Some(scalar) = value.scalar() {
         return scalar.to_text(warn);
+    }
+    if let Mixed::Resource(resource) = value {
+        return resource.text();
     }
     assert!(matches!(value, Mixed::Array(_)), "an object's text needs its class");
     warn("Array to string conversion");
