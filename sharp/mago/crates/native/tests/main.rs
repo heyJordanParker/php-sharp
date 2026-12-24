@@ -883,10 +883,8 @@ class Basket
 }
 ";
     let text = Expression::Call(FunctionId(1), vec![int(1000)]);
-    let main = main_of(
-        vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))],
-        Vec::new(),
-    );
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Basket.php", &source[..])], b"Basket", b"run", 1)?;
     functions.insert(0, main);
 
