@@ -116,6 +116,9 @@ struct Names {
     classes: HashMap<Vec<u8>, Class>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
+    /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
+    /// here.
+    interpreted: Vec<Vec<u8>>,
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(RwLock::default);
@@ -139,6 +142,27 @@ pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, cont
     let held = names.classes.entry(key).or_default();
     held.name = name.to_vec();
     held.make = make.map(|call| Callable { call, context });
+}
+
+/// Declares a class the interpreter runs, and gives what its objects say their class by.
+///
+/// # Panics
+///
+/// Panics past four billion declarations.
+pub fn declare_interpreted(name: &[u8]) -> u32 {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let key = folded(name);
+    let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
+    names.interpreted.push(key.clone());
+    names.classes.entry(key).or_default().name = name.to_vec();
+
+    declared
+}
+
+/// Declares what makes objects of a declared class.
+pub fn declare_maker(class: &[u8], make: Call, context: *const c_void) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    names.classes.entry(folded(class)).or_default().make = Some(Callable { call: make, context });
 }
 
 /// Declares a method of a class, static or not.
@@ -245,9 +269,20 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
 /// Panics where the first argument is no object of a declared class, or its class has no such method.
 pub fn call_method(method: &[u8], arguments: &[Words]) -> Words {
     let object = arguments.first().filter(|first| first.tag == crate::mixed::OBJECT);
+    let interpreted = object.and_then(|object| {
+        let slot = [object.word, object.tag];
+        match &*crate::mixed::borrowed(&slot) {
+            Mixed::Object(object) => object.declared(),
+            _ => None,
+        }
+    });
     let table = object.map(|object| table(object.word as *const c_void));
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let class = table.and_then(|table| names.tables.get(&table)).and_then(|class| names.classes.get(class));
+    let class = match interpreted {
+        Some(declared) => names.interpreted.get(declared as usize),
+        None => table.and_then(|table| names.tables.get(&table)),
+    };
+    let class = class.and_then(|class| names.classes.get(class));
     let found = class.and_then(|class| class.methods.get(&folded(method))).copied();
     drop(names);
 
@@ -278,6 +313,32 @@ pub fn invoke_static(class: &[u8], method: &[u8], arguments: Vec<Mixed>) -> Mixe
 
     // SAFETY: a declared method gives one holder of its result.
     unsafe { call_static(class, method, &words).take() }
+}
+
+/// Calls the method of the object, the first of values the caller gives up, and takes its result.
+///
+/// # Panics
+///
+/// As `call_method`.
+#[must_use]
+pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>) -> Mixed {
+    let words: Vec<_> = arguments.into_iter().map(Words::new).collect();
+
+    // SAFETY: a declared method gives one holder of its result.
+    unsafe { call_method(method, &words).take() }
+}
+
+/// Makes an object of the class with values the caller gives up.
+///
+/// # Panics
+///
+/// As `new`.
+#[must_use]
+pub fn invoke_new(class: &[u8], arguments: Vec<Mixed>) -> Mixed {
+    let words: Vec<_> = arguments.into_iter().map(Words::new).collect();
+
+    // SAFETY: what makes an object gives one holder of it.
+    unsafe { new(class, &words).take() }
 }
 
 /// What a call by name stops with where a method is called with no object.
