@@ -14,6 +14,7 @@ use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
 use mago_codex::ttype::atomic::callable::TCallable;
+use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -317,6 +318,13 @@ impl Concrete {
             Concrete::Async(_) => Type::Async,
         }
     }
+}
+
+/// Whether every value of the type is a class value, spec section 25.
+fn class_value(found: &TUnion) -> bool {
+    let class = |atomic: &TAtomic| matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_)));
+
+    !found.types.is_empty() && found.types.iter().all(class)
 }
 
 /// The `T?` of `held`.
@@ -1984,7 +1992,8 @@ impl<'program> Front<'program, '_> {
         if found.is_bool() {
             return Some(Concrete::Value(Type::Bool));
         }
-        if found.is_string() {
+        // A class value is its class's name, so it is held as a `string`.
+        if found.is_string() || class_value(found) {
             return Some(Concrete::Value(Type::Text));
         }
         if let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() {
@@ -2625,6 +2634,8 @@ impl<'program> Front<'program, '_> {
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
+            // A class value is held as its class's name, whatever class it names.
+            Hint::Generic(generic) if generic.name.value == b"Class" => Written::Value(Type::Text),
             // A name the resolver gives no class, as a built-in type's.
             Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
                 Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
@@ -4015,6 +4026,14 @@ impl<'program> Front<'program, '_> {
 
                 self.called_value(body, expression, callee, kind, &call.argument_list)?
             }
+            // A class value is its class's name as PHP writes it. A class with type arguments, and a type that is no
+            // class, have another text.
+            Expression::TypeOf(type_of) => match &type_of.r#type {
+                Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
+                    mir::Expression::Text(self.checked.names().get(name).to_vec())
+                }
+                _ => return self.refuse(expression, "A `typeof` of other than a class without type arguments"),
+            },
             Expression::Literal(Literal::String(text)) => match text.value {
                 Some(value) => mir::Expression::Text(value.to_vec()),
                 None => return self.refuse(expression, "A string with no value"),
