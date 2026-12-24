@@ -649,4 +649,25 @@ fn stored() {
     case("gc_disable", "short", None, sharp_runtime::cycles::gc_disable);
     case("mt_rand", "short", None, || sharp_runtime::mt::mt_rand_between(1, black_box(1000)));
     case("getrusage", "short", None, || clock::getrusage(black_box(0)));
+    let sentence = b"The quick brown fox sat over the lazy dog";
+    case("strcmp", "short", None, || string::strcmp(black_box(b"abcdef"), black_box(b"abcdeg")));
+    case("strncasecmp", "short", None, || string::strncasecmp(black_box(b"ABCDEF"), black_box(b"abcdeg"), 6));
+    case("str_pad", "short", None, || string::str_pad(black_box(b"5"), 8, b"0", 0));
+    case("wordwrap", "short", None, || string::wordwrap(black_box(sentence), 15, b"\n", false));
+    case("wordwrap", "long", None, || string::wordwrap(black_box(sentence), 8, b"<br>", true));
+    case("strnatcasecmp", "short", None, || string::natural_order(black_box(b"img12"), black_box(b"IMG10"), true));
+    case("levenshtein", "short", None, || string::levenshtein(black_box(b"kitten"), black_box(b"sitting"), 1, 1, 1));
+    case("number_format", "short", None, || math::number_format(black_box(1_234_567.891), 2, b".", b","));
+    let ten = Array::list((0..10).map(Mixed::Int));
+    let five = [Array::list((0..5).map(Mixed::Int))];
+    case("array_intersect", "short", None, || array::array_intersect(black_box(&ten), &five, &mut |_| {}));
+    case("array_diff_assoc", "short", None, || array::array_diff_assoc(black_box(&ten), &five, &mut |_| {}));
+    case("array_intersect_key", "short", None, || array::array_intersect_key(black_box(&ten), &five));
+    let id = key_of(&Text::new(b"id".to_vec()));
+    let rows = Array::list((0..10).map(|at| {
+        let mut row = Array::new();
+        row.insert(id.clone(), Mixed::Int(at));
+        Mixed::Array(row)
+    }));
+    case("array_column", "short", None, || array::array_column(black_box(&rows), Some(&id), None, &mut |_| {}));
 }
