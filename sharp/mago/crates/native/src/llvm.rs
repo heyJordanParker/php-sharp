@@ -274,6 +274,7 @@ fn emit<'context>(
         ),
     };
     let wrappers = declared::wrappers(program);
+    let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
     let counting = Counting::new(context, module, &runtime)?;
     let mut classes = program
         .classes
@@ -357,23 +358,59 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         writer(*value).write(function)?;
     }
-    // Only a program that runs text is called by name.
-    if ["sharp_eval", "sharp_include", "sharp_require"].iter().any(|name| module.get_function(name).is_some()) {
+    // Only a program that runs text, or calls a method by name, is called by name.
+    let by_name = ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method"];
+    if by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
-        let text = [pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-        let declare = module.add_function("sharp_declare_method", nothing.fn_type(&text, false), None);
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        let names = writer(constructor);
+        let four = [pointer.into(), pointer.into(), pointer.into(), pointer.into()];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&four, false), None);
+        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&four, false), None);
+        let three = [pointer.into(), pointer.into(), integer.into()];
+        let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
+        let mut methods = Vec::new();
         for wrapper in &wrappers {
-            let value = declared::declared(context, module, wrapper);
+            let value = declared::declared(context, module, &wrapper.function);
             writer(value).write(&wrapper.function)?;
-            let parameters = u32::try_from(wrapper.function.parameters)
-                .map_err(|_| Failure::new("a function takes too many values"))?;
-            let called = declared::called(context, module, value, parameters, runtime.uncaught)?;
-            let names = writer(constructor);
+            let taken = &wrapper.function.locals[..wrapper.function.parameters];
+            methods.push((wrapper, declared::called(context, module, value, taken, runtime.uncaught)?));
+        }
+        for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
+            let name = names.literal(&class.name);
+            let makes =
+                methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
+            let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
+            let arguments = [name.into(), layout.table.into(), make.into(), pointer.const_null().into()];
+            builder.build_call(declare_class, &arguments, "")?;
+            let mut fields = Vec::new();
+            for (at, reader) in &readers[index] {
+                let Some((property, visibility, declared_by)) = class.properties.get(*at) else {
+                    continue;
+                };
+                let value = declared::declared(context, module, reader);
+                writer(value).write(reader)?;
+                let read = declared::read(context, module, value, counting.retain)?;
+                let visibility = context.i8_type().const_int(u64::from(*visibility), false);
+                let held = [names.literal(property).into(), names.literal(declared_by).into()];
+                fields.push(context.const_struct(&[held[0], held[1], visibility.into(), read.into()], false));
+            }
+            if let Some(first) = fields.first() {
+                let held = first.get_type().const_array(&fields);
+                let global = module.add_global(held.get_type(), None, "fields");
+                global.set_initializer(&held);
+                global.set_constant(true);
+                global.set_linkage(Linkage::Private);
+                let count = integer.const_int(fields.len() as u64, false);
+                let arguments = [name.into(), global.as_pointer_value().into(), count.into()];
+                builder.build_call(declare_fields, &arguments, "")?;
+            }
+        }
+        for (wrapper, called) in methods {
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
             let arguments = [class.into(), method.into(), called.into(), pointer.const_null().into()];
-            builder.build_call(declare, &arguments, "")?;
+            builder.build_call(declare_method, &arguments, "")?;
         }
         builder.build_return(None)?;
         declared::register(context, module, constructor);
