@@ -32,8 +32,9 @@ public class TestTests
     [Test]
     public async void aReturnInATestMethodDoesNotCompileAndOneInANestedFunctionDoes()
     {
-        const project = await this.projects.create("return-in-test", [
-            "tests/LeavesTests.sharp": `namespace Tests;
+        const project =
+            await this.projects.create("return-in-test", [
+                "tests/LeavesTests.sharp": `namespace Tests;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -49,20 +50,24 @@ public class LeavesTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/LeavesTests.sharp:13:9:error - test-early-return: A test runs to its end: a `return` skips its checks, and PHP# has no skip.");
+        Expect.that(
+            result.output
+            == "tests/LeavesTests.sharp:13:9:error - test-early-return: A test runs to its end: a `return` skips its checks, and PHP# has no skip.",
+        );
         await project.remove();
     }
 
     [Test]
     public async void aTestWithNoExpectCheckDoesNotCompile()
     {
-        const project = await this.projects.create("no-expect", [
-            "tests/NothingTests.sharp": `namespace Tests;
+        const project =
+            await this.projects.create("no-expect", [
+                "tests/NothingTests.sharp": `namespace Tests;
 
 import Sharp.Testing.Test;
 
@@ -75,20 +80,24 @@ public class NothingTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/NothingTests.sharp:8:17:error - test-without-expect: A test with no `Expect` check proves nothing.");
+        Expect.that(
+            result.output
+            == "tests/NothingTests.sharp:8:17:error - test-without-expect: A test with no `Expect` check proves nothing.",
+        );
         await project.remove();
     }
 
     [Test]
     public async void expectThatTrueDoesNotCompile()
     {
-        const project = await this.projects.create("expect-true", [
-            "tests/AlwaysTests.sharp": `namespace Tests;
+        const project =
+            await this.projects.create("expect-true", [
+                "tests/AlwaysTests.sharp": `namespace Tests;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -102,20 +111,24 @@ public class AlwaysTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/AlwaysTests.sharp:11:9:error - constant-expectation: `Expect.that(true)` always holds, so it proves nothing.");
+        Expect.that(
+            result.output
+            == "tests/AlwaysTests.sharp:11:9:error - constant-expectation: `Expect.that(true)` always holds, so it proves nothing.",
+        );
         await project.remove();
     }
 
     [Test]
     public async void aTestClassThatTakesARealEffectDoesNotCompile()
     {
-        const project = await this.projects.create("real-effect", [
-            "tests/ReadsTests.sharp": `namespace Tests;
+        const project =
+            await this.projects.create("real-effect", [
+                "tests/ReadsTests.sharp": `namespace Tests;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -132,12 +145,15 @@ public class ReadsTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/ReadsTests.sharp:12:17:error - real-effect-in-test: `ReadsTests.reads` reaches the real `SystemClock`.");
+        Expect.that(
+            result.output
+            == "tests/ReadsTests.sharp:12:17:error - real-effect-in-test: `ReadsTests.reads` reaches the real `SystemClock`.",
+        );
         await project.remove();
     }
 
@@ -243,7 +259,10 @@ public class Web
         await this.consoleTests(hello, "", "");
         const refused = await hello.sharp(["test"]);
         Expect.that(refused.exitCode == 1);
-        Expect.that(refused.output == "tests/AskerTests.sharp:12:17:error - real-effect-in-test: `AskerTests.asks` reaches the real `SystemConsole`, through `Asker`.\ntests/HomeTests.sharp:11:17:error - real-effect-in-test: `HomeTests.homeAnswers200` reaches the real `SystemConsole`, through `TestServer<Web>` and `Web`.\ntests/TillTests.sharp:10:23:error - real-effect-in-test: `TillTests.pays` reaches the real `SystemConsole`, through `Paid`'s listener `Receipts`.");
+        Expect.that(
+            refused.output
+            == "tests/AskerTests.sharp:12:17:error - real-effect-in-test: `AskerTests.asks` reaches the real `SystemConsole`, through `Asker`.\ntests/HomeTests.sharp:11:17:error - real-effect-in-test: `HomeTests.homeAnswers200` reaches the real `SystemConsole`, through `TestServer<Web>` and `Web`.\ntests/TillTests.sharp:10:23:error - real-effect-in-test: `TillTests.pays` reaches the real `SystemConsole`, through `Paid`'s listener `Receipts`.",
+        );
 
         // A test module that binds the fake, or the real effect, lets the same tests run.
         await this.consoleTests(
@@ -266,18 +285,32 @@ public class Web
     // Writes the three tests that reach `Console`, each with the test module `testModule` and its imports.
     private async void consoleTests(Project hello, string imports, string testModule)
     {
-        await this.consoleTest(hello, "AskerTests", "import App.Shop.Asker;", imports, testModule, `public AskerTests(private Asker asker) {}
+        await this.consoleTest(
+            hello,
+            "AskerTests",
+            "import App.Shop.Asker;",
+            imports,
+            testModule,
+            `public AskerTests(private Asker asker) {}
 
     [Test]
     public void asks()
     {
         Expect.that(this.asker.ask() == 1);
-    }`);
-        await this.consoleTest(hello, "HomeTests", "import App.Web;\nimport Sharp.Testing.TestServer;", imports, testModule, `[Test]
+    }`,
+        );
+        await this.consoleTest(
+            hello,
+            "HomeTests",
+            "import App.Web;\nimport Sharp.Testing.TestServer;",
+            imports,
+            testModule,
+            `[Test]
     public void homeAnswers200()
     {
         Expect.that(new TestServer<Web>().get("/").status == 200);
-    }`);
+    }`,
+        );
         await this.consoleTest(hello, "TillTests", "import App.Shop.Till;", imports, testModule, `[Test]
     public async void pays()
     {
@@ -285,9 +318,17 @@ public class Web
     }`);
     }
 
-    private async void consoleTest(Project hello, string name, string own, string imports, string testModule, string body)
-    {
-        await hello.write(`tests/${name}.sharp`, `namespace App;
+    private async void consoleTest(
+        Project hello,
+        string name,
+        string own,
+        string imports,
+        string testModule,
+        string body,
+    ) {
+        await hello.write(
+            `tests/${name}.sharp`,
+            `namespace App;
 
 ${own}
 ${imports}import Sharp.Testing.Expect;
@@ -297,17 +338,19 @@ ${testModule}public class ${name}
 {
     ${body}
 }
-`);
+`,
+        );
     }
 
     [Test]
     public async void aTestModuleThatReplacesAClassThatIsNoEffectDoesNotCompile()
     {
-        const project = await this.projects.create("no-effect", [
-            "app/Mail/Mailbox.sharp": "namespace App.Mail;\n\npublic class Mailbox\n{\n    internal int size() => 3;\n}\n",
-            "app/Mail/Module.sharp": "namespace App.Mail;\n\nmodule\n{\n    singleton Mailbox = Mailbox;\n}\n",
-            "tests/FakeMailbox.sharp": "namespace App.Mail;\n\npublic class FakeMailbox : Mailbox\n{\n}\n",
-            "tests/MailTests.sharp": `namespace App.Mail;
+        const project =
+            await this.projects.create("no-effect", [
+                "app/Mail/Mailbox.sharp": "namespace App.Mail;\n\npublic class Mailbox\n{\n    internal int size() => 3;\n}\n",
+                "app/Mail/Module.sharp": "namespace App.Mail;\n\nmodule\n{\n    singleton Mailbox = Mailbox;\n}\n",
+                "tests/FakeMailbox.sharp": "namespace App.Mail;\n\npublic class FakeMailbox : Mailbox\n{\n}\n",
+                "tests/MailTests.sharp": `namespace App.Mail;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -328,24 +371,28 @@ public class MailTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/MailTests.sharp:8:5:error - test-replaces-non-effect: A test replaces only an effect, and `Mailbox` is no effect: `app/Mail/Module.sharp` binds it.");
+        Expect.that(
+            result.output
+            == "tests/MailTests.sharp:8:5:error - test-replaces-non-effect: A test replaces only an effect, and `Mailbox` is no effect: `app/Mail/Module.sharp` binds it.",
+        );
         await project.remove();
     }
 
     [Test]
     public async void aTestModuleServesAFakeToTheServicesOfATestClass()
     {
-        const project = await this.projects.create("module-serves", [
-            "app/Mail/Mailer.sharp": "namespace App.Mail;\n\ninternal effect abstract class Mailer\n{\n}\n",
-            "app/Mail/SmtpMailer.sharp": "namespace App.Mail;\n\ninternal effect class SmtpMailer : Mailer\n{\n}\n",
-            "app/Mail/Module.sharp": "namespace App.Mail;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n",
-            "tests/FakeMailer.sharp": "namespace App.Mail;\n\npublic class FakeMailer : Mailer\n{\n}\n",
-            "tests/MailTests.sharp": `namespace App.Mail;
+        const project =
+            await this.projects.create("module-serves", [
+                "app/Mail/Mailer.sharp": "namespace App.Mail;\n\ninternal effect abstract class Mailer\n{\n}\n",
+                "app/Mail/SmtpMailer.sharp": "namespace App.Mail;\n\ninternal effect class SmtpMailer : Mailer\n{\n}\n",
+                "app/Mail/Module.sharp": "namespace App.Mail;\n\nmodule\n{\n    singleton Mailer = SmtpMailer;\n}\n",
+                "tests/FakeMailer.sharp": "namespace App.Mail;\n\npublic class FakeMailer : Mailer\n{\n}\n",
+                "tests/MailTests.sharp": `namespace App.Mail;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -366,7 +413,7 @@ public class MailTests
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["test"]);
 
@@ -378,8 +425,9 @@ public class MailTests
     [Test]
     public async void testsRunOnTheEngineOfTheInstallWhateverPhpThePathNames()
     {
-        const project = await this.projects.create("own-engine", [
-            "tests/EngineTests.sharp": `namespace Tests;
+        const project =
+            await this.projects.create("own-engine", [
+                "tests/EngineTests.sharp": `namespace Tests;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -392,9 +440,9 @@ public class EngineTests
     private int one() => 1;
 }
 `,
-            // A plain php that only prints `plain`, first on the PATH.
-            "plain/php": "#!/bin/sh\necho plain\n",
-        ]);
+                // A plain php that only prints `plain`, first on the PATH.
+                "plain/php": "#!/bin/sh\necho plain\n",
+            ]);
         await this.process.run("chmod", ["755", project.path("plain/php")]);
         const path = this.environment.require("PATH");
 
@@ -409,19 +457,22 @@ public class EngineTests
         await this.process.run("cp", ["-R", install, copy]);
         await this.process.run("rm", [`${copy}/libexec/sharp/php-http`]);
 
-        const broken = await this.process.run("/usr/bin/env", [
-            "-C",
-            project.path(""),
-            `${copy}/bin/sharp`,
-            "--no-version-check",
-            "--colors",
-            "never",
-            "test",
-        ]);
+        const broken =
+            await this.process.run("/usr/bin/env", [
+                "-C",
+                project.path(""),
+                `${copy}/bin/sharp`,
+                "--no-version-check",
+                "--colors",
+                "never",
+                "test",
+            ]);
 
         Expect.that(broken.exitCode == 1);
         Expect.that(broken.errorOutput.contains("/install/libexec/sharp/php-http is missing, so "));
-        Expect.that(broken.errorOutput.contains("/install/bin/sharp is no install. Unpack the sharp release archive for this platform."));
+        Expect.that(broken.errorOutput.contains(
+            "/install/bin/sharp is no install. Unpack the sharp release archive for this platform.",
+        ));
         await project.remove();
     }
 }
