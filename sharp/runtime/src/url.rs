@@ -289,24 +289,38 @@ pub fn urlencode(text: &[u8]) -> Vec<u8> {
     encoded
 }
 
+const FORM: [u8; 256] = {
+    let mut form = [0; 256];
+    let mut at = 0;
+    while at < 256 {
+        if UNRESERVED[at] && at != b'~' as usize {
+            form[at] = at as u8;
+        }
+        at += 1;
+    }
+    form[b' ' as usize] = b'+';
+    form
+};
+
 fn push_form(encoded: &mut Vec<u8>, text: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
     encoded.reserve(text.len() * 3);
     let spare = encoded.spare_capacity_mut();
     let mut end = 0;
+    let mut put = |byte: u8| {
+        // SAFETY: there is room for three bytes for each of the text's, and each writes at most three.
+        unsafe { spare.get_unchecked_mut(end) }.write(byte);
+        end += 1;
+    };
     for &byte in text {
-        if UNRESERVED[usize::from(byte)] && byte != b'~' {
-            spare[end].write(byte);
-            end += 1;
-        } else if byte == b' ' {
-            spare[end].write(b'+');
-            end += 1;
+        let form = FORM[usize::from(byte)];
+        if form != 0 {
+            put(form);
         } else {
-            spare[end].write(b'%');
-            spare[end + 1].write(DIGITS[usize::from(byte >> 4)]);
-            spare[end + 2].write(DIGITS[usize::from(byte & 15)]);
-            end += 3;
+            put(b'%');
+            put(DIGITS[usize::from(byte >> 4)]);
+            put(DIGITS[usize::from(byte & 15)]);
         }
     }
     let length = encoded.len() + end;
@@ -354,7 +368,8 @@ pub fn http_build_query(
     encoding: i64,
     warn: &mut Warn<'_>,
 ) -> Vec<u8> {
-    let mut query = Query { text: Vec::new(), separator: separator.unwrap_or(b"&"), encoding, warn };
+    let mut query =
+        Query { text: Vec::with_capacity(data.len() * 32), separator: separator.unwrap_or(b"&"), encoding, warn };
     query.fields(data, numeric_prefix, None);
 
     query.text
