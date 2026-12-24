@@ -128,6 +128,8 @@ class Distribution
 ";
     let driver = br"<?php
 
+use Vendor\Statistics\Distribution;
+
 class Driver
 {
     public static function run(int $turns): int
