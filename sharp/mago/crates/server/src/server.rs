@@ -330,10 +330,9 @@ impl Server {
     /// Returns [`ServerError`] when no analysis ran yet, or when re-analyzing a file, `compiled`, `stamp` or `check`
     /// fails.
     #[allow(clippy::too_many_arguments)]
-    pub fn compile<'folder, Written>(
+    pub fn compile<Written>(
         &mut self,
-        folder: Folder<'folder, Written>,
-        hosts: Option<Folder<'folder, Written>>,
+        folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: impl FnOnce(
             Vec<Arc<Translation>>,
@@ -342,13 +341,13 @@ impl Server {
         ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
-    ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), ServerError>
+    ) -> Result<Compiled<Written>, ServerError>
     where
         Written: Send,
     {
         self.service.set_lowering_files(None);
 
-        self.service.compile(folder, hosts, stamp, check, standard_library, refusing).map_err(ServerError::from)
+        self.service.compile(folder, stamp, check, standard_library, refusing).map_err(ServerError::from)
     }
 
     /// Lower the files of `files` alone into `folder`, before [`Server::compile`], as

@@ -3924,18 +3924,20 @@ fn nameof_names_a_member_the_class_has_and_is_a_string() {
         "src/Demo/Order.sharp",
         "namespace Demo;\n\npublic class Order : Entity\n{\n    public int total { get; set; } = 0;\n    public static int count { get; private set; } = 0;\n    private int secret = 0;\n    public int sum() => 1;\n    private int audit() => 2;\n\n    public string own() => nameof(Order.secret) + nameof(Order.audit);\n}\n",
     );
-    let declared = [entity, order];
-    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public string column() => nameof(Order.total);\n    public string parent() => nameof(Order.id);\n    public string shared() => nameof(Order.count);\n    public string misspelled() => nameof(Order.totl);\n    public string hidden() => nameof(Order.secret);\n    public string method() => nameof(Order.sum);\n    public string inherited() => nameof(Order.save);\n    public string audited() => nameof(Order.audit);\n    public string class() => nameof(Order);\n    public string missing() => nameof(Missing.total);\n    public int number() => nameof(Order.total);\n}\n";
+    let audience = ("src/Demo/Audience.sharp", "namespace Demo;\n\npublic enum Audience\n{\n    case Owner;\n}\n");
+    let declared = [entity, order, audience];
+    let sharp = "namespace Demo;\n\npublic class Report\n{\n    public string column() => nameof(Order.total);\n    public string parent() => nameof(Order.id);\n    public string shared() => nameof(Order.count);\n    public string misspelled() => nameof(Order.totl);\n    public string hidden() => nameof(Order.secret);\n    public string method() => nameof(Order.sum);\n    public string inherited() => nameof(Order.save);\n    public string audited() => nameof(Order.audit);\n    public string class() => nameof(Order);\n    public string missing() => nameof(Missing.total);\n    public int number() => nameof(Order.total);\n    public string chosen() => nameof(Audience.Owner);\n    public string unchosen() => nameof(Audience.Ownr);\n}\n";
 
-    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 2]);
+    assert_eq!(each_file(issues, &declared, &[]), vec![Vec::<String>::new(); 3]);
     assert_eq!(
         messages(("src/Demo/Report.sharp", sharp), &declared),
         [
-            "`Order.totl` is no property, field or method.",
+            "`Order.totl` is no property, field, method or enum case.",
             "`Order.secret` is `private`, so `nameof` can't name it here.",
             "`Order.audit` is `private`, so `nameof` can't name it here.",
             "Cannot find type `Demo.Missing`.",
             "Invalid return type for method `Report.number`: expected `int`, but found `keyof Order`.",
+            "`Audience.Ownr` is no property, field, method or enum case.",
         ]
     );
 
@@ -29994,4 +29996,39 @@ fn parallel_refuses_a_write_to_an_item_of_the_list_the_method_takes() {
             "parallel-shared-write: the lambda parallel().filter runs writes image.width, and image comes from the list, which every core shares. Help: Return a new value instead."
         ]
     );
+}
+
+/// A check reads the app and never runs it, so it may name a class of the app, and a package's class stays its own to
+/// run.
+#[test]
+fn a_check_that_runs_code_of_the_app_is_refused() {
+    let prices = (
+        "app/Shop/Prices.sharp",
+        "namespace App.Shop;\n\npublic class Prices\n{\n    public static int round(int price) => price;\n\n    public int total { get; set; } = 0;\n}\n",
+    );
+    let audience = ("app/Shop/Audience.sharp", "namespace App.Shop;\n\npublic enum Audience\n{\n    case Owner;\n}\n");
+    let tax = (
+        "vendor/shop/tax/Tax.sharp",
+        "namespace Shop.Tax;\n\npublic class Tax\n{\n    public static int of(int price) => price;\n}\n",
+    );
+    // A package of the project's own, as a `path` entry lists it, is no code of the app either.
+    let money = (
+        "packages/money/Money.sharp",
+        "namespace Shop.Money;\n\npublic class Money\n{\n    public static int of(int price) => price;\n}\n",
+    );
+    let rule = (
+        "app/Checks/PriceRule.sharp",
+        "namespace App.Checks;\n\nimport App.Shop.Audience;\nimport App.Shop.Prices;\nimport Shop.Money.Money;\nimport Shop.Tax.Tax;\n\npublic class PriceRule : Prices\n{\n    public string named() => nameof(Prices.total) + nameof(Audience.Owner) + typeof(Prices).name();\n    public int rounded() => Prices.round(Tax.of(Money.of(1)));\n    public Prices made() => new Prices();\n    public Audience owner() => Audience.Owner;\n}\n",
+    );
+    let mut hosted = settings();
+    hosted.extension_host_files = vec![String::from("app/Checks/PriceRule.sharp")];
+    hosted.project_packages = vec![String::from("packages/money/")];
+
+    let refused: Vec<String> = messages_with(hosted, rule, &[prices, audience, tax, money])
+        .into_iter()
+        .filter(|message| message.starts_with("This check runs"))
+        .collect();
+
+    let runs = |ran: &str| format!("This check runs `{ran}`. A check reads the app and never runs it.");
+    assert_eq!(refused, [runs("Prices"), runs("Prices.round"), runs("Prices"), runs("Audience.Owner")]);
 }

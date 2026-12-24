@@ -545,7 +545,7 @@ fn a_file_whose_type_a_provider_read_from_a_class_is_analyzed_again_when_the_cla
 fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
     let database = server.database().read_only();
     let inputs = std::sync::Mutex::new(BTreeMap::new());
-    let ((compiled, _), _) = server
+    let (compiled, _) = server
         .compile(
             Folder {
                 last: CompiledFiles::default(),
@@ -553,7 +553,6 @@ fn compiled(server: &mut Server) -> (BTreeMap<String, Option<Input>>, Vec<u8>) {
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
             },
-            None,
             |path| {
                 let input = database.get(&FileId::new(path)).ok().map(|file| Input {
                     path: path.to_vec(),
@@ -819,7 +818,7 @@ fn compiled_keeping(
     let name = |file_id: &FileId| {
         String::from_utf8_lossy(&database.get(file_id).expect("a compiled file exists").name).into_owned()
     };
-    let ((compiled, kept), _) = server
+    let (compiled, kept) = server
         .compile(
             Folder {
                 last,
@@ -827,7 +826,6 @@ fn compiled_keeping(
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
             },
-            None,
             |_| Ok(None),
             |_, _, _| Ok(Default::default()),
             &Library::default(),
