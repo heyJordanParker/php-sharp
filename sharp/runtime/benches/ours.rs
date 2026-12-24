@@ -24,6 +24,7 @@ use sharp_runtime::hash;
 use sharp_runtime::json;
 use sharp_runtime::html;
 use sharp_runtime::math;
+use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
@@ -460,6 +461,7 @@ fn main() {
     tables();
     sorts();
     web();
+    multibyte();
     classes();
 }
 
@@ -559,6 +561,41 @@ fn web() {
 
 fn htmlspecialchars_of(page: &[u8], flags: i64) -> Vec<u8> {
     html::htmlspecialchars(page, flags, None, true, &mut |_| {}).into_owned()
+}
+
+fn multibyte() {
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count).into_bytes();
+        let spaced = [b"  \t".as_slice(), &text, b" \n "].concat();
+        case("mb_strlen", size, None, || mb::mb_strlen(black_box(&text), None, &mut |_| {}));
+        case("mb_substr", size, None, || mb::mb_substr(black_box(&text), 7, Some(8), None, &mut |_| {}));
+        case("mb_strpos", size, None, || mb::mb_strpos(black_box(&text), "世界".as_bytes(), 0, None, &mut |_| {}));
+        case("mb_stripos", size, None, || mb::mb_stripos(black_box(&text), "WÖRLD".as_bytes(), 0, None, &mut |_| {}));
+        case("mb_strrpos", size, None, || mb::mb_strrpos(black_box(&text), b"PHP", 0, None, &mut |_| {}));
+        case("mb_strstr", size, None, || mb::mb_strstr(black_box(&text), "世".as_bytes(), false, None, &mut |_| {}));
+        case("mb_substr_count", size, None, || mb::mb_substr_count(black_box(&text), b"l", None, &mut |_| {}));
+        case("mb_str_split", size, None, || mb::mb_str_split(black_box(&text), 1, None, &mut |_| {}));
+        case("mb_strtoupper", size, None, || mb::mb_strtoupper(black_box(&text), None, &mut |_| {}));
+        case("mb_strtolower", size, None, || mb::mb_strtolower(black_box(&text), None, &mut |_| {}));
+        case("mb_convert_case", size, None, || {
+            mb::mb_convert_case(black_box(&text), mb::MB_CASE_TITLE, None, &mut |_| {})
+        });
+        case("mb_ucfirst", size, None, || mb::mb_ucfirst(black_box(&text), None, &mut |_| {}));
+        case("mb_trim", size, None, || mb::mb_trim(black_box(&spaced), None, None, &mut |_| {}));
+        case("mb_str_pad", size, None, || {
+            mb::mb_str_pad(black_box(&text), 24 * count as i64, "·".as_bytes(), 1, None, &mut |_| {})
+        });
+        case("mb_strwidth", size, None, || mb::mb_strwidth(black_box(&text), None, &mut |_| {}));
+        case("mb_strimwidth", size, None, || {
+            mb::mb_strimwidth(black_box(&text), 0, 12 * count as i64, b"...", None, &mut |_| {})
+        });
+        case("mb_strcut", size, None, || mb::mb_strcut(black_box(&text), 2, Some(16), None, &mut |_| {}));
+        let value = Mixed::text(&text);
+        case("mb_check_encoding", size, None, || mb::mb_check_encoding(black_box(&value), None, &mut |_| {}));
+        case("mb_scrub", size, None, || mb::mb_scrub(black_box(&text), None, &mut |_| {}));
+        case("mb_ord", size, None, || mb::mb_ord(black_box("世".as_bytes()), None, &mut |_| {}));
+        case("mb_chr", size, None, || mb::mb_chr(black_box(0x4E16), None, &mut |_| {}));
+    }
 }
 
 fn classes() {
