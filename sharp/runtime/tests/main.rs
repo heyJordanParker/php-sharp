@@ -10,6 +10,7 @@ mod filter;
 mod format;
 mod hash;
 mod json;
+mod html;
 mod math;
 mod number;
 mod pack;

@@ -1,9 +1,16 @@
-//! ext/standard/url.c: `parse_url`, `rawurlencode` and `rawurldecode`.
+//! ext/standard/url.c's `parse_url` and encoders, http.c's `http_build_query`, and `parse_str`.
 
 use memchr::memchr;
 
+use crate::Warn;
 use crate::ctype::is_alpha;
 use crate::ctype::is_cntrl;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::mixed::key_of;
+use crate::mixed::text_of;
+use crate::value::Key;
+use crate::value::Text;
 
 /// The parts of a URL, as `parse_url` answers them. Each control character of a part reads as `_`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -271,4 +278,262 @@ pub fn rawurldecode(text: &[u8]) -> Vec<u8> {
     unsafe { decoded.set_len(length) };
 
     decoded
+}
+
+/// PHP's `urlencode`: [`rawurlencode`] of a form, where a space is `+` and `~` is escaped.
+#[must_use]
+pub fn urlencode(text: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(text.len() * 3);
+    push_form(&mut encoded, text);
+
+    encoded
+}
+
+fn push_form(encoded: &mut Vec<u8>, text: &[u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+    for &byte in text {
+        if UNRESERVED[usize::from(byte)] && byte != b'~' {
+            encoded.push(byte);
+        } else if byte == b' ' {
+            encoded.push(b'+');
+        } else {
+            encoded.extend_from_slice(&[b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]]);
+        }
+    }
+}
+
+/// PHP's `urldecode`: [`rawurldecode`], where `+` is a space.
+#[must_use]
+pub fn urldecode(text: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let digit = |ahead: usize| text.get(at + ahead).and_then(|&byte| char::from(byte).to_digit(16));
+        let byte = text[at];
+        if byte == b'%'
+            && let (Some(high), Some(low)) = (digit(1), digit(2))
+        {
+            decoded.push((high * 16 + low) as u8);
+            at += 3;
+        } else {
+            decoded.push(if byte == b'+' { b' ' } else { byte });
+            at += 1;
+        }
+    }
+
+    decoded
+}
+
+/// `PHP_QUERY_RFC1738`, which writes a space as `+`.
+pub const PHP_QUERY_RFC1738: i64 = 1;
+/// `PHP_QUERY_RFC3986`, which writes a space as `%20`.
+pub const PHP_QUERY_RFC3986: i64 = 2;
+
+/// PHP's `http_build_query` of an array.
+///
+/// # Panics
+///
+/// Panics for an object, whose properties its class names.
+#[must_use]
+pub fn http_build_query(
+    data: &Array,
+    numeric_prefix: &[u8],
+    separator: Option<&[u8]>,
+    encoding: i64,
+    warn: &mut Warn<'_>,
+) -> Vec<u8> {
+    let mut query = Query { text: Vec::new(), separator: separator.unwrap_or(b"&"), encoding, warn };
+    query.fields(data, numeric_prefix, None);
+
+    query.text
+}
+
+struct Query<'query, 'sink> {
+    text: Vec<u8>,
+    separator: &'query [u8],
+    encoding: i64,
+    warn: &'query mut Warn<'sink>,
+}
+
+impl Query<'_, '_> {
+    fn encode(&mut self, text: &[u8]) {
+        if self.encoding == PHP_QUERY_RFC3986 {
+            self.text.extend_from_slice(&rawurlencode(text));
+        } else {
+            push_form(&mut self.text, text);
+        }
+    }
+
+    /// Writes each entry, its name inside `prefix`, which ends in an encoded `[`.
+    fn fields(&mut self, data: &Array, numeric_prefix: &[u8], prefix: Option<&[u8]>) {
+        for (key, value) in data.iter() {
+            match value {
+                Mixed::Null => continue,
+                Mixed::Object(_) => panic!("http_build_query() of an object needs its class"),
+                _ => {}
+            }
+            let start = self.text.len();
+            if !matches!(value, Mixed::Array(_)) && start > 0 {
+                self.text.extend_from_slice(self.separator);
+            }
+            let name = self.text.len();
+            self.text.extend_from_slice(prefix.unwrap_or_default());
+            match key {
+                Key::Text(text) => self.encode(&text),
+                Key::Word(word) => {
+                    self.text.extend_from_slice(numeric_prefix);
+                    self.text.extend_from_slice(itoa::Buffer::new().format(word).as_bytes());
+                }
+            }
+            if let Mixed::Array(deeper) = &value {
+                if prefix.is_some() {
+                    self.text.extend_from_slice(b"%5D");
+                }
+                self.text.extend_from_slice(b"%5B");
+                let inner = self.text.split_off(name);
+                self.fields(deeper, b"", Some(&inner));
+                continue;
+            }
+            if prefix.is_some() {
+                self.text.extend_from_slice(b"%5D");
+            }
+            self.text.push(b'=');
+            match value {
+                Mixed::Bool(value) => self.text.push(if value { b'1' } else { b'0' }),
+                Mixed::String(text) => self.encode(&text),
+                other => {
+                    let text = text_of(&other, self.warn);
+                    self.encode(&text);
+                }
+            }
+        }
+    }
+}
+
+/// The most variables `parse_str` reads, PHP's `max_input_vars`.
+const MOST_VARIABLES: usize = 1000;
+/// The deepest a variable's name may nest, PHP's `max_input_nesting_level`.
+const DEEPEST: usize = 64;
+
+/// PHP's `parse_str`.
+#[must_use]
+pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
+    let mut variables = Array::new();
+    // C reads the text, which ends at its first NUL.
+    let text = &text[..memchr(0, text).unwrap_or(text.len())];
+    for (count, pair) in text.split(|&byte| byte == b'&').filter(|pair| !pair.is_empty()).enumerate() {
+        if count == MOST_VARIABLES {
+            warn("parse_str(): Input variables exceeded 1000. To increase the limit change max_input_vars in php.ini.");
+            break;
+        }
+        let (name, value) = match memchr(b'=', pair) {
+            Some(at) => (&pair[..at], urldecode(&pair[at + 1..])),
+            None => (pair, Vec::new()),
+        };
+        let mut name = urldecode(name);
+        name.truncate(memchr(0, &name).unwrap_or(name.len()));
+        register(&mut variables, &name, Mixed::text(&value));
+    }
+
+    variables
+}
+
+/// `php_register_variable_ex`: puts `value` where a name such as `a[b][]` says.
+fn register(variables: &mut Array, name: &[u8], value: Mixed) {
+    let spaces = name.iter().take_while(|&&byte| byte == b' ').count();
+    let given = &name[spaces..];
+    let mut name = given.to_vec();
+    let opening = memchr(b'[', &name);
+    let length = opening.unwrap_or(name.len());
+    for byte in &mut name[..length] {
+        if matches!(byte, b' ' | b'.') {
+            *byte = b'_';
+        }
+    }
+    if length == 0 {
+        return;
+    }
+    let Some(opening) = opening else {
+        put(variables, Some(&name), given, value);
+        return;
+    };
+    // The keys the brackets name, `None` for `[]`.
+    let mut path: Vec<Option<&[u8]>> = Vec::new();
+    let mut unclosed = None;
+    let mut at = opening;
+    loop {
+        if path.len() == DEEPEST {
+            variables.remove(&key_of(&Text::new(name[..length].to_vec())));
+            return;
+        }
+        at += 1;
+        let start = at;
+        if name.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        if name.get(at) == Some(&b']') {
+            path.push(None);
+        } else {
+            let Some(closing) = name.get(at..).and_then(|rest| memchr(b']', rest)) else {
+                unclosed = Some(start);
+                break;
+            };
+            at += closing;
+            path.push(Some(&name[start..at]));
+        }
+        at += 1;
+        if name.get(at) != Some(&b'[') {
+            break;
+        }
+    }
+    // A `[` with no `]` is part of the first name, and nothing to a deeper one.
+    let mut first = name[..length].to_vec();
+    if let Some(start) = unclosed
+        && path.is_empty()
+    {
+        first.push(b'_');
+        first.extend(name[start..].iter().map(|&byte| if matches!(byte, b' ' | b'.' | b'[') { b'_' } else { byte }));
+    }
+    descend(variables, Some(&first), &path, given, value);
+}
+
+fn forbidden(name: &[u8], given: &[u8]) -> bool {
+    [b"__Host-".as_slice(), b"__Secure-"].iter().any(|prefix| name.starts_with(prefix) && !given.starts_with(prefix))
+}
+
+fn put(table: &mut Array, key: Option<&[u8]>, given: &[u8], value: Mixed) {
+    match key {
+        None => table.push(value),
+        Some(key) if forbidden(key, given) => {}
+        Some(key) => table.insert(key_of(&Text::new(key.to_vec())), value),
+    }
+}
+
+/// Puts `value` under `key` and then the keys of `path`, making each array on the way.
+fn descend(table: &mut Array, key: Option<&[u8]>, path: &[Option<&[u8]>], given: &[u8], value: Mixed) {
+    let Some((&next, path)) = path.split_first() else {
+        put(table, key, given, value);
+        return;
+    };
+    let Some(key) = key else {
+        let mut child = Array::new();
+        descend(&mut child, next, path, given, value);
+        table.push(Mixed::Array(child));
+        return;
+    };
+    if forbidden(key, given) {
+        return;
+    }
+    let key = key_of(&Text::new(key.to_vec()));
+    let mut child = match table.get(&key) {
+        Some(Mixed::Array(child)) => {
+            // The table lets go of the array, so it changes in place.
+            table.insert(key.clone(), Mixed::Null);
+            child
+        }
+        _ => Array::new(),
+    };
+    descend(&mut child, next, path, given, value);
+    table.insert(key, Mixed::Array(child));
 }
