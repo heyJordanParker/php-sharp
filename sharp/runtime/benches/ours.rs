@@ -23,6 +23,7 @@ use sharp_runtime::pcre;
 use sharp_runtime::random;
 use sharp_runtime::string;
 use sharp_runtime::url;
+use sharp_runtime::version;
 
 mod measure;
 
@@ -121,6 +122,34 @@ fn main() {
     for (size, data) in [("short", &b"  Hello, PHP# world!  "[..]), ("long", spaced.as_slice())] {
         answered!("trim", size, |v| v.to_vec(), string::trim(black_box(data), None, &mut |_| {}));
         answered!("rtrim", size, |v| v.to_vec(), string::rtrim(black_box(data), None, &mut |_| {}));
+    }
+    for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
+        answered!("ltrim", size, |v| v.to_vec(), string::ltrim(black_box(data), None, &mut |_| {}));
+        answered!("str_repeat", size, |v| v.unwrap(), string::str_repeat(black_box(data), 4));
+        answered!("strcasecmp", size, |v| text(v), string::strcasecmp(black_box(data), black_box(data)));
+        answered!("strncmp", size, |v| text(v.unwrap()), string::strncmp(black_box(data), black_box(data), 1 << 20));
+        answered!("strspn", size, |v| text(v), string::strspn(black_box(data), b"Hello, PHP# wrd!", 0, None));
+        answered!("strcspn", size, |v| text(v), string::strcspn(black_box(data), b"\n\r", 0, None));
+        answered!("stripos", size, |v| text(v.unwrap().unwrap()), string::stripos(black_box(data), b"WORLD", 0));
+        answered!("strstr", size, |v| v.unwrap().to_vec(), string::strstr(black_box(data), b"world", false));
+        answered!("strtoupper", size, |v| v, string::strtoupper(black_box(data)));
+        answered!("substr_count", size, |v| text(v.unwrap()), string::substr_count(black_box(data), b"lo", 0, None));
+        answered!("substr_replace", size, |v| v, string::substr_replace(black_box(data), b"J", 0, Some(1)));
+        answered!("ucfirst", size, |v| v, string::ucfirst(black_box(data)));
+        answered!("ucwords", size, |v| v, string::ucwords(black_box(data), None, &mut |_| {}));
+        answered!("preg_quote", size, |v| v, pcre::preg_quote(black_box(data), None));
+    }
+    for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
+        answered!("basename", size, |v| v.to_vec(), string::basename(black_box(path.as_bytes()), b""));
+        answered!("dirname", size, |v| v.to_vec(), string::dirname(black_box(path.as_bytes()), 1).unwrap());
+    }
+    for (size, one, two) in [("short", "8.5.1", "8.4.0"), ("long", "10.20.30.40-alpha1", "10.20.30.40-beta2")] {
+        answered!(
+            "version_compare",
+            size,
+            |v| text(v),
+            version::version_compare(black_box(one.as_bytes()), two.as_bytes())
+        );
     }
     for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", pieces.as_slice())] {
         answered!("implode", size, |v| v, string::implode(b",", black_box(list)));

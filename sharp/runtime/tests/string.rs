@@ -1,24 +1,39 @@
 use sharp_runtime::ValueError;
 use sharp_runtime::string::addcslashes;
+use sharp_runtime::string::basename;
 use sharp_runtime::string::bin2hex;
 use sharp_runtime::string::chr;
 use sharp_runtime::string::crc32;
+use sharp_runtime::string::dirname;
 use sharp_runtime::string::explode;
 use sharp_runtime::string::implode;
+use sharp_runtime::string::ltrim;
 use sharp_runtime::string::ord;
 use sharp_runtime::string::rtrim;
 use sharp_runtime::string::str_contains;
 use sharp_runtime::string::str_ends_with;
+use sharp_runtime::string::str_repeat;
 use sharp_runtime::string::str_replace;
 use sharp_runtime::string::str_starts_with;
+use sharp_runtime::string::strcasecmp;
+use sharp_runtime::string::strcspn;
+use sharp_runtime::string::stripos;
 use sharp_runtime::string::strlen;
+use sharp_runtime::string::strncmp;
 use sharp_runtime::string::strpbrk;
 use sharp_runtime::string::strpos;
 use sharp_runtime::string::strrpos;
+use sharp_runtime::string::strspn;
+use sharp_runtime::string::strstr;
 use sharp_runtime::string::strtolower;
+use sharp_runtime::string::strtoupper;
 use sharp_runtime::string::strtr;
 use sharp_runtime::string::substr;
+use sharp_runtime::string::substr_count;
+use sharp_runtime::string::substr_replace;
 use sharp_runtime::string::trim;
+use sharp_runtime::string::ucfirst;
+use sharp_runtime::string::ucwords;
 
 #[test]
 fn strlen_counts_bytes() {
@@ -174,4 +189,77 @@ fn str_replace_strtr_and_addcslashes_rewrite_bytes() {
     assert_eq!(strtr(b"abab-abab-abab-abab-ab", b"abaa", b"bacz"), b"zaza-zaza-zaza-zaza-za");
     assert_eq!(strtr(b"abcdefghij-abcdefghij", b"abcdefghij", b"bcdefghija"), b"bcdefghija-bcdefghija");
     assert_eq!(addcslashes(b"50%_\\a\n\x01", b"%_\\\n\x01", &mut |_| {}), b"50\\%\\_\\\\a\\n\\001");
+}
+
+#[test]
+fn basename_and_dirname_read_a_path() {
+    assert_eq!(basename(b"/a/b.php/", b".php"), b"b");
+    assert_eq!(basename(b".php", b".php"), b".php");
+    assert_eq!(basename(b"/", b""), b"");
+    let cases: [(&str, i64, &str); 7] = [
+        ("/a/b/c", 1, "/a/b"),
+        ("/a/b/c", 2, "/a"),
+        ("/a", 9, "/"),
+        ("a", 1, "."),
+        ("a//b//", 1, "a"),
+        ("", 1, ""),
+        ("//", 1, "/"),
+    ];
+    for (path, levels, folder) in cases {
+        assert_eq!(dirname(path.as_bytes(), levels), Ok(folder.as_bytes()), "dirname({path:?}, {levels})");
+    }
+    assert_eq!(
+        dirname(b"a", 0),
+        Err(ValueError("dirname(): Argument #2 ($levels) must be greater than or equal to 1"))
+    );
+}
+
+#[test]
+fn comparisons_and_spans_read_bytes() {
+    assert_eq!(strcasecmp(b"\nc", b"C"), -89);
+    assert_eq!(strcasecmp(b"ab", b"AB"), 0);
+    assert_eq!(strcasecmp(b"ab", b"a"), 1);
+    assert_eq!(strncmp(b"abc", b"abd", 2), Ok(0));
+    assert_eq!(strncmp(b"ab", b"abc", 9), Ok(-1));
+    assert_eq!(
+        strncmp(b"a", b"a", -1),
+        Err(ValueError("strncmp(): Argument #3 ($length) must be greater than or equal to 0"))
+    );
+    assert_eq!(strspn(b"42 is the answer", b"0123456789", 0, None), 2);
+    assert_eq!(strspn(b"aab", b"a", -2, Some(9)), 1);
+    assert_eq!(strcspn(b"abcd,x", b",", 1, Some(-1)), 3);
+    assert_eq!(strcspn(b"abc", b"", 0, None), 3);
+}
+
+#[test]
+fn searches_and_rewrites_change_ascii_letters_alone() {
+    let mut warn = |_: &str| {};
+    assert_eq!(stripos(b"Hello World", b"WORLD", 0), Ok(Some(6)));
+    assert_eq!(stripos(b"abc", b"", -1), Ok(Some(2)));
+    assert_eq!(
+        stripos(b"abc", b"a", 4),
+        Err(ValueError("stripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"))
+    );
+    assert_eq!(strstr(b"a@b.com", b"@", false), Some(&b"@b.com"[..]));
+    assert_eq!(strstr(b"a@b.com", b"@", true), Some(&b"a"[..]));
+    assert_eq!(strstr(b"abc", b"d", false), None);
+    assert_eq!(ltrim(b" \n x ", None, &mut warn), b"x ");
+    assert_eq!(ltrim(b"\x0cx", None, &mut warn), b"\x0cx");
+    assert_eq!(str_repeat(b"ab", 3), Ok(b"ababab".to_vec()));
+    assert_eq!(
+        str_repeat(b"ab", -1),
+        Err(ValueError("str_repeat(): Argument #2 ($times) must be greater than or equal to 0"))
+    );
+    assert_eq!(strtoupper("a\u{e9}".as_bytes()), "A\u{e9}".as_bytes());
+    assert_eq!(substr_count(b"aaaa", b"aa", 0, None), Ok(2));
+    assert_eq!(substr_count(b"hello", b"l", -3, Some(-1)), Ok(2));
+    assert_eq!(
+        substr_count(b"abc", b"a", 0, Some(4)),
+        Err(ValueError("substr_count(): Argument #4 ($length) must be contained in argument #1 ($haystack)"))
+    );
+    assert_eq!(substr_replace(b"Hello", b"J", 0, Some(1)), b"Jello");
+    assert_eq!(substr_replace(b"abc", b"-", -1, Some(0)), b"ab-c");
+    assert_eq!(ucfirst(b"php"), b"Php");
+    assert_eq!(ucwords(b"hello world\tx", None, &mut warn), b"Hello World\tX");
+    assert_eq!(ucwords(b"a-b c", Some(b"-"), &mut warn), b"A-B c");
 }
