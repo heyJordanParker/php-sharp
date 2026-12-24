@@ -395,6 +395,23 @@ pub unsafe extern "C" fn sharp_list_references(values: *const Reference, count: 
     List::new(values.iter().map(|value| ManuallyDrop::into_inner(unsafe { std::ptr::read(value) })).collect())
 }
 
+/// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_words(left: List<i64>, right: List<i64>) -> List<i64> {
+    List::new([&*left, &*right].concat())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_bytes(left: List<bool>, right: List<bool>) -> List<bool> {
+    List::new([&*left, &*right].concat())
+}
+
+/// The `List` of the objects of `left`, then of `right`, which holds each one too.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_join_references(left: List<Reference>, right: List<Reference>) -> List<Reference> {
+    List::new([&*left, &*right].concat())
+}
+
 /// Adds an `int`, or the bits of a `float`, to the list the slot holds.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_add_word(list: &mut List<i64>, value: i64) {
