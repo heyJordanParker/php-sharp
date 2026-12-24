@@ -352,16 +352,42 @@ fn missing(what: &str, name: &[u8]) -> String {
     format!("Call to undefined {what} {}()", String::from_utf8_lossy(name))
 }
 
+/// The exception compiled code threw at the last call by name, which is no longer on its way out.
+#[must_use]
+pub fn thrown() -> Option<Mixed> {
+    let object = crate::throw::sharp_thrown();
+    // SAFETY: what compiled code raised is an object, with the holder these words take.
+    (!object.is_null()).then(|| unsafe { Words { word: object.addr() as u64, tag: crate::mixed::OBJECT }.take() })
+}
+
+/// A new object of PHP's class of the name, where the program has it compiled.
+#[must_use]
+pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
+    let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
+
+    makes(class).then(|| invoke_new(class, vec![message]))
+}
+
+/// Whether the value is an object of the class of the name, or of one below it.
+#[must_use]
+pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
+    let Mixed::Object(object) = value else {
+        return false;
+    };
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = match object.declared() {
+        Some(declared) => names.interpreted.get(declared as usize),
+        None => names.tables.get(&table(object.object())),
+    };
+
+    held.is_some_and(|held| names.descends(held, &folded(class)))
+}
+
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
 /// has no such class compiled.
 #[must_use]
 pub fn raise(class: &[u8], message: &str) -> bool {
-    if !makes(class) {
-        return false;
-    }
-    let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
-
-    throw(invoke_new(class, vec![message]))
+    made(class, message).is_some_and(throw)
 }
 
 /// What a call by name that can't be made gives: it throws PHP's `Error`, and takes the arguments the call gave up.
