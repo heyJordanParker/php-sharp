@@ -1,44 +1,126 @@
 //! Runs the middle form without compiling it to machine code, for code that is made while a program runs.
 //!
-//! Each function becomes a list of instructions over numbered registers, its locals first, which one loop runs.
+//! Each function becomes a list of instructions over numbered registers, its locals first, which one loop runs. An
+//! `int`, a `float` or a `bool` is one word, as it is in compiled code, in a file of its own. A `string`, an array and
+//! a value of any type are sharp/runtime's, in a second file, whose holders Rust counts.
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+mod write;
+
 use std::io::Write;
 
+use sharp_runtime::compiled;
+use sharp_runtime::mixed::Array;
+use sharp_runtime::mixed::Mixed;
+use sharp_runtime::value::Text;
+
 use crate::mir::Binary;
-use crate::mir::Expression;
-use crate::mir::Function;
-use crate::mir::Part;
 use crate::mir::Program;
-use crate::mir::Statement;
-use crate::mir::Type;
 use crate::mir::Unary;
 
 /// Runs the program's `main` and writes what it prints to `output`. Gives `main`'s exit code.
-///
-/// A value of an `int`, a `float` or a `bool` is one word, as it is in compiled code.
 ///
 /// # Errors
 ///
 /// Returns the exception that ends the program, or the first construct that is not interpreted yet.
 pub fn run(program: &Program, output: &mut impl Write) -> Result<i64, String> {
-    let codes = program.functions.iter().map(Code::of).collect::<Result<Vec<_>, _>>()?;
+    let written = write::program(program)?;
 
-    execute(&codes, program.main.0, output).map(u64::cast_signed)
+    execute(&written, program.main.0, output).map_err(Fault::message)
 }
 
-type Register = u32;
+/// A register of a function's frame, in the file its type takes.
+type Register = u16;
+
+/// Which of a frame's two files a register is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum File {
+    /// An `int`, a `float` or a `bool`.
+    Word,
+    /// A `string`, an array or a value of any type.
+    Value,
+}
 
 #[derive(Clone, Copy)]
-enum Instruction<'program> {
-    Set {
+struct Slot {
+    file: File,
+    at: Register,
+}
+
+/// No register, where `foreach` has no key.
+const NONE: Register = Register::MAX;
+
+#[derive(Clone, Copy)]
+enum Instruction {
+    Constant {
         to: Register,
-        word: u64,
+        word: i64,
+    },
+    Text {
+        to: Register,
+        text: u32,
     },
     Copy {
         to: Register,
         from: Register,
+    },
+    CopyValue {
+        to: Register,
+        from: Register,
+    },
+    Add {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Subtract {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Multiply {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Remainder {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    AddImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+    },
+    SubtractImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+    },
+    MultiplyImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+    },
+    /// The remainder by a constant that is not 0.
+    RemainderImmediate {
+        to: Register,
+        left: Register,
+        right: i32,
+    },
+    Int {
+        operator: Binary,
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Float {
+        operator: Binary,
+        to: Register,
+        left: Register,
+        right: Register,
     },
     Unary {
         operator: Unary,
@@ -49,381 +131,227 @@ enum Instruction<'program> {
         to: Register,
         from: Register,
     },
-    Int {
-        operator: Binary,
+    ToInt {
         to: Register,
-        left: Register,
-        right: Register,
-    },
-    IntWith {
-        operator: Binary,
-        to: Register,
-        left: Register,
-        right: i64,
-    },
-    Float {
-        operator: Binary,
-        to: Register,
-        left: Register,
-        right: Register,
+        from: Register,
     },
     Jump {
-        to: usize,
+        to: u32,
     },
     JumpIfZero {
         value: Register,
-        to: usize,
+        to: u32,
     },
-    JumpUnless {
-        operator: Binary,
+    JumpIfNotZero {
+        value: Register,
+        to: u32,
+    },
+    JumpUnlessEqual {
         left: Register,
         right: Register,
-        to: usize,
+        to: u32,
     },
-    JumpUnlessWith {
-        operator: Binary,
+    JumpUnlessNotEqual {
         left: Register,
-        right: i64,
-        to: usize,
+        right: Register,
+        to: u32,
     },
-    /// Calls the function, whose registers start at `first`, where its arguments are.
+    JumpUnlessLess {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    JumpUnlessLessOrEqual {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    JumpUnlessEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessNotEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessLessImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessLessOrEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessGreaterImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessGreaterOrEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    JumpUnlessFloatLess {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    JumpUnlessFloatLessOrEqual {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    /// Calls the function, whose frame starts at these registers, where its arguments are.
     Call {
-        function: usize,
-        first: Register,
-        to: Register,
+        function: u32,
+        words: Register,
+        values: Register,
+        to: Slot,
     },
     Return {
         value: Register,
     },
-    Text {
-        text: &'program [u8],
-    },
-    Number {
+    ReturnValue {
         value: Register,
     },
+    Line {
+        text: u32,
+    },
+    LineInt {
+        from: Register,
+    },
+    LineValue {
+        from: Register,
+    },
     EndLine,
+    /// The `string`s of the `count` registers from `first`, one after another.
+    Join {
+        to: Register,
+        first: Register,
+        count: Register,
+    },
+    IntToText {
+        to: Register,
+        from: Register,
+    },
+    TextLength {
+        to: Register,
+        from: Register,
+    },
+    TextEqual {
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    Box {
+        to: Register,
+        from: Register,
+    },
+    BoxBool {
+        to: Register,
+        from: Register,
+    },
+    BoxFloat {
+        to: Register,
+        from: Register,
+    },
+    CastInt {
+        to: Register,
+        from: Register,
+    },
+    CastText {
+        to: Register,
+        from: Register,
+    },
+    NewArray {
+        to: Register,
+    },
+    Push {
+        array: Register,
+        value: Register,
+    },
+    Insert {
+        array: Register,
+        key: Register,
+        value: Register,
+    },
+    Increment {
+        array: Register,
+        key: Register,
+    },
+    Get {
+        to: Register,
+        array: Register,
+        key: Register,
+    },
+    Isset {
+        to: Register,
+        array: Register,
+        key: Register,
+    },
+    JumpIfIsset {
+        array: Register,
+        key: Register,
+        to: u32,
+    },
+    JumpUnlessIsset {
+        array: Register,
+        key: Register,
+        to: u32,
+    },
+    Count {
+        to: Register,
+        array: Register,
+    },
+    /// Writes the entry at the word `position` of the array and moves past it, or jumps when there is none.
+    Next {
+        array: Register,
+        position: Register,
+        key: Register,
+        value: Register,
+        to: u32,
+    },
 }
 
-/// One function's instructions.
-struct Code<'program> {
-    instructions: Vec<Instruction<'program>>,
-    registers: usize,
+/// How many words a register can name.
+const FRAME: usize = 1 << 16;
+
+/// One function's instructions, and the registers its frame takes for values.
+struct Code {
+    instructions: Vec<Instruction>,
+    values: usize,
 }
 
-struct Writer<'program> {
-    instructions: Vec<Instruction<'program>>,
-    /// The first free register, and the most ever taken.
-    next: u32,
-    most: u32,
-    /// The jumps of each open loop's `break`s and `continue`s, which get their place once it is known.
-    loops: Vec<(Vec<usize>, Vec<usize>)>,
+struct Written {
+    functions: Vec<Code>,
+    /// The `string`s the program writes, each held once.
+    texts: Vec<Text>,
 }
 
-impl<'program> Code<'program> {
-    fn of(function: &'program Function) -> Result<Self, String> {
-        let locals = u32::try_from(function.locals.len()).map_err(|_| "Too many locals")?;
-        let mut writer = Writer { instructions: Vec::new(), next: locals, most: locals, loops: Vec::new() };
-        writer.statements(&function.body)?;
-        let nothing = writer.take();
-        writer.instructions.push(Instruction::Set { to: nothing, word: 0 });
-        writer.instructions.push(Instruction::Return { value: nothing });
-
-        Ok(Self { instructions: writer.instructions, registers: writer.most as usize })
-    }
+/// What ends a program early.
+#[derive(Clone, Copy)]
+enum Fault {
+    Overflow,
+    DivideByZero,
+    /// A state no middle form the front writes reaches.
+    Form,
+    Output,
 }
 
-fn register(local: usize) -> Result<Register, String> {
-    u32::try_from(local).map_err(|_| "Too many locals".to_owned())
-}
-
-/// Whether working the expression out writes a local.
-fn writes(expression: &Expression) -> bool {
-    match expression {
-        Expression::Int(_) | Expression::Float(_) | Expression::Bool(_) | Expression::Local(_) => false,
-        Expression::Unary(_, value) | Expression::IntToFloat(value) | Expression::At(_, value) => writes(value),
-        Expression::Binary(_, _, left, right) | Expression::And(left, right) | Expression::Or(left, right) => {
-            writes(left) || writes(right)
+impl Fault {
+    fn message(self) -> String {
+        match self {
+            Fault::Overflow => "OverflowException",
+            Fault::DivideByZero => "DivideByZeroException",
+            Fault::Form => "An instruction met a value of another type",
+            Fault::Output => "The output can't be written",
         }
-        Expression::Call(_, arguments) => arguments.iter().any(writes),
-        _ => true,
-    }
-}
-
-const fn is_comparison(operator: Binary) -> bool {
-    matches!(
-        operator,
-        Binary::Equal
-            | Binary::NotEqual
-            | Binary::Less
-            | Binary::LessOrEqual
-            | Binary::Greater
-            | Binary::GreaterOrEqual
-    )
-}
-
-impl<'program> Writer<'program> {
-    fn take(&mut self) -> Register {
-        let register = self.next;
-        self.next += 1;
-        self.most = self.most.max(self.next);
-
-        register
-    }
-
-    fn here(&self) -> usize {
-        self.instructions.len()
-    }
-
-    /// Gives each jump at `jumps` its place.
-    fn land(&mut self, jumps: &[usize], place: usize) {
-        for &jump in jumps {
-            if let Some(
-                Instruction::Jump { to }
-                | Instruction::JumpIfZero { to, .. }
-                | Instruction::JumpUnless { to, .. }
-                | Instruction::JumpUnlessWith { to, .. },
-            ) = self.instructions.get_mut(jump)
-            {
-                *to = place;
-            }
-        }
-    }
-
-    fn jump(&mut self, instruction: Instruction<'program>) -> usize {
-        self.instructions.push(instruction);
-
-        self.here() - 1
-    }
-
-    fn statements(&mut self, statements: &'program [Statement]) -> Result<(), String> {
-        for statement in statements {
-            let mark = self.next;
-            self.statement(statement)?;
-            self.next = mark;
-        }
-
-        Ok(())
-    }
-
-    fn statement(&mut self, statement: &'program Statement) -> Result<(), String> {
-        match statement {
-            Statement::Set(local, value) => self.write_to(value, register(local.0)?)?,
-            Statement::Evaluate(value) => {
-                let to = self.take();
-                self.write_to(value, to)?;
-            }
-            Statement::WriteLine(parts) => {
-                // Each value is worked out before the line starts, so a throw writes no half line.
-                let values = parts
-                    .iter()
-                    .map(|part| match part {
-                        Part::Text(text) => Ok(Instruction::Text { text }),
-                        Part::Int(value) => Ok(Instruction::Number { value: self.operand(value)? }),
-                        Part::Value(_) => Err("A printed value is not interpreted yet".to_owned()),
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                self.instructions.extend(values);
-                self.instructions.push(Instruction::EndLine);
-            }
-            Statement::If { condition, then, otherwise } => {
-                let mut no = Vec::new();
-                self.unless(condition, &mut no)?;
-                self.statements(then)?;
-                if otherwise.is_empty() {
-                    self.land(&no, self.here());
-                } else {
-                    let after = self.jump(Instruction::Jump { to: 0 });
-                    self.land(&no, self.here());
-                    self.statements(otherwise)?;
-                    self.land(&[after], self.here());
-                }
-            }
-            Statement::Loop { condition, body, step, test_first } => {
-                let first = (!test_first).then(|| self.jump(Instruction::Jump { to: 0 }));
-                let test = self.here();
-                let mut out = Vec::new();
-                self.unless(condition, &mut out)?;
-                if let Some(first) = first {
-                    self.land(&[first], self.here());
-                }
-                self.loops.push((Vec::new(), Vec::new()));
-                self.statements(body)?;
-                let (breaks, continues) = self.loops.pop().unwrap_or_default();
-                self.land(&continues, self.here());
-                self.statements(step)?;
-                self.instructions.push(Instruction::Jump { to: test });
-                out.extend(breaks);
-                self.land(&out, self.here());
-            }
-            Statement::Break | Statement::Continue => {
-                let jump = self.jump(Instruction::Jump { to: 0 });
-                let (breaks, continues) = self.loops.last_mut().ok_or("A `break` in no loop")?;
-                if matches!(statement, Statement::Break) { breaks } else { continues }.push(jump);
-            }
-            Statement::Return(value) => {
-                let value = match value {
-                    Some(value) => self.operand(value)?,
-                    None => {
-                        let nothing = self.take();
-                        self.instructions.push(Instruction::Set { to: nothing, word: 0 });
-                        nothing
-                    }
-                };
-                self.instructions.push(Instruction::Return { value });
-            }
-            _ => return Err("This statement is not interpreted yet".to_owned()),
-        }
-
-        Ok(())
-    }
-
-    /// Writes the jumps taken when the condition does not hold, and adds them to `no`.
-    fn unless(&mut self, condition: &'program Expression, no: &mut Vec<usize>) -> Result<(), String> {
-        let mark = self.next;
-        match condition {
-            Expression::At(_, inner) => self.unless(inner, no)?,
-            Expression::And(left, right) => {
-                self.unless(left, no)?;
-                self.unless(right, no)?;
-            }
-            Expression::Or(left, right) => {
-                let mut second = Vec::new();
-                self.unless(left, &mut second)?;
-                let yes = self.jump(Instruction::Jump { to: 0 });
-                self.land(&second, self.here());
-                self.unless(right, no)?;
-                self.land(&[yes], self.here());
-            }
-            Expression::Binary(operator, Type::Int | Type::Bool, left, right) if is_comparison(*operator) => {
-                let first = self.first_operand(left, right)?;
-                let jump = if let Expression::Int(right) = **right {
-                    Instruction::JumpUnlessWith { operator: *operator, left: first, right, to: 0 }
-                } else {
-                    let right = self.operand(right)?;
-                    Instruction::JumpUnless { operator: *operator, left: first, right, to: 0 }
-                };
-                no.push(self.jump(jump));
-            }
-            _ => {
-                let value = self.operand(condition)?;
-                no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
-            }
-        }
-        self.next = mark;
-
-        Ok(())
-    }
-
-    /// The register that holds the expression's value: a local's own, or a new one.
-    fn operand(&mut self, expression: &'program Expression) -> Result<Register, String> {
-        if let Expression::Local(local) = expression {
-            return register(local.0);
-        }
-        let to = self.take();
-        self.write_to(expression, to)?;
-
-        Ok(to)
-    }
-
-    /// The left operand, copied when the right one writes a local.
-    fn first_operand(&mut self, left: &'program Expression, right: &Expression) -> Result<Register, String> {
-        if !writes(right) {
-            return self.operand(left);
-        }
-        let to = self.take();
-        self.write_to(left, to)?;
-
-        Ok(to)
-    }
-
-    fn write_to(&mut self, expression: &'program Expression, to: Register) -> Result<(), String> {
-        let mark = self.next;
-        match expression {
-            Expression::Int(value) => self.instructions.push(Instruction::Set { to, word: value.cast_unsigned() }),
-            Expression::Float(value) => self.instructions.push(Instruction::Set { to, word: value.to_bits() }),
-            Expression::Bool(value) => self.instructions.push(Instruction::Set { to, word: u64::from(*value) }),
-            Expression::Local(local) => {
-                self.instructions.push(Instruction::Copy { to, from: register(local.0)? });
-            }
-            Expression::Assign(local, value) => {
-                let local = register(local.0)?;
-                self.write_to(value, local)?;
-                self.instructions.push(Instruction::Copy { to, from: local });
-            }
-            Expression::Replace(local, value) => {
-                let local = register(local.0)?;
-                let new = self.take();
-                self.write_to(value, new)?;
-                self.instructions.push(Instruction::Copy { to, from: local });
-                self.instructions.push(Instruction::Copy { to: local, from: new });
-            }
-            Expression::Then(first, second) => {
-                let unused = self.take();
-                self.write_to(first, unused)?;
-                self.write_to(second, to)?;
-            }
-            Expression::Unary(operator, value) => {
-                let from = self.operand(value)?;
-                self.instructions.push(Instruction::Unary { operator: *operator, to, from });
-            }
-            Expression::IntToFloat(value) => {
-                let from = self.operand(value)?;
-                self.instructions.push(Instruction::ToFloat { to, from });
-            }
-            Expression::Binary(operator, kind, left, right) => {
-                let operator = *operator;
-                let first = self.first_operand(left, right)?;
-                match (kind, &**right) {
-                    (Type::Int | Type::Bool, Expression::Int(right)) => {
-                        let right = *right;
-                        self.instructions.push(Instruction::IntWith { operator, to, left: first, right });
-                    }
-                    (Type::Int | Type::Bool, _) => {
-                        let right = self.operand(right)?;
-                        self.instructions.push(Instruction::Int { operator, to, left: first, right });
-                    }
-                    (Type::Float, _) => {
-                        let right = self.operand(right)?;
-                        self.instructions.push(Instruction::Float { operator, to, left: first, right });
-                    }
-                    _ => return Err("An operator on this type is not interpreted yet".to_owned()),
-                }
-            }
-            Expression::And(..) | Expression::Or(..) => {
-                let mut no = Vec::new();
-                self.unless(expression, &mut no)?;
-                self.instructions.push(Instruction::Set { to, word: 1 });
-                let after = self.jump(Instruction::Jump { to: 0 });
-                self.land(&no, self.here());
-                self.instructions.push(Instruction::Set { to, word: 0 });
-                self.land(&[after], self.here());
-            }
-            Expression::Conditional(condition, then, otherwise) => {
-                let mut no = Vec::new();
-                self.unless(condition, &mut no)?;
-                self.write_to(then, to)?;
-                let after = self.jump(Instruction::Jump { to: 0 });
-                self.land(&no, self.here());
-                self.write_to(otherwise, to)?;
-                self.land(&[after], self.here());
-            }
-            Expression::Call(function, arguments) => {
-                // The arguments go in the registers past every one taken, which become the callee's first.
-                let first = self.next;
-                for _ in arguments {
-                    self.take();
-                }
-                for (register, argument) in (first..).zip(arguments) {
-                    self.write_to(argument, register)?;
-                }
-                self.instructions.push(Instruction::Call { function: function.0, first, to });
-            }
-            Expression::At(_, value) => self.write_to(value, to)?,
-            _ => return Err("This expression is not interpreted yet".to_owned()),
-        }
-        self.next = mark;
-
-        Ok(())
+        .to_owned()
     }
 }
 
@@ -431,159 +359,318 @@ impl<'program> Writer<'program> {
 struct Frame {
     function: usize,
     at: usize,
-    base: usize,
-    to: Register,
+    words: usize,
+    values: usize,
+    to: Slot,
 }
 
-fn execute(codes: &[Code<'_>], main: usize, output: &mut impl Write) -> Result<u64, String> {
-    let mut code = codes.get(main).ok_or("A call of no function")?;
+fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i64, Fault> {
     let mut function = main;
+    let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
-    let mut base = 0;
-    let mut stack = vec![0u64; code.registers];
+    let (mut base, mut value_base) = (0, 0);
+    let mut words = vec![0i64; FRAME];
+    let mut values = vec![Mixed::Null; code.values];
     let mut frames: Vec<Frame> = Vec::new();
     let mut line = Vec::new();
-    macro_rules! read {
-        ($register:expr) => {
-            *stack.get(base + $register as usize).ok_or("A read of no register")?
-        };
-    }
-    macro_rules! write {
-        ($register:expr, $value:expr) => {{
-            let value = $value;
-            *stack.get_mut(base + $register as usize).ok_or("A write to no register")? = value;
-        }};
-    }
     loop {
-        let instruction = *code.instructions.get(at).ok_or("A run past a function's end")?;
-        at += 1;
-        match instruction {
-            Instruction::Set { to, word } => write!(to, word),
-            Instruction::Copy { to, from } => write!(to, read!(from)),
-            Instruction::Unary { operator, to, from } => {
-                let value = read!(from);
-                write!(to, unary(operator, value)?);
-            }
-            Instruction::ToFloat { to, from } => write!(to, (read!(from).cast_signed() as f64).to_bits()),
-            Instruction::Int { operator, to, left, right } => {
-                let value = integers(operator, read!(left).cast_signed(), read!(right).cast_signed())?;
-                write!(to, value);
-            }
-            Instruction::IntWith { operator, to, left, right } => {
-                let value = integers(operator, read!(left).cast_signed(), right)?;
-                write!(to, value);
-            }
-            Instruction::Float { operator, to, left, right } => {
-                let value = floats(operator, f64::from_bits(read!(left)), f64::from_bits(read!(right)))?;
-                write!(to, value);
-            }
-            Instruction::Jump { to } => at = to,
-            Instruction::JumpIfZero { value, to } => {
-                if read!(value) == 0 {
-                    at = to;
-                }
-            }
-            Instruction::JumpUnless { operator, left, right, to } => {
-                if !holds(operator, read!(left).cast_signed(), read!(right).cast_signed()) {
-                    at = to;
-                }
-            }
-            Instruction::JumpUnlessWith { operator, left, right, to } => {
-                if !holds(operator, read!(left).cast_signed(), right) {
-                    at = to;
-                }
-            }
-            Instruction::Call { function: callee, first, to } => {
-                frames.push(Frame { function, at, base, to });
-                code = codes.get(callee).ok_or("A call of no function")?;
-                (function, at, base) = (callee, 0, base + first as usize);
-                if stack.len() < base + code.registers {
-                    stack.resize(base + code.registers, 0);
-                }
-            }
-            Instruction::Return { value } => {
-                let value = read!(value);
-                let Some(frame) = frames.pop() else {
-                    return Ok(value);
+        // A window of one size, so a register, which is a `u16`, needs no check.
+        let w: &mut [i64; FRAME] =
+            words.get_mut(base..base + FRAME).and_then(|frame| frame.try_into().ok()).ok_or(Fault::Form)?;
+        let v = values.get_mut(value_base..).ok_or(Fault::Form)?;
+        let instructions = code.instructions.as_slice();
+        // Runs one function's instructions until it calls another or returns.
+        loop {
+            let instruction = instructions.get(at).ok_or(Fault::Form)?;
+            at += 1;
+            macro_rules! word {
+                ($register:expr) => {
+                    w[$register as usize]
                 };
-                (function, at, base) = (frame.function, frame.at, frame.base);
-                code = codes.get(function).ok_or("A return to no function")?;
-                write!(frame.to, value);
             }
-            Instruction::Text { text } => line.extend_from_slice(text),
-            Instruction::Number { value } => {
-                let value = read!(value).cast_signed();
-                line.extend_from_slice(value.to_string().as_bytes());
+            macro_rules! value {
+                ($register:expr) => {
+                    v[$register as usize]
+                };
             }
-            Instruction::EndLine => {
-                line.push(b'\n');
-                output.write_all(&line).map_err(|error| error.to_string())?;
-                line.clear();
+            macro_rules! jump_unless {
+                ($holds:expr, $to:expr) => {
+                    // A branch the processor predicts, so the next instruction waits for no comparison.
+                    if !$holds {
+                        std::hint::cold_path();
+                        at = $to as usize;
+                    }
+                };
+            }
+            match *instruction {
+                Instruction::Constant { to, word } => word!(to) = word,
+                Instruction::Text { to, text } => {
+                    value!(to) = Mixed::String(written.texts[text as usize].clone());
+                }
+                Instruction::Copy { to, from } => word!(to) = word!(from),
+                Instruction::CopyValue { to, from } => value!(to) = value!(from).clone(),
+                Instruction::Add { to, left, right } => {
+                    word!(to) = word!(left).checked_add(word!(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::Subtract { to, left, right } => {
+                    word!(to) = word!(left).checked_sub(word!(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::Multiply { to, left, right } => {
+                    word!(to) = word!(left).checked_mul(word!(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::Remainder { to, left, right } => {
+                    let right = word!(right);
+                    if right == 0 {
+                        return Err(Fault::DivideByZero);
+                    }
+                    word!(to) = word!(left).wrapping_rem(right);
+                }
+                Instruction::AddImmediate { to, left, right } => {
+                    word!(to) = word!(left).checked_add(i64::from(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::SubtractImmediate { to, left, right } => {
+                    word!(to) = word!(left).checked_sub(i64::from(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::MultiplyImmediate { to, left, right } => {
+                    word!(to) = word!(left).checked_mul(i64::from(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::RemainderImmediate { to, left, right } => {
+                    word!(to) = word!(left).wrapping_rem(i64::from(right));
+                }
+                Instruction::Int { operator, to, left, right } => {
+                    word!(to) = integers(operator, word!(left), word!(right))?;
+                }
+                Instruction::Float { operator, to, left, right } => {
+                    word!(to) = floats(operator, float(word!(left)), float(word!(right)))?;
+                }
+                Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
+                Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
+                Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
+                Instruction::Jump { to } => at = to as usize,
+                Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
+                Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
+                Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
+                Instruction::JumpUnlessNotEqual { left, right, to } => jump_unless!(word!(left) != word!(right), to),
+                Instruction::JumpUnlessLess { left, right, to } => jump_unless!(word!(left) < word!(right), to),
+                Instruction::JumpUnlessLessOrEqual { left, right, to } => {
+                    jump_unless!(word!(left) <= word!(right), to);
+                }
+                Instruction::JumpUnlessEqualImmediate { left, right, to } => {
+                    jump_unless!(word!(left) == i64::from(right), to);
+                }
+                Instruction::JumpUnlessNotEqualImmediate { left, right, to } => {
+                    jump_unless!(word!(left) != i64::from(right), to);
+                }
+                Instruction::JumpUnlessLessImmediate { left, right, to } => {
+                    jump_unless!(word!(left) < i64::from(right), to);
+                }
+                Instruction::JumpUnlessLessOrEqualImmediate { left, right, to } => {
+                    jump_unless!(word!(left) <= i64::from(right), to);
+                }
+                Instruction::JumpUnlessGreaterImmediate { left, right, to } => {
+                    jump_unless!(word!(left) > i64::from(right), to);
+                }
+                Instruction::JumpUnlessGreaterOrEqualImmediate { left, right, to } => {
+                    jump_unless!(word!(left) >= i64::from(right), to);
+                }
+                Instruction::JumpUnlessFloatLess { left, right, to } => {
+                    jump_unless!(float(word!(left)) < float(word!(right)), to);
+                }
+                Instruction::JumpUnlessFloatLessOrEqual { left, right, to } => {
+                    jump_unless!(float(word!(left)) <= float(word!(right)), to);
+                }
+                Instruction::Call { function: callee, words: first, values: first_value, to } => {
+                    frames.push(Frame { function, at, words: base, values: value_base, to });
+                    function = callee as usize;
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
+                    at = 0;
+                    base += first as usize;
+                    value_base += first_value as usize;
+                    if words.len() < base + FRAME {
+                        words.resize(base + FRAME, 0);
+                    }
+                    if values.len() < value_base + code.values {
+                        values.resize(value_base + code.values, Mixed::Null);
+                    }
+                    break;
+                }
+                Instruction::Return { value } => {
+                    let value = word!(value);
+                    v[..code.values].fill(Mixed::Null);
+                    let Some(frame) = frames.pop() else {
+                        return Ok(value);
+                    };
+                    (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
+                    words[base + frame.to.at as usize] = value;
+                    break;
+                }
+                Instruction::ReturnValue { value } => {
+                    let value = std::mem::replace(&mut value!(value), Mixed::Null);
+                    v[..code.values].fill(Mixed::Null);
+                    let frame = frames.pop().ok_or(Fault::Form)?;
+                    (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
+                    values[value_base + frame.to.at as usize] = value;
+                    break;
+                }
+                Instruction::Line { text } => line.extend_from_slice(&written.texts[text as usize]),
+                Instruction::LineInt { from } => {
+                    line.extend_from_slice(word!(from).to_string().as_bytes());
+                }
+                Instruction::LineValue { from } => line.extend_from_slice(&compiled::text(&value!(from))),
+                Instruction::EndLine => {
+                    line.push(b'\n');
+                    output.write_all(&line).map_err(|_| Fault::Output)?;
+                    line.clear();
+                }
+                Instruction::Join { to, first, count } => {
+                    let parts = &v[first as usize..][..count as usize];
+                    let mut joined = Vec::new();
+                    for part in parts {
+                        joined.extend_from_slice(text(part)?);
+                    }
+                    value!(to) = Mixed::String(Text::new(joined));
+                }
+                Instruction::IntToText { to, from } => {
+                    value!(to) = Mixed::String(sharp_runtime::value::sharp_text_int(word!(from)));
+                }
+                Instruction::TextLength { to, from } => word!(to) = text(&value!(from))?.len() as i64,
+                Instruction::TextEqual { to, left, right } => {
+                    word!(to) = i64::from(text(&value!(left))? == text(&value!(right))?);
+                }
+                Instruction::Box { to, from } => value!(to) = Mixed::Int(word!(from)),
+                Instruction::BoxBool { to, from } => value!(to) = Mixed::Bool(word!(from) != 0),
+                Instruction::BoxFloat { to, from } => value!(to) = Mixed::Float(float(word!(from))),
+                Instruction::CastInt { to, from } => word!(to) = compiled::int(&value!(from)),
+                Instruction::CastText { to, from } => value!(to) = Mixed::String(compiled::text(&value!(from))),
+                Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
+                Instruction::Push { array, value } => {
+                    let value = value!(value).clone();
+                    array_mut(&mut value!(array))?.push(value);
+                }
+                Instruction::Insert { array, key, value } => {
+                    let key = compiled::key(&value!(key));
+                    let value = value!(value).clone();
+                    array_mut(&mut value!(array))?.insert(key, value);
+                }
+                Instruction::Increment { array, key } => {
+                    let key = compiled::key(&value!(key));
+                    compiled::increment(array_mut(&mut value!(array))?, key);
+                }
+                Instruction::Get { to, array, key } => {
+                    let found = array_of(&value!(array))?.get(&compiled::key(&value!(key)));
+                    value!(to) = found.unwrap_or(Mixed::Null);
+                }
+                Instruction::Isset { to, array, key } => {
+                    word!(to) = i64::from(isset(&value!(array), &value!(key))?);
+                }
+                Instruction::JumpIfIsset { array, key, to } => {
+                    jump_unless!(!isset(&value!(array), &value!(key))?, to);
+                }
+                Instruction::JumpUnlessIsset { array, key, to } => {
+                    jump_unless!(isset(&value!(array), &value!(key))?, to);
+                }
+                Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
+                Instruction::Next { array, position, key, value, to } => {
+                    let from = word!(position) as usize;
+                    match array_of(&value!(array))?.entry_from(from) {
+                        Some((next, found, held)) => {
+                            if key != NONE {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
+                        }
+                        None => at = to as usize,
+                    }
+                }
             }
         }
     }
 }
 
-fn overflow() -> String {
-    "OverflowException".to_owned()
-}
-
-fn unary(operator: Unary, value: u64) -> Result<u64, String> {
-    Ok(match operator {
-        Unary::NegateInt => value.cast_signed().checked_neg().ok_or_else(overflow)?.cast_unsigned(),
-        Unary::NegateFloat => (-f64::from_bits(value)).to_bits(),
-        Unary::Not => value ^ 1,
-        Unary::BitwiseNot => !value,
-        Unary::SquareRoot => f64::from_bits(value).sqrt().to_bits(),
-    })
-}
-
 #[inline]
-fn holds(operator: Binary, left: i64, right: i64) -> bool {
-    match operator {
-        Binary::Equal => left == right,
-        Binary::NotEqual => left != right,
-        Binary::Less => left < right,
-        Binary::LessOrEqual => left <= right,
-        Binary::Greater => left > right,
-        _ => left >= right,
+fn array_of(value: &Mixed) -> Result<&Array, Fault> {
+    match value {
+        Mixed::Array(array) => Ok(array),
+        _ => Err(Fault::Form),
     }
 }
 
 #[inline]
-fn integers(operator: Binary, left: i64, right: i64) -> Result<u64, String> {
-    let divided = |result: Option<i64>| match right {
-        0 => Err("DivideByZeroException".to_owned()),
-        _ => result.ok_or_else(overflow),
-    };
-    let value = match operator {
-        Binary::Add => left.checked_add(right).ok_or_else(overflow)?,
-        Binary::Subtract => left.checked_sub(right).ok_or_else(overflow)?,
-        Binary::Multiply => left.checked_mul(right).ok_or_else(overflow)?,
-        Binary::Divide => divided(left.checked_div(right))?,
-        Binary::Remainder => divided(Some(left.checked_rem(right).unwrap_or(0)))?,
+fn array_mut(value: &mut Mixed) -> Result<&mut Array, Fault> {
+    match value {
+        Mixed::Array(array) => Ok(array),
+        _ => Err(Fault::Form),
+    }
+}
+
+#[inline]
+fn text(value: &Mixed) -> Result<&[u8], Fault> {
+    match value {
+        Mixed::String(text) => Ok(text),
+        _ => Err(Fault::Form),
+    }
+}
+
+/// PHP's `isset($array[$key])`.
+#[inline]
+fn isset(array: &Mixed, key: &Mixed) -> Result<bool, Fault> {
+    Ok(array_of(array)?.get(&compiled::key(key)).is_some_and(|value| !matches!(value, Mixed::Null)))
+}
+
+#[inline]
+fn float(word: i64) -> f64 {
+    f64::from_bits(word.cast_unsigned())
+}
+
+#[inline]
+fn bits(value: f64) -> i64 {
+    value.to_bits().cast_signed()
+}
+
+fn unary(operator: Unary, value: i64) -> Result<i64, Fault> {
+    Ok(match operator {
+        Unary::NegateInt => value.checked_neg().ok_or(Fault::Overflow)?,
+        Unary::NegateFloat => bits(-float(value)),
+        Unary::Not => value ^ 1,
+        Unary::BitwiseNot => !value,
+        Unary::SquareRoot => bits(float(value).sqrt()),
+    })
+}
+
+/// The `int` operators that have no instruction of their own.
+fn integers(operator: Binary, left: i64, right: i64) -> Result<i64, Fault> {
+    Ok(match operator {
+        Binary::Divide if right == 0 => return Err(Fault::DivideByZero),
+        Binary::Divide => left.checked_div(right).ok_or(Fault::Overflow)?,
         Binary::Compare => left.cmp(&right) as i64,
         Binary::BitwiseAnd => left & right,
         Binary::BitwiseOr => left | right,
         Binary::BitwiseXor => left ^ right,
-        Binary::ShiftLeft | Binary::ShiftRight => return Err("A shift is not interpreted yet".to_owned()),
-        comparison => i64::from(holds(comparison, left, right)),
-    };
-
-    Ok(value.cast_unsigned())
+        Binary::Equal => i64::from(left == right),
+        Binary::NotEqual => i64::from(left != right),
+        Binary::Less => i64::from(left < right),
+        Binary::LessOrEqual => i64::from(left <= right),
+        Binary::Greater => i64::from(left > right),
+        Binary::GreaterOrEqual => i64::from(left >= right),
+        _ => return Err(Fault::Form),
+    })
 }
 
-fn floats(operator: Binary, left: f64, right: f64) -> Result<u64, String> {
+#[inline]
+fn floats(operator: Binary, left: f64, right: f64) -> Result<i64, Fault> {
     Ok(match operator {
-        Binary::Add => (left + right).to_bits(),
-        Binary::Subtract => (left - right).to_bits(),
-        Binary::Multiply => (left * right).to_bits(),
-        Binary::Equal => u64::from(left == right),
-        Binary::NotEqual => u64::from(left != right),
-        Binary::Less => u64::from(left < right),
-        Binary::LessOrEqual => u64::from(left <= right),
-        Binary::Greater => u64::from(left > right),
-        Binary::GreaterOrEqual => u64::from(left >= right),
-        _ => return Err("This operator on `float`s is not interpreted yet".to_owned()),
+        Binary::Add => bits(left + right),
+        Binary::Subtract => bits(left - right),
+        Binary::Multiply => bits(left * right),
+        Binary::Equal => i64::from(left == right),
+        Binary::NotEqual => i64::from(left != right),
+        Binary::Less => i64::from(left < right),
+        Binary::LessOrEqual => i64::from(left <= right),
+        Binary::Greater => i64::from(left > right),
+        Binary::GreaterOrEqual => i64::from(left >= right),
+        _ => return Err(Fault::Form),
     })
 }
