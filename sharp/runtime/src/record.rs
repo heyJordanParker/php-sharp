@@ -1,6 +1,5 @@
 //! What `sharp/bin/spec` reads from a program it compiles to check: each value an example claims, as PHP writes it.
 
-use std::io::Write;
 use std::mem::ManuallyDrop;
 
 use crate::console;
