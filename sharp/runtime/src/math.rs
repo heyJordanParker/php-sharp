@@ -34,6 +34,7 @@ pub fn is_finite(value: f64) -> bool {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an empty array.
+#[inline]
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
     // A few values go one by one, which the groups of eight only delay.
     let kept = if values.len() < 16 { values.iter().copied().max() } else { furthest(values, i64::max) };
@@ -46,6 +47,7 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an empty array.
+#[inline]
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
     // A few values go one by one, which the groups of eight only delay.
     let kept = if values.len() < 16 { values.iter().copied().min() } else { furthest(values, i64::min) };
@@ -55,7 +57,7 @@ pub fn min(values: &[i64]) -> Result<i64, ValueError> {
 
 /// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
 /// on the one before it.
-#[inline]
+#[inline(never)]
 fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
     let (rows, rest) = values.as_chunks::<8>();
     let (first, rows) = rows.split_first()?;
