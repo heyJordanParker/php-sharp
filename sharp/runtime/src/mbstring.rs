@@ -684,6 +684,7 @@ pub fn mb_str_split(
             parts.push(Mixed::text(part));
         }
     } else if let Some(lengths) = encoding.lengths() {
+        let mut listed = Vec::with_capacity(text.len() / size + 1);
         let mut at = 0;
         while at < text.len() {
             let start = at;
@@ -694,8 +695,9 @@ pub fn mb_str_split(
                 at += usize::from(lengths[usize::from(text[at])]);
             }
             at = at.min(text.len());
-            parts.push(Mixed::text(&text[start..at]));
+            listed.push(part_of(&text[start..at]));
         }
+        parts = Array::list(listed);
     } else {
         let mut held = 0;
         let mut output: Option<Output> = None;
@@ -737,6 +739,18 @@ pub fn mb_str_split(
     }
 
     Ok(parts)
+}
+
+thread_local! {
+    /// A `string` of each byte, which every part of one byte shares, as PHP interns them.
+    static BYTES: [Text; 256] = std::array::from_fn(|byte| Text::new(vec![byte as u8]));
+}
+
+fn part_of(bytes: &[u8]) -> Mixed {
+    match bytes {
+        &[byte] => Mixed::String(BYTES.with(|held| held[usize::from(byte)].clone())),
+        bytes => Mixed::text(bytes),
+    }
 }
 
 fn push_part(parts: &mut Array, part: Option<Output>) {
@@ -1082,6 +1096,24 @@ pub fn mb_strimwidth(
     Ok(fitted(text, marker, encoding, from, width as usize))
 }
 
+/// `mb_cut_utf8`: the whole characters in `count` bytes from the start of the one `from` is within.
+fn cut_utf8(text: &[u8], from: usize, count: usize) -> &[u8] {
+    let continues = |at: usize| text.get(at).is_some_and(|&byte| (byte as i8) < -64);
+    let mut start = from;
+    while start > 0 && continues(start) {
+        start -= 1;
+    }
+    if count >= text.len() - start {
+        return &text[start..];
+    }
+    let mut end = start + count;
+    while end > start && continues(end) {
+        end -= 1;
+    }
+
+    &text[start..end]
+}
+
 /// PHP's `mb_strcut`: a substring by bytes, which starts and ends between characters.
 ///
 /// # Errors
@@ -1105,6 +1137,9 @@ pub fn mb_strcut(
         return Ok(Vec::new());
     }
     let (from, mut count) = (from as usize, count as usize);
+    if std::ptr::eq(encoding, utf8()) {
+        return Ok(cut_utf8(text, from, count).to_vec());
+    }
     // A converter may read the NUL that ends a PHP string.
     let ended = [text, b"\0"].concat();
     if let Some(cut) = encoding.cut {
