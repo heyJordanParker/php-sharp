@@ -239,6 +239,70 @@ class Ledger
     Ok(())
 }
 
+#[test]
+fn a_package_s_values_of_any_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Mixer
+{
+    private int|float $total = 0;
+
+    public function add(int|float $value, ?int $times = null): void
+    {
+        if ($times === null) {
+            $times = 1;
+        }
+        $this->total += $value * $times;
+    }
+
+    public function total(): int|float
+    {
+        return $this->total;
+    }
+
+    private static function read($value): string
+    {
+        if (!$value) {
+            return 'none';
+        }
+        if ($value > 10) {
+            return 'large ' . $value;
+        }
+
+        return 'small ' . ($value + 1);
+    }
+
+    public static function run(int $turns): string
+    {
+        $mixer = new Mixer();
+        for ($i = 1; $i <= $turns; $i++) {
+            $mixer->add($i);
+            $mixer->add(0.5, 2);
+        }
+        $half = $mixer->total() / 2;
+        $text = self::read(0) . ',' . self::read(3) . ',' . self::read('42') . ',' . self::read(2.5);
+        $equal = '10' == '1e1';
+        if ($equal && $half != 0) {
+            $text .= ',equal';
+        }
+
+        return $text . ',' . $mixer->total() . ',' . $half . ',' . 7 / 2 . ',' . 8 / 2;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Text(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Mixer.php", &source[..])], b"Mixer", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "none,small 4,large 42,small 3.5,equal,5150,2575,3.5,4\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
