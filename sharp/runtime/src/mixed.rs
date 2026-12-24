@@ -42,7 +42,7 @@ const INT: u64 = 2;
 const FLOAT: u64 = 3;
 const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
-const OBJECT: u64 = COUNTED_TAG + 2;
+pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
