@@ -83,7 +83,6 @@ pub(super) fn open(body: &mut Body, method: Node<'_, '_>, statements: &mut Vec<m
             let value = if kind == Type::Mixed { value } else { boxed(kind, value) };
             statements.push(mir::Statement::Set(local, value));
         }
-        body.set.insert(name.clone());
         body.names.insert(name, local);
     }
     let held = body.temporary((Type::Array, None));
@@ -92,12 +91,18 @@ pub(super) fn open(body: &mut Body, method: Node<'_, '_>, statements: &mut Vec<m
     body.scope = Some(Scope { held, slot });
 }
 
-/// Puts each variable in the scope's array, one not yet set as null.
+/// Puts each variable that is set in the scope's array. A variable that not every path here has set holds null where
+/// none set it, so its null goes in only where the array has the name already.
 fn fill(body: &Body, scope: Scope) -> Vec<mir::Statement> {
     let entry = |(local, name): (mir::Local, Vec<u8>)| {
         let value = mir::Expression::Local(local);
+        if body.set.contains(&name) {
+            return mir::Statement::ArraySet(mir::Place::Local(scope.held), key(&name), value);
+        }
+        let bare = mir::Expression::Text(name.strip_prefix(b"$").unwrap_or(&name).to_vec());
+        let held = vec![mir::Expression::Local(scope.held), bare, value];
 
-        mir::Statement::ArraySet(mir::Place::Local(scope.held), key(&name), value)
+        mir::Statement::Set(scope.held, mir::Expression::Given("sharp_scope_put", Type::Array, held))
     };
 
     held_variables(body).into_iter().map(entry).collect()
@@ -114,12 +119,19 @@ fn read_back(body: &Body, scope: Scope) -> Vec<mir::Statement> {
     held_variables(body).into_iter().map(entry).collect()
 }
 
+/// After text ran, no variable is known to be set.
+fn forget(body: &mut Body) {
+    for (_, name) in held_variables(body) {
+        body.set.remove(&name);
+    }
+}
+
 impl Front<'_> {
     /// A call of the runtime that runs text, with what it runs first, then the scope, `$this`, the class the code is
     /// written in, and the class `static` names, which is `$this`'s where it is empty.
     pub(super) fn in_scope(
         &self,
-        body: &Body,
+        body: &mut Body,
         node: &Expression<'_>,
         symbol: &'static str,
         mut arguments: Vec<mir::Expression>,
@@ -127,7 +139,7 @@ impl Front<'_> {
         let Some(scope) = body.scope else {
             return self.refuse(node, "Code that runs text outside a method");
         };
-        let this = body.names.get(b"$this".as_slice());
+        let this = body.names.get(b"$this".as_slice()).copied();
         let extended = self.extended(self.class);
         if this.is_none() && extended {
             return self.refuse(node, "`static` in a class that another extends");
@@ -140,7 +152,7 @@ impl Front<'_> {
         let called = if extended { Vec::new() } else { class.clone() };
         arguments.push(mir::Expression::Address(scope.slot));
         arguments.push(match this {
-            Some(this) => boxed(Type::Object, mir::Expression::Local(*this)),
+            Some(this) => boxed(Type::Object, mir::Expression::Local(this)),
             None => mir::Expression::Null(Type::Mixed),
         });
         arguments.push(mir::Expression::Text(class));
@@ -149,6 +161,7 @@ impl Front<'_> {
         let left = mir::Expression::Checked(ARRAY, Box::new(mir::Expression::Local(scope.slot)));
         let mut after = vec![mir::Statement::Set(scope.held, mir::Expression::Cast(Type::Array, Box::new(left)))];
         after.extend(read_back(body, scope));
+        forget(body);
         let call = mir::Expression::Given(symbol, Type::Mixed, arguments);
 
         Ok(mir::Expression::Around(before, Box::new(call), after))
@@ -172,14 +185,20 @@ impl Front<'_> {
         let given = body.temporary((Type::Array, None));
         let mut before = fill(body, scope);
         before.push(mir::Statement::Set(given, data));
+        // Only a name a variable can have is written, and with `EXTR_SKIP` only one that is not set.
+        let filtered =
+            vec![mir::Expression::Local(given), mir::Expression::Local(scope.held), mir::Expression::Bool(kept)];
+        let written = mir::Expression::Given("sharp_extracted", Type::Array, filtered);
+        before.push(mir::Statement::Set(given, written));
         let held = boxed(Type::Array, mir::Expression::Local(scope.held));
         let new = boxed(Type::Array, mir::Expression::Local(given));
-        // The last array of a merge wins a name.
-        let both = if kept { vec![new, held] } else { vec![held, new] };
-        let merged = vec![mir::Expression::ArrayOf(both)];
+        let merged = vec![mir::Expression::ArrayOf(vec![held, new])];
         before.push(mir::Statement::Set(scope.held, mir::Expression::Given("sharp_array_merge", Type::Array, merged)));
         let count = mir::Expression::ArrayCount(Box::new(mir::Expression::Local(given)));
 
-        Ok((mir::Expression::Around(before, Box::new(count), read_back(body, scope)), Type::Int))
+        let after = read_back(body, scope);
+        forget(body);
+
+        Ok((mir::Expression::Around(before, Box::new(count), after), Type::Int))
     }
 }
