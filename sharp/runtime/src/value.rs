@@ -659,7 +659,7 @@ impl Keyed {
             hasher: foldhash::fast::RandomState::default(),
             counted,
             mixed: false,
-            next: 0,
+            next: i64::MIN,
         }))
     }
 
@@ -687,8 +687,24 @@ impl Keyed {
         self.0.0 == other.0.0
     }
 
+    /// The int key past the largest there was, and 0 for a table that had none.
     pub(crate) fn next_key(&self) -> i64 {
-        self.entries().next
+        match self.entries().next {
+            i64::MIN => 0,
+            next => next,
+        }
+    }
+
+    pub(crate) fn set_next_key(&mut self, next: i64) {
+        self.own().next = next;
+    }
+
+    /// The first entry, or the last.
+    pub(crate) fn end(&self, last: bool) -> Option<(&Key, &Slot)> {
+        let mut entries = self.entries().listed.iter().flatten();
+        let entry = if last { entries.next_back() } else { entries.next() };
+
+        entry.map(|entry| (&entry.key, &entry.value))
     }
 
     fn entries(&self) -> &Entries {
