@@ -37,9 +37,39 @@ pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::e
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    let Script { classes, functions, declared } = script;
-    let prepared = Rc::new(Prepared::new(&Program { classes, functions, main: FunctionId(0) })?);
+    let Script { classes, functions, declared, made, methods } = script;
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let mut prepared = Prepared::new(&program)?;
+    let mut identities = vec![u32::MAX; program.classes.len()];
+    for (class, _) in &made {
+        if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
+            *identity = names::declare_interpreted(&held.name);
+        }
+    }
+    prepared.declared_as(identities);
+    let prepared = Rc::new(prepared);
     declare(&prepared, declared);
+    for (class, constructor) in made {
+        let Some(held) = program.classes.get(class.0) else {
+            continue;
+        };
+        if let Some(constructor) = constructor {
+            let maker = Maker {
+                prepared: Rc::clone(&prepared),
+                class: class.0,
+                fields: held.fields.len(),
+                constructor: constructor.0,
+            };
+            names::declare_maker(&held.name, run_maker, kept(maker));
+        }
+    }
+    for (class, method, function) in methods {
+        let Some(held) = program.classes.get(class.0) else {
+            continue;
+        };
+        let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
+        names::declare_method(&held.name, &method, run_declared, kept(declared));
+    }
 
     Ok(prepared)
 }
@@ -96,16 +126,45 @@ struct Declared {
 /// Puts the functions a text declares in the table of names, where compiled code and other texts find them.
 fn declare(prepared: &Rc<Prepared>, declared: Vec<(Vec<u8>, FunctionId)>) {
     for (name, function) in declared {
-        // The table holds it for as long as the program runs.
-        let held = Box::leak(Box::new(Declared { prepared: Rc::clone(prepared), function: function.0 }));
-        names::declare_function(&name, run_declared, std::ptr::from_ref(held).cast());
+        let declared = Declared { prepared: Rc::clone(prepared), function: function.0 };
+        names::declare_function(&name, run_declared, kept(declared));
     }
 }
 
-unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: `declare` gave the context, which is never freed.
-    let declared = unsafe { &*context.cast::<Declared>() };
-    let arguments = (0..count)
+/// What makes an object of a class a text declares.
+struct Maker {
+    prepared: Rc<Prepared>,
+    class: usize,
+    fields: usize,
+    constructor: usize,
+}
+
+/// What the table of names runs something with, which it holds for as long as the program runs.
+fn kept<T>(held: T) -> *const c_void {
+    std::ptr::from_ref::<T>(Box::leak(Box::new(held))).cast()
+}
+
+unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: `prepare` gave the context, which is never freed.
+    let maker = unsafe { &*context.cast::<Maker>() };
+    let object = maker.prepared.instance(maker.class, maker.fields);
+    // SAFETY: the caller gives `count` values, and one holder of each.
+    let given = unsafe { taken(arguments, count) };
+    let arguments = std::iter::once(object.clone()).chain(given).collect();
+    if let Err(error) = maker.prepared.call(maker.constructor, arguments, &mut Console) {
+        panic!("{error}");
+    }
+
+    Words::new(object)
+}
+
+/// The values a caller gives up.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, and the caller gives one holder of each.
+unsafe fn taken(arguments: *const Words, count: usize) -> Vec<Mixed> {
+    (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
             let argument = unsafe { arguments.add(at) };
@@ -114,7 +173,14 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
             // SAFETY: the caller gives one holder of each.
             unsafe { words.take() }
         })
-        .collect();
+        .collect()
+}
+
+unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: `declare` gave the context, which is never freed.
+    let declared = unsafe { &*context.cast::<Declared>() };
+    // SAFETY: the caller gives `count` values, and one holder of each.
+    let arguments = unsafe { taken(arguments, count) };
     let returned = declared.prepared.call(declared.function, arguments, &mut Console);
 
     Words::new(returned.unwrap_or_else(|error| panic!("{error}")))
