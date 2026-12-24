@@ -234,6 +234,8 @@ struct DeclaredMethod {
     parameters: Vec<Written>,
     returns: Option<Written>,
     is_static: bool,
+    /// Whether it is a computed property, which a read of its name runs.
+    computed: bool,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
 }
@@ -861,7 +863,8 @@ impl<'program> Front<'program, '_> {
             type_parameters,
             parameters,
             returns,
-            is_static: method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+            is_static: is_static(method),
+            computed: false,
             takes_console: false,
         })
     }
@@ -884,6 +887,7 @@ impl<'program> Front<'program, '_> {
             parameters,
             returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
             is_static: true,
+            computed: false,
             takes_console: false,
         })
     }
@@ -1045,6 +1049,54 @@ impl<'program> Front<'program, '_> {
         class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
     }
 
+    /// The call that works out the computed property `access` reads, when it reads one.
+    fn computed(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let named = match access.object {
+            Expression::ConstantAccess(class)
+                if matches!(self.checked.names().binding(&class.name), Some(Binding::Class)) =>
+            {
+                let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+
+                Some(Instance { class, arguments: Vec::new() })
+            }
+            _ => None,
+        };
+        let on_a_class = named.is_some();
+        let Some(instance) = named.or_else(|| self.class_of(body, access.object)) else {
+            return Ok(None);
+        };
+        let computed =
+            body.tables.templates.get(&instance.class).is_some_and(|template| {
+                template.methods.iter().any(|method| method.computed && method.name == name.value)
+            });
+        if !computed {
+            return Ok(None);
+        }
+        let Some(signature) = self.method_of(body.tables, &instance, name.value, Vec::new()) else {
+            return self.refuse(expression, "This property");
+        };
+        let mut values = Vec::new();
+        if !signature.is_static {
+            values.push(self.expression(body, access.object)?);
+        } else if !on_a_class {
+            return self.refuse(expression, "A static property read on an object");
+        }
+        let called = mir::Expression::Call(signature.id, values);
+
+        Ok(Some(match signature.returns {
+            Some(returns) => self.narrowed(body, expression, returns, called),
+            None => called,
+        }))
+    }
+
     /// The value of a constant read through its class's name, which the checker gives as the type of the read.
     fn constant(&self, expression: &Expression<'_>, access: &PropertyAccess<'_>) -> Option<mir::Expression> {
         let Expression::ConstantAccess(name) = access.object else {
@@ -1083,10 +1135,25 @@ impl<'program> Front<'program, '_> {
             parameters: Vec::new(),
             returns: None,
             is_static: false,
+            computed: false,
             takes_console: false,
         };
         for member in class.members {
             match member {
+                ClassLikeMember::Property(Property::Computed(property)) => {
+                    let Some(hint) = &property.hint else {
+                        return self.refuse(property, "A property with no type");
+                    };
+                    methods.push(DeclaredMethod {
+                        name: variable_name(property.variable.name),
+                        type_parameters: Vec::new(),
+                        parameters: Vec::new(),
+                        returns: Some(self.written(hint, &type_parameters)?),
+                        is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+                        computed: true,
+                        takes_console: false,
+                    });
+                }
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
@@ -1344,6 +1411,7 @@ impl<'program> Front<'program, '_> {
         let mut statements = Vec::new();
         for member in class.members {
             if let ClassLikeMember::Property(property) = member
+                && !matches!(property, Property::Computed(_))
                 && !is_static_property(property)
             {
                 let (name, _, value) = self.property(property)?;
@@ -1423,7 +1491,9 @@ impl<'program> Front<'program, '_> {
         let mut constructor = None;
         for member in class.members {
             match member {
-                ClassLikeMember::Property(property) if is_static_property(property) => {
+                ClassLikeMember::Property(property)
+                    if is_static_property(property) && !matches!(property, Property::Computed(_)) =>
+                {
                     let (name, _, value) = self.property(property)?;
                     let (Some(value), Some((index, kind))) = (value, statics.fields.get(&name).copied()) else {
                         return self.refuse(property, "A static field with no initial value");
@@ -1560,18 +1630,37 @@ impl<'program> Front<'program, '_> {
         method: Runs<'_>,
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Self::start(tables, instance, signature);
-        for (parameter, kind) in method.parameters.parameters.iter().zip(&signature.parameters) {
+        let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
+        for (parameter, kind) in written.zip(&signature.parameters) {
             body.declare(&variable_name(parameter.variable.name), *kind);
         }
         let parameters = body.locals.len();
-        let statements = match method.body {
+        let code = match method.body {
+            Code::Body(code) => code,
+            Code::Value(value) => {
+                let value = self.expression_as(&mut body, value, signature.returns)?;
+                let name = [class.name.value, b"::", method.name].concat();
+
+                return Ok((
+                    signature.id,
+                    mir::Function {
+                        name,
+                        parameters,
+                        locals: body.locals,
+                        returns: signature.returns,
+                        body: vec![mir::Statement::Return(Some(value))],
+                    },
+                ));
+            }
+        };
+        let statements = match code {
             MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
             MethodBody::Expression(arrow) if signature.returns.is_some() => {
                 let value = self.expression_as(&mut body, arrow.expression, signature.returns)?;
                 vec![mir::Statement::Return(Some(value))]
             }
             MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
-            MethodBody::Abstract(_) => return self.refuse(method.body, "A method with no body"),
+            MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
         };
         let name = [class.name.value, b"::", method.name].concat();
 
@@ -2499,6 +2588,9 @@ impl<'program> Front<'program, '_> {
                 self.safe_property(body, expression, access.object, &access.property)?
             }
             Expression::Access(Access::Property(access)) => {
+                if let Some(value) = self.computed(body, expression, access)? {
+                    return Ok(value);
+                }
                 let value = self.case(body, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
@@ -3289,8 +3381,15 @@ fn names_of(list: Option<&TypeParameterList<'_>>) -> Vec<Vec<u8>> {
 #[derive(Clone, Copy)]
 struct Runs<'program> {
     name: &'program [u8],
-    parameters: &'program FunctionLikeParameterList<'program>,
-    body: &'program MethodBody<'program>,
+    parameters: Option<&'program FunctionLikeParameterList<'program>>,
+    body: Code<'program>,
+}
+
+/// What a function runs: a method's body, or the value of a computed property.
+#[derive(Clone, Copy)]
+enum Code<'program> {
+    Body(&'program MethodBody<'program>),
+    Value(&'program Expression<'program>),
 }
 
 fn is_static(method: &Method<'_>) -> bool {
@@ -3325,13 +3424,20 @@ fn cannot_throw(value: &Expression<'_>) -> bool {
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
     class.members.iter().filter_map(move |member| match member {
-        ClassLikeMember::Method(method) if method.name.value != class.name.value => {
-            Some(Runs { name: method.name.value, parameters: &method.parameter_list, body: &method.body })
-        }
+        ClassLikeMember::Method(method) if method.name.value != class.name.value => Some(Runs {
+            name: method.name.value,
+            parameters: Some(&method.parameter_list),
+            body: Code::Body(&method.body),
+        }),
         ClassLikeMember::Operator(operator) => Some(Runs {
             name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
-            parameters: &operator.parameter_list,
-            body: &operator.body,
+            parameters: Some(&operator.parameter_list),
+            body: Code::Body(&operator.body),
+        }),
+        ClassLikeMember::Property(Property::Computed(property)) => Some(Runs {
+            name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
+            parameters: None,
+            body: Code::Value(property.body.expression),
         }),
         _ => None,
     })
