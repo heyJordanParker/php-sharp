@@ -72,38 +72,52 @@ pub fn lower(
         find(program.statements.as_slice(), file, if strict { STRICT } else { 0 }, &mut classes);
     }
 
-    let mut front = Front { file: "", class: 0, classes, used: Vec::new(), called: Vec::new(), first };
+    let mut front =
+        Front { file: "", class: 0, classes, used: Vec::new(), called: Vec::new(), first, slots: Vec::new() };
     let Some(class) = front.class_named(class) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec()));
     let mut functions = Vec::new();
-    while let Some((class, name)) = front.called.get(functions.len()).cloned() {
-        functions.push(front.function(class, &name)?);
-    }
+    let tables = loop {
+        while let Some((class, name)) = front.called.get(functions.len()).cloned() {
+            functions.push(front.function(class, &name)?);
+        }
+        // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
+        let tables = front.fill_tables()?;
+        if functions.len() == front.called.len() && tables.len() == front.used.len() {
+            break tables;
+        }
+    };
     let classes = front
         .used
         .iter()
-        .map(|used| {
+        .zip(tables)
+        .map(|(used, methods)| {
             let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
             // A property that holds an object, or an array of any, may reach the object that has it.
             let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
-            let name = front.classes[used.declared].node.name.value.to_vec();
+            let name = front.classes[used.declared].name.to_vec();
 
-            mir::Class { name, fields, methods: Vec::new(), cases: Vec::new(), exception: None, cyclic }
+            mir::Class { name, fields, methods, cases: Vec::new(), exception: None, cyclic }
         })
         .collect();
 
     Ok((classes, functions))
 }
 
-/// A class of the files.
-#[derive(Clone, Copy)]
+/// A class or an interface of the files.
+#[derive(Clone)]
 struct Declared<'program> {
     file: &'program str,
     /// `STRICT` when the file declares `strict_types`, and nothing otherwise.
     strict: u64,
-    node: &'program Class<'program>,
+    name: &'program [u8],
+    members: &'program [ClassLikeMember<'program>],
+    /// The interfaces it implements, or that an interface extends.
+    implements: Vec<&'program [u8]>,
+    /// The class's node, none for an interface.
+    class: Option<&'program Class<'program>>,
 }
 
 fn find<'program>(
@@ -115,7 +129,28 @@ fn find<'program>(
     for statement in statements {
         match statement {
             Statement::Namespace(namespace) => find(namespace.statements().as_slice(), file, strict, found),
-            Statement::Class(node) => found.push(Declared { file, strict, node }),
+            Statement::Class(node) => {
+                let implements = node.implements.iter().flat_map(|list| list.types.iter()).map(|name| name.value());
+                found.push(Declared {
+                    file,
+                    strict,
+                    name: node.name.value,
+                    members: node.members.as_slice(),
+                    implements: implements.collect(),
+                    class: Some(node),
+                });
+            }
+            Statement::Interface(node) => {
+                let extends = node.extends.iter().flat_map(|list| list.types.iter()).map(|name| name.value());
+                found.push(Declared {
+                    file,
+                    strict,
+                    name: node.name.value,
+                    members: node.members.as_slice(),
+                    implements: extends.collect(),
+                    class: None,
+                });
+            }
             _ => {}
         }
     }
@@ -197,6 +232,8 @@ struct Front<'program> {
     /// The classes and methods the functions call, in the order their ids are taken.
     called: Vec<(usize, Vec<u8>)>,
     first: usize,
+    /// The interface methods the functions call, in the order their slots are taken.
+    slots: Vec<(usize, Vec<u8>)>,
 }
 
 /// The locals of the function being written.
@@ -315,7 +352,7 @@ impl<'program> Front<'program> {
     fn class_named(&self, written: &[u8]) -> Option<usize> {
         let name = written.rsplit(|byte| *byte == b'\\').next().unwrap_or(written);
 
-        self.classes.iter().position(|declared| declared.node.name.value.eq_ignore_ascii_case(name))
+        self.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(name))
     }
 
     /// The class of an expression that names one, as `new` and `::` do.
@@ -357,11 +394,69 @@ impl<'program> Front<'program> {
         mask(hint).map(|mask| mask | self.classes[self.class].strict)
     }
 
+    /// The class or interface itself, then each interface it implements, and theirs.
+    fn closure(&self, declared: usize) -> Vec<usize> {
+        let mut found = vec![declared];
+        let mut read = 0;
+        while let Some(next) = found.get(read).copied() {
+            for name in &self.classes[next].implements {
+                if let Some(interface) = self.class_named(name)
+                    && !found.contains(&interface)
+                {
+                    found.push(interface);
+                }
+            }
+            read += 1;
+        }
+
+        found
+    }
+
+    /// The table of each class that has objects: the function each slot runs on them.
+    fn fill_tables(&mut self) -> Result<Vec<Vec<Option<mir::FunctionId>>>, Unsupported> {
+        let mut tables = Vec::new();
+        for place in 0..self.used.len() {
+            let class = self.used[place].declared;
+            let implements = self.closure(class);
+            let mut table = Vec::new();
+            for slot in 0..self.slots.len() {
+                let (interface, name) = self.slots[slot].clone();
+                if !implements.contains(&interface) {
+                    table.push(None);
+                    continue;
+                }
+                self.same_signature(interface, class, &name)?;
+                table.push(Some(self.function_of(class, &name)));
+            }
+            tables.push(table);
+        }
+
+        Ok(tables)
+    }
+
+    /// Refuses a method that takes or gives other than the interface's, which a call through the interface passes.
+    fn same_signature(&mut self, interface: usize, class: usize, name: &[u8]) -> Result<(), Unsupported> {
+        self.file = self.classes[class].file;
+        let (Some(declared), Some(method)) = (self.find_method(interface, name), self.find_method(class, name)) else {
+            return Err(self.unsupported("A method the class does not declare itself"));
+        };
+        let (wanted, given) = (self.signature(interface, declared)?, self.signature(class, method)?);
+        let held = |signature: &(Vec<Kind>, Option<Kind>)| {
+            let parameters: Vec<Type> = signature.0.iter().map(|kind| kind.0).collect();
+            (parameters, signature.1.map(|kind| kind.0))
+        };
+        if held(&wanted) != held(&given) {
+            return Err(self.unsupported("A method whose signature differs from its interface's"));
+        }
+
+        Ok(())
+    }
+
     /// The method the class declares by the name.
     fn find_method(&self, class: usize, name: &[u8]) -> Option<&'program Method<'program>> {
         let declared = self.classes.get(class)?;
 
-        declared.node.members.iter().find_map(|member| match member {
+        declared.members.iter().find_map(|member| match member {
             ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(name) => Some(method),
             _ => None,
         })
@@ -409,7 +504,9 @@ impl<'program> Front<'program> {
     }
 
     fn properties(&self, declared: usize) -> Result<Vec<Rc<Field<'program>>>, Unsupported> {
-        let node = self.classes[declared].node;
+        let Some(node) = self.classes[declared].class else {
+            return Err(self.unsupported("An object of an interface"));
+        };
         if node.extends.is_some() {
             return self.refuse(node, "A class that extends another");
         }
@@ -526,7 +623,7 @@ impl<'program> Front<'program> {
         if !body.unset.is_empty() {
             return Err(self.unsupported("A property the constructor may leave unset"));
         }
-        let mut full = self.classes[class].node.name.value.to_vec();
+        let mut full = self.classes[class].name.to_vec();
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
 
@@ -746,6 +843,12 @@ impl<'program> Front<'program> {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
             mir::Expression::New(class, ..) => Some(self.used.get(class.0)?.declared),
+            mir::Expression::Invoke(slot, ..) => {
+                let (interface, name) = self.slots.get(*slot)?.clone();
+                let method = self.find_method(interface, &name)?;
+
+                self.signature(interface, method).ok()?.1?.1
+            }
             mir::Expression::Call(function, _) => {
                 let (class, name) = self.called.get(function.0.checked_sub(self.first)?)?.clone();
                 let method = self.find_method(class, &name)?;
@@ -992,7 +1095,9 @@ impl<'program> Front<'program> {
         (kind, class): Kind,
     ) -> Result<mir::Expression, Unsupported> {
         let value = self.value_of(body, expression, kind)?;
-        if class.is_some() && self.class_of(body, &value) != class {
+        if let Some(wanted) = class
+            && self.class_of(body, &value).is_none_or(|found| !self.closure(found).contains(&wanted))
+        {
             return self.refuse(expression, "An object of another class than its place");
         }
 
@@ -1173,6 +1278,12 @@ impl<'program> Front<'program> {
         let ClassLikeMemberSelector::Identifier(name) = selector else {
             return self.refuse(expression, "A call of a computed method");
         };
+        if self.classes[class].class.is_none() {
+            let Some(object) = receiver else {
+                return self.refuse(expression, "A static call on an interface");
+            };
+            return self.invoke(body, expression, class, name.value, object, list.arguments.as_slice());
+        }
         let Some(method) = self.find_method(class, name.value) else {
             return self.refuse(expression, "A call of a method the class does not declare");
         };
@@ -1192,6 +1303,33 @@ impl<'program> Front<'program> {
     }
 
     /// The arguments of a call, then the default of each parameter the call leaves out.
+    /// A call of an interface's method, which the object's class picks.
+    fn invoke(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        interface: usize,
+        name: &[u8],
+        object: mir::Expression,
+        arguments: &[Argument<'_>],
+    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        let declaring = self.closure(interface).into_iter().find(|found| self.find_method(*found, name).is_some());
+        let Some((declaring, method)) = declaring.and_then(|found| Some((found, self.find_method(found, name)?)))
+        else {
+            return self.refuse(expression, "A call of a method the interface does not declare");
+        };
+        let (parameters, returns) = self.signature(declaring, method)?;
+        let passed = self.passed(body, expression, arguments, &parameters, Some((declaring, method)))?;
+        let place = self.slots.iter().position(|(at, called)| *at == declaring && called.eq_ignore_ascii_case(name));
+        let slot = place.unwrap_or_else(|| {
+            self.slots.push((declaring, name.to_vec()));
+            self.slots.len() - 1
+        });
+        let arguments = std::iter::once(object).chain(passed).collect();
+
+        Ok((mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments), returns))
+    }
+
     fn passed(
         &mut self,
         body: &mut Body,
