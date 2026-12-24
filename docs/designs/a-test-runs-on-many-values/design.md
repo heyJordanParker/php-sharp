@@ -16,7 +16,7 @@ The language owner, 12-24, on a law that also runs as a test:
 
 > just make sure it's fast, of course
 
-- 100 values of a plain method take 24 microseconds today, and `## Done when` holds the limit.
+- 100 values take 24 microseconds for a plain method and 16 ms for a SQLite database, and no value can hang the test. `## Done when` holds both limits.
 
 ## Related requests
 
@@ -53,7 +53,7 @@ A test with a parameter and no list runs on 100 values that meet its `when`. The
 - **They can** test a rule on values they didn't think of.
 - **They no longer** list values by hand, or write a loop that makes them up.
 - **Stays:** a test without a parameter, and one with `arguments`.
-- **They give up** nothing.
+- **They give up** a parameter with no range on a method that loops as often as its number says. The test then fails, and says to state the range.
 
 ## UX
 
@@ -77,11 +77,19 @@ public void halfIsLess(float price) when price > 0.0
 2. They decide that a price is never infinite, and write `when price > 0.0 && price.isFinite()`.
 3. The test passes. The next `sharp test` skips it, until an edit reaches it.
 
-He approved the test, its `when` and the line `fails for:` on 12-24.
+A method that loops as often as its number says can't be tried on the largest numbers. `anyCount(int count)` then fails at once:
+
+```text title="sharp test"
+✘ Test anyCount() recorded an issue at tests/Fees/CountTests.sharp:9: One value takes too long
+  still running after 1,000,000 steps for: count = 9223372036854775807
+  help: state the range it takes, as in `when count <= 1000`
+```
+
+He approved the test, its `when` and the line `fails for:` on 12-24. The second message is new, and it is what keeps the test fast, as he asked.
 
 ```diff title="sharp/mago/UX.md, a new section under Run the tests"
 +## Run a test on many values
-+Sees: a test with a parameter and no `arguments` runs on 100 values that meet its `when`, and counts as one test. When it fails, `sharp test` prints the failure and "fails for: price = Infinity", the smallest value it found, with each parameter by name. It exits 1, and the same value fails again on the next run.
++Sees: a test with a parameter and no `arguments` runs on 100 values that meet its `when`, and counts as one test. When it fails, `sharp test` prints the failure and "fails for: price = Infinity", the smallest value it found, with each parameter by name. It exits 1, and the same value fails again on the next run. A value whose run passes 1,000,000 steps fails the test as "still running after 1,000,000 steps for: count = 9223372036854775807", with the help to state a range.
 +Goes to: the line of the test.
 ```
 
@@ -105,7 +113,9 @@ sharp test
 - **The values, in this order.** First the plain ones: 0, 1, -1, the empty text, the empty list. Then the ends of each range `when` states, and the numbers and texts in the code the test reaches, each with its two neighbors. Then letters of other languages, the largest numbers, infinity and not-a-number. Then random ones.
 - **The same code gives the same values.** The random ones start from a hash of the test, so a failure comes back on the next run and on every machine. A skipped test stays correct for the same reason.
 - **A value is made to meet `when`,** where `when` compares a parameter with a constant. Any other condition is tried on each value, and a value that fails it is dropped.
-- **Speed.** Trying 1,000,000 prices in one test took 0.22 s more than trying one, on 0.24.170 and a Mac under a load of 16. So 100 values take 24 microseconds, beside the 50 a plain test takes. A test of a database takes 100 times what it takes once, and it is skipped when no edit reaches it.
+- **One value gets 1,000,000 steps.** A step is a call or one turn of a loop, which the native build already counts for a request's time limit. Steps are the same on every machine, and seconds aren't. Hypothesis fails a value after 200 ms for the same reason.
+- **Speed of a plain method.** Trying 1,000,000 prices in one test took 0.22 s more than trying one, on 0.24.170 and a Mac under a load of 16. So 100 values take 24 microseconds, beside the 50 a plain test takes.
+- **Speed of a database.** A test that creates a table, writes a row and reads it ran on 1,000 listed values. Each value had new services and a SQLite database of its own. It took 0.15 s more than on 100 values, under a load of 40. So 100 values take 16 ms, and 500 tries to make a failure smaller take 80 ms.
 
 The five questions:
 
@@ -241,6 +251,7 @@ The five questions:
 ```diff title="docs/spec.md, tests"
 +- **A test with parameters and no `arguments`** runs on 100 values of them that meet its `when`.
 +- **A parameter may be** an `int`, a `float`, a `bool`, a `string`, an enum, a `List`, a `Map`, a `Set`, a tuple, any of these that may be `null`, and a struct or a class whose public constructor takes only these. That constructor's own `when` is met. Any other type is a compile error at the parameter, which says to create the value inside the test.
++- **A value whose run passes 1,000,000 steps** fails the test, and the message says to state the range.
 +- **A condition that almost no value meets** fails the test: 1,000 values were tried and fewer than 100 met it. The message gives the count, and says to state a range, or to build the value in the test.
 +- **`when` on a test that takes no parameter** is a compile error.
 +- **A test whose every check the build can prove** is a compile error that writes the law, as today.
@@ -263,15 +274,19 @@ Unchanged.
 ### API
 
 ```diff
- - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `hash`, `url`, `clock`, `file`, `network` and `random`.
- - The values compiled code and these functions pass each other: `value` holds a `string`, a `List` and a closure, each one pointer to a counted object.
- - The functions compiled code calls: `console` writes a line to standard output, and `throw` ends the program with an exception.
+ - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `hash`, `url`, `clock`, `file`, `network`, `random`, `version` and `array`.
+ - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
+ - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object.
+ - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other.
+ - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
+ - A native web program links `web`, which holds the library and the server, and calls `sharp_serve` with the function that answers a request.
 +- The values a test or a law is tried on: `values` makes a value of a type, the plainest first, and makes a value smaller.
 ```
 
 ### Depends on
 
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.
+- tokio, h2 and rustls, which the server runs on.
 
 ## Related work
 
@@ -303,13 +318,15 @@ It starts when `sharp test` runs in the native build, so nothing is written twic
 - **Values:** for each type, 10,000 values meet a condition with a range, and two runs give the same ones.
 - **A failure made smaller:** `cents <= 700` fails for 701, and `name.length() < 3` fails for "aaa".
 - **`sharp test`:** the case above prints `price = Infinity`, and passes with the second condition.
+- **A long value:** `anyCount(int count)` on a method that loops `count` times fails with the message above, and passes with `when count <= 1000`.
 
 ## Done when
 
 - The two versions of the test under `## UX` print what stands there.
-- 1,000 such tests of a plain method take at most 0.1 s more than 1,000 plain tests, by `benchmark/speed.php`.
+- `benchmark/speed.php` holds three limits: 1,000 such tests of a plain method take at most 0.1 s more than 1,000 plain tests, one of a SQLite database takes at most 20 ms, and `anyCount` without a range fails within 0.1 s.
 - A project without such a test runs its tests in the same time as before.
 
 ## Revisions
 
+- 2: a limit for one value, and the time of a database.
 - 1: the first.
