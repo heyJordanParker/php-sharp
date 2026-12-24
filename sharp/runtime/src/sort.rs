@@ -94,6 +94,7 @@ fn long(value: &Mixed) -> i64 {
         Mixed::String(_) => double(value) as i64,
         Mixed::Array(array) => i64::from(!array.is_empty()),
         Mixed::Object(_) => 1,
+        Mixed::Resource(resource) => resource.id(),
     }
 }
 
@@ -169,6 +170,7 @@ fn double(value: &Mixed) -> f64 {
         }
         Mixed::Array(array) => f64::from(u8::from(!array.is_empty())),
         Mixed::Object(_) => 1.0,
+        Mixed::Resource(resource) => resource.id() as f64,
     }
 }
 
