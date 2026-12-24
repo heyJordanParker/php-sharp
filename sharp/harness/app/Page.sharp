@@ -1,7 +1,0 @@
-namespace App;
-
-public class Page : DatabaseEntity, HasDesign
-{
-    public List<string> claims { get; set; } = [];
-    public string designColumn => "design";
-}
