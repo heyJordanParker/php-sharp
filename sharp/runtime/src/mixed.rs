@@ -791,6 +791,13 @@ impl Array {
         }
     }
 
+    pub(crate) fn listed(&self) -> Option<&[Mixed]> {
+        match self.store() {
+            Store::List(values) => Some(values),
+            Store::Table(_) => None,
+        }
+    }
+
     /// The key `$array[] =` takes next, which a sort keeps.
     pub(crate) fn next_key(&self) -> Option<i64> {
         match self.store() {
