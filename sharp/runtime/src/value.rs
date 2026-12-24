@@ -23,6 +23,7 @@ use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
+use crate::mixed::Mixed;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
