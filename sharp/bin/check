@@ -1991,34 +1991,46 @@ land_fixture() {
   git -C "$folder/tree" commit -q -m "release: 0.1.0" -m "Version: 0.1.0"
   git -C "$folder/tree" remote add origin "file://$folder/origin.git"
   git -C "$folder/tree" push -q origin HEAD:refs/heads/master
-  # The release a land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
-  # call of gh is logged, so a test counts the downloads.
+  # The release pre-land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
+  # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  "release download"*)\n    while [ $# -gt 0 ]; do case $1 in --dir) dir=$2 ;; --pattern) pattern=$2 ;; esac; shift; done\n    name=${pattern%%.tar.gz}\n    mkdir -p "$dir/$name/bin"\n    cp "$(dirname "$0")/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$dir/$pattern" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
-  chmod +x "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
+  chmod +x "$folder/bin/gh" "$folder/bin/curl"
+}
+# sharp/bin/check pre-land in the fixture's tree, with the steps that read the whole repository left out.
+pre_land_in() {
+  local folder=$1
+  (
+    root="$folder/tree"
+    PATH="$folder/bin:$PATH"
+    gate_passed=true
+    generated_without_build_output() { :; }
+    no_crate_version() { :; }
+    no_build_id_below_root() { :; }
+    workspace_hack() { :; }
+    gate_pre_land 2>&1
+  )
 }
 land_in() {
   local folder=$1 thread=$2 title=$3
   (cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
     GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land "$thread" "$title" 2>&1)
 }
-# sharp/bin/land, on a commit whose Rust cargo fmt would change, refuses before it pushes and names the command that
-# formats the tree, since MAGO_CHECKS' format check would cancel the land run after its other jobs started (#3103).
-land_refuses_unformatted_rust() {
+# sharp/bin/check pre-land, on a commit whose Rust cargo fmt would change, writes no note, so sharp/bin/land refuses it,
+# and names the command that formats the tree.
+pre_land_refuses_unformatted_rust() {
   local folder="$TMPDIR/land-format" printed
   land_fixture "$folder"
   printf 'pub fn two( ) -> i32 { 2 }\n' >> "$folder/tree/sharp/mago/src/lib.rs"
-  git -C "$folder/tree" -c user.name=check -c user.email=check@example.com commit -q -am "chore: an unformatted function"
-  if printed="$(land_in "$folder" format "chore: two")"; then
-    echo "sharp/bin/land landed a commit whose Rust isn't formatted, and printed: $printed" >&2
-    return 1
-  fi
-  if [[ -n $(git -C "$folder/tree" ls-remote --heads origin refs/heads/land/format) ]]; then
-    echo "sharp/bin/land pushed land/format before it refused a commit whose Rust isn't formatted." >&2
+  git -C "$folder/tree" commit -q -am "chore: an unformatted function"
+  printed="$(pre_land_in "$folder")"
+  if git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+    echo "sharp/bin/check pre-land noted a commit whose Rust isn't formatted, and printed: $printed" >&2
     return 1
   fi
   if [[ $printed != *"(cd sharp/mago && cargo fmt --all)"* ]]; then
-    echo "sharp/bin/land refused a commit whose Rust isn't formatted without naming the command that formats it: $printed" >&2
+    echo "sharp/bin/check pre-land refused a commit whose Rust isn't formatted without naming the command that formats it: $printed" >&2
     return 1
   fi
 }
@@ -2268,7 +2280,7 @@ pre_land_notes_only_the_commit_it_checked() {
     echo "sharp/bin/check pre-land passed on a clean tree and wrote no note." >&2
     return 1
   fi
-  for change in 'echo >> "$root/sharp/mago/src/lib.rs"' 'echo > "$root/new"' \
+  for change in 'echo "// changed" >> "$root/sharp/mago/src/lib.rs"' 'echo > "$root/new"' \
     'git -C "$root" commit -q --allow-empty -m "chore: meanwhile"' 'return 1'; do
     git -C "$root" commit -q --allow-empty -m "chore: unchecked"
     checked=$(git -C "$root" rev-parse HEAD)
@@ -2282,60 +2294,54 @@ pre_land_notes_only_the_commit_it_checked() {
     git -C "$root" add -A
   done
 }
-# sharp/bin/land refuses a commit with a .sharp file the latest release's `sharp format` would change, before it pushes
-# and before MAGO_CHECKS' format check fails the land run after its other jobs started, and names the file and the command
-# that formats it. It downloads that release once per version, and a land with no .sharp change runs no formatter.
-land_refuses_unformatted_sharp() {
+# sharp/bin/check pre-land writes no note on a commit with a .sharp file the latest release's `sharp format` would change,
+# and names the file and the command that formats it. It downloads that release once per version, and a commit with no
+# .sharp change runs no formatter.
+pre_land_refuses_unformatted_sharp() {
   local folder="$TMPDIR/land-sharp" printed
   local -x XDG_CACHE_HOME="$folder/cache"
   land_fixture "$folder"
   printf 'a note\n' > "$folder/tree/note.txt"
   git -C "$folder/tree" add note.txt
   git -C "$folder/tree" commit -q -m "docs: a note"
-  note_passed "$folder" note
-  if ! printed="$(land_in "$folder" note "docs: a note")"; then
-    echo "sharp/bin/land refused a commit with no .sharp file: $printed" >&2
+  printed="$(pre_land_in "$folder")"
+  if ! git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+    echo "sharp/bin/check pre-land refused a commit with no .sharp file: $printed" >&2
     return 1
   fi
-  if [[ -e $folder/cache/php-sharp || -f $folder/bin/gh.log && $(grep -c '^release download' "$folder/bin/gh.log") != 0 ]]; then
-    echo "sharp/bin/land downloaded a release for a commit with no .sharp file." >&2
+  if [[ -e $folder/cache/php-sharp || -e $folder/bin/curl.log ]]; then
+    echo "sharp/bin/check pre-land asked for a release for a commit with no .sharp file." >&2
     return 1
   fi
-  git -C "$folder/tree" push -q origin --delete land/note
-  # An older release's folder, which the land removes once the current release is in place, as rustup removes the
+  # An older release's folder, which pre-land removes once the current release is in place, as rustup removes the
   # toolchain an update replaces.
-  mkdir -p "$folder/cache/php-sharp/0.0.9/bin"
+  mkdir -p "$folder/cache/php-sharp/release/0.0.9/bin"
   mkdir -p "$folder/tree/app"
   printf 'UNFORMATTED\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" add app/One.sharp
   git -C "$folder/tree" commit -q -m "chore: an unformatted file"
-  if printed="$(land_in "$folder" unformatted "chore: one")"; then
-    echo "sharp/bin/land landed a commit whose .sharp file isn't formatted, and printed: $printed" >&2
-    return 1
-  fi
-  if [[ -n $(git -C "$folder/tree" ls-remote --heads origin refs/heads/land/unformatted) ]]; then
-    echo "sharp/bin/land pushed land/unformatted before it refused a commit whose .sharp file isn't formatted." >&2
+  printed="$(pre_land_in "$folder")"
+  if git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+    echo "sharp/bin/check pre-land noted a commit whose .sharp file isn't formatted, and printed: $printed" >&2
     return 1
   fi
   if [[ $printed != *"app/One.sharp"* || $printed != *"bin/sharp"*" format "* ]]; then
-    echo "sharp/bin/land refused a .sharp file that isn't formatted without naming the file and the command that formats it: $printed" >&2
+    echo "sharp/bin/check pre-land refused a .sharp file that isn't formatted without naming the file and the command that formats it: $printed" >&2
     return 1
   fi
   printf 'formatted\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" commit -q -am "chore: a formatted file"
-  # The branch still holds the first land's release commit, which the rebase drops.
-  git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
-  note_passed "$folder" formatted
-  if ! printed="$(land_in "$folder" formatted "chore: one")"; then
-    echo "sharp/bin/land refused a commit whose .sharp file is formatted: $printed" >&2
+  printed="$(pre_land_in "$folder")"
+  if ! git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+    echo "sharp/bin/check pre-land refused a commit whose .sharp file is formatted: $printed" >&2
     return 1
   fi
-  if [[ $(ls "$folder/cache/php-sharp") != 0.1.0 ]]; then
-    echo "sharp/bin/land kept more than the current release under php-sharp: $(ls -A "$folder/cache/php-sharp")" >&2
+  if [[ $(ls "$folder/cache/php-sharp/release") != 0.1.0 ]]; then
+    echo "sharp/bin/check pre-land kept more than the current release: $(ls -A "$folder/cache/php-sharp/release")" >&2
     return 1
   fi
-  if [[ $(grep -c '^release download' "$folder/bin/gh.log") != 1 ]]; then
-    echo "sharp/bin/land didn't download the release exactly once for two lands: $(grep '^release download' "$folder/bin/gh.log")" >&2
+  if [[ $(grep -c '/releases/download/' "$folder/bin/curl.log") != 1 ]]; then
+    echo "sharp/bin/check pre-land didn't download the release exactly once for two checks: $(cat "$folder/bin/curl.log")" >&2
     return 1
   fi
 }
@@ -2361,14 +2367,14 @@ gate_mago_checks() {
   step no_wall_time_in_tests
   step unchanged_by php scripts/regen-sdk-node-kinds.php
   step rustup run "$rust" cargo fmt --all -- --check
-  step land_refuses_unformatted_rust
+  step pre_land_refuses_unformatted_rust
   step land_refuses_a_commit_with_no_note
   step land_refuses_what_spec_guard_refuses
   step land_refuses_while_a_run_is_ahead
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked
-  step land_refuses_unformatted_sharp
+  step pre_land_refuses_unformatted_sharp
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
@@ -2531,14 +2537,73 @@ clean_commit() {
   [[ -n $(git -C "$root" status --porcelain) ]] || git -C "$root" rev-parse HEAD
 }
 
+# MAGO_CHECKS' format check cancels a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
+rust_is_formatted() {
+  cd "$root/sharp/mago"
+  if ! cargo fmt --all -- --check --files-with-diff >&2; then
+    echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would cancel the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
+    return 1
+  fi
+}
+
+# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the formatter of the latest published
+# release runs on the .sharp files this branch changes. That release is downloaded once per version into
+# ~/.cache/php-sharp/release/<version>, and only the one in use stays, since one unpacks to 252 MB.
+sharp_files_are_formatted() {
+  local file latest version target released staging archive
+  local -a sharp_files=()
+  cd "$root"
+  while IFS= read -r -d '' file; do
+    sharp_files+=("$file")
+  done < <(git diff --name-only -z --diff-filter=d origin/master...HEAD -- '*.sharp')
+  if ((${#sharp_files[@]} == 0)); then
+    return 0
+  fi
+  latest=$(sharp/bin/network curl -fsS -o /dev/null -w '%{redirect_url}' https://github.com/heyJordanParker/php-sharp/releases/latest)
+  version=${latest##*/v}
+  if [[ -z $version ]]; then
+    echo "No published release of sharp was found, so pre-land can't check that its .sharp files are formatted." >&2
+    return 1
+  fi
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) target=aarch64-apple-darwin ;;
+    Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
+    Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+    *)
+      echo "No published sharp runs on $(uname -sm), so pre-land can't check that its .sharp files are formatted." >&2
+      return 1
+      ;;
+  esac
+  released="${XDG_CACHE_HOME:-$HOME/.cache}/php-sharp/release/$version"
+  if [[ ! -x $released/bin/sharp ]]; then
+    mkdir -p "$(dirname "$released")"
+    staging=$(mktemp -d "$released.XXXXXX")
+    archive="sharp-$version-$target.tar.gz"
+    sharp/bin/network curl -fsSL -o "$staging/$archive" \
+      "https://github.com/heyJordanParker/php-sharp/releases/download/v$version/$archive"
+    tar -xzf "$staging/$archive" -C "$staging" --strip-components 1
+    rm -f "$staging/$archive"
+    mv "$staging" "$released" 2> /dev/null || rm -rf "$staging"
+  fi
+  find "$(dirname "$released")" -mindepth 1 -maxdepth 1 ! -path "$released" -exec rm -rf {} +
+  if ! "$released/bin/sharp" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
+    echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
+    printf '  %s\n' "${sharp_files[@]}" >&2
+    echo "Run $released/bin/sharp format ${sharp_files[*]}, commit, and run sharp/bin/check pre-land again." >&2
+    return 1
+  fi
+}
+
 # What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
-# whose generated files, lockfiles or workspace-hack crate differ from what their generators write fails the same step of
-# the land run 15 minutes after every job started (50568519817, 50575511091, 50579583270, 50577104466). A pass is kept
-# as Gerrit's review notes keep a vote, a Git note on the commit in refs/notes/review, which the land fetches. It is
-# true of that commit alone, so it is written only when the tree was that commit at the start and at the end.
+# whose formatting, generated files, lockfiles or workspace-hack crate differ from what their generators write fails the
+# same step of the land run minutes after every job started. A pass is kept as Gerrit's review notes keep a vote, a Git
+# note on the commit in refs/notes/review, which the land fetches. It is true of that commit alone, so it is written only
+# when the tree was that commit at the start and at the end.
 gate_pre_land() {
   local started
   started="$(clean_commit)"
+  step rust_is_formatted
+  step sharp_files_are_formatted
   generated_without_build_output
   cd "$root/sharp/mago"
   # The two steps of mago-checks that only read text.

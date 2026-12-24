@@ -41,7 +41,7 @@ A landing whose land run counted a rise in `SPEED` or the request bench opens on
 
 A release is a step of its own, as GitLab Flow deploys to production when a person starts it: finished work collects on master, and users get it when the maintainer releases it. Each release is a thread of its own that lists the threads it ships.
 
-**When a release starts.** Once a day, and at once when a bug stops a project and its fix is on master, or when a builder needs the new `sharp format`, which `sharp/bin/land` takes from the newest release.
+**When a release starts.** Once a day, and at once when a bug stops a project and its fix is on master, or when a builder needs the new `sharp format`, which `sharp/bin/check pre-land` takes from the newest release.
 
 **What it holds.** The newest commit of master where every thread between `production` and it is done. A newer commit that isn't verified waits for the next release. When a bug stops a project, its fix is verified first and ships at once, with the changes pushed before it, which must be done too. One that can't be verified quickly is reverted on master, and the fix doesn't wait for it.
 
