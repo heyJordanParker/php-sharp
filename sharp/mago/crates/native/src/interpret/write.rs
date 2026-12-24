@@ -10,6 +10,7 @@ use crate::interpret::Register;
 use crate::interpret::Slot;
 use crate::interpret::Written;
 use crate::mir::Binary;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Local;
@@ -25,13 +26,17 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let functions =
         program.functions.iter().map(|function| code(program, function, &mut texts)).collect::<Result<_, _>>()?;
 
-    Ok(Written { functions, texts })
+    let methods = program.classes.iter();
+    let methods =
+        methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
+
+    Ok(Written { functions, methods: methods.collect(), texts })
 }
 
 fn file(kind: Type) -> Result<File, String> {
     match kind {
         Type::Int | Type::Float | Type::Bool => Ok(File::Word),
-        Type::Text | Type::Array | Type::Mixed => Ok(File::Value),
+        Type::Text | Type::Array | Type::Mixed | Type::Object => Ok(File::Value),
         _ => Err(format!("A value of the type {kind:?} is not interpreted yet")),
     }
 }
@@ -153,7 +158,12 @@ impl Writer<'_> {
             | Expression::ArrayGet(..)
             | Expression::Boxed(..)
             | Expression::Mixed(..)
-            | Expression::Checked(..) => File::Value,
+            | Expression::Checked(..)
+            | Expression::New(..)
+            | Expression::Allocate(_)
+            | Expression::Initialize(..) => File::Value,
+            Expression::Field(_, class, at) | Expression::SetField(_, class, at, _) => file(self.field(*class, *at)?)?,
+            Expression::Invoke(_, returns, _) => returns.map_or(Ok(File::Word), file)?,
             Expression::Null(kind) => file(*kind)?,
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
@@ -167,6 +177,76 @@ impl Writer<'_> {
             }
             _ => File::Word,
         })
+    }
+
+    fn field(&self, class: ClassId, at: usize) -> Result<Type, String> {
+        let class = self.program.classes.get(class.0).ok_or("A class the program does not have")?;
+
+        class.fields.get(at).copied().ok_or_else(|| "A field the class does not have".to_owned())
+    }
+
+    fn allocate(&mut self, class: ClassId, to: Register) -> Result<(), String> {
+        let fields = self.program.classes.get(class.0).ok_or("A class the program does not have")?.fields.len();
+        let fields = advance(0, fields)?;
+        self.instructions.push(Instruction::New { to, class: class.0 as u32, fields });
+
+        Ok(())
+    }
+
+    /// Writes the value to the object's field, which holds it as a value of any type.
+    fn set_field(&mut self, object: Register, class: ClassId, at: usize, value: &Expression) -> Result<(), String> {
+        let kind = self.field(class, at)?;
+        let from = self.operand(value)?;
+        let from = match kind {
+            Type::Int | Type::Float | Type::Bool => {
+                let held = self.take(File::Value)?;
+                self.instructions.push(match kind {
+                    Type::Bool => Instruction::BoxBool { to: held, from },
+                    Type::Float => Instruction::BoxFloat { to: held, from },
+                    _ => Instruction::Box { to: held, from },
+                });
+                held
+            }
+            _ => from,
+        };
+        self.instructions.push(Instruction::SetField { object, at: advance(0, at)?, from });
+
+        Ok(())
+    }
+
+    fn get_field(&mut self, object: Register, class: ClassId, at: usize, to: Register) -> Result<(), String> {
+        let kind = self.field(class, at)?;
+        let at = advance(0, at)?;
+        if file(kind)? == File::Value {
+            self.instructions.push(Instruction::Field { to, object, at });
+
+            return Ok(());
+        }
+        let held = self.take(File::Value)?;
+        self.instructions.push(Instruction::Field { to: held, object, at });
+        self.instructions.push(match kind {
+            Type::Bool => Instruction::CastBool { to, from: held },
+            Type::Float => Instruction::CastFloat { to, from: held },
+            _ => Instruction::CastInt { to, from: held },
+        });
+
+        Ok(())
+    }
+
+    /// Writes the arguments to the registers past every one taken, which become the callee's first, in the order of
+    /// their files, as its parameters are.
+    fn arguments(&mut self, arguments: &[(File, &Expression)]) -> Result<[Register; 2], String> {
+        let count = |file| arguments.iter().filter(|argument| argument.0 == file).count();
+        let words = self.reserve(File::Word, count(File::Word))?;
+        let values = self.reserve(File::Value, count(File::Value))?;
+        let mut next = [words, values];
+        for (file, argument) in arguments {
+            let at = next[*file as usize];
+            next[*file as usize] = advance(at, 1)?;
+            self.write_to(argument, Slot { file: *file, at })?;
+        }
+
+        Ok([words, values])
     }
 
     fn here(&self) -> u32 {
@@ -549,19 +629,66 @@ impl Writer<'_> {
                 self.land(&[after], self.here());
             }
             Expression::Call(function, arguments) => {
-                // The arguments go in the registers past every one taken, which become the callee's first.
                 let callee = self.program.functions.get(function.0).ok_or("A call of no function")?;
                 let (parameters, _) = slots(callee)?;
                 let parameters = parameters.get(..arguments.len()).ok_or("A call with too many arguments")?;
+                let files = parameters.iter().map(|slot| slot.file);
+                let [words, values] = self.arguments(&files.zip(arguments).collect::<Vec<_>>())?;
+                let function = function.0 as u32;
+                self.instructions.push(Instruction::Call { function, words, values, to: into });
+            }
+            Expression::Invoke(slot, _, arguments) => {
+                let mut files = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    files.push((self.file_of(argument)?, argument));
+                }
+                let [words, values] = self.arguments(&files)?;
+                // The object is the first argument, so the callee's first value.
+                let (slot, object) = (advance(0, *slot)?, values);
+                self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
+            }
+            Expression::Allocate(class) => self.allocate(*class, to)?,
+            Expression::New(class, constructor, arguments) => {
+                // The object is made apart, since an argument may read the local it goes to.
+                let object = self.take(File::Value)?;
+                self.allocate(*class, object)?;
+                let callee = self.program.functions.get(constructor.0).ok_or("A call of no function")?;
+                let (parameters, _) = slots(callee)?;
+                let parameters = parameters.get(1..=arguments.len()).ok_or("A call with too many arguments")?;
                 let count = |file| parameters.iter().filter(|slot| slot.file == file).count();
                 let words = self.reserve(File::Word, count(File::Word))?;
-                let values = self.reserve(File::Value, count(File::Value))?;
+                let values = self.reserve(File::Value, count(File::Value) + 1)?;
+                self.instructions.push(Instruction::CopyValue { to: values, from: object });
                 for (argument, parameter) in arguments.iter().zip(parameters) {
                     let first = if parameter.file == File::Word { words } else { values };
                     self.write_to(argument, Slot { file: parameter.file, at: first + parameter.at })?;
                 }
-                let function = function.0 as u32;
-                self.instructions.push(Instruction::Call { function, words, values, to: into });
+                let gives = callee.returns.map_or(Ok(File::Word), file)?;
+                let unused = Slot { file: gives, at: self.take(gives)? };
+                let function = constructor.0 as u32;
+                self.instructions.push(Instruction::Call { function, words, values, to: unused });
+                self.copy(into, object);
+            }
+            Expression::Field(object, class, at) => {
+                let object = self.operand(object)?;
+                self.get_field(object, *class, *at, to)?;
+            }
+            Expression::SetField(object, class, at, value) => {
+                let object = self.first_operand(object, value)?;
+                self.set_field(object, *class, *at, value)?;
+                self.get_field(object, *class, *at, to)?;
+            }
+            Expression::Initialize(object, class, values) => {
+                let held = self.take(File::Value)?;
+                self.write_to(object, Slot { file: File::Value, at: held })?;
+                for (at, value) in values {
+                    self.set_field(held, *class, *at, value)?;
+                }
+                self.copy(into, held);
+            }
+            Expression::IsNull(value) if self.file_of(value)? == File::Value => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::IsNull { to, from });
             }
             Expression::Join(parts) => {
                 let first = self.reserve(File::Value, parts.len())?;
