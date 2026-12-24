@@ -105,7 +105,7 @@ fn a_call_on_an_unknown_type_is_listed_apart_and_a_property_lists_its_reads_and_
     write(
         project.path(),
         "app/Shop/Cart.sharp",
-        "namespace App.Shop;\n\npublic class Cart\n{\n    public int count;\n\n    public int add(Ordr order)\n    \
+        "namespace App.Shop;\n\npublic class Cart\n{\n    public int count;\n\n    public int add(Basket order)\n    \
          {\n        const sum = order.total(\"EUR\");\n        this.count = this.count + 1;\n        \
          return this.count;\n    }\n}\n",
     );
