@@ -5678,7 +5678,12 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
-        if let Some(Expression::GenericClass(_)) = object {
+        // Only a generic class of the program has code of its own for each set of type arguments.
+        if let Some(object @ Expression::GenericClass(_)) = object
+            && !self.class_of(body, object).is_some_and(|instance| {
+                body.tables.templates.get(&instance.class).is_some_and(|template| !template.type_parameters.is_empty())
+            })
+        {
             return self.refuse(expression, "A call on a type with type arguments, as `List<int>.parse(…)`,");
         }
         let tables = body.tables;
