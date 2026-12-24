@@ -623,7 +623,7 @@ fn compiled_consumer(
     incremental.analyze().expect("body return analysis should succeed");
 
     let inputs = std::sync::Mutex::new(Vec::new());
-    let ((compiled, _), _) = incremental
+    let (compiled, _) = incremental
         .compile(
             Folder {
                 last: CompiledFiles::default(),
@@ -631,7 +631,6 @@ fn compiled_consumer(
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
             },
-            None,
             |path| {
                 inputs.lock().unwrap().push(String::from_utf8_lossy(path).into_owned());
                 Ok(None)
@@ -689,7 +688,7 @@ fn compiled_keeping(
     previous: &BTreeMap<FileId, Vec<u8>>,
 ) -> (BTreeMap<FileId, Vec<u8>>, CompiledFiles, Vec<String>) {
     let inputs = std::sync::Mutex::new(Vec::new());
-    let ((compiled, kept), _) = incremental
+    let (compiled, kept) = incremental
         .compile(
             Folder {
                 last,
@@ -697,7 +696,6 @@ fn compiled_keeping(
                 intact: &mut |_| false,
                 write: &|_, bytes| bytes,
             },
-            None,
             |path| {
                 inputs.lock().unwrap().push(String::from_utf8_lossy(path).into_owned());
                 Ok(None)
