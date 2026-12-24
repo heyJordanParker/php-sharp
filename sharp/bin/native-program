@@ -101,15 +101,15 @@ cat > ../natives/app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Internal;
-
 extern Internal.processorCount uses none;
+extern Internal.text uses none;
 
 public class Commands
 {
     public void main()
     {
         List<int> one = [0];
-        int past = one[Internal.processorCount()];
+        int past = one[Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0];
     }
 }
 SHARP
