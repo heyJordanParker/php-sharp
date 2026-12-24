@@ -4060,7 +4060,16 @@ impl<'program> Front<'program, '_> {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
             // `+` joins two `string`s.
-            Type::Text => matches!(operator, mir::Binary::Add | mir::Binary::Equal | mir::Binary::NotEqual),
+            Type::Text => matches!(
+                operator,
+                mir::Binary::Add
+                    | mir::Binary::Equal
+                    | mir::Binary::NotEqual
+                    | mir::Binary::Less
+                    | mir::Binary::LessOrEqual
+                    | mir::Binary::Greater
+                    | mir::Binary::GreaterOrEqual
+            ),
         };
         if !compiled {
             return self.refuse(expression, "This operator on these values");
