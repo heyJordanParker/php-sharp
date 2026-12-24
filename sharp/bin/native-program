@@ -57,6 +57,35 @@ if [[ $output != "Hello from cli." ]]; then
 fi
 echo "The native program printed: $output"
 
+# The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(
+            `root ${(int) Math.sqrt(1764.0)}, power ${(int) Math.pow(2.0, 10.0)}, angle ${(int) (Math.atan2(1.0, 1.0) * 1000.0)}`,
+        );
+    }
+}
+SHARP
+"$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$("$project/program")"
+if [[ $output != "root 42, power 1024, angle 785" ]]; then
+  echo "The native program of the standard library printed: $output" >&2
+  exit 1
+fi
+echo "The native program of the standard library ran as expected."
+
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -96,9 +125,6 @@ public class Commands
         let whole = (int) (half * 4);
         this.console.writeLine(`whole ${whole}, quotient ${-7 / 2}, remainder ${-7 % 2}`);
         this.console.writeLine(`bits ${(1 << 4 | 3) & ~1 ^ 5}, shifted ${-16 >> 2}, past ${1 << 64}`);
-        this.console.writeLine(
-            `root ${(int) global.sqrt(1764.0)}, pi ${(int) (global.M_PI * 1000.0)}, round ${(int) global.round(2.5, 0)}`,
-        );
 
         let larger = sum > factorial ? sum : factorial;
         let held = turns++;
@@ -728,7 +754,6 @@ sum 25
 factorial 120, turns 3, n 1
 whole 14, quotient -3, remainder -1
 bits 23, shifted -4, past 0
-root 42, pi 3141, round 3
 larger 120, held 3, turns 4, gcd 12
 tally 999999999999
 area 29
