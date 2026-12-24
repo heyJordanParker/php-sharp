@@ -62,11 +62,13 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
         class: None,
         parent: None,
         enumeration: None,
+        traits: Vec::new(),
     });
 
     let mut front = Front {
         file: FILE,
         class: top,
+        text: top,
         classes,
         names,
         newlines,
