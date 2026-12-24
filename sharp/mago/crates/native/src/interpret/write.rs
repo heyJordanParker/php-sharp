@@ -34,6 +34,11 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts })
 }
 
+/// The register of the values file each of a function's locals is, for one that holds a value of any type.
+pub(super) fn registers(function: &Function) -> Result<Vec<Register>, String> {
+    Ok(slots(function)?.0.iter().map(|slot| slot.at).collect())
+}
+
 fn file(kind: Type) -> Result<File, String> {
     match kind {
         Type::Int | Type::Float | Type::Bool => Ok(File::Word),
