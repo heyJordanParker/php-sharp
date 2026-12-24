@@ -109,3 +109,19 @@ fn a_call_of_a_runtime_function_gives_its_value() -> Result<(), Box<dyn std::err
 
     Ok(())
 }
+
+#[test]
+fn a_runtime_function_reads_a_string_and_gives_a_new_one() -> Result<(), Box<dyn std::error::Error>> {
+    let text = Expression::Text(b"php".to_vec());
+    let raised = Expression::Runtime("sharp_strtoupper", Type::Text, vec![text]);
+    let length = Expression::Runtime("sharp_strlen", Type::Int, vec![raised.clone()]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(raised)]), Statement::Return(Some(length))], Vec::new());
+
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "PHP\n");
+    assert_eq!(output.status.code(), Some(3));
+
+    Ok(())
+}
