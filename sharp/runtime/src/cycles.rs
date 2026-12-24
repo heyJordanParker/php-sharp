@@ -73,10 +73,14 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
-    let roots = ROOTS.with_borrow_mut(|roots| {
+    // A thread that ends lets go of its arrays after its roots are gone.
+    let Ok(roots) = ROOTS.try_with(|roots| {
+        let mut roots = roots.borrow_mut();
         roots.insert(object);
         roots.len()
-    });
+    }) else {
+        return;
+    };
     if roots >= ROOTS_COLLECTED_AT && !DISABLED.get() {
         gc_collect_cycles();
     }
@@ -146,7 +150,8 @@ pub fn gc_status() -> Array {
 /// Forgets `object`, which is about to be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
-    ROOTS.with_borrow_mut(|roots| roots.remove(&object));
+    // As above: with the roots gone, there is nothing to forget.
+    let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
 
 /// Frees what the roots reach and nothing else holds.
@@ -267,4 +272,82 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
     }
 
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+
+    use super::Each;
+    use super::Visit;
+    use super::gc_collect_cycles;
+    use crate::mixed::Array;
+    use crate::mixed::Mixed;
+    use crate::value;
+    use crate::value::Body;
+    use crate::value::Header;
+    use crate::value::Key;
+    use crate::value::Reference;
+    use crate::value::Text;
+
+    thread_local! {
+        static LIVE: Cell<i64> = const { Cell::new(0) };
+    }
+
+    struct Parent {
+        children: Array,
+    }
+
+    impl Body for Parent {
+        const VISIT: Option<Visit> = Some(visit_parent);
+    }
+
+    impl Drop for Parent {
+        fn drop(&mut self) {
+            LIVE.set(LIVE.get() - 1);
+        }
+    }
+
+    unsafe extern "C" fn visit_parent(object: NonNull<Header>, each: Each, context: *mut c_void) {
+        // SAFETY: only a `Parent` has this visit in its table.
+        let parent = unsafe { value::body_of::<Parent>(object) };
+        // SAFETY: an `Array` is one pointer.
+        unsafe { each(std::ptr::from_mut(&mut parent.children).cast(), context) };
+    }
+
+    /// An object whose array holds it, as a parent that lists its children is held by each of them.
+    fn cycle(listed: bool) {
+        LIVE.set(LIVE.get() + 1);
+        let parent = Reference::new(Parent { children: Array::new() });
+        let mut children = Array::new();
+        if listed {
+            children.push(Mixed::Object(parent.clone()));
+        } else {
+            let mut nested = Array::new();
+            nested.push(Mixed::Object(parent.clone()));
+            children.insert(Key::Text(Text::new(b"child".to_vec())), Mixed::Array(nested));
+        }
+        // SAFETY: the object is a `Parent`, which nothing reads now.
+        let object = unsafe { NonNull::new_unchecked(parent.object().cast_mut().cast()) };
+        // SAFETY: as above.
+        let held = unsafe { value::body_of::<Parent>(object) };
+        held.children = children;
+        drop(parent);
+    }
+
+    const CYCLES: u32 = 100_000;
+
+    #[test]
+    fn cycles_through_arrays_are_freed_as_they_are_made() {
+        let mut most = 0;
+        for at in 0..CYCLES {
+            cycle(at % 2 == 0);
+            most = most.max(LIVE.get());
+        }
+        gc_collect_cycles();
+        assert_eq!(LIVE.get(), 0);
+        assert!(most <= 20_000, "{most} objects were live at once");
+    }
 }

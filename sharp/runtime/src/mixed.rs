@@ -1,13 +1,19 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
 use std::cmp::Ordering;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::cycles::Each;
+use crate::cycles::Visit;
 use crate::number;
+use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
+use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::Reference;
@@ -327,7 +333,30 @@ enum Store {
     Table(Keyed),
 }
 
-impl Body for Store {}
+impl Body for Store {
+    const VISIT: Option<Visit> = Some(visit_store);
+}
+
+/// Visits each array and object a list holds, or the table that holds the entries.
+unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    let slot = |held: &mut Reference| std::ptr::from_mut(held).cast::<*mut Header>();
+    // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
+    match unsafe { value::body_of::<Store>(object) } {
+        Store::List(values) => {
+            for value in values {
+                let held = match value {
+                    Mixed::Array(array) => slot(&mut array.0),
+                    Mixed::Object(object) => slot(object),
+                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) => continue,
+                };
+                // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
+                unsafe { each(held, context) };
+            }
+        }
+        // SAFETY: as above, with the table's one pointer.
+        Store::Table(table) => unsafe { each(std::ptr::from_mut(table).cast(), context) },
+    }
+}
 
 impl Default for Array {
     fn default() -> Self {
@@ -430,7 +459,7 @@ impl Array {
             && at <= values.len()
         {
             match values.get_mut(at) {
-                Some(held) => *held = value,
+                Some(held) => drop(std::mem::replace(held, value)),
                 None => values.push(value),
             }
             return;

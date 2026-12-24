@@ -67,6 +67,16 @@ impl<T: Body> Object<T> {
     }
 }
 
+/// The body of the object at `object`, for the collector to visit.
+///
+/// # Safety
+///
+/// `object` is a live object whose body is a `T`, and nothing else reads or writes it now.
+pub(crate) unsafe fn body_of<'object, T>(object: NonNull<Header>) -> &'object mut T {
+    // SAFETY: the caller's contract above.
+    unsafe { &mut object.cast::<Object<T>>().as_mut().body }
+}
+
 /// One holder of a counted object.
 #[repr(transparent)]
 #[derive(Debug)]
@@ -119,7 +129,9 @@ impl Reference {
     {
         if self.holders() > 1 {
             // SAFETY: the caller's contract above.
-            *self = Self::new(unsafe { self.body::<T>() }.clone());
+            let copy = Self::new(unsafe { self.body::<T>() }.clone());
+            // The old holder goes once the copy stands in its place, so the collector reads no freed one.
+            drop(std::mem::replace(self, copy));
         }
         // SAFETY: the caller's contract above, and no other holder reads the object.
         unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
@@ -418,7 +430,7 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            *self = Self::new(self.to_vec());
+            drop(std::mem::replace(self, Self::new(self.to_vec())));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
@@ -871,7 +883,8 @@ impl Keyed {
     }
 
     pub fn clear(&mut self) {
-        *self = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
+        let empty = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
+        drop(std::mem::replace(self, empty));
     }
 }
 
