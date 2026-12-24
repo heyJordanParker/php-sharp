@@ -1,0 +1,335 @@
+namespace Tests.Command;
+
+import Sharp.IO.Files;
+import Sharp.IO.SystemFiles;
+import Sharp.System.Environment;
+import Sharp.System.Process;
+import Sharp.System.ProcessResult;
+import Sharp.System.SystemEnvironment;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Tests.Project;
+import Tests.Projects;
+
+module : Tests.Command
+{
+    singleton Files = SystemFiles;
+    singleton Process = SystemProcess;
+    singleton Environment = SystemEnvironment;
+    transient Projects = Projects;
+}
+
+// The processes that run a project's tests: each gets the tests to run, and no case goes missing.
+public class RunnerTests
+{
+    public RunnerTests(
+        private Projects projects,
+    ) {}
+
+    [Test]
+    public async void theCasesOfOneTestRunInSeveralProcessesEachOnce()
+    {
+        const project =
+            await this.projects.create("cases", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "tests/CountTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class CountTests
+{
+    [Test(arguments: [1, 2, 3, 4, 5, 6])]
+    public void small(int number) { Expect.that(Count.next(number) == 0); }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "4", "test"]);
+
+        const labels = result.output.split("\n").filter(line => line.startsWith("✘ Test small("));
+        Expect.that(labels.count() == 6);
+        for (int number = 1; number < 7; number++) {
+            Expect.that(labels.filter(line => line.startsWith(`✘ Test small(${number}) `)).count() == 1);
+        }
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed with 6 issues.");
+        await project.remove();
+    }
+
+    [Test]
+    public async void aTestIsStoredAsPassedOnlyWhenEveryCaseOfItPassed()
+    {
+        const test =
+            `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class CountTests
+{
+    [Test(arguments: [1, 2, 3])]
+    public void small(int number) { Expect.that(Count.next(number) < 4); }
+}
+`;
+        const project =
+            await this.projects.create("stored", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "tests/CountTests.sharp": test,
+            ]);
+        const failed = "✘ Test run with 3 tests failed with 1 issue.";
+
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
+        await project.write("tests/CountTests.sharp", test.replace("< 4", "< 5"));
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 3 tests passed.");
+        Expect.that(
+            RunnerTests.summary(await project.sharp(["test"]))
+            == "No test to run. Skipped 3 tests this edit can't reach.",
+        );
+        await project.remove();
+    }
+
+    [Test]
+    public async void aProcessThatEndsWhileATestRunsFailsEachCaseItHadLeft()
+    {
+        const project =
+            await this.projects.create("ends", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "tests/EndsTests.sharp": `namespace Tests;
+
+import Sharp.System.ExitCode;
+import Sharp.System.Process;
+import Sharp.System.SystemProcess;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Tests
+{
+    singleton Process = SystemProcess;
+}
+
+public final class EndsTests
+{
+    public EndsTests(private Process process) {}
+
+    [Test]
+    public void first() { Expect.that(Count.next(1) == 2); }
+
+    [Test]
+    public void ends()
+    {
+        if (Count.next(1) == 2) {
+            this.process.exit(new ExitCode(3));
+        }
+        Expect.that(Count.next(1) == 2);
+    }
+
+    [Test]
+    public void last() { Expect.that(Count.next(2) == 3); }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "1", "test"]);
+
+        const failures = result.output.split("\n").filter(line => line.startsWith("✘ Test "));
+        Expect.that(failures.filter(line => line.startsWith("✘ Test ends() ")).count() == 1);
+        Expect.that(failures.filter(line => line.startsWith("✘ Test last() ")).count() == 1);
+        Expect.that(failures.filter(line => line.startsWith("✘ Test first() ")).count() == 0);
+        Expect.that(result.output.contains("its process ended before it ran."));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed with 2 issues.");
+        await project.remove();
+    }
+
+    [Test]
+    public async void aProcessThatEndsBeforeItNamesItsCasesFailsTheRunAndNoTestIsStored()
+    {
+        const project =
+            await this.loading("unnamed", `<?php
+
+if (($_SERVER['argv'][1] ?? '') === 'run' && $_SERVER['argv'][2] === '1' && is_file(__DIR__ . '/../die')) {
+    fwrite(fopen('php://stderr', 'w'), "the second process ends here\n");
+    exit(3);
+}
+`);
+        await project.write("tests/CountTests.sharp", RunnerTests.twoTests("CountTests"));
+        await project.write("die", "");
+
+        const result = await project.sharp(["--threads", "2", "test"]);
+
+        Expect.that(result.exitCode == 1);
+        Expect.that(result.output.contains("the second process ends here"));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 1 test failed with 1 issue.");
+        await project.child("die").remove();
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 2 tests passed.");
+        await project.remove();
+    }
+
+    [Test]
+    public async void aListedTestThatDoesNotLoadOrIsNotFoundFailsByName()
+    {
+        const project =
+            await this.loading("lost", `<?php
+
+if (($_SERVER['argv'][1] ?? '') === 'run') {
+    spl_autoload_register(function (string $class) {
+        if ($class === 'Tests\\LostTests') {
+            throw new RuntimeException('it is lost');
+        }
+        if ($class === 'Tests\\GoneTests') {
+            eval('namespace Tests; class GoneTests {}');
+        }
+    }, true, true);
+}
+`);
+        await project.write("tests/CountTests.sharp", RunnerTests.twoTests("CountTests"));
+        await project.write("tests/LostTests.sharp", RunnerTests.twoTests("LostTests"));
+        await project.write("tests/GoneTests.sharp", RunnerTests.twoTests("GoneTests"));
+
+        const result = await project.sharp(["test"]);
+
+        for (const name of ["LostTests::one", "LostTests::two", "GoneTests::one", "GoneTests::two"]) {
+            Expect.that(result.output.contains(`✘ Test Tests\\${name} recorded an issue at `));
+        }
+        Expect.that(result.output.contains("it is lost"));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed with 4 issues.");
+        await project.remove();
+    }
+
+    [Test]
+    public async void theTestsOfTheTestFoldersRunInheritedOnesIncluded()
+    {
+        const project =
+            await this.projects.create("folders", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "app/Shop/StrayTests.sharp": `namespace App.Shop;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class StrayTests
+{
+    [Test]
+    public void strays()
+    {
+        let sum = 0;
+        for (let step = 0; step < 1; step++) {
+            sum += 1;
+        }
+        Expect.that(sum == 2);
+    }
+}
+`,
+                "tests/BaseTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public abstract class BaseTests
+{
+    [Test]
+    public void inherited() { Expect.that(Count.next(1) == 2); }
+}
+`,
+                "tests/FirstTests.sharp": `namespace Tests;
+
+public final class FirstTests : BaseTests
+{
+}
+`,
+                "tests/Deeper/SecondTests.sharp": `namespace Tests.Deeper;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Tests.BaseTests;
+import Tests.Count;
+
+public final class SecondTests : BaseTests
+{
+    [Test]
+    public void own() { Expect.that(Count.next(2) == 3); }
+}
+`,
+                "tests/PlainTests.php": `<?php
+
+namespace Tests;
+
+final class PlainTests
+{
+    #[\\Sharp\\Testing\\Test]
+    public function plain(): void
+    {
+        throw new \\RuntimeException('a plain PHP class is no test');
+    }
+}
+`,
+            ]);
+
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 3 tests passed.");
+        Expect.that(
+            RunnerTests.summary(await project.sharp(["test", "--filter", "Second"]))
+            == "✔ Test run with 2 tests passed.",
+        );
+        await project.remove();
+    }
+
+    // A project whose processes each load `code` as they start, as they load a package's autoloader.
+    private async Project loading(string name, string code)
+    {
+        const project =
+            await this.projects.create(name, [
+                "tests/Count.sharp": RunnerTests.count(),
+                "vendor/autoload.php": code,
+            ]);
+
+        return project;
+    }
+
+    // A helper the tests call, whose loop leaves no law to prove what it gives.
+    private static string count() =>
+        `namespace Tests;
+
+public class Count
+{
+    internal static int next(int number)
+    {
+        let result = number;
+        for (let step = 0; step < 1; step++) {
+            result += 1;
+        }
+
+        return result;
+    }
+}
+`;
+
+    private static string twoTests(string name) =>
+        `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class ${name}
+{
+    [Test]
+    public void one() { Expect.that(Count.next(1) == 2); }
+
+    [Test]
+    public void two() { Expect.that(Count.next(2) == 3); }
+}
+`;
+
+    // The line a run of `sharp test` ends with, without its time.
+    private static string summary(ProcessResult result)
+    {
+        const summaries =
+            result.output.split("\n").filter(
+                line => line.startsWith("✔") || line.startsWith("✘ Test run") || line.startsWith("No test to run"),
+            );
+        const last = Expect.require(summaries.last());
+        const parts = last.split(" after ");
+
+        return parts.count() == 1 ? last : parts[0] + Expect.require(parts[1].split(" seconds").last());
+    }
+}

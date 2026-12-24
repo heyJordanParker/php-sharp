@@ -53,6 +53,7 @@ use mago_database::change::ChangeLog;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
+use mago_database::file::FolderNamespace;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_hash::HashMap;
@@ -469,6 +470,15 @@ impl AnalyzeCommand {
         // A test refused for what it reaches is found by walking every test, which also hashes each.
         let walked = walk_tests(server.codebase(), server.symbol_references());
         issues.extend(walked.refusals);
+        // The runner runs the tests that a PHP# file of the project's test folders declares.
+        let mut tests = walked.tests;
+        tests.retain(|test| {
+            server.database().get_ref(&test.file).is_ok_and(|file| {
+                file.file_type == FileType::Host
+                    && file.folder_namespace == Some(FolderNamespace::Test)
+                    && file.name.ends_with(b".sharp")
+            })
+        });
         let service_run_duration = service_run_start.map(|s| s.elapsed());
         let database = server.database_mut();
 
@@ -508,7 +518,7 @@ impl AnalyzeCommand {
                 compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
         }
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
-            outcome.carries.tests = Some(walked.tests);
+            outcome.carries.tests = Some(tests);
         }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());
