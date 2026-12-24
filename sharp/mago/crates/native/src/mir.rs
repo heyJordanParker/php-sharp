@@ -432,8 +432,13 @@ pub enum Expression {
     TextLength(Box<Expression>),
     /// A value of the type as a value of any type.
     Boxed(Type, Box<Expression>),
-    /// PHP's cast of a value of any type to `int` or `string`.
+    /// PHP's cast of a value of any type to a type: the value `Checked` gave is the type's already.
     Cast(Type, Box<Expression>),
+    /// An operator on two values of any type, which gives one.
+    Mixed(MixedOperator, Box<Expression>, Box<Expression>),
+    /// PHP's check of a value of any type against the declared types the mask names, as sharp/runtime's
+    /// `sharp_mixed_check` reads it.
+    Checked(u64, Box<Expression>),
     FloatToInt(Box<Expression>),
 }
 
@@ -472,4 +477,22 @@ pub enum Binary {
     BitwiseXor,
     ShiftLeft,
     ShiftRight,
+}
+
+/// PHP's operators on values of any type, in the order sharp/runtime's `sharp_mixed_operator` numbers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixedOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Equal,
+    NotEqual,
+    Identical,
+    NotIdentical,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
 }
