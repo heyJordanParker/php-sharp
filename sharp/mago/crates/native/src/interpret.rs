@@ -1,5 +1,7 @@
 //! Runs the middle form as it is, for code that is made while a program runs.
 
+#![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
+
 use std::io::Write;
 
 use crate::mir::Binary;
