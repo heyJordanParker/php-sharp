@@ -2848,5 +2848,68 @@ job 7
 OUTPUT
 echo "The native program's library classes ran as expected."
 
+# A class's indexer, read, written and changed in place, and one a class below overrides.
+cd "$project"
+"$sharp" new console indexer-app
+cd indexer-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const cart = new Cart();
+        const first = cart[0];
+        cart[1] = "honey";
+        cart[0] += "!";
+        this.console.writeLine(`${first} ${cart[0]} ${cart[1]}`);
+        Cart shelf = new Shelf();
+        this.console.writeLine(`${shelf[0]} ${shelf[1]}`);
+    }
+}
+SHARP
+cat > app/Cart.sharp <<'SHARP'
+namespace App;
+
+internal class Cart
+{
+    private List<string> lines = ["tea", "jam"];
+
+    public virtual string this[int index]
+    {
+        get => this.lines[index];
+        set => this.lines[index] = value;
+    }
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf : Cart
+{
+    public override string this[int index]
+    {
+        get => `row ${index}`;
+        set => this.missing(value);
+    }
+
+    private void missing(string value) {}
+}
+SHARP
+"$sharp" debug native "$project/indexed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/indexed" > indexed.out
+diff - indexed.out <<'OUTPUT'
+tea tea! honey
+row 0 row 1
+OUTPUT
+echo "The native program's indexers ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
