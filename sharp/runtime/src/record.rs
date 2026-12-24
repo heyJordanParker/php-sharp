@@ -151,7 +151,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             closed(indent, out)
         }
         [b'S', element @ ..] => {
-            // SAFETY: a `Set` is a `Table`.
+            // SAFETY: a `Set` is a `Keyed`.
             let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
             out.extend_from_slice(b"array (\n");
             for (index, (key, _)) in table.iter().enumerate() {
@@ -163,7 +163,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             closed(indent, out)
         }
         [b'M', key_shape, held @ ..] => {
-            // SAFETY: a `Map` is a `Table`.
+            // SAFETY: a `Map` is a `Keyed`.
             let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
             out.extend_from_slice(b"array (\n");
             for (key, slot) in table.iter() {

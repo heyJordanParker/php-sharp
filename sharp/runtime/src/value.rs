@@ -540,7 +540,7 @@ impl Keyed {
     }
 
     fn entries(&self) -> &Entries {
-        // SAFETY: a `Table` refers to an object whose body is `Entries`.
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
     }
 
@@ -549,7 +549,7 @@ impl Keyed {
         if self.0.holders() > 1 {
             *self = Self(Reference::new(self.entries().clone()));
         }
-        // SAFETY: a `Table` refers to an object whose body is `Entries`, which no other holder reads.
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Entries>>().as_mut().body }
     }
 
@@ -645,7 +645,7 @@ pub extern "C" fn sharp_table_remove(table: &mut Keyed, key: i64, text: bool) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_table_clear(table: &mut Table) {
+pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
     table.clear();
 }
 
