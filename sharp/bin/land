@@ -28,58 +28,6 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 # Spec guard fails a feat, fix or perf commit with no ## Changelog entry while the PHP# run beside it goes on, so the
 # land refuses that commit with the same check before any run starts (#2427).
 sharp/bin/release-notes --require origin/master
-# MAGO_CHECKS' format check cancels a land run whose Rust isn't formatted after its Mac and Linux jobs started, as it
-# cancelled land runs 50292521416 and 50299919820 on 12-18, so the land runs the same check before it pushes, as x.py
-# runs tidy before a push (#3103).
-if ! (cd sharp/mago && cargo fmt --all -- --check --files-with-diff) >&2; then
-  echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would cancel the land run. Run (cd sharp/mago && cargo fmt --all), commit, and land again." >&2
-  exit 1
-fi
-# MAGO_CHECKS' format check of the .sharp files fails a land run the same way, so the land runs the formatter of the
-# latest published release on the .sharp files this branch changes, as it runs cargo fmt on the Rust. That release is
-# downloaded once per version into ~/.cache/php-sharp/<version>, as rustup keeps one toolchain per version. A land that
-# changes no .sharp file runs no formatter and downloads nothing.
-sharp_files=()
-while IFS= read -r -d '' file; do
-  sharp_files+=("$file")
-done < <(git diff --name-only -z --diff-filter=d origin/master...HEAD -- '*.sharp')
-if ((${#sharp_files[@]} > 0)); then
-  # shellcheck source=sharp/bin/next-version
-  source sharp/bin/next-version
-  version=$(public_version)
-  if [[ -z $version ]]; then
-    echo "No published release of sharp was found, so the land can't check that its .sharp files are formatted." >&2
-    exit 1
-  fi
-  case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) target=aarch64-apple-darwin ;;
-    Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
-    Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
-    *)
-      echo "No published sharp runs on $(uname -sm), so the land can't check that its .sharp files are formatted." >&2
-      exit 1
-      ;;
-  esac
-  released="${XDG_CACHE_HOME:-$HOME/.cache}/php-sharp/$version"
-  if [[ ! -x $released/bin/sharp ]]; then
-    mkdir -p "$(dirname "$released")"
-    staging=$(mktemp -d "$released.XXXXXX")
-    archive="sharp-$version-$target.tar.gz"
-    sharp/bin/network gh release download "v$version" --pattern "$archive" --dir "$staging" >&2
-    tar -xzf "$staging/$archive" -C "$staging" --strip-components 1
-    rm -f "$staging/$archive"
-    mv "$staging" "$released" 2> /dev/null || rm -rf "$staging"
-  fi
-  # Only the release in use stays, as rustup removes the toolchain an update replaces: one release unpacks to 252 MB,
-  # and a release is published for most of the lands of a day.
-  find "$(dirname "$released")" -mindepth 1 -maxdepth 1 ! -path "$released" -exec rm -rf {} +
-  if ! "$released/bin/sharp" --no-version-check --colors never format --verify-no-changes "${sharp_files[@]}" >&2; then
-    echo "These .sharp files aren't formatted, so MAGO_CHECKS' format check would fail the land run:" >&2
-    printf '  %s\n' "${sharp_files[@]}" >&2
-    echo "Run $released/bin/sharp format ${sharp_files[*]}, commit, and land again." >&2
-    exit 1
-  fi
-fi
 sharp/bin/network git fetch --quiet --no-tags origin master
 rebase='git rebase --force-rebase --no-keep-empty origin/master'
 if ! git merge-base --is-ancestor origin/master HEAD; then
@@ -105,10 +53,9 @@ if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
   fi
   rm -rf "$guard"
 fi
-# BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' workspace-hack check, fail a land run whose tree
-# differs from what their generators write 15 minutes after its jobs started: the signal wait's land runs 50568519817,
-# 50575511091, 50579583270 and 50577104466. sharp/bin/check pre-land runs those checks, and writes its note on the
-# commit it passed, which the builder fetches into the thread's own ref.
+# BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' format and workspace-hack checks, fail a land
+# run minutes after its jobs started. sharp/bin/check pre-land runs those checks on the test host, and writes its note on
+# the commit it passed, which the builder fetches into the thread's own ref.
 if ! git notes --ref="$thread" show HEAD 2> /dev/null | grep -qxF 'Verified+1: sharp/bin/check pre-land'; then
   echo "$(git rev-parse --short HEAD) has no passed pre-land check. Run sharp/bin/check pre-land on that commit, on the test host, and" >&2
   echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
