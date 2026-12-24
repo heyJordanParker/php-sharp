@@ -382,7 +382,8 @@ impl Array {
     }
 
     /// The first entry at or after `position`, and the position after it.
-    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
+    #[must_use]
+    pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
         match self.store() {
             Store::List(values) => {
                 values.get(position).map(|value| (position + 1, Key::Word(position as i64), value.clone()))
