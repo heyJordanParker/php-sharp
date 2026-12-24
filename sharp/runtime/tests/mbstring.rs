@@ -43,6 +43,15 @@ fn every_encoding_is_converted_by_libmbfl() {
 }
 
 #[test]
+fn text_of_an_unknown_encoding_is_detected_and_converted() {
+    let sjis = [0x82, 0xA0, 0x82, 0xA2];
+    let order = Mixed::text(b"UTF-8, SJIS");
+    assert_eq!(mb::mb_detect_encoding(&sjis, Some(&order), false, &mut quiet), Ok(Some(&b"SJIS"[..])));
+    let converted = mb::mb_convert_encoding(&Mixed::text(&sjis), b"UTF-8", Some(&order), &mut quiet);
+    assert!(matches!(converted, Ok(Some(Mixed::String(text))) if *text == *"あい".as_bytes()));
+}
+
+#[test]
 fn a_wrong_argument_is_phps_value_error() {
     let unknown = mb::mb_strlen(b"a", Some(b"nope"), &mut quiet);
     let message = "mb_strlen(): Argument #2 ($encoding) must be a valid encoding, \"nope\" given";
