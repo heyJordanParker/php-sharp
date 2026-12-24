@@ -79,12 +79,13 @@ pub fn lower(
     let classes = front
         .used
         .iter()
-        .map(|used| mir::Class {
-            name: front.classes[used.declared].node.name.value.to_vec(),
-            fields: used.properties.iter().map(|property| property.kind.0).collect(),
-            methods: Vec::new(),
-            cases: Vec::new(),
-            exception: None,
+        .map(|used| {
+            let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
+            // A property that holds an object, or an array of any, may reach the object that has it.
+            let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
+            let name = front.classes[used.declared].node.name.value.to_vec();
+
+            mir::Class { name, fields, methods: Vec::new(), cases: Vec::new(), exception: None, cyclic }
         })
         .collect();
 
@@ -384,6 +385,7 @@ impl<'program> Front<'program> {
         full.extend_from_slice(name);
 
         Ok(mir::Function {
+            asynchronous: false,
             name: full,
             parameters,
             locals: body.locals,
