@@ -1910,6 +1910,95 @@ commit
 OUTPUT
 echo "The native program's transactions ran as expected."
 
+# A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
+# `ParseError.message`, read through `Error`.
+cd "$project"
+"$sharp" new console getters-app
+cd getters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const shape = new Shape();
+        Shape square = new Square();
+        this.console.writeLine(`${shape.kind} ${shape.sides} ${square.kind} ${square.sides}`);
+        Named named = square;
+        this.console.writeLine(`${named.kind} ${square.listed}`);
+        const failure = new ParseError(["id": "expected int", "": "bad"]);
+        Error error = failure;
+        this.console.writeLine(`${failure.message} | ${error.message}`);
+        Result<int, ParseError> read = Result.Err(failure);
+        read.unwrap();
+    }
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+    string kind { get; }
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal class Shape : Named
+{
+    private List<string> names = ["a", "b"];
+
+    public virtual string kind {
+        get {
+            return "shape";
+        }
+    }
+
+    public virtual int sides { get => 0; }
+
+    public string listed {
+        get {
+            let listed = "";
+            for (const name of this.names) {
+                listed = `${listed}${name};`;
+            }
+            return listed;
+        }
+    }
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square : Shape
+{
+    public override string kind => "square";
+
+    public override int sides {
+        get {
+            return 4;
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/getters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/getters" > getters.out 2>&1 && ended=0 || ended=$?
+if ((ended == 0)) || [[ "$(head -3 getters.out)" != $'shape 0 square 4\nsquare a;b;\nid: expected int; bad | id: expected int; bad' ]] ||
+  ! grep -q 'InvalidOperationException.*id: expected int; bad' getters.out; then
+  echo "The native program's properties that run code ended $ended and printed:" >&2
+  cat getters.out >&2
+  exit 1
+fi
+echo "The native program's properties that run code ran as expected."
+
 # A class value is its class, so two are equal when they name the same one.
 cd "$project"
 "$sharp" new console values-app

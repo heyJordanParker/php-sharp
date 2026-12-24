@@ -32,6 +32,7 @@ use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::Block;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -47,6 +48,7 @@ use mago_syntax::cst::ForOfTarget;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::HookedProperty;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Indexer;
 use mago_syntax::cst::IndexerAccessor;
@@ -71,6 +73,7 @@ use mago_syntax::cst::PatternMatchArmBody;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::PropertyHookBody;
+use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Sequence;
 use mago_syntax::cst::Statement;
@@ -2247,16 +2250,27 @@ impl<'program> Front<'program, '_> {
             return self.refuse(property, "A property with no type");
         };
 
-        let (is_virtual, is_abstract) = inheritance::dispatch(&property.modifiers);
+        self.run_property(&property.modifiers, property.variable.name, hint, scope)
+    }
+
+    /// The method a read of a property that runs code calls.
+    fn run_property(
+        &self,
+        modifiers: &Sequence<'program, Modifier<'program>>,
+        variable: &[u8],
+        hint: &Hint<'program>,
+        scope: &[Vec<u8>],
+    ) -> Result<DeclaredMethod, Unsupported> {
+        let (is_virtual, is_abstract) = inheritance::dispatch(modifiers);
 
         Ok(DeclaredMethod {
             is_virtual,
             is_abstract,
-            name: variable_name(property.variable.name),
+            name: variable_name(variable),
             type_parameters: Vec::new(),
             parameters: Vec::new(),
             returns: Some(self.written(hint, scope)?),
-            is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
+            is_static: modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
             is_async: false,
             variadic: false,
@@ -2813,6 +2827,17 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Property(Property::Computed(property)) => {
                     methods.push(self.computed_property(property, &type_parameters)?);
                 }
+                ClassLikeMember::Property(Property::Hooked(property)) if get_body(property).is_some() => {
+                    let Some(hint) = &property.hint else {
+                        return self.refuse(member, "A property with no type");
+                    };
+                    let declared =
+                        self.run_property(&property.modifiers, property.item.variable().name, hint, &type_parameters)?;
+                    if declared.is_static {
+                        return self.refuse(member, "A static property with a body");
+                    }
+                    methods.push(declared);
+                }
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
@@ -3303,7 +3328,7 @@ impl<'program> Front<'program, '_> {
         }
         for member in class.members {
             if let ClassLikeMember::Property(property) = member
-                && !matches!(property, Property::Computed(_))
+                && !runs_on_read(property)
                 && !is_static_property(property)
             {
                 let (name, _, value) = self.property(property)?;
@@ -3399,9 +3424,7 @@ impl<'program> Front<'program, '_> {
         let mut constructor = None;
         for member in class.members {
             match member {
-                ClassLikeMember::Property(property)
-                    if is_static_property(property) && !matches!(property, Property::Computed(_)) =>
-                {
+                ClassLikeMember::Property(property) if is_static_property(property) && !runs_on_read(property) => {
                     let (name, _, value) = self.property(property)?;
                     let (Some(value), Some((index, kind))) = (value, statics.fields.get(&name).copied()) else {
                         return self.refuse(property, "A static field with no initial value");
@@ -3568,28 +3591,18 @@ impl<'program> Front<'program, '_> {
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
         let (returns, asynchronous) = (body.returns, signature.gives.is_some());
-        let code = match method.body {
-            Code::Body(code) => code,
-            Code::Value(value) => {
-                let value = self.expression_as(&mut body, value, returns)?;
-                let name = [owner, b"::", method.name].concat();
-
-                shared.push(mir::Statement::Return(Some(value)));
-
-                return Ok((
-                    signature.id,
-                    mir::Function { name, parameters, locals: body.locals, returns, asynchronous, body: shared },
-                ));
-            }
-        };
-        let statements = match code {
-            MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
-            MethodBody::Expression(arrow) if returns.is_some() => {
-                let value = self.expression_as(&mut body, arrow.expression, returns)?;
-                vec![mir::Statement::Return(Some(value))]
-            }
-            MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
-            MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
+        let statements = match method.body {
+            Code::Body(code) => match code {
+                MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
+                MethodBody::Expression(arrow) if returns.is_some() => {
+                    let value = self.expression_as(&mut body, arrow.expression, returns)?;
+                    vec![mir::Statement::Return(Some(value))]
+                }
+                MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
+                MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
+            },
+            Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
+            Code::Value(value) => vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))],
         };
         let name = [owner, b"::", method.name].concat();
         shared.extend(statements);
@@ -5207,7 +5220,7 @@ impl<'program> Front<'program, '_> {
             let PatternMatchArmBody::Expression(result) = arm else {
                 return self.refuse(expression, "A block in a `match` that gives a value");
             };
-            let result = self.expression_as(body, result, Some(kind))?;
+            let result = self.branch(body, result, kind)?;
             body.scopes.pop();
             body.scopes.pop();
             chain = Some(match chain {
@@ -7060,6 +7073,31 @@ struct Runs<'program> {
 enum Code<'program> {
     Body(&'program MethodBody<'program>),
     Value(&'program Expression<'program>),
+    Block(&'program Block<'program>),
+}
+
+/// What a property with only a `get` that runs code runs.
+fn get_body<'program>(
+    property: &'program HookedProperty<'program>,
+) -> Option<&'program PropertyHookConcreteBody<'program>> {
+    let mut hooks = property.hook_list.hooks.iter();
+    let (Some(hook), None) = (hooks.next(), hooks.next()) else {
+        return None;
+    };
+    let plain = property.behaviors.is_none() && property.initial_value.is_none();
+    match &hook.body {
+        PropertyHookBody::Concrete(body) if plain && hook.name.value.eq_ignore_ascii_case(b"get") => Some(body),
+        _ => None,
+    }
+}
+
+/// Whether a read of the property's name runs code, so no object has a slot for it.
+fn runs_on_read(property: &Property<'_>) -> bool {
+    match property {
+        Property::Computed(_) => true,
+        Property::Hooked(hooked) => get_body(hooked).is_some(),
+        Property::Plain(_) => false,
+    }
 }
 
 fn is_static(method: &Method<'_>) -> bool {
@@ -7116,6 +7154,9 @@ fn enum_of(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Optio
 fn holds_value(class: Item<'_>) -> bool {
     !class.members.iter().any(|member| match member {
         ClassLikeMember::Property(Property::Computed(property)) => variable_name(property.variable.name) == b"value",
+        ClassLikeMember::Property(Property::Hooked(property)) if get_body(property).is_some() => {
+            variable_name(property.item.variable().name) == b"value"
+        }
         ClassLikeMember::Property(property) => !is_static_property(property),
         ClassLikeMember::Method(method) if method.name.value == class.name.value && !is_static(method) => method
             .parameter_list
@@ -7202,6 +7243,16 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             receiver: None,
             parameters: None,
             body: Code::Value(property.body.expression),
+            assigned: None,
+        }),
+        ClassLikeMember::Property(Property::Hooked(property)) => Some(Runs {
+            name: property.item.variable().name.strip_prefix(b"$").unwrap_or(property.item.variable().name),
+            receiver: None,
+            parameters: None,
+            body: match get_body(property)? {
+                PropertyHookConcreteBody::Expression(body) => Code::Value(body.expression),
+                PropertyHookConcreteBody::Block(block) => Code::Block(block),
+            },
             assigned: None,
         }),
         _ => None,
