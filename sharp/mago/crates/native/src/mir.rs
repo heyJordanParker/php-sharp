@@ -366,6 +366,12 @@ pub enum Expression {
     Unwrap(Box<Expression>),
     /// Whether a `T?` is null.
     IsNull(Box<Expression>),
+    /// Whether a value of any type is a value of the type: a `bool`, an `int`, a `float` or a `string`.
+    IsKind(Type, Box<Expression>),
+    /// Whether a value of any type is an object of one of the classes.
+    IsOf(Vec<ClassId>, Box<Expression>),
+    /// A value of any type as the type it is, which a test or the checker proved.
+    Unboxed(Type, Box<Expression>),
     /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.
     Table {
         key: Type,
