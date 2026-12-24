@@ -327,6 +327,13 @@ enum Instruction {
         key: Register,
         to: u32,
     },
+    /// `$array[$key]++` of an entry that is set, which jumps to `to`, and nothing of one that is not: one lookup for
+    /// `if (!isset(..)) .. else ..++`.
+    IncrementSet {
+        array: Register,
+        key: Register,
+        to: u32,
+    },
     Count {
         to: Register,
         array: Register,
@@ -587,10 +594,11 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                     array_mut(&mut value!(array))?.insert(key, value);
                 }
                 Instruction::Increment { array, key } => {
-                    let mut held = std::mem::replace(&mut value!(array), Mixed::Null);
-                    let written = array_mut(&mut held)?;
-                    compiled::with_key(&value!(key), |key| compiled::increment(written, key));
-                    value!(array) = held;
+                    let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
+                        return Err(Fault::Form);
+                    };
+                    let written = array_mut(held)?;
+                    compiled::with_key(key, |key| compiled::increment(written, key));
                 }
                 Instruction::Get { to, array, key } => {
                     let held = array_of(&value!(array))?;
@@ -606,14 +614,28 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                 Instruction::JumpUnlessIsset { array, key, to } => {
                     jump_unless!(isset(&value!(array), &value!(key))?, to);
                 }
+                Instruction::IncrementSet { array, key, to } => {
+                    let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
+                        return Err(Fault::Form);
+                    };
+                    let written = array_mut(held)?;
+                    if compiled::with_key(key, |key| compiled::increment_set(written, key)) {
+                        at = to as usize;
+                    }
+                }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
                 Instruction::Next { array, position, key, value, to } => {
                     let from = word!(position) as usize;
-                    match array_of(&value!(array))?.entry_from(from) {
-                        Some((next, found, held)) => {
-                            if key != NONE {
-                                value!(key) = compiled::key_value(&found);
-                            }
+                    let found = if key == NONE {
+                        array_of(&value!(array))?.value_from(from)
+                    } else {
+                        array_of(&value!(array))?.entry_from(from).map(|(next, found, held)| {
+                            value!(key) = compiled::key_value(&found);
+                            (next, held)
+                        })
+                    };
+                    match found {
+                        Some((next, held)) => {
                             value!(value) = held;
                             word!(position) = next as i64;
                         }
