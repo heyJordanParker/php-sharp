@@ -1974,6 +1974,10 @@ impl<'program> Front<'program> {
             (value, found) if found == kind => Ok((value, kind)),
             (value, Type::Int) if kind == Type::Float => Ok((mir::Expression::IntToFloat(Box::new(value)), kind)),
             (value, Type::Mixed) => Ok((mir::Expression::Cast(kind, Box::new(value)), kind)),
+            // A value of a known type casts as a value of any type does.
+            (value, found @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => {
+                Ok((mir::Expression::Cast(kind, Box::new(boxed(found, value))), kind))
+            }
             _ => self.refuse(operand, "This cast"),
         }
     }
