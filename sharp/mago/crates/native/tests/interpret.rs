@@ -1,0 +1,132 @@
+//! Runs the middle form in the interpreter, on the programs a package's PHP gives.
+
+use mago_native::mir::Expression;
+use mago_native::mir::Function;
+use mago_native::mir::FunctionId;
+use mago_native::mir::Part;
+use mago_native::mir::Program;
+use mago_native::mir::Statement;
+use mago_native::mir::Type;
+
+/// Interprets the static method of the PHP files, called with `argument`, and gives what `main` prints of its `int`.
+fn interpreted(
+    sources: &[(&str, &[u8])],
+    class: &[u8],
+    method: &[u8],
+    argument: i64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(argument)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        body: vec![Statement::WriteLine(vec![Part::Int(call)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(sources, class, method, 1)?;
+    functions.insert(0, main);
+    let mut output = Vec::new();
+    let program = Program { classes, functions, main: FunctionId(0) };
+    mago_native::interpret::run(&program, &mut output)?;
+
+    Ok(String::from_utf8(output)?)
+}
+
+#[test]
+fn a_package_s_typed_function_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Integer
+{
+    public static function isPrime(int $n): bool
+    {
+        if ($n <= 1) {
+            return false;
+        }
+
+        if ($n === 2 || $n === 3) {
+            return true;
+        }
+
+        if ($n % 2 === 0 || $n % 3 === 0) {
+            return false;
+        }
+
+        for ($i = 5; $i <= \sqrt($n); $i += 6) {
+            if ($n % $i === 0 || $n % ($i + 2) === 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function primesBelow(int $limit): int
+    {
+        $count = 0;
+        $n = 0;
+        while ($n < $limit) {
+            if (self::isPrime($n)) {
+                $count++;
+            }
+            $n++;
+        }
+
+        return $count;
+    }
+}
+";
+
+    assert_eq!(interpreted(&[("Integer.php", source)], b"Integer", b"primesBelow", 100_000)?, "9592\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_function_over_a_php_array_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let package = br"<?php
+
+class Distribution
+{
+    public static function frequency(array $values): array
+    {
+        $frequencies = array();
+        foreach ($values as $value) {
+            if (!isset($frequencies[$value])) {
+                $frequencies[$value] = 1;
+            } else {
+                $frequencies[$value]++;
+            }
+        }
+        return $frequencies;
+    }
+}
+";
+    let driver = br"<?php
+
+class Driver
+{
+    public static function run(int $turns): int
+    {
+        $names = ['alpha', 'beta', 'gamma', 'delta', '7'];
+        $values = [];
+        for ($i = 0; $i < 60; $i++) {
+            $values[] = $names[$i * $i % 5] . ($i % 3);
+        }
+        $total = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            foreach (Distribution::frequency($values) as $word => $count) {
+                $total += (int) $count * \strlen((string) $word) + \count($values);
+            }
+        }
+        return $total;
+    }
+}
+";
+    let sources: [(&str, &[u8]); 2] = [("Distribution.php", package), ("Driver.php", driver)];
+
+    assert_eq!(interpreted(&sources, b"Driver", b"run", 3)?, "2340\n");
+
+    Ok(())
+}
