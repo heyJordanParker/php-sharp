@@ -10,6 +10,7 @@ use clap::Parser;
 use mago_analyzer::artifacts::CallTarget;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::ttype::atomic::TAtomic;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileId;
@@ -66,6 +67,13 @@ enum What {
     Class(Word),
 }
 
+/// The built-in types of PHP#, spec section 12, whose members are the standard library's extension members. A name
+/// that starts with one is PHP#'s own, also with `Sharp.` before it, because every file writes it that way.
+const BUILT_IN_TYPES: [&str; 8] = ["List", "Map", "Set", "Iterable", "string", "int", "float", "bool"];
+
+/// The line a PHP stub's comment writes, between backticks, to say how PHP# calls the method it declares.
+const STUB_SIGNATURE: &str = "PHP#: `";
+
 /// One place that uses a declaration.
 struct Use {
     path: String,
@@ -87,41 +95,65 @@ impl ShowCommand {
         server.keep_restored_analysis();
         server.analyze_changed()?;
 
-        let last = self.name.rsplit('.').next().unwrap_or_default().as_bytes();
-        let mut found: Vec<Declaration> = declarations(&server, move |short, _| short == last)
-            .filter(|declaration| ends_in(&declaration.name, &self.name))
-            .collect();
-        found.sort_by(|a, b| a.name.cmp(&b.name));
+        let name = self.name.strip_prefix("Sharp.").filter(|name| built_in(name).is_some()).unwrap_or(&self.name);
+        let (mut shown, subject) = if BUILT_IN_TYPES.contains(&name) {
+            (built_in_members(&server, name)?, built_in_class(&server, name))
+        } else {
+            let last = name.rsplit('.').next().unwrap_or_default().as_bytes();
+            let mut found: Vec<Declaration> = declarations(&server, move |short, _| short == last)
+                .filter(|declaration| match built_in(name) {
+                    Some(_) => declaration.name == name,
+                    None => ends_in(&declaration.name, name),
+                })
+                .collect();
+            found.sort_by(|a, b| a.name.cmp(&b.name));
+            without_constructors(&mut found);
 
-        let declaration = match found.as_slice() {
-            [declaration] => declaration,
-            [] => {
-                if let Some(shown) = namespace(&server, &self.name)? {
-                    print!("{shown}");
+            match found.len() {
+                1 => {
+                    let declaration = found.remove(0);
+                    let mut shown = declared(&server, &declaration)?;
+                    if matches!(declaration.what, What::Class(_)) {
+                        shown.push_str(&member_list(&server, &declaration)?);
+                    }
 
-                    return Ok(ExitCode::SUCCESS);
+                    (shown, Some(declaration))
                 }
+                0 => {
+                    if let Some(shown) = namespace(&server, name)? {
+                        print!("{shown}");
 
-                let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), &self.name);
-                let near = if near.is_empty() { near } else { format!(" The nearest names are {near}.") };
-                eprintln!("error: nothing is named `{}`.{near}", self.name);
+                        return Ok(ExitCode::SUCCESS);
+                    }
 
-                return Ok(ExitCode::FAILURE);
-            }
-            several => {
-                let names = several.iter().map(|declaration| declaration.name.clone()).collect::<Vec<_>>();
-                eprintln!("error: {} declarations end in `{}`: {}.", names.len(), self.name, listed(&names));
+                    let near = nearest(declarations(&server, |_, _| true).map(|declaration| declaration.name), name);
+                    let near = if near.is_empty() { near } else { format!(" The nearest names are {near}.") };
+                    eprintln!("error: nothing is named `{}`.{near}", self.name);
 
-                return Ok(ExitCode::FAILURE);
+                    return Ok(ExitCode::FAILURE);
+                }
+                _ => {
+                    let names = found.iter().map(|declaration| declaration.name.clone()).collect::<Vec<_>>();
+                    eprintln!("error: {} declarations end in `{}`: {}.", names.len(), self.name, listed(&names));
+
+                    return Ok(ExitCode::FAILURE);
+                }
             }
         };
 
-        let mut shown = declared(&server, declaration)?;
-        if matches!(declaration.what, What::Class(_)) {
-            shown.push_str(&member_list(&server, declaration)?);
+        if let Some(declaration) = subject {
+            self.write_uses(&server, &declaration, &mut shown);
         }
+        print!("{shown}");
+        // The process ends here, so the analysis is left for the system to free.
+        std::mem::forget(server);
 
-        let found = uses(&server, declaration);
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Writes every use of `declaration` after `shown`, and each place that may use it.
+    fn write_uses(&self, server: &Server, declaration: &Declaration, shown: &mut String) {
+        let found = uses(server, declaration);
         let list = format!("List them with `sharp show {} --uses`.", self.name);
         let many = found.uses.len() > LISTED && !self.uses;
         let count = counted(found.uses.len(), "use", "uses");
@@ -151,12 +183,62 @@ impl ShowCommand {
                 shown.push_str(&table(places));
             }
         }
-        print!("{shown}");
-        // The process ends here, so the analysis is left for the system to free.
-        std::mem::forget(server);
-
-        Ok(ExitCode::SUCCESS)
     }
+}
+
+/// The built-in type `name` is, or is a member of.
+fn built_in(name: &str) -> Option<&'static str> {
+    let first = name.split('.').next()?;
+
+    BUILT_IN_TYPES.into_iter().find(|built_in| *built_in == first)
+}
+
+/// The class PHP declares for the built-in type `name`, whose uses are the places that name the type. A type such as
+/// `string` has none.
+fn built_in_class(server: &Server, name: &str) -> Option<Declaration> {
+    let full = format!("Sharp.{name}");
+    let last = name.as_bytes();
+
+    classes(server, move |short, _| short == last).find(|declaration| declaration.name == full)
+}
+
+/// The type `name` and the signature of each member a developer calls on it, in the order the library declares them.
+fn built_in_members(server: &Server, name: &str) -> Result<String, Error> {
+    let prefix = format!("{name}.");
+    let mut held: Vec<Declaration> =
+        functions(server, |_, _| true).filter(|member| member.name.starts_with(&prefix)).collect();
+    held.sort_by_cached_key(|member| {
+        let file = server.database().get(&member.span.file_id).ok().map(|file| file.name.to_vec());
+
+        (file, member.span.start.offset)
+    });
+
+    let mut shown = format!("{name}\n");
+    for member in held {
+        let file = file_of(server, member.span)?;
+        let contents = String::from_utf8_lossy(file.contents());
+        let _ = writeln!(shown, "    {}", written(server, &contents, &member));
+    }
+
+    Ok(shown)
+}
+
+/// Removes each constructor whose class is found too, since the two are one answer.
+fn without_constructors(found: &mut Vec<Declaration>) {
+    let classes: HashSet<String> = found
+        .iter()
+        .filter(|declaration| matches!(declaration.what, What::Class(_)))
+        .map(|declaration| declaration.name.clone())
+        .collect();
+    found.retain(|declaration| {
+        let constructs = matches!(
+            declaration.what,
+            What::Callee(FunctionLikeIdentifier::Method(_, method))
+                if method.as_bytes().eq_ignore_ascii_case(b"__construct")
+        );
+
+        !constructs || declaration.name.rsplit_once('.').is_none_or(|(class, _)| !classes.contains(class))
+    });
 }
 
 /// `count` of a thing, as `1 use` or `5,507 uses`.
@@ -286,21 +368,17 @@ fn namespace(server: &Server, name: &str) -> Result<Option<String>, Error> {
 
 /// The signature of each member the class `class` declares, in the order it writes them.
 fn member_list(server: &Server, class: &Declaration) -> Result<String, Error> {
-    let prefix = format!("{}.", class.name);
     let (file_id, start, end) = (class.span.file_id, class.span.start.offset, class.span.end.offset);
     let inside =
         move |_: &[u8], span: Span| span.file_id == file_id && start <= span.start.offset && span.end.offset <= end;
-    let mut held: Vec<Declaration> = functions(server, inside)
-        .chain(members(server, inside))
-        .filter(|member| member.name.starts_with(&prefix))
-        .collect();
+    let mut held: Vec<Declaration> = functions(server, inside).chain(members(server, inside)).collect();
     held.sort_by_key(|member| member.span.start.offset);
 
     let file = file_of(server, class.span)?;
     let contents = String::from_utf8_lossy(file.contents());
     let mut shown = String::new();
     for member in held {
-        let _ = writeln!(shown, "    {}", written(&contents, &member));
+        let _ = writeln!(shown, "    {}", written(server, &contents, &member));
     }
 
     Ok(shown)
@@ -371,13 +449,68 @@ fn functions<'s>(server: &'s Server, keep: impl Keep + 's) -> impl Iterator<Item
                 return None;
             }
 
-            let name = format!("{}.{}", dotted(owner.as_bytes()), dotted(written));
+            // An extension member is called on the type it extends, so that type names it, and not the class that
+            // declares it. A built-in type has no members of its own, only those a stub's comment says PHP# calls.
+            let owner = match extended(server, metadata) {
+                Some(receiver) => receiver,
+                None => {
+                    let owner = dotted(owner.as_bytes());
+                    match owner.strip_prefix("Sharp.").filter(|name| built_in(name) == Some(*name)) {
+                        Some(built_in) if stub_signature(server, metadata.span).is_some() => built_in.to_owned(),
+                        Some(_) => return None,
+                        None => owner,
+                    }
+                }
+            };
+
+            let name = format!("{owner}.{}", dotted(written));
 
             (name, FunctionLikeIdentifier::Method(*class, *member))
         };
 
         Some(Declaration { name, what: What::Callee(callee), span: metadata.span, line_of })
     })
+}
+
+/// The name of the type an extension member extends, as PHP# writes it, or none for every other method.
+fn extended(server: &Server, metadata: &FunctionLikeMetadata) -> Option<String> {
+    let receiver = match &metadata.extension_receiver {
+        Some(receiver) => receiver.as_ref(),
+        None if metadata.flags.is_extension_method() || metadata.flags.is_extension_property() => {
+            metadata.parameters.first()?.type_declaration_metadata.as_ref()?
+        }
+        None => return None,
+    };
+    let file = file_of(server, receiver.span).ok()?;
+    let written = file.contents().get(receiver.span.start.offset as usize..receiver.span.end.offset as usize)?;
+    let written = String::from_utf8_lossy(written);
+    let base = written.split(['<', '?']).next().unwrap_or_default().trim();
+    if built_in(base).is_some() {
+        return Some(base.to_owned());
+    }
+
+    let class = receiver.type_union.types.iter().find_map(|atomic| match atomic {
+        TAtomic::Object(object) => server.codebase().get_class_like(object.get_name()?),
+        _ => None,
+    });
+
+    Some(class.map_or_else(|| dotted(base.as_bytes()), |class| dotted(class.original_name.as_bytes())))
+}
+
+/// How PHP# calls the method a PHP stub declares at `span`, as the comment above it says, or none where it says nothing.
+fn stub_signature(server: &Server, span: Span) -> Option<String> {
+    let file = file_of(server, span).ok()?;
+    let contents = String::from_utf8_lossy(file.contents());
+    let before = contents.get(..span.start.offset as usize)?;
+    let comment = &before[before.rfind("/**")?..];
+    // The comment is this method's only when nothing but its modifiers stands after it.
+    let (comment, between) = comment.split_once("*/")?;
+    if between.contains(['{', '}', ';']) {
+        return None;
+    }
+    let (_, signature) = comment.split_once(STUB_SIGNATURE)?;
+
+    Some(signature.split_once('`')?.0.to_owned())
 }
 
 /// The file that holds `span`.
@@ -396,6 +529,8 @@ fn declared(server: &Server, declaration: &Declaration) -> Result<String, Error>
     let before: Vec<&str> = contents[..start].lines().collect();
     // The last of these lines is the indentation before the declaration on its own line.
     let above = before.len().saturating_sub(usize::from(!contents[..start].ends_with('\n')));
+    // A stub's comment describes what plain PHP receives, so it is left out.
+    let above = if stub_signature(server, declaration.span).is_some() { 0 } else { above };
     let comment = before[..above]
         .iter()
         .rev()
@@ -406,13 +541,17 @@ fn declared(server: &Server, declaration: &Declaration) -> Result<String, Error>
         let _ = writeln!(shown, "{line}");
     }
 
-    let _ = writeln!(shown, "{}", written(&contents, declaration));
+    let _ = writeln!(shown, "{}", written(server, &contents, declaration));
 
     Ok(shown)
 }
 
-/// The signature `contents` writes for `declaration`.
-fn written(contents: &str, declaration: &Declaration) -> String {
+/// The signature `contents` writes for `declaration`, or the one a stub's comment says PHP# calls it by.
+fn written(server: &Server, contents: &str, declaration: &Declaration) -> String {
+    if let Some(signature) = stub_signature(server, declaration.span) {
+        return signature;
+    }
+
     let start = declaration.span.start.offset as usize;
     // A property's or a constant's span may start at its name, so its declaration is read from the start of its line.
     let from = match declaration.what {
@@ -718,10 +857,14 @@ fn is_of(target: &CallTarget, what: What, family: &HashSet<Word>) -> bool {
 fn table(uses: &[Use]) -> String {
     let places: Vec<String> = uses.iter().map(|used| format!("{}:{}", used.path, used.line)).collect();
     let place_width = places.iter().map(String::len).max().unwrap_or_default();
-    let within_width = uses.iter().map(|used| used.within.len()).max().unwrap_or_default();
+    // A use outside every method, as in a file that doesn't parse, names none.
+    let held = |used: &Use| if used.within.is_empty() { String::new() } else { format!("in {}", used.within) };
+    let holders: Vec<String> = uses.iter().map(held).collect();
+    let holder_width = holders.iter().map(String::len).max().unwrap_or_default();
     let mut table = String::new();
-    for (used, place) in uses.iter().zip(&places) {
-        let _ = writeln!(table, "{place:place_width$}  in {:within_width$}  {}", used.within, used.text);
+    for ((used, place), holder) in uses.iter().zip(&places).zip(&holders) {
+        let gap = if holder_width == 0 { "" } else { "  " };
+        let _ = writeln!(table, "{place:place_width$}  {holder:holder_width$}{gap}{}", used.text);
     }
 
     table

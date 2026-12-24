@@ -237,6 +237,7 @@ fn a_file_that_does_not_parse_is_listed_apart() {
     );
     // The `parse` PHP# adds to a class holds no code, so it names no line.
     assert!(!shown.contains("Broken.parse"), "{}", printed(&output));
+    assert!(shown.contains("app/Shop/Broken.sharp:5  public string run("), "{}", printed(&output));
 }
 
 /// A method that implements another lists the uses of both, each with the type it was called through, and more than 50
@@ -340,4 +341,61 @@ fn a_constructor_a_case_an_event_and_a_library_method_each_print_their_declarati
         assert!(!shown.contains("\n    public event"), "{name}: {}", printed(&output));
         assert!(name != "Shop.Closed" || shown.contains("\n    int total\n"), "{name}: {}", printed(&output));
     }
+}
+
+const BASKET: &str = r#"namespace App.Shop;
+
+public class Basket
+{
+    public Basket(int size)
+    {
+    }
+
+    public List<string> names(List<string> raw, Map<string, int> prices, string label)
+    {
+        const price = prices.get(label.trim());
+        return raw.map((name) => name);
+    }
+}
+"#;
+
+/// The members of `List`, `Map` and `string` are the standard library's extension members, so each is named as a
+/// developer calls it, and no PHP declaration of the type stands in an answer.
+#[test]
+fn a_list_a_map_and_a_string_answer_with_the_members_a_developer_calls() {
+    let project = shop();
+    write(project.path(), "app/Shop/Basket.sharp", BASKET);
+    let built = compile(project.path());
+    assert!(built.status.success(), "{}", printed(&built));
+
+    for (name, signature, used) in [
+        ("List.map", "public List<TResult> map<TResult>(Function<TResult(T)> transform)", "return raw.map("),
+        ("Map.get", "public TValue? get(", "const price = prices.get(label.trim());"),
+        ("string.trim", " trim(", "const price = prices.get(label.trim());"),
+        ("Sharp.List.map", "public List<TResult> map<TResult>(", "return raw.map("),
+    ] {
+        let output = show(project.path(), name);
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert!(shown.contains(signature) && shown.contains(used), "{name}: {}", printed(&output));
+    }
+
+    let output = show(project.path(), "List");
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.starts_with("List\n    "), "{}", printed(&output));
+    for member in [" map<TResult>(", " filter(", "public static List<T> wrap<T>("] {
+        assert!(shown.contains(member), "{member}: {}", printed(&output));
+    }
+    assert!(!shown.contains("function ") && !shown.contains("$value"), "{}", printed(&output));
+}
+
+#[test]
+fn a_class_and_its_constructor_are_one_answer() {
+    let project = shop();
+    write(project.path(), "app/Shop/Basket.sharp", BASKET);
+
+    let output = show(project.path(), "Basket");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.starts_with("app/Shop/Basket.sharp:3\npublic class Basket\n"), "{}", printed(&output));
+    assert!(shown.contains("    public Basket(int size)\n"), "{}", printed(&output));
 }
