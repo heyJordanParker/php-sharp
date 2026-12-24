@@ -772,6 +772,7 @@ impl Tables {
                 inherited: Vec::new(),
                 parent: Vec::new(),
                 restricted: Vec::new(),
+                signatures: Vec::new(),
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
@@ -888,6 +889,7 @@ impl Tables {
                     inherited: Vec::new(),
                     parent: Vec::new(),
                     restricted: Vec::new(),
+                    signatures: Vec::new(),
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
@@ -1047,6 +1049,7 @@ impl Tables {
                 inherited: Vec::new(),
                 parent: Vec::new(),
                 restricted: Vec::new(),
+                signatures: Vec::new(),
             };
             added.classes.push(class);
             added.classes.len() - 1

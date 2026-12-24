@@ -22,7 +22,7 @@ pub enum CaseValue {
 }
 
 /// A class as its objects are laid out: one slot for each field.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Class {
     pub name: Vec<u8>,
     pub fields: Vec<Type>,
@@ -45,6 +45,19 @@ pub struct Class {
     /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
     /// visibility numbers who may.
     pub restricted: Vec<(FunctionId, u8)>,
+    /// What each method function of the class and the ones above it takes of a call by name.
+    pub signatures: Vec<(FunctionId, Vec<Taken>)>,
+}
+
+/// A parameter a call by name fills.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    /// Its name with its `$`, and the type it declares as PHP writes it.
+    pub name: Vec<u8>,
+    pub written: Vec<u8>,
+    /// The types a value of it may have, as `sharp/runtime`'s check numbers them, or none where any passes.
+    pub mask: Option<u64>,
+    pub default: Option<Expression>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
