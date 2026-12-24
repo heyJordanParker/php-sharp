@@ -94,6 +94,19 @@ impl Mixed {
         }
     }
 
+    /// The value a slot holds, read in place: the slot stays its holder.
+    fn in_slot(&[value, tag]: &Slot) -> ManuallyDrop<Self> {
+        ManuallyDrop::new(match tag {
+            // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
+            STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
+            // SAFETY: as above.
+            ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) })),
+            // SAFETY: as above.
+            OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
+            _ => Mixed::of_slot(&[value, tag]),
+        })
+    }
+
     /// Whether PHP reads the value as `true`.
     #[must_use]
     pub fn to_bool(&self) -> bool {
@@ -296,6 +309,11 @@ impl Array {
         };
 
         found.map(|(key, _)| key.clone())
+    }
+
+    /// The entries, in the order they were added, each read in place.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Key, ManuallyDrop<Mixed>)> {
+        self.0.iter().map(|(key, slot)| (key, Mixed::in_slot(slot)))
     }
 
     /// The entries, in the order they were added.
