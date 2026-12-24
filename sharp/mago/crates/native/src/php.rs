@@ -46,6 +46,7 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StaticPropertyAccess;
+use mago_syntax::cst::TraitUseSpecification;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
@@ -98,6 +99,7 @@ pub fn lower(
     let mut front = Front {
         file: "",
         class: 0,
+        text: 0,
         classes,
         names,
         newlines,
@@ -139,6 +141,8 @@ struct Declared<'program> {
     enumeration: Option<&'program Enum<'program>>,
     /// The class it extends.
     parent: Option<&'program [u8]>,
+    /// The traits it uses.
+    traits: Vec<&'program [u8]>,
 }
 
 /// A file being read for its classes.
@@ -184,9 +188,19 @@ fn find<'program>(
                 let implements: Vec<_> = implements.map(|name| full_name(unit.names, name)).collect();
                 (&node.name, node.members.as_slice(), None, None, implements)
             }
+            // A trait is no type: a class that uses it takes its members.
+            Statement::Trait(node) => (&node.name, node.members.as_slice(), None, None, Vec::new()),
             _ => continue,
         };
+        let traits = members.iter().flat_map(|member| match member {
+            ClassLikeMember::TraitUse(used) => {
+                used.trait_names.iter().map(|name| full_name(unit.names, name)).collect()
+            }
+            _ => Vec::new(),
+        });
+        let traits = traits.collect();
         found.push(Declared {
+            traits,
             file: unit.file,
             strict: unit.strict,
             unit: unit.place,
@@ -283,6 +297,8 @@ struct Front<'program> {
     /// The file and the class of the function being written.
     file: &'program str,
     class: usize,
+    /// The declaration whose text is being read, which is a trait where the class takes the member from one.
+    text: usize,
     classes: Vec<Declared<'program>>,
     /// The names each file's identifiers are.
     names: Vec<ResolvedNames<'program>>,
@@ -542,7 +558,7 @@ impl<'program> Front<'program> {
 
     /// The class an identifier of the class being written names.
     fn class_at(&self, name: &Identifier<'program>) -> Option<usize> {
-        let unit = self.classes.get(self.class)?.unit;
+        let unit = self.classes.get(self.text)?.unit;
 
         self.class_named(full_name(self.names.get(unit)?, name))
     }
@@ -583,7 +599,7 @@ impl<'program> Front<'program> {
     fn check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
         let hint = hint.filter(|hint| is_checked(hint))?;
 
-        mask(hint).map(|mask| mask | self.classes[self.class].strict)
+        mask(hint).map(|mask| mask | self.classes[self.text].strict)
     }
 
     /// The class it extends, which a file must declare.
@@ -690,17 +706,43 @@ impl<'program> Front<'program> {
 
     /// The method the class declares by the name.
     fn find_method(&self, class: usize, name: &[u8]) -> Option<&'program Method<'program>> {
-        let declared = self.classes.get(class)?;
+        self.declaring(class, name).map(|(_, method)| method)
+    }
 
-        declared.members.iter().find_map(|member| match member {
+    /// The method the class has by the name, its own or a trait's, and the declaration whose text holds it.
+    fn declaring(&self, class: usize, name: &[u8]) -> Option<(usize, &'program Method<'program>)> {
+        let declared = self.classes.get(class)?;
+        let own = declared.members.iter().find_map(|member| match member {
             ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(name) => Some(method),
             _ => None,
-        })
+        });
+
+        own.map(|method| (class, method))
+            .or_else(|| declared.traits.iter().find_map(|used| self.declaring(self.class_named(used)?, name)))
+    }
+
+    /// Each member of the class, after those of the traits it uses, with the declaration whose text holds it.
+    fn members_of(&self, class: usize) -> Vec<(usize, &'program ClassLikeMember<'program>)> {
+        let declared = &self.classes[class];
+        let traits = declared.traits.iter().filter_map(|used| self.class_named(used));
+        let mut members: Vec<_> = traits.flat_map(|used| self.members_of(used)).collect();
+        members.extend(declared.members.iter().map(|member| (class, member)));
+
+        members
+    }
+
+    /// Reads the text of a declaration for a class, and gives what to read again after.
+    fn enter(&mut self, (class, text): (usize, usize)) -> (usize, usize) {
+        let before = (std::mem::replace(&mut self.class, class), std::mem::replace(&mut self.text, text));
+        self.file = self.classes[text].file;
+
+        before
     }
 
     /// The parameter types and the return type of the method, none for `void`.
     fn signature(&mut self, class: usize, method: &Method<'_>) -> Result<(Vec<Kind>, Option<Kind>), Unsupported> {
-        let outer = std::mem::replace(&mut self.class, class);
+        let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+        let outer = self.enter((class, text));
         let parameters = method
             .parameter_list
             .parameters
@@ -718,7 +760,7 @@ impl<'program> Front<'program> {
             None if method.name.value.eq_ignore_ascii_case(CONSTRUCTOR) => Ok(None),
             hint => self.kind(method, hint).map(Some),
         };
-        self.class = outer;
+        self.enter(outer);
 
         Ok((parameters?, returns?))
     }
@@ -731,9 +773,9 @@ impl<'program> Front<'program> {
         let place = self.used.len();
         // A property may hold an object of its own class.
         self.used.push(Used { declared, properties: Vec::new(), statics: None });
-        let outer = std::mem::replace(&mut self.class, declared);
+        let outer = self.enter((declared, declared));
         let properties = self.properties(declared);
-        self.class = outer;
+        self.enter(outer);
         if self.classes[declared].enumeration.is_some() {
             self.made.insert(declared);
         }
@@ -747,10 +789,11 @@ impl<'program> Front<'program> {
         if let Some(place) = self.used.iter().position(|used| used.declared == declared && used.statics.is_some()) {
             return Ok(mir::ClassId(place));
         }
-        let members = self.classes[declared].members;
-        let outer = std::mem::replace(&mut self.class, declared);
+        let members = self.members_of(declared);
+        let outer = self.enter((declared, declared));
         let mut fields = Vec::new();
-        for member in members.iter() {
+        for (text, member) in members {
+            self.enter((declared, text));
             let ClassLikeMember::Property(Property::Plain(property)) = member else {
                 continue;
             };
@@ -782,7 +825,7 @@ impl<'program> Front<'program> {
                 fields.push((start, field));
             }
         }
-        self.class = outer;
+        self.enter(outer);
         // The fields that start as something come first, since the rest of a case starts as zero.
         fields.sort_by_key(|(start, _)| *start == 0);
         let starts = fields.iter().map(|(start, _)| *start).take_while(|start| *start != 0).collect();
@@ -910,25 +953,26 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Case(id, index), Type::Object));
         }
         let found = self.closure(class).into_iter().find_map(|held| {
-            self.classes[held].members.iter().find_map(|member| {
+            self.members_of(held).into_iter().rev().find_map(|(text, member)| {
                 let ClassLikeMember::Constant(constant) = member else {
                     return None;
                 };
-                constant.items.iter().find(|item| item.name.value == name.value).map(|item| (held, item.value))
+                let item = constant.items.iter().find(|item| item.name.value == name.value)?;
+
+                Some((held, text, item.value))
             })
         });
-        let Some((held, value)) = found else {
+        let Some((held, text, value)) = found else {
             return self.refuse(expression, "A constant the class does not declare");
         };
-        let outer = (std::mem::replace(&mut self.class, held), self.file);
-        self.file = self.classes[held].file;
+        let outer = self.enter((held, text));
         let value = self.value(&mut Body::default(), value);
-        (self.class, self.file) = outer;
+        self.enter(outer);
 
         value
     }
 
-    fn properties(&self, declared: usize) -> Result<Vec<Rc<Field<'program>>>, Unsupported> {
+    fn properties(&mut self, declared: usize) -> Result<Vec<Rc<Field<'program>>>, Unsupported> {
         // An enum's cases hold nothing: a function gives each one's value.
         if self.classes[declared].enumeration.is_some() {
             return Ok(Vec::new());
@@ -946,9 +990,17 @@ impl<'program> Front<'program> {
         let private =
             |modifiers: &[Modifier<'_>]| modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_)));
         let mut properties: Vec<Rc<Field<'program>>> = Vec::new();
-        for member in node.members.iter() {
+        for (text, member) in self.members_of(declared) {
+            self.enter((declared, text));
             match member {
-                ClassLikeMember::TraitUse(_) => return self.refuse(member, "A trait"),
+                ClassLikeMember::TraitUse(used) => {
+                    if !matches!(used.specification, TraitUseSpecification::Abstract(_)) {
+                        return self.refuse(member, "A trait whose methods are renamed or picked");
+                    }
+                    if used.trait_names.iter().any(|name| self.class_at(name).is_none()) {
+                        return self.refuse(member, "A trait no file declares");
+                    }
+                }
                 ClassLikeMember::Property(Property::Plain(property)) => {
                     if property.modifiers.iter().any(Modifier::is_static) {
                         continue;
@@ -1013,8 +1065,7 @@ impl<'program> Front<'program> {
     }
 
     fn function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
-        self.file = self.classes[class].file;
-        self.class = class;
+        self.enter((class, class));
         if self.classes[class].name.is_empty() {
             return self.script_function(name);
         }
@@ -1029,6 +1080,8 @@ impl<'program> Front<'program> {
             return Err(self.unsupported("A call of a method the class does not declare"));
         };
         let (kinds, returns) = self.signature(class, method)?;
+        let text = self.declaring(class, name).map_or(class, |(text, _)| text);
+        self.enter((class, text));
         let mut body = Body { returns, ..Body::default() };
         let instance = !method.modifiers.iter().any(Modifier::is_static);
         let mut parameters = kinds.len();
@@ -1317,7 +1370,7 @@ impl<'program> Front<'program> {
         if !matches!(expression, Expression::Instantiation(_)) {
             return Ok(mir::Statement::Throw(value));
         }
-        let ends = self.classes.get(self.class).and_then(|class| self.newlines.get(class.unit));
+        let ends = self.classes.get(self.text).and_then(|class| self.newlines.get(class.unit));
         let line =
             ends.map_or(0, |ends| ends.partition_point(|end| *end < expression.span().start.offset as usize)) + 1;
         let site = mir::Site { file: self.file.to_owned(), line: u32::try_from(line).unwrap_or(0) };
@@ -1723,7 +1776,7 @@ impl<'program> Front<'program> {
             _ => return None,
         };
 
-        Some(mask | self.classes[self.class].strict)
+        Some(mask | self.classes[self.text].strict)
     }
 
     /// The expression as a value of the type, which an `int` becomes a `float` for, as PHP passes it.
@@ -2095,9 +2148,11 @@ impl<'program> Front<'program> {
                 return self.refuse(node, "A call with fewer arguments than parameters");
             };
             // The default reads the names of the method's own class.
-            let outer = std::mem::replace(&mut self.class, class);
+            let name = method.map_or(&[][..], |(_, method)| method.name.value);
+            let text = self.declaring(class, name).map_or(class, |(text, _)| text);
+            let outer = self.enter((class, text));
             let value = self.value_as(&mut Body::default(), default, *kind);
-            self.class = outer;
+            self.enter(outer);
             values.push(value?);
         }
 

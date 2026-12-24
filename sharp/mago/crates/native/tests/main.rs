@@ -776,6 +776,78 @@ class Kept
     Ok(())
 }
 
+#[test]
+fn a_package_s_traits_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let shared = b"<?php
+
+namespace Vendor\\Shared;
+
+class Sign
+{
+    public static function of(int $value): string
+    {
+        return $value > 0 ? '+' : '-';
+    }
+}
+
+trait Counts
+{
+    private int $count = 0;
+    public const MARK = 'n';
+
+    public function add(int $value): string
+    {
+        $this->count += $value;
+
+        return self::MARK . $this->count . Sign::of($value) . $this->kind();
+    }
+
+    abstract public function kind(): string;
+}
+";
+    let source = b"<?php
+
+use Vendor\\Shared\\Counts;
+
+class Apples
+{
+    use Counts;
+
+    public function kind(): string
+    {
+        return 'apple';
+    }
+}
+
+class Basket
+{
+    public static function run(int $turns): string
+    {
+        $apples = new Apples();
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = $apples->add(2);
+        }
+
+        return $out . ' ' . Apples::MARK;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let files = [("Counts.php", &shared[..]), ("Basket.php", &source[..])];
+    let (classes, mut functions) = mago_native::php::lower(&files, b"Basket", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "n2000+apple n\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
