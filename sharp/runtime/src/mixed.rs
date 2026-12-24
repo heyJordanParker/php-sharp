@@ -187,13 +187,13 @@ impl Mixed {
     }
 }
 
-enum Number {
+pub(crate) enum Number {
     Int(i64),
     Float(f64),
 }
 
 /// The number a string holds, when it is one whole, with whitespace before or after it.
-fn number_of(text: &[u8]) -> Option<Number> {
+pub(crate) fn number_of(text: &[u8]) -> Option<Number> {
     if !number::is_numeric(text) {
         return None;
     }
@@ -206,7 +206,7 @@ fn number_of(text: &[u8]) -> Option<Number> {
 }
 
 /// zendi_smart_strcmp of two strings that are both numbers.
-fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
+pub(crate) fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
     let (first, second) = (number_of(one)?, number_of(two)?);
     let overflowed = |text: &[u8], number: &Number| {
         matches!(number, Number::Float(_)) && number::numeric_prefix(text).is_some_and(|(_, float)| !float)

@@ -33,7 +33,8 @@ impl<'context> Counting<'context, '_> {
         };
         let (held, call, given) = (parameter(0)?, parameter(1)?, parameter(2)?);
         for (index, kind) in (first..).zip(fields.iter().copied()) {
-            if kind.is_counted() {
+            // A value of any type may hold no object in its first word, so the collector leaves it alone.
+            if kind.is_counted() && kind != Type::Mixed {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 builder.build_indirect_call(each, call, &[slot.into(), given.into()], "")?;
             }
