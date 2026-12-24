@@ -1,7 +1,5 @@
 //! PHP's functions as compiled PHP calls them. Each takes the holder of every argument it is given.
 
-#![expect(clippy::needless_pass_by_value, reason = "compiled code gives each argument's holder to the function")]
-
 use std::cmp::Ordering;
 
 use crate::array;
