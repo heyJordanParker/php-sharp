@@ -15,6 +15,7 @@ pub mod clock;
 pub mod console;
 pub mod csv;
 mod ctype;
+pub mod ctype;
 pub mod cycles;
 pub mod date;
 mod email;
