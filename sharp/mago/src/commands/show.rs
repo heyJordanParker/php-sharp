@@ -527,11 +527,12 @@ fn family(server: &Server, what: What) -> HashSet<Word> {
             .flat_map(|metadata| metadata.all_parent_classes.iter().chain(&metadata.all_parent_interfaces))
             .copied()
     };
-    // The classes that first declare the method, then every class under one of them.
-    let mut roots: HashSet<Word> = ancestors(&declaring).filter(declares).collect();
-    roots.insert(declaring);
+    // The classes this one takes the method from, this one, and every class under it. A sibling's own method stays
+    // out, because a call that runs it never runs this one.
+    family.extend(ancestors(&declaring).filter(declares));
+    family.insert(declaring);
     for (class, _) in &codebase.class_likes {
-        if roots.contains(class) || ancestors(class).any(|ancestor| roots.contains(&ancestor)) {
+        if ancestors(class).any(|ancestor| ancestor == declaring) {
             family.insert(*class);
         }
     }
