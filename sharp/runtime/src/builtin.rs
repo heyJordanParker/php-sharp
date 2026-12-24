@@ -285,8 +285,8 @@ macro_rules! list_runs {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<Reference> {
-            List::new(values.chunks(size).map(|run| List::new(run.to_vec()).0).collect())
+        pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<List<$element>> {
+            List::new(values.chunks(size).map(|run| List::new(run.to_vec())).collect())
         }
     )* };
 }
