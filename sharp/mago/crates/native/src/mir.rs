@@ -69,6 +69,9 @@ pub enum Type {
     /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
     /// object whose one slot runs it, on the object itself and then the arguments.
     Function(u32),
+    /// A counted reference to a tuple, whose elements' types the number names to the front end. It is an object with a
+    /// field for each element, which no code changes, so it copies as a value does.
+    Tuple(u32),
     /// A counted reference to an `Async`, a call that has not run yet or that ran once.
     Async,
     /// A PHP value of any type: its word, then what the word is.
@@ -101,6 +104,7 @@ impl Type {
                 | Type::List(_)
                 | Type::Table { .. }
                 | Type::Function(_)
+                | Type::Tuple(_)
                 | Type::Async
                 | Type::Mixed
         )
@@ -135,9 +139,13 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
-                Element::Counted
-            }
+            Type::Object
+            | Type::Text
+            | Type::List(_)
+            | Type::Table { .. }
+            | Type::Function(_)
+            | Type::Tuple(_)
+            | Type::Async => Element::Counted,
             // The front refuses a collection of values of any type, whose elements would take two words.
             Type::Mixed => Element::Counted,
         }
