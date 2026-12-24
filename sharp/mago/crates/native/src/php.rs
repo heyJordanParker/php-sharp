@@ -114,6 +114,8 @@ pub fn lower(
         slots: Vec::new(),
         made: HashSet::default(),
         closures: HashMap::default(),
+        named: HashSet::default(),
+        runs_text: false,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -324,6 +326,10 @@ struct Front<'program> {
     made: HashSet<usize>,
     /// The function of each closure a call writes, until it takes its place among the functions.
     closures: HashMap<usize, mir::Function>,
+    /// Each method a call by name names, in lower case, which a used class that declares it has to hold.
+    named: HashSet<Vec<u8>>,
+    /// Whether the program runs text, which calls any method by name.
+    runs_text: bool,
 }
 
 /// The locals of the function being written.
@@ -520,6 +526,7 @@ impl<'program> Front<'program> {
             }
             // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
             let tables = self.fill_tables()?;
+            self.reach_by_name();
             if functions.len() == self.called.len() && tables.len() == self.used.len() {
                 break tables;
             }
@@ -559,6 +566,31 @@ impl<'program> Front<'program> {
             .collect();
 
         Ok((classes, functions))
+    }
+
+    /// Has every method a call by name can reach written, of each class that is used.
+    fn reach_by_name(&mut self) {
+        if self.script || (self.named.is_empty() && !self.runs_text) {
+            return;
+        }
+        let used = self.used.iter().filter(|used| used.statics.is_none()).map(|used| used.declared);
+        for declared in used.collect::<Vec<_>>() {
+            let held = self.closure(declared).into_iter().flat_map(|held| self.members_of(held));
+            let names = held.filter_map(|(_, member)| match member {
+                ClassLikeMember::Method(method) => Some(method.name.value),
+                _ => None,
+            });
+            for name in names.collect::<Vec<_>>() {
+                let Some((held, method)) = self.method_of(declared, name) else {
+                    continue;
+                };
+                let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
+                let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
+                if !private && !abstracted && (self.runs_text || self.named.contains(&name.to_ascii_lowercase())) {
+                    self.function_of(held, name);
+                }
+            }
+        }
     }
 
     fn refuse<T>(&self, node: &impl HasSpan, construct: &'static str) -> Result<T, Unsupported> {
@@ -1601,6 +1633,7 @@ impl<'program> Front<'program> {
         for argument in self.arguments(list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
+        self.named.insert(name.value.to_ascii_lowercase());
         let name = Box::new(mir::Expression::Text(name.value.to_vec()));
 
         Ok((mir::Expression::Named(name, passed), Some((Type::Mixed, None))))
@@ -2030,6 +2063,7 @@ impl<'program> Front<'program> {
             // The text runs in the interpreter, which a program that evals links.
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
+                self.runs_text = true;
                 Ok((mir::Expression::Given("sharp_eval", Type::Mixed, vec![text]), Type::Mixed))
             }
             Expression::Construct(Construct::Include(include)) => {
@@ -2422,6 +2456,7 @@ impl<'program> Front<'program> {
         once: bool,
     ) -> Result<Value, Unsupported> {
         let path = self.text_of(body, path)?;
+        self.runs_text = true;
 
         Ok((mir::Expression::Given(symbol, Type::Mixed, vec![path, mir::Expression::Bool(once)]), Type::Mixed))
     }
