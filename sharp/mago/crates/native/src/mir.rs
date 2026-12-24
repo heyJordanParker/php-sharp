@@ -415,6 +415,8 @@ pub enum Unary {
     NegateFloat,
     Not,
     BitwiseNot,
+    /// The square root of a `float`.
+    SquareRoot,
 }
 
 /// The `int` forms of `Add`, `Subtract`, `Multiply`, `Divide` and `Remainder` throw on a result no `int` holds, and on
