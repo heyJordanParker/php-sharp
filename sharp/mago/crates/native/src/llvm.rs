@@ -1885,7 +1885,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } => return Err(Failure::new("an operator on two collections")),
+                    Type::List(_) | Type::Table { .. } | Type::Array | Type::Mixed => {
+                        return Err(Failure::new("an operator on two collections"));
+                    }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }
