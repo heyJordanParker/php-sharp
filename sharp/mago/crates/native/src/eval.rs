@@ -62,10 +62,11 @@ pub fn run_in(
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    let Script { classes, functions, declared, made, methods, variables } = script;
+    let Script { classes, functions, declared, made, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
+    prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
     for (class, _, parent) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
