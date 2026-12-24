@@ -14,6 +14,7 @@ mod html;
 mod math;
 mod mbstring;
 mod number;
+mod output;
 mod pack;
 mod pcre;
 mod process;
