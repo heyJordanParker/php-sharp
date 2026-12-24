@@ -460,6 +460,7 @@ fn main() {
     tables();
     sorts();
     web();
+    classes();
 }
 
 /// Building, reading, `isset` and `foreach` of 1,000 entries, keyed by ints that are no list and by `string`s.
@@ -558,4 +559,11 @@ fn web() {
 
 fn htmlspecialchars_of(page: &[u8], flags: i64) -> Vec<u8> {
     html::htmlspecialchars(page, flags, None, true, &mut |_| {}).into_owned()
+}
+
+fn classes() {
+    for (size, count) in [("short", 8), ("long", 1000)] {
+        let digits = Mixed::text(&b"7".repeat(count));
+        case("ctype_digit", size, None, || sharp_runtime::ctype::ctype_digit(black_box(&digits)));
+    }
 }

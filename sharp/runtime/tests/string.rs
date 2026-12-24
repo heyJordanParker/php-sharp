@@ -1,4 +1,9 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::ctype::ctype_alpha;
+use sharp_runtime::ctype::ctype_digit;
+use sharp_runtime::ctype::ctype_lower;
+use sharp_runtime::ctype::ctype_upper;
+use sharp_runtime::mixed::Mixed;
 use sharp_runtime::string::addcslashes;
 use sharp_runtime::string::basename;
 use sharp_runtime::string::bin2hex;
@@ -262,4 +267,14 @@ fn searches_and_rewrites_change_ascii_letters_alone() {
     assert_eq!(ucfirst(b"php"), b"Php");
     assert_eq!(ucwords(b"hello world\tx", None, &mut warn), b"Hello World\tX");
     assert_eq!(ucwords(b"a-b c", Some(b"-"), &mut warn), b"A-B c");
+}
+
+#[test]
+fn a_value_is_of_a_byte_class_when_every_byte_is() {
+    assert!(ctype_digit(&Mixed::text(b"0123")));
+    assert!(!ctype_digit(&Mixed::text(b"")));
+    assert!(!ctype_lower(&Mixed::text(b"aB")));
+    assert!(ctype_upper(&Mixed::Int(65)));
+    assert!(ctype_digit(&Mixed::Int(1000)));
+    assert!(!ctype_alpha(&Mixed::Float(1.5)));
 }
