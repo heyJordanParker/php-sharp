@@ -349,7 +349,9 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         writer(*value).write(function)?;
     }
-    // Only a program that runs text, or calls a method by name, is called by name.
+    // Only a program that runs text, or calls a method by name, is called by name. `main` declares the names before
+    // anything else, since not every platform runs a list of constructors.
+    let mut names_declared = None;
     let by_name = ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method"];
     if by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
@@ -436,17 +438,20 @@ fn emit<'context>(
             builder.build_call(declare_method, &arguments, "")?;
         }
         builder.build_return(None)?;
-        declared::register(context, module, constructor);
+        names_declared = Some(constructor);
     }
 
     if let Some(settings) = settings {
-        return web::main(context, module, functions[program.main.0], settings);
+        return web::main(context, module, names_declared, functions[program.main.0], settings);
     }
 
     let status = context.i32_type();
     let main = module.add_function("main", status.fn_type(&[], false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
+    if let Some(declare) = names_declared {
+        builder.build_call(declare, &[], "")?;
+    }
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
         .try_as_basic_value()
