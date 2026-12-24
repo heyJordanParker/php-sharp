@@ -559,6 +559,8 @@ struct Written {
 enum Fault {
     Overflow,
     DivideByZero,
+    /// A `%` by zero, which PHP words apart from a division.
+    ModuloByZero,
     /// An exception compiled code threw, which the runtime holds for the compiled code that runs this.
     Thrown,
     /// A `throw` of what compiled code cannot catch: no object, or one of a class the text declares.
@@ -572,7 +574,7 @@ impl Fault {
     fn message(self) -> String {
         match self {
             Fault::Overflow => "OverflowException",
-            Fault::DivideByZero => "DivideByZeroException",
+            Fault::DivideByZero | Fault::ModuloByZero => "DivideByZeroException",
             Fault::Thrown => "An exception left the text",
             Fault::Uncatchable => "A `throw` of an object no compiled `catch` can take yet",
             Fault::Form => "An instruction met a value of another type",
@@ -606,7 +608,16 @@ fn execute(
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let returned = run_frames(written, main, arguments, &mut values, class, output);
+    let mut returned = run_frames(written, main, arguments, &mut values, class, output);
+    // A compiled `catch` takes the error PHP throws there, where the program has its class.
+    let by_zero = match returned {
+        Err(Fault::DivideByZero) => Some("Division by zero"),
+        Err(Fault::ModuloByZero) => Some("Modulo by zero"),
+        _ => None,
+    };
+    if by_zero.is_some_and(|message| names::raise(b"DivisionByZeroError", message)) {
+        returned = Err(Fault::Thrown);
+    }
     for (register, value) in scope {
         *value =
             values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
@@ -709,7 +720,7 @@ fn run_frames(
                 Instruction::Remainder { to, left, right } => {
                     let right = word!(right);
                     if right == 0 {
-                        return Err(Fault::DivideByZero);
+                        return Err(Fault::ModuloByZero);
                     }
                     word!(to) = word!(left).wrapping_rem(right);
                 }
@@ -878,6 +889,9 @@ fn run_frames(
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Operator { operator, to, left, right } => {
+                    if let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
+                        return Err(if modulo { Fault::ModuloByZero } else { Fault::DivideByZero });
+                    }
                     value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
                 }
                 Instruction::Check { mask, to, from } => {
