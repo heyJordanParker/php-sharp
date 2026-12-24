@@ -147,6 +147,7 @@ public class Commands
         this.lookups("basic", "pro", "team", "new");
         this.operators();
         this.statics();
+        this.payments();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -264,6 +265,32 @@ public class Commands
         this.console.writeLine(`${Money.SCALE} ${Money.UNIT} ${Money.EXACT}`);
         this.console.writeLine(`${three.label} ${Money.twice}`);
     }
+
+    private void payments()
+    {
+        this.console.writeLine(this.describe(Payment.Paid("tx-1", 40)));
+        this.console.writeLine(this.describe(Payment.Paid("tx-2", 4000)));
+        this.console.writeLine(this.describe(Payment.Declined("card expired")));
+        this.console.writeLine(this.describe(Payment.Pending));
+        match (Payment.Declined("lost")) {
+            Payment.Declined(string reason) => this.console.writeLine(`declined, ${reason}`),
+            default => this.console.writeLine("not declined"),
+        }
+        this.console.writeLine(`${this.size(0)} ${this.size(7)} ${this.size(70)}`);
+    }
+
+    private string describe(Payment payment) => match (payment) {
+        Payment.Paid(string id, int cents) when cents > 100 => `large ${id} ${cents}`,
+        Payment.Paid(string id, int cents) => `paid ${id} ${cents}`,
+        Payment.Declined(string reason) => reason,
+        Payment.Pending => "pending",
+    };
+
+    private string size(int count) => match (count) {
+        0 => "none",
+        < 10 => "few",
+        default => "many",
+    };
 
     private void statics()
     {
@@ -434,6 +461,16 @@ internal class Pair
         internal int left { get; },
         internal int right { get; },
     ) {}
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+internal enum Payment
+{
+    case Paid(string id, int cents);
+    case Declined(string reason);
+    case Pending;
 }
 SHARP
 cat > app/Ledger.sharp <<'SHARP'
@@ -677,6 +714,12 @@ USD 5 2 100
 2 4
 offline
 The static constructor of App.Feed threw Sharp.IOException: offline
+paid tx-1 40
+large tx-2 4000
+card expired
+pending
+declined, lost
+none few many
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
