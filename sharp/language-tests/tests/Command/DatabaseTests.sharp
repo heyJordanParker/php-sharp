@@ -63,12 +63,16 @@ public class Query
 }
 `;
 
-    public DatabaseTests(private Projects projects, private Files files) {}
+    public DatabaseTests(
+        private Projects projects,
+        private Files files,
+    ) {}
 
     [Test]
     public async void migrationsAddWritesWhatTheChangedModelNeeds()
     {
-        const user = `namespace App.Data;
+        const user =
+            `namespace App.Data;
 
 import Sharp.Data.Column;
 import Sharp.Data.Index;
@@ -100,7 +104,8 @@ public class User
     public late List<Post> posts { get; private set; }
 }
 `;
-        const seed = `namespace App.Seeding;
+        const seed =
+            `namespace App.Seeding;
 
 import App.Data.AppData;
 
@@ -118,8 +123,9 @@ public class Seed
     }
 }
 `;
-        const project = await this.projects.create("migrations-model", [
-            "app/Module.sharp": `namespace App;
+        const project =
+            await this.projects.create("migrations-model", [
+                "app/Module.sharp": `namespace App;
 
 import App.Data.AppData;
 import App.Seeding.Seed;
@@ -133,9 +139,9 @@ module
     scoped Seed = Seed;
 }
 `,
-            "app/Query.sharp": DatabaseTests.QUERY,
-            "app/Data/User.sharp": user,
-            "app/Data/Post.sharp": `namespace App.Data;
+                "app/Query.sharp": DatabaseTests.QUERY,
+                "app/Data/User.sharp": user,
+                "app/Data/Post.sharp": `namespace App.Data;
 
 import Sharp.Data.Column;
 import Sharp.Data.ForeignKey;
@@ -161,7 +167,7 @@ public class Post
     public required late User author { get; set; }
 }
 `,
-            "app/Data/AppData.sharp": `namespace App.Data;
+                "app/Data/AppData.sharp": `namespace App.Data;
 
 import Sharp.Data.Database;
 import Sharp.Data.DbContext;
@@ -175,8 +181,8 @@ public class AppData : DbContext
     public DbSet<Post> posts => this.set<Post>();
 }
 `,
-            "app/Seeding/Seed.sharp": seed,
-            "app/Console/Commands.sharp": `namespace App.Console;
+                "app/Seeding/Seed.sharp": seed,
+                "app/Console/Commands.sharp": `namespace App.Console;
 
 import App.Seeding.Seed;
 import Sharp.IO.Console;
@@ -194,11 +200,14 @@ public class Commands
     }
 }
 `,
-        ]);
-        const users = `SELECT group_concat(name || ' ' || lower(type) || CASE WHEN "notnull" THEN ' not null' ELSE '' END || CASE WHEN pk THEN ' key' ELSE '' END, ', ') FROM pragma_table_info('users')`;
+            ]);
+        const users =
+            `SELECT group_concat(name || ' ' || lower(type) || CASE WHEN "notnull" THEN ' not null' ELSE '' END || CASE WHEN pk THEN ' key' ELSE '' END, ', ') FROM pragma_table_info('users')`;
         const posts = users.replace("'users'", "'posts'");
-        const indexes = `SELECT group_concat(name || ' on ' || tbl_name || CASE WHEN sql LIKE '%UNIQUE%' THEN ' unique' ELSE '' END, ', ') FROM (SELECT * FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name)`;
-        const keys = `SELECT group_concat("from" || '->' || "table" || '.' || "to") FROM pragma_foreign_key_list('posts')`;
+        const indexes =
+            `SELECT group_concat(name || ' on ' || tbl_name || CASE WHEN sql LIKE '%UNIQUE%' THEN ' unique' ELSE '' END, ', ') FROM (SELECT * FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name)`;
+        const keys =
+            `SELECT group_concat("from" || '->' || "table" || '.' || "to") FROM pragma_foreign_key_list('posts')`;
 
         const added = await project.sharp(["migrations", "add", "Initial"]);
         Expect.that(added.exitCode == 0);
@@ -233,8 +242,13 @@ module
 `);
         const updated = await project.sharp(["database", "update"]);
         Expect.that(updated.exitCode == 0);
-        Expect.that(await this.query(project, users) == "email text not null, created_at text not null, note text, id integer key");
-        Expect.that(await this.query(project, posts) == "title text not null, id integer key, author_id integer not null");
+        Expect.that(
+            await this.query(project, users)
+            == "email text not null, created_at text not null, note text, id integer key",
+        );
+        Expect.that(
+            await this.query(project, posts) == "title text not null, id integer key, author_id integer not null",
+        );
         Expect.that(await this.query(project, indexes) == "ix_users_email on users unique");
         Expect.that(await this.query(project, keys) == "author_id->users.id");
 
@@ -243,9 +257,14 @@ module
         Expect.that(again.output == "No changes: the model matches app/Migrations/ModelSnapshot.sharp.");
         Expect.that((await this.migrations(project)).count() == 1);
 
-        const changedUser = user
-            .replace("[Key]\n    public late int id", "[MaxLength(50)]\n    public string nickname { get; set; } = \"\";\n\n    [Key]\n    public late int id")
-            .replace("[Index(nameof(User.email), isUnique: true)]", "[Index(nameof(User.email), isUnique: true)]\n[Index(nameof(User.nickname))]");
+        const changedUser =
+            user.replace(
+                "[Key]\n    public late int id",
+                "[MaxLength(50)]\n    public string nickname { get; set; } = \"\";\n\n    [Key]\n    public late int id",
+            ).replace(
+                "[Index(nameof(User.email), isUnique: true)]",
+                "[Index(nameof(User.email), isUnique: true)]\n[Index(nameof(User.nickname))]",
+            );
         const changedSeed = seed.replace("?? \"\"}", "?? \"\"} \${user.nickname}");
         await project.write("app/Data/User.sharp", changedUser);
         await project.write("app/Seeding/Seed.sharp", changedSeed);
@@ -261,7 +280,10 @@ module
 
         const upgraded = await project.sharp(["database", "update"]);
         Expect.that(upgraded.exitCode == 0);
-        Expect.that(await this.query(project, users) == "email text not null, created_at text not null, note text, id integer key, nickname text not null");
+        Expect.that(
+            await this.query(project, users)
+            == "email text not null, created_at text not null, note text, id integer key, nickname text not null",
+        );
         Expect.that(await this.query(project, indexes) == "ix_users_email on users unique, ix_users_nickname on users");
 
         const nothing = await project.sharp(["migrations", "add", "Nothing"]);
@@ -285,14 +307,15 @@ module
     [Test]
     public async void updateAppliesThePendingMigrationsOnce()
     {
-        const project = await this.projects.create("database-update", [
-            "app/Module.sharp": DatabaseTests.MODULE,
-            "app/Migrations/M20261213153000_CreateUsers.sharp": DatabaseTests.migration(
-                "M20261213153000_CreateUsers",
-                `schema.sql("CREATE TABLE users (id INTEGER PRIMARY KEY)");`,
-                "",
-            ),
-        ]);
+        const project =
+            await this.projects.create("database-update", [
+                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Migrations/M20261213153000_CreateUsers.sharp": DatabaseTests.migration(
+                    "M20261213153000_CreateUsers",
+                    `schema.sql("CREATE TABLE users (id INTEGER PRIMARY KEY)");`,
+                    "",
+                ),
+            ]);
         // A killed run leaves what it generated in the compiled folder, which the next run takes in place.
         await this.files.createDirectory(project.path(".sharp"));
         await project.write(".sharp/database-update/SharpDatabaseUpdate.sharp", "left by a run that was killed\n");
@@ -322,20 +345,21 @@ module
     [Test]
     public async void updateToAMigrationRevertsEachLaterOne()
     {
-        const project = await this.projects.create("database-revert", [
-            "app/Module.sharp": DatabaseTests.MODULE,
-            "app/Query.sharp": DatabaseTests.QUERY,
-            "app/Migrations/M20261214190000_CreatePosts.sharp": DatabaseTests.migration(
-                "M20261214190000_CreatePosts",
-                `schema.sql("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");`,
-                `schema.dropTable("posts");`,
-            ),
-            "app/Migrations/M20261214200000_AddSlug.sharp": DatabaseTests.migration(
-                "M20261214200000_AddSlug",
-                `schema.addColumn<string?>("posts", "slug");`,
-                `schema.dropColumn("posts", "slug");`,
-            ),
-        ]);
+        const project =
+            await this.projects.create("database-revert", [
+                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Query.sharp": DatabaseTests.QUERY,
+                "app/Migrations/M20261214190000_CreatePosts.sharp": DatabaseTests.migration(
+                    "M20261214190000_CreatePosts",
+                    `schema.sql("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)");`,
+                    `schema.dropTable("posts");`,
+                ),
+                "app/Migrations/M20261214200000_AddSlug.sharp": DatabaseTests.migration(
+                    "M20261214200000_AddSlug",
+                    `schema.addColumn<string?>("posts", "slug");`,
+                    `schema.dropColumn("posts", "slug");`,
+                ),
+            ]);
         const columns = "SELECT group_concat(name) FROM pragma_table_info('posts')";
         const recorded = "SELECT group_concat(id) FROM (SELECT id FROM sharp_migrations ORDER BY id)";
         const both = "M20261214190000_CreatePosts,M20261214200000_AddSlug";
@@ -361,7 +385,10 @@ module
 
         const malformed = await project.sharp(["database", "update", "a b"]);
         Expect.that(malformed.exitCode == 1);
-        Expect.that(`${malformed.output}${malformed.errorOutput}` == "error: `a b` is no migration id: an id holds letters, digits and `_`.");
+        Expect.that(
+            `${malformed.output}${malformed.errorOutput}`
+            == "error: `a b` is no migration id: an id holds letters, digits and `_`.",
+        );
         Expect.that(await this.query(project, columns) == "id,title,slug");
         Expect.that(await this.query(project, recorded) == both);
         await project.remove();
@@ -370,10 +397,11 @@ module
     [Test]
     public async void aPhpSharpMigrationInstallsTheLockAndJobTables()
     {
-        const project = await this.projects.create("database-install", [
-            "app/Module.sharp": DatabaseTests.MODULE,
-            "app/Query.sharp": DatabaseTests.QUERY,
-            "app/Migrations/M20261222130134_AddTables.sharp": `namespace App.Migrations;
+        const project =
+            await this.projects.create("database-install", [
+                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Query.sharp": DatabaseTests.QUERY,
+                "app/Migrations/M20261222130134_AddTables.sharp": `namespace App.Migrations;
 
 import Sharp.Data.MigrationBuilder;
 import Sharp.Data.Migration;
@@ -395,13 +423,14 @@ public class M20261222130134_AddTables : Migration
     }
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["database", "update"]);
 
         Expect.that(result.exitCode == 0);
         Expect.that(result.output == "Applied M20261222130134_AddTables.");
-        const tables = "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE name IN ('sharp_locks', 'sharp_jobs') ORDER BY name)";
+        const tables =
+            "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE name IN ('sharp_locks', 'sharp_jobs') ORDER BY name)";
         Expect.that(await this.query(project, tables) == "sharp_jobs,sharp_locks");
         await project.remove();
     }
@@ -409,12 +438,15 @@ public class M20261222130134_AddTables : Migration
     [Test]
     public async void updateWithNoMigrationsInTheModuleIsRefusedAndLeavesNoFile()
     {
-        const project = await this.projects.create("database-none", ["app/Module.sharp": "namespace App;\n\nmodule\n{}\n"]);
+        const project =
+            await this.projects.create("database-none", ["app/Module.sharp": "namespace App;\n\nmodule\n{}\n"]);
 
         const result = await project.sharp(["database", "update"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(`${result.output}${result.errorOutput}`.contains("missing-service: `SharpDatabaseUpdate` needs a `Migrations`, and no module binds one: the container can't build `SharpDatabaseUpdate`."));
+        Expect.that(`${result.output}${result.errorOutput}`.contains(
+            "missing-service: `SharpDatabaseUpdate` needs a `Migrations`, and no module binds one: the container can't build `SharpDatabaseUpdate`.",
+        ));
         Expect.that(!await this.files.exists(project.path(".sharp/database-update/SharpDatabaseUpdate.sharp")));
         await project.remove();
     }
@@ -422,14 +454,15 @@ public class M20261222130134_AddTables : Migration
     [Test]
     public async void aMigrationThatMigrationsAddWritesBuildsWithNoCasingWarning()
     {
-        const project = await this.projects.create("migration-casing", [
-            "app/Module.sharp": DatabaseTests.MODULE,
-            "app/Migrations/M20261213153000_Seed.sharp": DatabaseTests.migration(
-                "M20261213153000_Seed",
-                `schema.sql("CREATE TABLE seeds (id INTEGER PRIMARY KEY)");`,
-                "",
-            ),
-        ]);
+        const project =
+            await this.projects.create("migration-casing", [
+                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Migrations/M20261213153000_Seed.sharp": DatabaseTests.migration(
+                    "M20261213153000_Seed",
+                    `schema.sql("CREATE TABLE seeds (id INTEGER PRIMARY KEY)");`,
+                    "",
+                ),
+            ]);
 
         const added = await project.sharp(["migrations", "add", "CreateUsers"]);
         const built = await project.sharp(["build"]);
@@ -439,7 +472,9 @@ public class M20261222130134_AddTables : Migration
         Expect.that(added.exitCode == 0);
         Expect.that(built.exitCode == 0);
         Expect.that(!`${built.output}${built.errorOutput}`.contains("Pascal case"));
-        Expect.that(`${badName.output}${badName.errorOutput}`.contains("Type name `Bad_Name` should be in Pascal case"));
+        Expect.that(`${badName.output}${badName.errorOutput}`.contains(
+            "Type name `Bad_Name` should be in Pascal case",
+        ));
         await project.remove();
     }
 
@@ -454,9 +489,11 @@ public class M20261222130134_AddTables : Migration
         (await project.sharp(["run", "app/Query.sharp", sql])).output;
 
     // The names in `folder`, in order.
-    private async string names(string folder) => (await this.files.list(folder) ?? []).sortedWith((string a, string b) => a <=> b).join(" ");
+    private async string names(string folder) =>
+        (await this.files.list(folder) ?? []).sortedWith((string a, string b) => a <=> b).join(" ");
 
-    private static string migration(string id, string up, string down) => `namespace App.Migrations;
+    private static string migration(string id, string up, string down) =>
+        `namespace App.Migrations;
 
 import Sharp.Data.Migration;
 import Sharp.Data.MigrationBuilder;
