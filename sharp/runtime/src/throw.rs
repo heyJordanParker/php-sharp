@@ -49,6 +49,29 @@ pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> v
     value::Text::new(format!("{namespace}{name}").into_bytes())
 }
 
+thread_local! {
+    /// The exception on its way through a call by name, which returns no place for one.
+    static THROWN: std::cell::Cell<*const std::ffi::c_void> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Sends `exception`, with its holder, to the code that made the call by name, which takes it with `sharp_thrown`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_raise(exception: *const std::ffi::c_void) {
+    THROWN.set(exception);
+}
+
+/// The exception the last call by name threw, with its holder, or null. The call's result is null then.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_thrown() -> *const std::ffi::c_void {
+    THROWN.replace(std::ptr::null())
+}
+
+/// Whether an exception is on its way out of a call by name.
+#[must_use]
+pub fn throwing() -> bool {
+    !THROWN.get().is_null()
+}
+
 /// Reports `exception` as the one that left `main`, and ends the process.
 ///
 /// # Safety
