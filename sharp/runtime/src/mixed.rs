@@ -145,7 +145,7 @@ impl Mixed {
             (Mixed::String(one), Mixed::String(two)) => **one == **two,
             // One array is identical to itself, a `NAN` in it or not.
             (Mixed::Array(one), Mixed::Array(two)) => {
-                one.0.same(&two.0)
+                one.same(two)
                     || one.len() == two.len()
                         && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.identical(&two.1))
             }
@@ -184,7 +184,7 @@ impl Mixed {
                 }
             }
             (Mixed::Array(one), Mixed::Array(two)) => {
-                one.0.same(&two.0)
+                one.same(two)
                     || one.len() == two.len()
                         && one.iter().all(|(key, value)| two.get(&key).is_some_and(|other| value.equals(&other)))
             }
@@ -241,11 +241,25 @@ fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
 
 /// PHP's `array`: an ordered hash table whose keys are ints and strings.
 #[derive(Debug, Clone)]
-pub struct Array(pub(crate) Keyed);
+pub struct Array(Reference);
+
+/// An array whose keys count from 0 as they were added is its values alone, as PHP's packed array is.
+#[derive(Clone)]
+enum Store {
+    List(Vec<Mixed>),
+    Table(Keyed),
+}
 
 impl Default for Array {
     fn default() -> Self {
-        Self(Keyed::of_mixed())
+        Self::from(Vec::new())
+    }
+}
+
+impl From<Vec<Mixed>> for Array {
+    /// The list of `values`, keyed from 0.
+    fn from(values: Vec<Mixed>) -> Self {
+        Self(Reference::new(Store::List(values)))
     }
 }
 
@@ -258,81 +272,167 @@ impl Array {
     /// The list of `values`, keyed from 0.
     #[must_use]
     pub fn list(values: impl IntoIterator<Item = Mixed>) -> Self {
-        let mut array = Self::new();
-        for value in values {
-            array.push(value);
-        }
+        Self::from(values.into_iter().collect::<Vec<_>>())
+    }
 
-        array
+    /// An array emptied by taking its values out, which numbers from 0 again, and not after a negative key as a new one
+    /// does.
+    pub(crate) fn emptied() -> Self {
+        let mut table = Keyed::of_mixed();
+        table.set_next_key(0);
+
+        Self(Reference::new(Store::Table(table)))
+    }
+
+    fn store(&self) -> &Store {
+        // SAFETY: an `Array` refers to an object whose body is `Store`.
+        unsafe { self.0.body() }
+    }
+
+    fn own(&mut self) -> &mut Store {
+        // SAFETY: an `Array` refers to an object whose body is `Store`.
+        unsafe { self.0.own() }
+    }
+
+    /// The values, when the keys count from 0 as they were added.
+    pub(crate) fn as_list(&self) -> Option<&[Mixed]> {
+        match self.store() {
+            Store::List(values) => Some(values),
+            Store::Table(_) => None,
+        }
+    }
+
+    /// Whether both are holders of one array.
+    fn same(&self, other: &Self) -> bool {
+        self.0.same(&other.0)
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        match self.store() {
+            Store::List(values) => values.len(),
+            Store::Table(table) => table.len(),
+        }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
 
     #[must_use]
     pub fn get(&self, key: &Key) -> Option<Mixed> {
-        self.0.find(key).map(Mixed::of_slot)
+        match (self.store(), key) {
+            (Store::List(values), Key::Word(word)) => values.get(usize::try_from(*word).ok()?).cloned(),
+            (Store::List(_), Key::Text(_)) => None,
+            (Store::Table(table), _) => table.find(key).map(Mixed::of_slot),
+        }
+    }
+
+    /// The array as a hash table, which it becomes when a key stops counting from 0.
+    fn table(&mut self) -> &mut Keyed {
+        let store = self.own();
+        if let Store::List(values) = store {
+            let mut table = Keyed::of_mixed();
+            for (at, value) in (0..).zip(std::mem::take(values)) {
+                table.put(Key::Word(at), value.into_slot());
+            }
+            *store = Store::Table(table);
+        }
+        match store {
+            Store::Table(table) => table,
+            Store::List(_) => unreachable!("the list became a table above"),
+        }
     }
 
     pub fn insert(&mut self, key: Key, value: Mixed) {
-        self.0.put(key, value.into_slot());
+        if let (Store::List(values), Key::Word(word)) = (self.own(), &key)
+            && let Ok(at) = usize::try_from(*word)
+            && at <= values.len()
+        {
+            match values.get_mut(at) {
+                Some(held) => *held = value,
+                None => values.push(value),
+            }
+            return;
+        }
+        self.table().put(key, value.into_slot());
     }
 
     /// PHP's `$array[] = $value`.
     pub fn push(&mut self, value: Mixed) {
-        self.insert(Key::Word(self.0.next_key()), value);
+        match self.own() {
+            Store::List(values) => values.push(value),
+            Store::Table(table) => {
+                table.put(Key::Word(table.next_key()), value.into_slot());
+            }
+        }
     }
 
     pub fn remove(&mut self, key: &Key) -> bool {
-        self.0.remove(key)
+        // An array with no such key stays as it is.
+        self.get(key).is_some() && self.table().remove(key)
     }
 
     /// The first entry.
     #[must_use]
     pub fn first(&self) -> Option<(Key, Mixed)> {
-        self.0.end(false).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))
+        match self.store() {
+            Store::List(values) => values.first().map(|value| (Key::Word(0), value.clone())),
+            Store::Table(table) => table.end(false).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))),
+        }
     }
 
     /// The last entry.
     #[must_use]
     pub fn last(&self) -> Option<(Key, Mixed)> {
-        self.0.end(true).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))
+        match self.store() {
+            Store::List(values) => values.last().map(|value| (Key::Word(values.len() as i64 - 1), value.clone())),
+            Store::Table(table) => table.end(true).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))),
+        }
     }
 
     /// PHP's `array_pop`, which gives an int key it takes back to the next `$array[] =`.
     pub fn pop(&mut self) -> Option<Mixed> {
-        let (key, value) = self.last()?;
-        let next = self.0.next_key();
-        self.0.remove(&key);
-        if key == Key::Word(next.wrapping_sub(1)) {
-            self.0.set_next_key(next - 1);
+        if self.is_empty() {
+            return None;
         }
+        match self.own() {
+            Store::List(values) => {
+                let value = values.pop();
+                if values.is_empty() {
+                    *self = Self::emptied();
+                }
 
-        Some(value)
+                value
+            }
+            Store::Table(table) => {
+                let (key, value) = table.end(true).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))?;
+                let next = table.next_key();
+                table.remove(&key);
+                if key == Key::Word(next.wrapping_sub(1)) {
+                    table.set_next_key(next - 1);
+                }
+
+                Some(value)
+            }
+        }
     }
 
     /// The key of the first value that is `needle`, by `===` or `==`.
     pub(crate) fn position(&self, needle: &Mixed, strict: bool) -> Option<Key> {
-        // An int is found by its slot alone, which no value is read out of.
-        let found = match *needle {
-            Mixed::Int(int) if strict => {
-                let wanted = [int.cast_unsigned(), INT];
-                self.0.iter().find(|&(_, slot)| *slot == wanted)
+        let matches = |value: &Mixed| if strict { needle.identical(value) } else { needle.equals(value) };
+        let at = |place: usize| Key::Word(place as i64);
+        // An int is found by its number alone, which no value is read out of.
+        match (self.store(), needle) {
+            (Store::List(values), &Mixed::Int(int)) if strict => {
+                values.iter().position(|value| matches!(value, Mixed::Int(held) if *held == int)).map(at)
             }
-            _ => self.0.iter().find(|&(_, slot)| {
-                let value = Mixed::of_slot(slot);
-                if strict { needle.identical(&value) } else { needle.equals(&value) }
-            }),
-        };
-
-        found.map(|(key, _)| key.clone())
+            (Store::List(values), _) => values.iter().position(matches).map(at),
+            (Store::Table(table), _) => {
+                table.iter().find(|&(_, slot)| matches(&Mixed::of_slot(slot))).map(|(key, _)| key.clone())
+            }
+        }
     }
 
     /// The entries, in the order they were added, each read in place.
@@ -342,7 +442,15 @@ impl Array {
 
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (Key, Mixed)> {
-        self.0.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))
+        let (list, table) = match self.store() {
+            Store::List(values) => (Some(values), None),
+            Store::Table(table) => (None, Some(table)),
+        };
+        let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| (Key::Word(at), value.clone()));
+
+        listed.chain(
+            table.into_iter().flat_map(|table| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))),
+        )
     }
 }
 

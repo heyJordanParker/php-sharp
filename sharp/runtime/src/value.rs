@@ -72,7 +72,7 @@ impl<T: Body> Object<T> {
 pub struct Reference(NonNull<Header>);
 
 impl Reference {
-    fn new<T>(body: T) -> Self
+    pub(crate) fn new<T>(body: T) -> Self
     where
         T: Body,
     {
@@ -102,9 +102,31 @@ impl Reference {
     /// # Safety
     ///
     /// The object starts its body with a `T`.
-    unsafe fn body<T>(&self) -> &T {
+    pub(crate) unsafe fn body<T>(&self) -> &T {
         // SAFETY: the caller's contract above, and the object lives while `self` holds it.
         unsafe { &self.0.cast::<Object<T>>().as_ref().body }
+    }
+
+    /// What follows the header, to write: an object with other holders becomes a copy first.
+    ///
+    /// # Safety
+    ///
+    /// The object starts its body with a `T`.
+    pub(crate) unsafe fn own<T>(&mut self) -> &mut T
+    where
+        T: Clone + 'static,
+    {
+        if self.holders() > 1 {
+            // SAFETY: the caller's contract above.
+            *self = Self::new(unsafe { self.body::<T>() }.clone());
+        }
+        // SAFETY: the caller's contract above, and no other holder reads the object.
+        unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
+    }
+
+    /// Whether both are holders of one object.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
     }
 }
 
@@ -473,6 +495,20 @@ impl PartialEq for Key {
     }
 }
 
+impl Eq for Key {}
+
+impl std::hash::Hash for Key {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: std::hash::Hasher,
+    {
+        match self {
+            Key::Word(word) => word.hash(state),
+            Key::Text(text) => (**text).hash(state),
+        }
+    }
+}
+
 /// The bytes compiled code writes a value of a `Map` in: the value, then whether a `T?` of a value that is not counted
 /// is there.
 pub type Slot = [u64; 2];
@@ -682,11 +718,6 @@ impl Keyed {
         self.len() == 0
     }
 
-    /// Whether both are holders of one table.
-    pub(crate) fn same(&self, other: &Self) -> bool {
-        self.0.0 == other.0.0
-    }
-
     /// The int key past the largest there was, and 0 for a table that had none.
     pub(crate) fn next_key(&self) -> i64 {
         match self.entries().next {
@@ -714,11 +745,8 @@ impl Keyed {
 
     /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
     fn own(&mut self) -> &mut Entries {
-        if self.0.holders() > 1 {
-            *self = Self(Reference::new(self.entries().clone()));
-        }
-        // SAFETY: a `Keyed` refers to an object whose body is `Entries`, which no other holder reads.
-        unsafe { &mut self.0.0.cast::<Object<Entries>>().as_mut().body }
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
+        unsafe { self.0.own() }
     }
 
     /// The value of the key, or none.
