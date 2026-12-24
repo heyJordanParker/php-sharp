@@ -770,7 +770,7 @@ impl<'program> Front<'program> {
                 let same = mir::Expression::Mixed(MixedOperator::Identical, Box::new(this), Box::new(case));
 
                 mir::Statement::If {
-                    condition: same,
+                    condition: mir::Expression::Cast(Type::Bool, Box::new(same)),
                     then: vec![mir::Statement::Return(Some(word))],
                     otherwise: Vec::new(),
                 }
