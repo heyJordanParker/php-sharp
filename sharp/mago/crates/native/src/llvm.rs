@@ -2105,6 +2105,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Binary::LessOrEqual => compare(self, IntPredicate::SLE)?,
             Binary::Greater => compare(self, IntPredicate::SGT)?,
             Binary::GreaterOrEqual => compare(self, IntPredicate::SGE)?,
+            Binary::Compare => {
+                let mut side = |predicate| {
+                    let holds = self.builder.build_int_compare(predicate, lhs, rhs, "")?;
+                    self.builder.build_int_z_extend(holds, self.context.i64_type(), "")
+                };
+                let (greater, less) = (side(IntPredicate::SGT)?, side(IntPredicate::SLT)?);
+                self.builder.build_int_sub(greater, less, "")?
+            }
         }
         .into())
     }
