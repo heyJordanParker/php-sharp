@@ -5936,8 +5936,6 @@ dependencies = [
  "clap_builder",
  "console",
  "crc32fast",
- "crypto-common 0.1.7",
- "digest 0.10.7",
  "digest 0.11.3",
  "either",
  "errno",
