@@ -768,6 +768,7 @@ impl Tables {
                 cases,
                 exception: template.exception,
                 cyclic: false,
+                properties: Vec::new(),
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
@@ -880,6 +881,7 @@ impl Tables {
                     cases: vec![Vec::new()],
                     exception: None,
                     cyclic: false,
+                    properties: Vec::new(),
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
@@ -1028,7 +1030,15 @@ impl Tables {
         let index = found.unwrap_or_else(|| {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
             let cyclic = cycles::holds_objects(&fields);
-            let class = mir::Class { name: name.to_vec(), fields, methods, cases: Vec::new(), exception: None, cyclic };
+            let class = mir::Class {
+                name: name.to_vec(),
+                fields,
+                methods,
+                cases: Vec::new(),
+                exception: None,
+                cyclic,
+                properties: Vec::new(),
+            };
             added.classes.push(class);
             added.classes.len() - 1
         });
