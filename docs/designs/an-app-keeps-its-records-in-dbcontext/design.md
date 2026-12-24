@@ -6,10 +6,10 @@ The Architect, 12-24:
 
 > okay, finish the laravel move & php# upgrades but orchestrate them effectively without too many useless slices & substeps; our builder agents can take ambitious work
 
-- **"finish the laravel move":** a project's records can't leave Eloquent until six kinds of query have a form in `Sharp.Data`. Here each gets its form.
+- **"finish the laravel move":** six things a project's records do in Eloquent get a form in `Sharp.Data`.
 - **"without too many useless slices":** all six are one design and one build.
 
-The six, as that project's orchestrator counted them, and the form that does each:
+The six, as that project's orchestrator counted them, and the form of each:
 
 ```text
 1. A query built at run time                       A list that picks its columns
@@ -17,7 +17,7 @@ The six, as that project's orchestrator counted them, and the form that does eac
 3. A change to rows by a condition, 14 counters    The last lamp
 4. A condition every read of a class carries       One Tenant's rows
 5. A JSON property, or one case of several         A status with its own fields
-6. Code that runs on a save, and can refuse it     A rule on save
+6. Code that runs on a save, 41 pieces             A rule on save, on the final state
 ```
 
 ## Related requests
@@ -26,7 +26,7 @@ The six, as that project's orchestrator counted them, and the form that does eac
 - **12-14:** "I want a php# native way to do this, which allows agents to build maintainable files & LEVERAGE the rest of the language." Conditions are ordinary PHP# lambdas.
 - **12-08:** "I want complex database operations to fly with rust and higher speeds (not the php era 500 queries)". Each form is one statement.
 - **11-19:** "also make sure we're not hardcoding JSON as anything special to the langauge - it's just a format." JSON is an attribute of the library.
-- **11-19:** "didn't we have rules to prevent magic strings from being copy & pasted around the code?" No form names a column, a relation or a filter by a string.
+- **11-19:** "didn't we have rules to prevent magic strings from being copy & pasted around the code?" No form names anything by a string.
 - **11-16:** "discriminator is a terrible term". The design uses PHP#'s own `[Tag]` and `[Key]`.
 
 He has said nothing on `upsert`, on a change by a condition, or on how code on save is written.
@@ -35,11 +35,9 @@ He has said nothing on `upsert`, on a change by a condition, or on how code on s
 
 A developer can't move an app's records from Eloquent to `DbContext`, because six things their queries do have no form there.
 
-One case: an app takes one from a stock only while some is left, with one `UPDATE … SET stock = stock - 1 WHERE stock > 0`. With `DbContext` it has to load the row, change it and save it, or write the SQL as text.
+One case: an app takes one from a stock only while some is left, with one `UPDATE … SET stock = stock - 1 WHERE stock > 0`. `DbContext` has only load, change and save, or SQL as text.
 
-The project that hit this has 146 conditions on related rows, 14 counters and 41 pieces of code that run on a save.
-
-A second fault stands in the same code: `saveChanges` gets slower for each row the context holds. On 0.24.178, 1,000 new rows took 1.5 s and 4,000 took 15.5 s on SQLite in memory, on a loaded Mac.
+A second fault stands in the same code. On 0.24.178, a save of 1,000 new rows took 1.5 s and one of 4,000 took 15.5 s, on SQLite in memory.
 
 ## Why
 
@@ -61,7 +59,7 @@ The compiler checks an app's queries, and every save passes the app's rules.
 
 ## User's perspective
 
-- **They can** write each of the six as checked PHP#, with no SQL text.
+- **They can** write each of the six as checked PHP#, and start a query from their own SQL when a lambda can't say it.
 - **Stays:** every call `Sharp.Data` has today.
 - **They give up** nothing. A `List<string>` property now needs `[ToJson]` to build.
 
@@ -69,14 +67,14 @@ The compiler checks an app's queries, and every save passes the app's rules.
 
 The shop of [prototype/shop.md](prototype/shop.md) shows each form in full:
 
-- **A list that picks its columns:** a lambda reads a column by a `Property` value, as `column.get(order)`. `typeof(Order).property(name)` gives null for a name the class doesn't have, so no text of a request reaches the SQL.
-- **Orders that hold a paid line:** `order.lines.any(line => line.paid)`, and `order.customer.email` for a column of a related row.
-- **The last lamp:** `filter(…).executeUpdate(row => row.set(product => product.stock, product => product.stock - 1))` gives how many rows changed.
+- **A list that picks its columns:** one generic method searches the rows of any class. It takes `Property` values, also of a related row, and a `Regex`. No text of a request reaches the SQL.
+- **Orders that hold a paid line:** `order.lines.any(line => line.paid)`.
+- **The last lamp:** `filter(…).executeUpdate(…)` changes the rows in one statement and gives how many.
 - **One Tenant's rows:** the context declares the filter once, and a read leaves it out by its name.
-- **A status with its own fields:** a property whose type is a `[Tag]` family has a column for the case and one for each field. `[ToJson]` stores any other value in one column.
-- **A rule on save:** a class of the app sees each changed entity and what it held before. It can change it, write other rows, or throw.
+- **A status with its own fields:** the case and each of its fields have a column. `[ToJson]` stores any other value in one column, and a lambda reads inside it.
+- **A rule on save:** a class of the app sees what each entity held before. It can change it, write other rows, or throw. A rule on the final state runs once, right before the commit.
 
-The build gives two new errors, and each names what to write instead. The Architect approves these forms first.
+The build gives one new error, which names what to write instead.
 
 ## Architecture
 
@@ -87,39 +85,42 @@ The build gives two new errors, and each names what to write instead. The Archit
 +     a column of a related row            -> (SELECT … WHERE its key = …)
 +     any and all of a captured list       -> its condition for each item, at run time
 +     property.get(entity)                 -> that property's column, at run time
++     the entity may be a type parameter, read by a Property alone
++     regex.matches(column)                -> ~, REGEXP_LIKE, or SQLite's REGEXP
++     a field or a list inside [ToJson]    -> each database's JSON functions
 +     is <case>                            -> the case's column = its key
     entity_type.rs    refuses a wrong entity class
 +     a property that no column holds
   Sharp.Data
     DbSet             what a developer asks for
     Query             its SQL
-+     the class's filters
++     the class's filters, and the SQL it starts from
     DbContext         tracks entities and saves them
 +     the filters it declares, and the interceptors
     EntityEntry<T>    one tracked entity
 -     one text of all its values
 +     each column's value as it was read
+    Database          runs transactions
++     each context of the open transaction, called before the commit and on a rollback
 ```
 
-**The fault today:** the context keeps one text of all an entity's values, and walks the list of all entities to find one. So no code can ask what changed, each `UPDATE` writes every column, and a save of n rows takes n² steps. The context will keep each column's value, and find an entity by its id in a `Map`.
+**The fault today:** the context keeps one text of all an entity's values, and walks a list to find an entity. So no code can ask what changed, each `UPDATE` writes every column, and a save of n rows takes n² steps. The context will keep each column's value, and find an entity in a `Map`.
 
 **A column is written with its table.** Inside `EXISTS` two tables are open, so each fragment writes a column behind a marker, and `Query` puts the table's name or alias there.
 
 **The five questions:**
 
-1. **One Precedent?** Entity Framework Core for the whole. The deviations stand under `### Precedent`.
-2. **Does it still hold?** Yes. A class is still mapped by its attributes, which the Architect chose.
-3. **From first principles:** a column's name, its value as read, and the class's filter are each stored once. The state and the changed columns are worked out from them.
+1. **One Precedent?** Entity Framework Core. The deviations are listed below.
+2. **Does it still hold?** Yes. Attributes still map a class, as the Architect chose.
+3. **From first principles:** a value as read is stored once, and what changed follows from it.
 4. **Does today's Architecture support it?** Not the text of all values, which goes.
-5. **One call for each action?** Yes. Code after the commit has its call already, `emit`.
+5. **One call for each action?** Yes.
 
 **Left out:**
 
 - **`upsert`.** Entity Framework Core has none, and `Database.execute` runs an `INSERT … ON CONFLICT`.
-- **Regular expressions in a lambda.** Each database reads another syntax, so one pattern would match other rows on each.
-- **Conditions inside a JSON document.** The nine that project has are fixed SQL for `Database.query`.
-
-No Decision is added.
+- **`SavedChanges`.** It runs after each save, too early to judge the final state.
+- **A case's field inside a JSON column of another property.** One property owns a column. A case can hold a struct with `[ToJson]`, and a migration moves the keys there.
 
 ## Sharp.Data, `sharp/composer/library/Sharp/Data`
 
@@ -145,6 +146,8 @@ The Module has no `Capabilities.md`. Its whole text:
 + - A PHP# developer can store a list or an object inside a row.
 + - A PHP# developer can store which case an object is in, with that case's own values.
 + - A PHP# developer can run a rule on every save, and refuse the save.
++ - A PHP# developer can check the final state of a transaction, and refuse the commit.
++ - A PHP# developer can start a checked query from SQL of their own.
 + - A PHP# developer can see what a save changes.
 ```
 
@@ -156,11 +159,14 @@ The Module has no `Precedent.md`. Its whole text:
 Entity Framework Core 10, for `DbContext` and everything it reaches.
 
 Deviations:
-- A column picked at run time is `property.get(entity)`, as everywhere in PHP#. Entity Framework Core has `EF.Property` and a string.
-- A filter's name is a case of an enum. Entity Framework Core takes a string.
-- `[ToJson]` is an attribute, because the compiler and `sharp migrations add` read a class without running the app. Entity Framework Core calls `ToJson()` in `OnModelCreating`.
-- A property that holds one of several cases is stored as Entity Framework Core stores a class hierarchy in one table.
-- Code after the commit listens to an event. Entity Framework Core has transaction interceptors.
+- A column picked at run time is `property.get(entity)`, and a filter's name is a case of an enum. There both are strings.
+- `[ToJson]` is an attribute, because the compiler and `sharp migrations add` read a class without running the app. There it is a call in `OnModelCreating`.
+- A property that holds one of several cases is stored as a class hierarchy in one table is there.
+- In `transactionCommitting`, `entries` gives every change of the transaction. There each save clears them.
+- Code after the commit listens to an event. There it is `TransactionCommitted`.
+- `fromSql` takes its values as a list, as `Database.query` does. There it takes an interpolated string.
+
+A `Regex` in a lambda follows the database's own rules, as there.
 
 `Cache` copies ASP.NET Core's `HybridCache`, and `Locks` Laravel's database locks.
 ```
@@ -169,7 +175,7 @@ Deviations:
 
 ```diff
   DbContext(Database database)
-+ DbContext(Database database, List<SaveChangesInterceptor> interceptors = [])
++ DbContext(Database database, List<Interceptor> interceptors = [])
   DbSet<T> set<T>()
   async int saveChanges()
 + protected virtual void onModelCreating(ModelBuilder model)
@@ -183,6 +189,7 @@ Deviations:
 + async int executeUpdate(Function<UpdateSetters<T>(UpdateSetters<T>)> setters)
 + async int executeDelete()
 + DbSet<T> ignoreQueryFilters<TFilter>(List<TFilter> filters)
++ DbSet<T> fromSql(string sql, List<Any?> parameters = [])
 ```
 
 ```diff
@@ -197,9 +204,11 @@ Deviations:
 ```
 
 ```diff
-+ interface SaveChangesInterceptor
-+   async void savingChanges(DbContext context) uses Database, Events, Clock {}
-+   async void savedChanges(DbContext context) uses Database, Events, Clock {}
++ interface Interceptor
++ interface SaveChangesInterceptor : Interceptor
++   async void savingChanges(DbContext context) uses Database, Events, Clock
++ interface DbTransactionInterceptor : Interceptor
++   async void transactionCommitting(DbContext context) uses Database, Events, Clock
 ```
 
 These stay:
@@ -223,17 +232,21 @@ What throws:
 executeUpdate or executeDelete after take, skip or include   InvalidOperationException
 saveChanges called by an interceptor of the same context      InvalidOperationException
 sortedBy a Property that is a relation or stored as JSON      ArgumentException
+fromSql after another call of the set                         InvalidOperationException
+a Regex whose flags the database lacks                        ArgumentException
 ```
 
 `executeUpdate` and `executeDelete` run no interceptor and change no tracked entity, as in Entity Framework Core.
 
-**`saveChanges` when the transaction runs again.** The database may refuse a transaction, and `Database.transaction` then runs the body again. Before each run the context puts back the values its entities had when `saveChanges` was called, and forgets what an interceptor added. So a rule that adds one adds it once.
+**What carries the filters.** Every read of a `DbSet` does, `fromSql` included, whose SQL becomes the table the query reads. SQL given to `Database` carries none, and the comment on `hasQueryFilter` says so.
+
+**When a transaction runs again.** The database may refuse a transaction, and `Database.transaction` then runs the body again. The context first goes back to what it held at its first call in that transaction, without what an interceptor added. So a rule that adds one adds it once.
 
 **A query filter reads its values on each query.** An `Expression` will hold a function that computes its captured values, where it holds the values today. A query filter calls it on each query.
 
 ### Depends on
 
-- `Sharp`: `Property`, `Tag`, `Key`.
+- `Sharp`: `Property`, `Tag`, `Key`. `Sharp.Text`: `Regex`.
 - `Sharp.Encoding`: a value as JSON.
 - `Sharp.Time`: `Instant`, `Date`, `Clock`.
 - `sharp/mago` writes the SQL of each lambda when the app is built.
@@ -339,7 +352,7 @@ No line changes. The six are the library's, and the compiler checks them. Every 
 
 ### API
 
-No command, setting or file changes. `sharp build` gives the two errors of prototype/shop.md.
+No command, setting or file changes. `sharp build` gives the error of prototype/shop.md.
 
 ```diff
   - The commands `sharp --help` lists.
@@ -355,8 +368,8 @@ Nothing new. Every line of its `Module.md` stays.
 
 Decisions:
 
-- [094](../../decisions/094-reflection-calls-and-sets-members.md): `get` and `set` are the one way PHP# names a member by a value. So a run-time column is `property.get`, with no new call.
-- [098](../../decisions/098-an-allow-list-is-a-type.md): an allow-list is a type. A `Property` is one, and so is the enum of filters.
+- [094](../../decisions/094-reflection-calls-and-sets-members.md): a member is named by a value through `get`, so a run-time column is `property.get`.
+- [098](../../decisions/098-an-allow-list-is-a-type.md): an allow-list is a type, as `Property` and the enum of filters are.
 
 Designs: [jobs-enqueue-in-a-transaction](../jobs-enqueue-in-a-transaction/design.md). A job an interceptor enqueues commits with the save.
 
@@ -368,10 +381,10 @@ None. `emit` owns what runs after a commit, and an interceptor owns what runs be
 
 One builder builds all five in this order, and they ship in one release:
 
-1. What the context keeps: each column's value, and a `Map` by entity. A save of many rows is faster after it.
+1. What the context keeps: each column's value, and a `Map` by entity.
 2. Lambdas, with each column under its table's name.
-3. `any`, `executeUpdate`, `executeDelete` and query filters.
-4. `[ToJson]`, the cases, and their migrations.
+3. `any`, `executeUpdate`, `executeDelete`, query filters and `fromSql`.
+4. `[ToJson]` with lambdas inside it, the cases, and their migrations.
 5. The interceptors, and the values put back on a second run.
 
 ## Verification
@@ -382,10 +395,11 @@ The tests of [prototype/shop.md](prototype/shop.md) hold one case for each syste
 
 - A project with the six forms of prototype/shop.md builds, and its tests pass on the three databases: `sharp test`.
 - The build refuses an entity with a `List<string>` property, and names `[ToJson]`.
-- 4,000 new rows take at most 4.5 times the instructions of 1,000. Today they take about 10 times as long.
+- 4,000 new rows take at most 4.5 times the instructions of 1,000.
 - Loading 1,000 rows and saving a change to each takes no more instructions than on 0.24.180.
 - A read with no filter and no new form runs the same SQL as on 0.24.180.
 
 ## Revisions
 
 1. The first.
+2. Adds `Regex`, `fromSql`, lambdas inside JSON and `transactionCommitting`.
