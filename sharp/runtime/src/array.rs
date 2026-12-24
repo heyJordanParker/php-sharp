@@ -317,29 +317,21 @@ pub fn array_diff_key(array: &Array, others: &[Array]) -> Array {
 
 /// The entries of `array` that `wanted` keeps, under their own keys.
 fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
-    // A short list's answer is built from one bit a value, so it takes no room of its own first.
-    if let Some(values) = array.as_list()
-        && values.len() <= 64
-    {
-        let picked =
-            (0..).zip(values).fold(0, |picked, (at, value)| picked | (u64::from(wanted(&Key::Word(at), value)) << at));
-
-        return Array::picked(values, picked);
-    }
-    let mut kept = Vec::with_capacity(array.len());
+    let mut kept = Array::new();
     // A list is read straight from its values.
     if let Some(values) = array.as_list() {
         for (at, value) in (0..).zip(values) {
             let key = Key::Word(at);
             if wanted(&key, value) {
-                kept.push((key, value.clone()));
+                kept.insert(key, value.clone());
             }
         }
-    } else {
-        for (key, value) in array.entries() {
-            if wanted(&key, &value) {
-                kept.push((key.into_owned(), Mixed::clone(&value)));
-            }
+
+        return kept;
+    }
+    for (key, value) in array.entries() {
+        if wanted(&key, &value) {
+            kept.insert(key.into_owned(), Mixed::clone(&value));
         }
     }
 
@@ -756,18 +748,8 @@ pub fn array_intersect_key(array: &Array, others: &[Array]) -> Array {
 /// PHP's `array_diff_assoc`: the entries of `array` that no array of `others` holds under their key, by their text.
 #[must_use]
 pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
-    let mut same = |held: &Mixed, value: &Mixed| match (held, value) {
-        (Mixed::Int(held), Mixed::Int(value)) => held == value,
-        (Mixed::String(held), Mixed::String(value)) => **held == **value,
-        _ => same_text(held, warn) == same_text(value, warn),
-    };
-
     only(array, |key, value| {
-        !others.iter().any(|other| match (other.as_list(), key) {
-            // A list's value is compared where it is.
-            (Some(held), Key::Word(at)) => held.get(*at as usize).is_some_and(|held| same(held, value)),
-            _ => other.get(key).is_some_and(|held| same(&held, value)),
-        })
+        !others.iter().any(|other| other.get(key).is_some_and(|held| same_text(&held, warn) == same_text(value, warn)))
     })
 }
 
@@ -777,44 +759,26 @@ pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) ->
 /// where it has one. An object's row is read by its class, and is left out.
 #[must_use]
 pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, warn: &mut Warn<'_>) -> Array {
-    // One column of a list of rows, with no index, is what a program asks most, and gets a loop of its own.
-    if let (Some(column), None, Some(rows)) = (column, index, rows.as_list()) {
-        let mut at = 0;
-        let mut values = Vec::with_capacity(rows.len());
-        let mut cyclic = false;
-        for row in rows {
-            if let Mixed::Array(row) = row
-                && let Some(value) = row.get_near(column, &mut at)
-            {
-                cyclic |= matches!(value, Mixed::Array(_) | Mixed::Object(_));
-                values.push(value);
-            }
-        }
-
-        return Array::of_list(values, cyclic);
-    }
     // Without an index the answer counts from 0, so it is collected as a list of its whole size.
     let mut listed = Vec::with_capacity(if index.is_none() { rows.len() } else { 0 });
-    // An array takes an allocation, so an answer that is a list makes none for it.
-    let mut keyed = index.map(|_| Array::new());
-    let (mut column_at, mut index_at) = (0, 0);
+    let mut keyed = Array::new();
     let mut take = |row: &Mixed| {
         let Mixed::Array(row) = row else {
             return;
         };
         let value = match column {
-            Some(column) => match row.get_near(column, &mut column_at) {
+            Some(column) => match row.get(column) {
                 Some(value) => value,
                 None => return,
             },
             None => Mixed::Array(row.clone()),
         };
-        match (index, &mut keyed) {
-            (Some(index), Some(keyed)) => match row.get_near(index, &mut index_at) {
+        match index {
+            None => listed.push(value),
+            Some(index) => match row.get(index) {
                 Some(key) => keyed.insert(offset_of(&key, warn), value),
                 None => keyed.push(value),
             },
-            _ => listed.push(value),
         }
     };
     match rows.as_list() {
@@ -822,5 +786,5 @@ pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, war
         None => rows.entries().for_each(|(_, row)| take(&row)),
     }
 
-    keyed.unwrap_or_else(|| Array::from(listed))
+    if index.is_none() { Array::list(listed) } else { keyed }
 }
