@@ -31,6 +31,10 @@ name = "theirs"
 path = "benches/theirs.rs"
 harness = false
 
+[features]
+# A web program counts what it holds against its heap-hard-limit.
+budget = []
+
 [dependencies]
 base64-simd = "0.8"
 crc-fast = "1"
