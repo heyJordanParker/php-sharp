@@ -223,7 +223,7 @@ fn a_file_that_does_not_parse_is_listed_apart() {
     write(
         project.path(),
         "app/Shop/Broken.sharp",
-        "namespace App.Shop;\n\npublic class Broken\n{\n    public string run(Order order) => order.total(\"EUR\"\n}\n",
+        "namespace App.Shop;\n\npublic class Broken\n{\n    public string run(Ordre order) => order.total(\"EUR\"\n}\n",
     );
 
     let output = show(project.path(), "Order.total");
@@ -237,6 +237,8 @@ fn a_file_that_does_not_parse_is_listed_apart() {
     );
     // The `parse` PHP# adds to a class holds no code, so it names no line.
     assert!(!shown.contains("Broken.parse"), "{}", printed(&output));
+    // The parse error is why the type there is unknown, so the place is listed once.
+    assert!(!shown.contains("its type is unknown"), "{}", printed(&output));
     assert!(shown.contains("app/Shop/Broken.sharp:5  public string run("), "{}", printed(&output));
 }
 
@@ -386,6 +388,39 @@ fn a_list_a_map_and_a_string_answer_with_the_members_a_developer_calls() {
         assert!(shown.contains(member), "{member}: {}", printed(&output));
     }
     assert!(!shown.contains("function ") && !shown.contains("$value"), "{}", printed(&output));
+}
+
+/// A type such as `List<string>` names no class, and writing it is a use of the type all the same.
+#[test]
+fn a_built_in_type_lists_the_places_that_write_it() {
+    let project = shop();
+    write(project.path(), "app/Shop/Basket.sharp", BASKET);
+
+    let output = show(project.path(), "List");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        shown.contains("app/Shop/Basket.sharp:9  in Basket.names  public List<string> names(List<string> raw,"),
+        "{}",
+        printed(&output)
+    );
+}
+
+#[test]
+fn a_caller_in_a_constructor_is_named_after_its_class() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public Till(Order order)\n    {\n        \
+         order.total(\"EUR\");\n    }\n}\n",
+    );
+
+    let output = show(project.path(), "Order.total");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(shown.contains("app/Shop/Till.sharp:7  in Till "), "{}", printed(&output));
+    assert!(!shown.contains("__construct"), "{}", printed(&output));
 }
 
 #[test]
