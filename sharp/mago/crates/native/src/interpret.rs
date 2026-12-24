@@ -12,12 +12,14 @@ use std::io::Write;
 
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
+use sharp_runtime::value::Key;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
 use crate::mir::Binary;
+use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Type;
 use crate::mir::Unary;
@@ -47,6 +49,8 @@ pub fn evaluate(program: &Program, output: &mut impl Write) -> Result<Mixed, Str
 pub struct Prepared {
     written: Written,
     main: usize,
+    /// The variables of a text's top-level statements, and the register of the values file each is.
+    variables: Vec<(Vec<u8>, Register)>,
 }
 
 impl Prepared {
@@ -56,7 +60,51 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
-        Ok(Self { written: write::program(program)?, main: program.main.0 })
+        Ok(Self { written: write::program(program)?, main: program.main.0, variables: Vec::new() })
+    }
+
+    /// Says which local of the first function each variable of a text is.
+    pub(crate) fn binds(&mut self, program: &Program, variables: Vec<(Vec<u8>, Local)>) -> Result<(), String> {
+        let main = program.functions.get(self.main).ok_or("A program with no first function")?;
+        let registers = write::registers(main)?;
+        let bound = variables.into_iter().map(|(name, local)| {
+            let register = registers.get(local.0).copied().ok_or("A variable of no local")?;
+
+            Ok((name, register))
+        });
+        self.variables = bound.collect::<Result<_, String>>()?;
+
+        Ok(())
+    }
+
+    /// Runs the first function in the scope of the code that runs it: each variable starts as `scope` holds it, and
+    /// `scope` holds it as the text left it, also when the text ends early. `this` is the object of that code, or null.
+    pub(crate) fn evaluate_in(
+        &self,
+        scope: &mut Array,
+        this: Mixed,
+        output: &mut impl Write,
+    ) -> Result<Mixed, String> {
+        let key = |name: &[u8]| Key::Text(Text::new(name.to_vec()));
+        let mut held: Vec<_> = self
+            .variables
+            .iter()
+            .map(|(name, register)| {
+                let value = if name == b"this" { Some(this.clone()) } else { scope.get(&key(name)) };
+
+                (*register, value.unwrap_or(Mixed::Null))
+            })
+            .collect();
+        let returned = execute(&self.written, self.main, Vec::new(), &mut held, output).map_err(Fault::message);
+        for ((name, _), (_, value)) in self.variables.iter().zip(held) {
+            let key = key(name);
+            // A variable the text only read is not set by reading it.
+            if name != b"this" && (scope.get(&key).is_some() || !matches!(value, Mixed::Null)) {
+                scope.insert(key, value);
+            }
+        }
+
+        returned
     }
 
     /// A new object of the class, whose fields are null.
@@ -78,7 +126,7 @@ impl Prepared {
     ///
     /// Returns what ended the program early.
     pub fn call(&self, function: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, String> {
-        execute(&self.written, function, arguments, output).map_err(Fault::message)
+        execute(&self.written, function, arguments, &mut [], output).map_err(Fault::message)
     }
 
     /// Runs the instructions, and gives what the main function returns.
@@ -513,13 +561,40 @@ struct Frame {
     to: Slot,
 }
 
-fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, Fault> {
+/// Runs a function, with the registers of `scope` as its caller holds them, which `scope` holds afterwards as the
+/// function left them.
+fn execute(
+    written: &Written,
+    main: usize,
+    arguments: Vec<Mixed>,
+    scope: &mut [(Register, Mixed)],
+    output: &mut impl Write,
+) -> Result<Mixed, Fault> {
+    let code = written.functions.get(main).ok_or(Fault::Form)?;
+    let mut values = vec![Mixed::Null; code.values];
+    for (register, value) in scope.iter() {
+        *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
+    }
+    let returned = run_frames(written, main, arguments, &mut values, output);
+    for (register, value) in scope {
+        *value = values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
+    }
+
+    returned
+}
+
+fn run_frames(
+    written: &Written,
+    main: usize,
+    arguments: Vec<Mixed>,
+    values: &mut Vec<Mixed>,
+    output: &mut impl Write,
+) -> Result<Mixed, Fault> {
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
     let (mut base, mut value_base) = (0, 0);
     let mut words = vec![0i64; FRAME];
-    let mut values = vec![Mixed::Null; code.values];
     let mut frames: Vec<Frame> = Vec::new();
     let returns = code.returns;
     let mut arguments = arguments.into_iter();
@@ -694,7 +769,6 @@ fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut i
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
                 Instruction::Return { value } => {
                     let value = word!(value);
-                    v[..code.values].fill(Mixed::Null);
                     let Some(frame) = frames.pop() else {
                         return Ok(match returns {
                             Some(Type::Bool) => Mixed::Bool(value != 0),
@@ -703,6 +777,7 @@ fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut i
                             None => Mixed::Null,
                         });
                     };
+                    v[..code.values].fill(Mixed::Null);
                     (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
                     code = written.functions.get(function).ok_or(Fault::Form)?;
                     words[base + frame.to.at as usize] = value;
@@ -710,10 +785,10 @@ fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut i
                 }
                 Instruction::ReturnValue { value } => {
                     let value = std::mem::replace(&mut value!(value), Mixed::Null);
-                    v[..code.values].fill(Mixed::Null);
                     let Some(frame) = frames.pop() else {
                         return Ok(value);
                     };
+                    v[..code.values].fill(Mixed::Null);
                     (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
                     code = written.functions.get(function).ok_or(Fault::Form)?;
                     values[value_base + frame.to.at as usize] = value;
