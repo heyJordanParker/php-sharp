@@ -28,7 +28,7 @@ use crate::visibility::is_visible_from_scope;
 
 /// `nameof(X.y)` is the string `'y'` of the type `keyof X`, spec sections 6.3 and 11, checked against the class `X`:
 /// `y` is a property, a field or a method of `X`, its own or inherited, instance or static, visible where `nameof` is
-/// written. A `keyof X` is a string no literal is, so it compares and keys a `Map` as a string from data does.
+/// written, or a case of the enum `X`, whose name is the literal string. A `keyof X` is a string no literal is, so it compares and keys a `Map` as a string from data does.
 /// `nameof(X)` is the class's own name, spec section 25, the part of its name after the last `.`.
 impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
     fn analyze<'ctx>(
@@ -55,6 +55,16 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
         let Some(member) = &self.member else {
             return Ok(());
         };
+        // An enum's case is no member its `keyof` holds, so its name stays the literal string.
+        if class.kind.is_enum() && class.enum_cases.contains_key(&word(member.name.value)) {
+            artifacts.symbol_references.add_reference_to_class_member(
+                &block_context.scope,
+                (context.codebase.class_key(name), word(member.name.value)),
+                false,
+            );
+
+            return Ok(());
+        }
         artifacts.set_expression_type(
             self,
             wrap_atomic(TAtomic::Derived(TDerived::KeyOf(TKeyOf::new(Arc::new(get_named_object(
@@ -99,10 +109,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
                 let member_name = display_sharp_member(class_name, word(member.name.value));
                 context.collector.report_with_code(
                     IssueCode::NonExistentProperty,
-                    Issue::error(format!("`{member_name}` is no property, field or method."))
+                    Issue::error(format!("`{member_name}` is no property, field, method or enum case."))
                         .with_annotation(Annotation::primary(member.name.span).with_message("Named here."))
                         .with_note(format!(
-                            "`nameof` names a property, a field or a method that `{class_name}` declares or inherits."
+                            "`nameof` names a property, a field, a method or an enum case that `{class_name}` declares or inherits."
                         ))
                         .with_help("Check the member's name, or declare it in the class."),
                 );

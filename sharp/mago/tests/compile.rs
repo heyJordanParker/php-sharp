@@ -574,6 +574,69 @@ final class ReadsTheCompiledFile implements Plugin, BeforeAnalysisHook
 (new Worker(new Extension('reader', 'Reader', '0.0.0', analyzerPlugins: [new ReadsTheCompiledFile()])))->run();
 "#;
 
+/// Writes the host `name`'s file as `app/host.php`, so the host's folder is `app/`, and its hosts' compile holds every
+/// PHP# file of the app.
+fn host_in_app(root: &Path, name: &str, host: &str) {
+    host_at(root, name, "app/host.php", host);
+}
+
+/// Writes the host `name`'s file at `path`, which the project's own files leave out.
+fn host_at(root: &Path, name: &str, path: &str, host: &str) {
+    write(root, path, host);
+    sharp_settings(root, &serde_json::json!({"extension-hosts": {name: {"file": path}}}).to_string());
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("composer.json")).unwrap()).unwrap();
+    manifest["autoload"]["exclude-from-classmap"] = serde_json::json!([path]);
+    write(root, "composer.json", &manifest.to_string());
+}
+
+/// A check names a class of the app with `typeof` and `nameof` and compares an attribute's argument with its case by
+/// `isCase`, which is false for another case, a case of another enum and a boolean. It loads nothing of the app, so it
+/// starts and reports though the enum it names has a type error.
+#[test]
+fn a_check_compares_a_case_it_names_and_starts_though_the_named_enum_has_a_type_error() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let audience = "namespace App;\n\npublic enum Audience\n{\n    case Owner;\n    case Member;\n\n    public int wrong() => \"no\";\n}\n";
+    let rule = r#"namespace App.Checks;
+
+import App.Audience;
+import Sharp.Analysis.Analyzer.Metadata.ConstantExpression;
+import Sharp.Analysis.Analyzer.Metadata.ConstantExpressionKind;
+
+public class Rule
+{
+    public static string message()
+    {
+        const owner = new ConstantExpression(ConstantExpressionKind.ClassConstant, "App\\Audience", "Owner");
+        const level = new ConstantExpression(ConstantExpressionKind.ClassConstant, "App\\Level", "Owner");
+        const flag = new ConstantExpression(ConstantExpressionKind.Literal, true);
+        const found = [
+            owner.isCase(typeof(Audience), nameof(Audience.Owner)),
+            owner.isCase(typeof(Audience), nameof(Audience.Member)),
+            level.isCase(typeof(Audience), nameof(Audience.Owner)),
+            flag.isCase(typeof(Audience), nameof(Audience.Owner)),
+        ];
+
+        return found.map(held => held ? "yes" : "no").join(" ");
+    }
+}
+"#;
+    let directory = lawful_project(&[("app/Audience.sharp", audience), ("app/Checks/Rule.sharp", rule)]);
+    let root = directory.path();
+    let host = HOST_ASKING_A_RULE_AS_IT_LOADS
+        .replace("dirname(__DIR__) . $folder", "dirname(__DIR__, 2) . $folder")
+        .replace("App\\Rules\\Naming::message()", "App\\Checks\\Rule::message()");
+    host_at(root, "rules", "app/Checks/host.php", &host);
+
+    let built = analyze_with_cache(root, tempfile::tempdir().unwrap().path());
+
+    assert!(!built.status.success(), "{}", printed(&built));
+    assert!(printed(&built).contains("app/Audience.sharp:8:"), "{}", printed(&built));
+    let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
+    assert_eq!(log, "yes no no no\n", "{}", printed(&built));
+}
+
 /// A Roslyn source generator sees the compilation's symbols, and a Kotlin compiler plugin sees the module's own
 /// classes, so a host sees each PHP# file compiled from its current source, on a fresh tree and after an edit. The
 /// hosts' compile lives outside the project, and `sharp build` compiles the project's `.sharp` folder from the same
@@ -588,8 +651,7 @@ fn a_host_sees_each_php_sharp_file_compiled_from_its_current_source() {
         format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
     };
     write(root, "app/Word.sharp", &word("first"));
-    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "reader", HOST_READING_THE_COMPILED_FILE);
 
     compile_succeeds(root);
     let compiled_by_compile = generation_file(&compiled(root, "app/Word.sharp")).unwrap();
@@ -1761,11 +1823,8 @@ fn naming(message: &str) -> String {
 /// A project that installs the standard library, with the rule [`naming`] of the message `first` and the host
 /// [`HOST_ASKING_A_RULE_AS_IT_LOADS`].
 fn project_with_a_host_asking_a_rule() -> tempfile::TempDir {
-    let directory = lawful_project(&[
-        ("app/Rules/Naming.sharp", &naming("first")),
-        ("tools/host.php", HOST_ASKING_A_RULE_AS_IT_LOADS),
-    ]);
-    sharp_settings(directory.path(), r#"{"extension-hosts": {"rules": {"file": "tools/host.php"}}}"#);
+    let directory = lawful_project(&[("app/Rules/Naming.sharp", &naming("first"))]);
+    host_in_app(directory.path(), "rules", HOST_ASKING_A_RULE_AS_IT_LOADS);
     directory
 }
 
@@ -1780,8 +1839,8 @@ fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
     .unwrap()
 }
 
-/// A host's file that asks a rule of the project as it loads starts on the rule as it is now on every run, the first
-/// run after an edit of the rule included: the host's file names the rule, so the rule compiles before the hosts start.
+/// A host's file that asks a rule of its folder as it loads starts on the rule as it is now on every run, the first run
+/// after an edit of the rule included.
 #[test]
 fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_after_the_edit() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1799,7 +1858,7 @@ fn a_host_starts_on_the_edited_rule_it_asks_as_it_loads_on_the_first_analyze_aft
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
 }
 
-/// A host's file that asks a rule of the project as it loads starts on the first analyze after `composer.lock` changes,
+/// A host's file that asks a rule of its folder as it loads starts on the first analyze after `composer.lock` changes,
 /// as an upgrade changes it: the rule compiles again before the hosts start, so no host loads a file compiled from the
 /// older lock, and a second analyze with nothing changed writes no record again.
 #[test]
@@ -1823,8 +1882,8 @@ fn a_host_starts_on_the_first_analyze_after_composer_lock_changes() {
     assert_eq!(recorded(), written, "the analyze with nothing changed compiled nothing");
 }
 
-/// A host's file that asks a rule as it loads starts after an edit that makes the rule ask a class nothing named before,
-/// and edits that class: the edited rule names the class, so the class compiles before the hosts start.
+/// A host's file that asks a rule as it loads starts after an edit that makes the rule ask a class of its folder that
+/// nothing named before, and edits that class.
 #[test]
 fn an_edit_that_adds_a_name_to_a_reached_file_reaches_the_file_it_names() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1848,8 +1907,8 @@ fn an_edit_that_adds_a_name_to_a_reached_file_reaches_the_file_it_names() {
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\nsecond\n");
 }
 
-/// A file a host loads that the compile refused for a method it uses is compiled once the class that lacked the method
-/// gains it, though the file itself did not change, and the host starts on it in that same build.
+/// A file of a host's folder that the compile refused for a method it uses is compiled once the class that lacked the
+/// method gains it, though the file itself did not change, and the host starts on it in that same build.
 #[test]
 fn a_host_starts_on_a_refused_rule_once_the_class_it_uses_gains_the_method() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1945,7 +2004,7 @@ fn a_host_that_loads_a_refused_rule_gets_its_errors_on_the_first_compile_with_an
     let first = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     let second = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
-    assert!(!printed(&first).contains("isn't compiled for the extension hosts yet"), "{}", printed(&first));
+    assert!(!printed(&first).contains("isn't compiled for the extension hosts"), "{}", printed(&first));
     assert!(printed(&second).contains("app/Rules/Naming.sharp has"), "{}", printed(&second));
     assert!(printed(&first).contains("app/Rules/Naming.sharp has"), "{}", printed(&first));
 }
@@ -2195,7 +2254,6 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
             "app/Stubs/Framework.sharp",
             "namespace App.Stubs;\n\nimport Framework;\n\nextern namespace Framework for config;\n\nextern Framework.config uses Environment;\n",
         ),
-        ("tools/host.php", &host),
     ]);
     let root = directory.path();
     let maps = "<?php\n\n$vendorDir = dirname(__DIR__);\n$baseDir = dirname($vendorDir);\n\nreturn array(\n";
@@ -2210,12 +2268,12 @@ fn a_host_starts_on_a_rule_that_calls_an_extern_declared_helper_on_the_first_com
         "vendor/composer/autoload_files.php",
         &format!("{maps}    'framework' => $vendorDir . '/acme/framework/helpers.php',\n);\n"),
     );
-    sharp_settings(root, r#"{"extension-hosts": {"rules": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "rules", &host);
     let cache = tempfile::tempdir().unwrap();
 
     let compiled = process::output(command(root, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
 
-    assert!(!printed(&compiled).contains("isn't compiled for the extension hosts yet"), "{}", printed(&compiled));
+    assert!(!printed(&compiled).contains("isn't compiled for the extension hosts"), "{}", printed(&compiled));
     assert!(compiled.status.success(), "{}", printed(&compiled));
     assert_eq!(std::fs::read_to_string(root.join("host.log")).unwrap(), "first\n");
 }
@@ -2274,8 +2332,7 @@ fn analyses_that_start_together_after_an_edit_each_give_their_hosts_the_current_
     common::require_php_sdk(repository);
     let directory = project(ORDER, MONEY);
     let root = directory.path();
-    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "reader", HOST_READING_THE_COMPILED_FILE);
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
         process::output(
@@ -2379,8 +2436,7 @@ fn a_later_run_rewrites_the_hosts_folder_only_once_the_hosts_reading_it_are_done
         format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{word}\";\n}}\n")
     };
     write(root, "app/Word.sharp", &word("first"));
-    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE_TWICE);
-    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "reader", HOST_READING_THE_COMPILED_FILE_TWICE);
     write(root, "hold", "");
     let cache = tempfile::tempdir().unwrap();
     let analyze = || {
@@ -3072,8 +3128,7 @@ fn hosts_project(word: &str, cache: &Path) -> (tempfile::TempDir, PathBuf) {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     write(root, "app/Word.sharp", word);
-    write(root, "tools/host.php", HOST_READING_THE_COMPILED_FILE);
-    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "reader", HOST_READING_THE_COMPILED_FILE);
     let output = process::output(command(root, "never").env("XDG_CACHE_HOME", cache)).unwrap();
     assert!(output.status.success(), "{}", printed(&output));
 
@@ -3238,8 +3293,7 @@ fn a_linter_host_sees_each_php_sharp_file_compiled_on_a_fresh_tree() {
         "namespace App;\n\npublic class Word\n{\n    public static string text() => \"first\";\n}\n",
     );
     write(root, "app/Plain.php", "<?php\n\nnamespace App;\n\nfinal class Plain {}\n");
-    write(root, "tools/host.php", LINT_HOST_READING_THE_COMPILED_FILE);
-    sharp_settings(root, r#"{"extension-hosts": {"reader": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "reader", LINT_HOST_READING_THE_COMPILED_FILE);
 
     let linted = process::output(
         Command::new(env!("CARGO_BIN_EXE_sharp"))
@@ -3441,8 +3495,7 @@ fn a_typing_host_loads_a_class_only_its_typing_makes_correct_on_a_fresh_tree() {
         "app/Helpers/helpers.php",
         "<?php\n\nnamespace App\\Helpers;\n\nfunction untyped()\n{\n    return 'typed by the host';\n}\n",
     );
-    write(root, "tools/host.php", TYPING_HOST);
-    sharp_settings(root, r#"{"extension-hosts": {"typing": {"file": "tools/host.php"}}}"#);
+    host_in_app(root, "typing", TYPING_HOST);
 
     for run in ["fresh", "again"] {
         let output = printed(&compile(root));
@@ -7627,12 +7680,12 @@ fn format_stops_and_build_errs_on_a_host_the_engine_refuses_to_load() {
     let naming =
         "namespace App.Rules;\n\npublic class Naming\n{\n    public static string message() => \"first\";\n}\n";
     let directory =
-        lawful_project(&[("app/Rules/Naming.sharp", naming), ("tools/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
+        lawful_project(&[("app/Rules/Naming.sharp", naming), ("app/worker.php", HOST_ASKING_A_RULE_AS_IT_LOADS)]);
     let root = directory.path();
     write(
         root,
         "mago.toml",
-        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"tools/worker.php\"\n",
+        "php-version = \"8.4\"\n\n[source]\npaths = [\"app\"]\nincludes = [\"vendor\"]\n\n[extension-hosts.rules]\nfile = \"app/worker.php\"\n",
     );
     std::fs::create_dir_all(root.join("vendor")).unwrap();
     let install = copied_install();

@@ -921,7 +921,7 @@ public int count { get; didSet => this.touch(); } = 0;            // compile err
 
 ### 6.3 Typed property references
 
-`nameof(Order.total)` names a property, a field or a method that `Order` declares or inherits, instance or static, readable where `nameof` is written, and gives its name as a string. The reference is typed, and the checker rejects a misspelled or removed member wherever it is used. It sits beside `typeof(Order)` (section 25).
+`nameof(Order.total)` names a property, a field or a method that `Order` declares or inherits, instance or static, readable where `nameof` is written, and gives its name as a string. It names a case of an enum the same way, as `nameof(Audience.Owner)` is `"Owner"`. The reference is typed, and the checker rejects a misspelled or removed member wherever it is used. It sits beside `typeof(Order)` (section 25).
 
 **`nameof(Order.total)` has the type `keyof Order`,** the names of `Order`'s readable members (section 11). A `keyof Order` is a `string`, so it goes wherever a string goes: a `string` parameter, a template, a `Map` key and `==`. A `keyof Order` parameter takes only a member name, so a raw string is refused, and a typo fails the build where the name is written:
 
@@ -959,7 +959,7 @@ import Illuminate.Database.Eloquent.Model;
 ```csharp
 nameof(OrdersController.index);    // "index"
 nameof(OrdersController.show);     // "show"
-nameof(OrdersController.indx);     // compile error: OrdersController declares or inherits no property, field or method indx
+nameof(OrdersController.indx);     // compile error: OrdersController declares or inherits no property, field, method or enum case indx
 nameof(OrdersController.audit);    // compile error: audit is private, so nameof can't name it here
 nameof(Model.save);                // "save": a method of a plain PHP class
 ```
@@ -8617,7 +8617,7 @@ app/Orders/Order.sharp is out of date (app/Shared/Database/BaseModel.php changed
 - **A type error stops the file from running, an import its module's `imports` line leaves out included.** So does a law the checker cannot prove, a compile error that names the law and what is still to show.
 - **A plain PHP class that doesn't satisfy a PHP# type it extends or implements stops `sharp build`** (section 22), and `sharp build` still writes every accepted `.sharp` file.
 - **`sharp build` hides exactly what `sharp build` hides:** the same `ignore` entries and baseline hide a host rule's error from both, so the two commands report the same errors.
-- **An extension host loads the project's own classes, on a fresh or read-only tree and after any change.** Before a command starts its hosts, `sharp build`, `sharp build` (`--watch` too) and `sharp build` compile the project for the hosts into a folder of sharp's cache, outside the project, which only the hosts' engine reads, so the project's `.sharp` folder holds only what `sharp build` accepted. That compile lowers every file that lowers, whatever the checker says of it, so a host still loads the project while it has type errors: a host that loads a file with a type error gets the error the code raises when it runs, and a host that loads a file that doesn't lower gets the checker's errors.
+- **A check reads the app and never runs it.** A check is the code of an extension host, which is the folder that holds the host's file. A check names the app's classes, members and enum cases with `typeof` and `nameof` (sections 25 and 6.3), so a rename that forgets the check fails the build. In a file of a check, each other use of a class of the app, one outside the check's folder, the project's packages and the standard library, is the compile error `check-runs-the-app`, and `name()` is the one method a check calls on `typeof` of such a class. A rule the app and a check both run goes in a package. Before a command starts its hosts, `sharp build` (`--watch` too) compiles each host's folder, and each PHP# package its files name, whole, with the packages that package requires, into a folder of sharp's cache, outside the project, which only the hosts' engine reads. No other file of the app is compiled for a check, and the project's `.sharp` folder holds only what `sharp build` accepted. That compile lowers every file that lowers, whatever the checker says of it, so a check starts though the app has type errors: a host that loads a file with a type error gets the error the code raises when it runs, a host that loads a file that doesn't lower gets the checker's errors, and a host that loads a class it was not compiled gets an error that names the class and the check's line.
 - **A rule that reads the whole project's structure can lag in development** until the next full compile. At deploy, `sharp build` checks every rule exactly.
 
 ## 28. Verification
