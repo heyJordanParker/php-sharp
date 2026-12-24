@@ -579,6 +579,26 @@ class Counter
     private static int $limit = 40;
     private static ?string $last = null;
 
+    private int $start;
+
+    public function __construct(int $start)
+    {
+        $this->refuseNegative($start);
+        $this->start = $start;
+    }
+
+    private function refuseNegative(int $value): void
+    {
+        if ($value < 0) {
+            throw new \RuntimeException('negative');
+        }
+    }
+
+    public function start(): int
+    {
+        return $this->start;
+    }
+
     public static function add(): int
     {
         self::$count += self::STEP;
@@ -593,7 +613,7 @@ class Counter
             static::add();
         }
 
-        return (string) self::$count . ' ' . (string) self::$limit . ' ' . (string) self::$last . Counter::class;
+        return (string) (new self(7))->start() . ' ' . (string) self::$count . ' ' . (string) self::$limit . ' ' . (string) self::$last . Counter::class;
     }
 }
 ";
@@ -606,7 +626,7 @@ class Counter
     let output = run(&Program { classes, functions, main: FunctionId(0) })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "3000 40 turns 3\nCounter\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "7 3000 40 turns 3\nCounter\n");
 
     Ok(())
 }
