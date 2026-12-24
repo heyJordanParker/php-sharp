@@ -44,7 +44,7 @@ impl Table {
 }
 
 /// What an object holds after its header.
-trait Body: 'static {
+pub(crate) trait Body: 'static {
     const VISIT: Option<Visit> = None;
 }
 
@@ -115,7 +115,7 @@ impl Reference {
     /// The object starts its body with a `T`.
     pub(crate) unsafe fn own<T>(&mut self) -> &mut T
     where
-        T: Clone + 'static,
+        T: Body + Clone,
     {
         if self.holders() > 1 {
             // SAFETY: the caller's contract above.

@@ -35,6 +35,7 @@ harness = false
 base64-simd = "0.8"
 crc-fast = "1"
 foldhash = { workspace = true }
+hashbrown = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
 md-5 = { workspace = true }
