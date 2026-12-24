@@ -3,7 +3,9 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+use std::any::TypeId;
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -13,17 +15,36 @@ use std::ptr::NonNull;
 
 use hashbrown::HashTable;
 
+use crate::cycles::Each;
+use crate::cycles::Visit;
+use crate::cycles::sharp_cycle_forget;
+use crate::cycles::sharp_cycle_root;
+
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
-struct Header {
-    holders: Cell<i64>,
-    table: &'static Table,
+pub struct Header {
+    pub(crate) holders: Cell<i64>,
+    pub(crate) table: &'static Table,
 }
 
-/// The first entry of an object's table, which frees it. A class's methods follow.
+/// The first entries of an object's table, which free it and visit what it holds. A class's methods follow.
 #[repr(C)]
-struct Table {
-    free: unsafe extern "C" fn(NonNull<Header>),
+pub(crate) struct Table {
+    pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
+    /// None for an object that takes part in no cycle.
+    pub(crate) visit: Option<Visit>,
+}
+
+impl Table {
+    /// The table of the object that stands where a freed cycle held another.
+    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None };
+
+    unsafe extern "C" fn keep(_: NonNull<Header>) {}
+}
+
+/// What an object holds after its header.
+trait Body: 'static {
+    const VISIT: Option<Visit> = None;
 }
 
 /// An object Rust makes: the header, then what it holds.
@@ -33,10 +54,13 @@ struct Object<T> {
     body: T,
 }
 
-impl<T: 'static> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free };
+impl<T: Body> Object<T> {
+    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
+        if T::VISIT.is_some() {
+            sharp_cycle_forget(object);
+        }
         // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
         drop(unsafe { Box::from_raw(object.cast::<Self>().as_ptr()) });
     }
@@ -50,7 +74,7 @@ pub struct Reference(NonNull<Header>);
 impl Reference {
     fn new<T>(body: T) -> Self
     where
-        T: 'static,
+        T: Body,
     {
         let header = Header { holders: Cell::new(1), table: Object::<T>::TABLE };
 
@@ -94,6 +118,9 @@ impl Drop for Reference {
         if holders == 0 {
             // SAFETY: the object's own table frees it, and no holder is left to read it.
             unsafe { (self.header().table.free)(self.0) };
+        } else if self.header().table.visit.is_some() {
+            // SAFETY: the object is live, and its table can visit what it holds.
+            unsafe { sharp_cycle_root(self.0) };
         }
     }
 }
@@ -111,6 +138,8 @@ struct Bytes {
     /// The text whose buffer this one views, and none for a text that owns its buffer.
     of: Option<Text>,
 }
+
+impl Body for Bytes {}
 
 impl Drop for Bytes {
     fn drop(&mut self) {
@@ -210,6 +239,29 @@ impl<T> Elements<T> {
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
         Self { start, length: elements.len(), capacity: elements.capacity() }
+    }
+}
+
+impl<T: 'static> Body for Elements<T> {
+    const VISIT: Option<Visit> = Some(visit_elements::<T>);
+}
+
+/// Visits each element of a list of counted objects. A list of anything else holds no object.
+unsafe extern "C" fn visit_elements<T>(object: NonNull<Header>, each: Each, context: *mut c_void)
+where
+    T: 'static,
+{
+    if TypeId::of::<T>() != TypeId::of::<Reference>() {
+        return;
+    }
+    // SAFETY: only a list of `T` has this visit in its table.
+    let elements = unsafe { &object.cast::<Object<Elements<T>>>().as_ref().body };
+    let start = elements.start.as_ptr().cast::<*mut Header>();
+    for index in 0..elements.length {
+        // SAFETY: a `Reference` is one pointer, and the list holds `length` of them.
+        let slot = unsafe { start.add(index) };
+        // SAFETY: the slot is one of the list's own.
+        unsafe { each(slot, context) };
     }
 }
 
@@ -479,6 +531,21 @@ impl Entries {
         for (place, entry) in listed.iter().flatten().enumerate() {
             self.places.insert_unique(entry.hash, place, |&place| listed[place].as_ref().map_or(0, |entry| entry.hash));
         }
+    }
+}
+
+impl Body for Entries {
+    const VISIT: Option<Visit> = Some(visit_entries);
+}
+
+/// Visits each value of a `Map` of counted objects.
+unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only a `Map` or a `Set` has this visit in its table, and only the collector reads it now.
+    let entries = unsafe { &mut object.cast::<Object<Entries>>().as_mut().body };
+    let (counted, mixed) = (entries.counted, entries.mixed);
+    for entry in entries.listed.iter_mut().flatten().filter(|entry| counts(counted, mixed, entry.value)) {
+        // SAFETY: the first word of a counted value's slot is its object or null.
+        unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
     }
 }
 
@@ -769,6 +836,8 @@ struct Captured<A, R, C> {
     code: Code<A, R>,
     captured: C,
 }
+
+impl<A: 'static, R: 'static, C: 'static> Body for Captured<A, R, C> {}
 
 impl<A: 'static, R: 'static> Closure<A, R> {
     #[must_use]

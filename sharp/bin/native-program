@@ -904,5 +904,105 @@ done
 OUTPUT
 echo "The native program's async methods ran as expected."
 
+# Objects that only hold each other, a million times: through a field, a List, a Map and a lambda. One ring stays held.
+cd "$project"
+"$sharp" new console cycles-app
+cd cycles-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Node kept = this.ring("kept");
+        int made = 0;
+        while (made < 1000000) {
+            this.ring("lost");
+            made += 1;
+        }
+        this.console.writeLine(`${made} ${kept.name} ${kept.after().name} ${kept.after().after().name}`);
+        this.console.writeLine(`${kept.listed()} ${kept.mapped()}`);
+    }
+
+    private Node ring(string name)
+    {
+        Node first = new Node(name);
+        Node second = new Node(`${name} too`);
+        first.link(second);
+        second.link(first);
+        first.keep(first);
+        second.answer(() => first.name);
+
+        return first;
+    }
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal class Node
+{
+    private Node? next = null;
+    private List<Node> children = [];
+    private Map<string, Node> named = [:];
+    private Function<string() uses none> call;
+
+    public string name { get; }
+
+    public Node(string name)
+    {
+        this.name = name;
+        this.call = () => "nothing";
+    }
+
+    public void link(Node other)
+    {
+        this.next = other;
+    }
+
+    public void keep(Node child)
+    {
+        this.children.add(child);
+        this.named[child.name] = child;
+    }
+
+    public void answer(Function<string() uses none> call)
+    {
+        this.call = call;
+    }
+
+    public Node after() => this.next ?? this;
+
+    public int listed() => this.children.count();
+
+    public int mapped() => this.named.count();
+}
+SHARP
+"$sharp" debug native "$project/cycles" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# The most memory the program held at once, in MB. It holds over 150 when no cycle is freed.
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "cycles.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/cycles")"
+diff - cycles.out <<'OUTPUT'
+1000000 kept kept too kept
+1 1
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 cycles held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's 1,000,000 cycles held $memory MB."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
