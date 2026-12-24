@@ -3,6 +3,7 @@ use sharp_runtime::pcre::preg_grep;
 use sharp_runtime::pcre::preg_last_error_msg;
 use sharp_runtime::pcre::preg_match;
 use sharp_runtime::pcre::preg_match_all;
+use sharp_runtime::pcre::preg_quote;
 use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
 use sharp_runtime::pcre::preg_test;
@@ -188,4 +189,11 @@ fn preg_last_error_msg_names_each_error() {
         preg_last_error_msg(Some(PregError::BadUtf8)),
         "Malformed UTF-8 characters, possibly incorrectly encoded"
     );
+}
+
+#[test]
+fn preg_quote_escapes_what_a_pattern_reads() {
+    assert_eq!(preg_quote(b"a.b#c\0", None), b"a\\.b\\#c\\000");
+    assert_eq!(preg_quote(b"a/b", Some(b"/")), b"a\\/b");
+    assert_eq!(preg_quote(b"a/b", None), b"a/b");
 }
