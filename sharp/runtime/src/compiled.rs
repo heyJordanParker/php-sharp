@@ -113,11 +113,23 @@ pub extern "C" fn sharp_array_increment(array: &mut Array, word: u64, tag: u64) 
 /// Panics for a value that is no number and not null.
 pub fn increment(array: &mut Array, key: &Key) {
     array.update(key, |held| match held {
-        None | Some(Mixed::Null) => Mixed::Int(1),
-        Some(Mixed::Int(value)) => value.checked_add(1).map_or(Mixed::Float(value as f64 + 1.0), Mixed::Int),
-        Some(Mixed::Float(value)) => Mixed::Float(value + 1.0),
-        Some(_) => panic!("Cannot increment this value"),
+        None => Mixed::Int(1),
+        Some(value) => incremented(&value),
     });
+}
+
+/// PHP's `++` of the key's value when it is set, and whether it was: the lookup of `isset` and the one of `++` in one.
+pub fn increment_set(array: &mut Array, key: &Key) -> bool {
+    array.change(key, incremented)
+}
+
+fn incremented(value: &Mixed) -> Mixed {
+    match value {
+        Mixed::Null => Mixed::Int(1),
+        Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(*value as f64 + 1.0), Mixed::Int),
+        Mixed::Float(value) => Mixed::Float(value + 1.0),
+        _ => panic!("Cannot increment this value"),
+    }
 }
 
 /// Writes the key and the value of the first entry at or after `position`, as other holders of them, and moves
