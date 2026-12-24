@@ -95,6 +95,12 @@ impl Type {
         matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async)
     }
 
+    /// Whether a value of the type can lead back to an object that holds it: a `string` is counted and holds nothing.
+    #[must_use]
+    pub const fn may_hold_objects(self) -> bool {
+        self.is_counted() && !matches!(self, Type::Text)
+    }
+
     /// The type of a `T?` of the type.
     #[must_use]
     pub const fn maybe(self) -> Type {
