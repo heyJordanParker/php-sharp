@@ -15,9 +15,9 @@ pub(super) fn response_writers<'context>(
     module: &Module<'context>,
 ) -> (FunctionValue<'context>, FunctionValue<'context>) {
     let declared = |name, takes: &[_]| {
-        module.get_function(name).unwrap_or_else(|| {
-            module.add_function(name, context.void_type().fn_type(takes, false), None)
-        })
+        module
+            .get_function(name)
+            .unwrap_or_else(|| module.add_function(name, context.void_type().fn_type(takes, false), None))
     };
     let (pointer, length) = (context.ptr_type(AddressSpace::default()), context.i64_type());
 
