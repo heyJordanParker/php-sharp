@@ -2666,6 +2666,7 @@ version = "0.0.0"
 dependencies = [
  "cc",
  "inkwell",
+ "mago-allocator",
  "mago-codex",
  "mago-database",
  "mago-hash",
