@@ -784,7 +784,12 @@ fn run_frames(
                     break;
                 }
                 Instruction::ReturnValue { value } => {
-                    let value = std::mem::replace(&mut value!(value), Mixed::Null);
+                    // The first function's registers are its caller's scope, so its result is a holder of its own.
+                    let value = if frames.is_empty() {
+                        value!(value).clone()
+                    } else {
+                        std::mem::replace(&mut value!(value), Mixed::Null)
+                    };
                     let Some(frame) = frames.pop() else {
                         return Ok(value);
                     };
