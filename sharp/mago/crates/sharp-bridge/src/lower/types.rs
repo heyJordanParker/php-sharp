@@ -276,6 +276,14 @@ impl<'analysis> Types<'analysis> {
         self.artifacts.inferred_type_arguments.get(&(span.start.offset, span.end.offset)).map(Vec::as_slice)
     }
 
+    /// The parameter the named argument at `argument` fills, counted among those its call's `(…)` can fill.
+    #[must_use]
+    pub fn named_parameter(&self, argument: &impl HasSpan) -> Option<usize> {
+        let span = argument.span();
+
+        self.artifacts.named_arguments.get(&(span.start.offset, span.end.offset)).copied()
+    }
+
     /// The type the analysis gave `expression`.
     #[must_use]
     pub fn expression_type(&self, expression: &Expression) -> &'analysis TUnion {
