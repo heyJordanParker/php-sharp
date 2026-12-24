@@ -45,6 +45,7 @@ use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
 use crate::mir::Part;
@@ -657,6 +658,7 @@ struct Arrays<'context> {
     isset: FunctionValue<'context>,
     set: FunctionValue<'context>,
     push: FunctionValue<'context>,
+    spread: FunctionValue<'context>,
     increment: FunctionValue<'context>,
     next: FunctionValue<'context>,
     int: FunctionValue<'context>,
@@ -682,6 +684,7 @@ impl<'context> Arrays<'context> {
             isset: declare("sharp_array_isset", context.bool_type().fn_type(&[pointer, word, word], false)),
             set: declare("sharp_array_set", nothing.fn_type(&[pointer, word, word, word, word], false)),
             push: declare("sharp_array_push", nothing.fn_type(&[pointer, word, word], false)),
+            spread: declare("sharp_array_spread", nothing.fn_type(&[pointer, word, word], false)),
             increment: declare("sharp_array_increment", nothing.fn_type(&[pointer, word, word], false)),
             next: declare(
                 "sharp_array_next",
@@ -2523,20 +2526,47 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(result)
     }
 
-    fn array_of(&mut self, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    fn array_of(&mut self, items: &'body [Item]) -> Result<BasicValueEnum<'context>, Failure> {
         let slot = self.builder.build_alloca(self.context.ptr_type(AddressSpace::default()), "array")?;
         let array = self.called(self.runtime.arrays.new, &[])?;
         self.builder.build_store(slot, array)?;
         let mark = self.kept.len();
         self.keep(array);
-        for value in values {
-            let value = self.value(value)?;
-            let [word, tag] = self.words(value)?;
-            self.builder.build_call(self.runtime.arrays.push, &[slot.into(), word.into(), tag.into()], "")?;
+        for item in items {
+            match item {
+                Item::Next(value) => self.add(self.runtime.arrays.push, slot, value)?,
+                Item::Spread(values) => self.add(self.runtime.arrays.spread, slot, values)?,
+                Item::At(key, value) => {
+                    let key = self.value(key)?;
+                    let held = self.kept.len();
+                    self.keep(key);
+                    let value = self.value(value)?;
+                    self.kept.truncate(held);
+                    let [word, tag] = self.words(key)?;
+                    let [value_word, value_tag] = self.words(value)?;
+                    let arguments = [slot.into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
+                    self.builder.build_call(self.runtime.arrays.set, &arguments, "")?;
+                    self.release(key)?;
+                }
+            }
         }
         self.kept.truncate(mark);
 
         Ok(array)
+    }
+
+    /// Gives the runtime's function the value, which it takes, to add to the array the slot holds.
+    fn add(
+        &mut self,
+        function: FunctionValue<'context>,
+        slot: PointerValue<'context>,
+        value: &'body Expression,
+    ) -> Result<(), Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        self.builder.build_call(function, &[slot.into(), word.into(), tag.into()], "")?;
+
+        Ok(())
     }
 
     /// The array and the key of a read, each released once the runtime has answered.

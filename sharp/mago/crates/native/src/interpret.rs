@@ -462,6 +462,10 @@ enum Instruction {
         array: Register,
         value: Register,
     },
+    Spread {
+        array: Register,
+        values: Register,
+    },
     Insert {
         array: Register,
         key: Register,
@@ -879,6 +883,13 @@ fn run_frames(
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
                     array_mut(&mut value!(array))?.push(value);
+                }
+                Instruction::Spread { array, values } => {
+                    let values = value!(values).clone();
+                    if !matches!(values, Mixed::Array(_)) {
+                        return Err(Fault::Form);
+                    }
+                    compiled::spread(array_mut(&mut value!(array))?, &values);
                 }
                 Instruction::Insert { array, key, value } => {
                     let key = compiled::key(&value!(key));
