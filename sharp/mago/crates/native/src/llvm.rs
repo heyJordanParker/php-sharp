@@ -50,6 +50,7 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 
+mod any;
 mod coroutine;
 mod cycles;
 mod web;
@@ -1962,6 +1963,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = self.value(value)?.into_struct_value();
                 self.builder.build_extract_value(value, 0, "")?
             }
+            Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
+            Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),
+            Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
             Expression::IsNull(value) => {
                 let value = self.value(value)?;
                 self.missing(value)?.into()
