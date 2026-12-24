@@ -8,6 +8,7 @@ import Sharp.System.SystemEnvironment;
 import Sharp.System.SystemProcess;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
+import Tests.Project;
 import Tests.Projects;
 
 module : Tests.Command
@@ -21,7 +22,12 @@ module : Tests.Command
 // What `sharp test` refuses in a test, and what it gives a test class.
 public class TestTests
 {
-    public TestTests(private Projects projects, private Process process, private Environment environment) {}
+    public TestTests(
+        private Projects projects,
+        private Process process,
+        private Environment environment,
+        private Files files,
+    ) {}
 
     [Test]
     public async void aReturnInATestMethodDoesNotCompileAndOneInANestedFunctionDoes()
@@ -131,8 +137,167 @@ public class ReadsTests
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output == "tests/ReadsTests.sharp:9:23:error - real-effect-in-test: `SystemClock` is a real effect, and a test runs on fakes.");
+        Expect.that(result.output == "tests/ReadsTests.sharp:12:17:error - real-effect-in-test: `ReadsTests.reads` reaches the real `SystemClock`.");
         await project.remove();
+    }
+
+    [Test]
+    public async void aTestThatReachesARealEffectItsModuleDoesNotBindDoesNotCompile()
+    {
+        const folder = await this.projects.create("real-reach", [:]);
+        await folder.sharp(["new", "web", "hello"]);
+        const hello = folder.child("hello");
+        await hello.write("app/Shop/Asker.sharp", `namespace App.Shop;
+
+import Sharp.IO.Console;
+
+public class Asker
+{
+    public Asker(private Console console) {}
+
+    public int ask()
+    {
+        this.console.writeLine("?");
+
+        return 1;
+    }
+}
+`);
+        await hello.write("app/Shop/Paid.sharp", `namespace App.Shop;
+
+internal event Paid(int total);
+`);
+        await hello.write("app/Shop/Receipts.sharp", `namespace App.Shop;
+
+import Sharp.IO.Console;
+
+internal class Receipts
+{
+    public Receipts(private Console console) {}
+
+    internal void send(Paid e) on Paid
+    {
+        this.console.writeLine("sent");
+    }
+}
+`);
+        await hello.write("app/Shop/Till.sharp", `namespace App.Shop;
+
+public class Till
+{
+    public async int pay(int total)
+    {
+        await emit new Paid(total);
+
+        return total;
+    }
+}
+`);
+        await hello.write("app/Commands.sharp", `namespace App;
+
+import App.Shop.Asker;
+import App.Shop.Till;
+import Sharp.System.ExitCode;
+
+public class Commands
+{
+    public Commands(private Asker asker) {}
+
+    public async ExitCode main()
+    {
+        const total = await new Till().pay(this.asker.ask());
+
+        return total > 0 ? ExitCode.success : ExitCode.failure;
+    }
+}
+`);
+        await hello.write("app/Module.sharp", `namespace App;
+
+import App.Shop.Asker;
+
+module
+{
+    singleton Asker = Asker;
+}
+`);
+        await hello.write("app/Web.sharp", `namespace App;
+
+import App.Home.HomeRoutes;
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(private Console console) {}
+
+    public void main(HttpContext context)
+    {
+        this.console.writeLine("request");
+        HomeRoutes.map(context);
+    }
+}
+`);
+        await this.files.delete(folder.path("hello/tests/Home/HomeTests.sharp"));
+
+        // A class the test takes, `TestServer` and an event each reach `Console`.
+        await this.consoleTests(hello, "", "");
+        const refused = await hello.sharp(["test"]);
+        Expect.that(refused.exitCode == 1);
+        Expect.that(refused.output == "tests/AskerTests.sharp:12:17:error - real-effect-in-test: `AskerTests.asks` reaches the real `SystemConsole`, through `Asker`.\ntests/HomeTests.sharp:11:17:error - real-effect-in-test: `HomeTests.homeAnswers200` reaches the real `SystemConsole`, through `TestServer<Web>` and `Web`.\ntests/TillTests.sharp:10:23:error - real-effect-in-test: `TillTests.pays` reaches the real `SystemConsole`, through `Paid`'s listener `Receipts`.");
+
+        // A test module that binds the fake, or the real effect, lets the same tests run.
+        await this.consoleTests(
+            hello,
+            "import Sharp.IO.Console;\nimport Sharp.Testing.FakeConsole;\n",
+            "module : App\n{\n    singleton Console = new FakeConsole();\n}\n\n",
+        );
+        const faked = await hello.sharp(["test"]);
+        Expect.that(faked.output.contains("Test run with 3 tests passed"));
+        await this.consoleTests(
+            hello,
+            "import Sharp.IO.Console;\nimport Sharp.IO.SystemConsole;\n",
+            "module : App\n{\n    singleton Console = new SystemConsole();\n}\n\n",
+        );
+        const real = await hello.sharp(["test"]);
+        Expect.that(real.output.contains("Test run with 3 tests passed"));
+        await folder.remove();
+    }
+
+    // Writes the three tests that reach `Console`, each with the test module `testModule` and its imports.
+    private async void consoleTests(Project hello, string imports, string testModule)
+    {
+        await this.consoleTest(hello, "AskerTests", "import App.Shop.Asker;", imports, testModule, `public AskerTests(private Asker asker) {}
+
+    [Test]
+    public void asks()
+    {
+        Expect.that(this.asker.ask() == 1);
+    }`);
+        await this.consoleTest(hello, "HomeTests", "import App.Web;\nimport Sharp.Testing.TestServer;", imports, testModule, `[Test]
+    public void homeAnswers200()
+    {
+        Expect.that(new TestServer<Web>().get("/").status == 200);
+    }`);
+        await this.consoleTest(hello, "TillTests", "import App.Shop.Till;", imports, testModule, `[Test]
+    public async void pays()
+    {
+        Expect.that(await new Till().pay(2) == 2);
+    }`);
+    }
+
+    private async void consoleTest(Project hello, string name, string own, string imports, string testModule, string body)
+    {
+        await hello.write(`tests/${name}.sharp`, `namespace App;
+
+${own}
+${imports}import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+${testModule}public class ${name}
+{
+    ${body}
+}
+`);
     }
 
     [Test]
