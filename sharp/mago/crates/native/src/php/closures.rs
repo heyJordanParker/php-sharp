@@ -97,7 +97,7 @@ impl Front<'_> {
         let walked = inner.temporary((Type::Array, None));
         let mut passed = vec![array];
         for name in &closure.reads {
-            let held = body.names.get(name).copied().filter(|_| body.set.contains(name));
+            let held = body.names.get(name).copied().filter(|_| self.dynamic() || body.set.contains(name));
             let Some((held, kind)) = held.and_then(|held| Some((held, *body.locals.get(held.0)?))) else {
                 return self.refuse(expression, "A closure that reads a variable that may not be set");
             };
