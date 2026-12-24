@@ -36,6 +36,7 @@ use inkwell::values::PointerValue;
 
 use crate::link::MACOS;
 use crate::mir::Binary;
+use crate::mir::CaseValue;
 use crate::mir::Catch;
 use crate::mir::Class;
 use crate::mir::ClassId;
@@ -293,6 +294,7 @@ fn emit<'context>(
         .collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
     // part in no cycle, then the method of each interface slot.
+    let literal = literal_table(context, module)?;
     for (class, layout) in program.classes.iter().zip(&mut classes) {
         let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit];
         for method in &class.methods {
@@ -313,7 +315,8 @@ fn emit<'context>(
             let mut fields: Vec<BasicValueEnum<'context>> = vec![count.into(), layout.table.into()];
             // A field the case gives no value, as each of a class's statics, starts as zero or null.
             fields.extend(layout.fields.iter().enumerate().map(|(index, kind)| match values.get(index) {
-                Some(value) => context.i64_type().const_int(value.cast_unsigned(), false).into(),
+                Some(CaseValue::Int(value)) => context.i64_type().const_int(value.cast_unsigned(), false).into(),
+                Some(CaseValue::Text(text)) => literal_object(context, module, literal, text).into(),
                 None => value_type(context, *kind).const_zero(),
             }));
             let case = module.add_global(layout.object, None, "case");
@@ -323,7 +326,6 @@ fn emit<'context>(
         }
     }
     let exception = ExceptionLayout::new(context, module, &counting)?;
-    let literal = literal_table(context, module)?;
     for (function, value) in program.functions.iter().zip(&functions) {
         let writer = Writer {
             context,
@@ -440,6 +442,49 @@ impl<'context> ExceptionLayout<'context> {
 
         Ok(Self { object, table: table.as_pointer_value() })
     }
+}
+
+/// The bytes of `text` as a constant, and their length.
+fn constant_text<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    text: &[u8],
+) -> [BasicMetadataValueEnum<'context>; 2] {
+    let bytes = context.const_string(text, false);
+    let global = module.add_global(bytes.get_type(), None, "text");
+    global.set_initializer(&bytes);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+    let length = context.i64_type().const_int(text.len() as u64, false);
+
+    [global.as_pointer_value().into(), length.into()]
+}
+
+/// The object of a literal `string`: a count no release ends, then its bytes, as sharp/runtime holds a `string`.
+fn literal_object<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    table: PointerValue<'context>,
+    text: &[u8],
+) -> PointerValue<'context> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let [bytes, length] = constant_text(context, module, text);
+    let object = layouts::string(context).const_named_struct(&[
+        integer.const_int(1 << 62, false).into(),
+        table.into(),
+        bytes.into_pointer_value().into(),
+        length.into_int_value().into(),
+        pointer.const_null().into(),
+        // The hash, which the runtime writes once a `Map` asks for it.
+        integer.const_zero().into(),
+    ]);
+    // Each holder writes the count, so the object is no constant.
+    let global = module.add_global(object.get_type(), None, "literal");
+    global.set_initializer(&object);
+    global.set_linkage(Linkage::Private);
+
+    global.as_pointer_value()
 }
 
 /// The table a literal `string`'s object holds. No release reaches its count, so its function frees nothing.
@@ -1178,26 +1223,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             .collect()
     }
 
-    /// The object of a literal `string`: a count no release ends, then its bytes, as sharp/runtime holds a `string`.
     fn literal(&self, text: &[u8]) -> PointerValue<'context> {
-        let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let [bytes, length] = self.text(text);
-        let object = layouts::string(self.context).const_named_struct(&[
-            integer.const_int(1 << 62, false).into(),
-            self.literal.into(),
-            bytes.into_pointer_value().into(),
-            length.into_int_value().into(),
-            pointer.const_null().into(),
-            // The hash, which the runtime writes once a `Map` asks for it.
-            integer.const_zero().into(),
-        ]);
-        // Each holder writes the count, so the object is no constant.
-        let global = self.module.add_global(object.get_type(), None, "literal");
-        global.set_initializer(&object);
-        global.set_linkage(Linkage::Private);
-
-        global.as_pointer_value()
+        literal_object(self.context, self.module, self.literal, text)
     }
 
     /// The bytes and the length of the `string` `object` holds.
@@ -1875,14 +1902,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The pointer and length of `text`, as a constant of the object.
     fn text(&self, text: &[u8]) -> [BasicMetadataValueEnum<'context>; 2] {
-        let bytes = self.context.const_string(text, false);
-        let global = self.module.add_global(bytes.get_type(), None, "text");
-        global.set_initializer(&bytes);
-        global.set_constant(true);
-        global.set_linkage(Linkage::Private);
-        let length = self.context.i64_type().const_int(text.len() as u64, false);
-
-        [global.as_pointer_value().into(), length.into()]
+        constant_text(self.context, self.module, text)
     }
 
     /// Throws the exception `of` names when `fails` holds.
