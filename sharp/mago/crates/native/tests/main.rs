@@ -850,6 +850,54 @@ class Basket
     Ok(())
 }
 
+#[test]
+fn a_method_only_a_call_by_name_reaches_gives_php_s_answer() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Fruit
+{
+    public function __construct(private int $count)
+    {
+    }
+
+    public function label(int $extra): string
+    {
+        return 'apples ' . ($this->count + $extra);
+    }
+}
+
+class Basket
+{
+    public static function run(int $turns): string
+    {
+        $items = [new Fruit(2)];
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            foreach ($items as $item) {
+                $out = $item->label(3);
+            }
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main = main_of(
+        vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))],
+        Vec::new(),
+    );
+    let (classes, mut functions) = mago_native::php::lower(&[("Basket.php", &source[..])], b"Basket", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "apples 5\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
