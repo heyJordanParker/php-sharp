@@ -407,6 +407,7 @@ fn type_test(name: &[u8]) -> Option<i64> {
 fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], Type)> {
     use Type::Array;
     use Type::Bool;
+    use Type::Float;
     use Type::Int;
     use Type::Mixed;
     use Type::Text;
@@ -442,6 +443,42 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
         (b"array_reverse", 1) => ("sharp_array_reverse", &[Array], Array),
         (b"array_slice", 2) => ("sharp_array_slice", &[Array, Int], Array),
         (b"array_slice", 3) => ("sharp_array_slice_of", &[Array, Int, Int], Array),
+        (b"preg_match", 2) => ("sharp_preg_match", &[Text, Text], Mixed),
+        (b"preg_split", 2) => ("sharp_preg_split", &[Text, Text], Mixed),
+        (b"preg_replace", 3) => ("sharp_preg_replace", &[Text, Text, Text], Mixed),
+        (b"explode", 3) => ("sharp_explode_of", &[Text, Text, Int], Array),
+        (b"strpos", 3) => ("sharp_strpos_from", &[Text, Text, Int], Mixed),
+        (b"strtr", 3) => ("sharp_strtr", &[Text, Text, Text], Text),
+        (b"dirname", 1) => ("sharp_dirname", &[Text], Text),
+        (b"dirname", 2) => ("sharp_dirname_of", &[Text, Int], Text),
+        (b"basename", 1) => ("sharp_basename", &[Text], Text),
+        (b"basename", 2) => ("sharp_basename_of", &[Text, Text], Text),
+        (b"is_file", 1) => ("sharp_is_file", &[Text], Bool),
+        (b"getcwd", 0) => ("sharp_getcwd", &[], Mixed),
+        (b"floor", 1) => ("sharp_floor", &[Float], Float),
+        (b"is_finite", 1) => ("sharp_is_finite", &[Float], Bool),
+        (b"is_infinite", 1) => ("sharp_is_infinite", &[Float], Bool),
+        (b"array_sum", 1) => ("sharp_array_sum", &[Array], Mixed),
+        (b"array_key_first", 1) => ("sharp_array_key_first", &[Array], Mixed),
+        (b"array_is_list", 1) => ("sharp_array_is_list", &[Array], Bool),
+        (b"array_unique", 1) => ("sharp_array_unique", &[Array], Array),
+        (b"array_combine", 2) => ("sharp_array_combine", &[Array, Array], Array),
+        (b"array_fill", 3) => ("sharp_array_fill", &[Int, Int, Mixed], Array),
+        (b"gettype", 1) => ("sharp_gettype", &[Mixed], Text),
+        (b"md5", 1) => ("sharp_md5", &[Text], Text),
+        (b"version_compare", 2) => ("sharp_version_compare", &[Text, Text], Int),
+        (b"mb_strlen", 1) => ("sharp_mb_strlen", &[Text], Int),
+        (b"mb_strtolower", 1) => ("sharp_mb_strtolower", &[Text], Text),
+        (b"mt_rand", 0) => ("sharp_mt_rand", &[], Int),
+        (b"mt_rand", 2) => ("sharp_mt_rand_between", &[Int, Int], Int),
+        (b"serialize", 1) => ("sharp_serialize", &[Mixed], Text),
+        (b"var_export", 2) => ("sharp_var_export", &[Mixed, Bool], Mixed),
+        (b"ob_start", 0) => ("sharp_ob_start", &[], Bool),
+        (b"ob_get_level", 0) => ("sharp_ob_get_level", &[], Int),
+        (b"ob_get_contents", 0) => ("sharp_ob_get_contents", &[], Mixed),
+        (b"ob_get_clean", 0) => ("sharp_ob_get_clean", &[], Mixed),
+        (b"ob_end_clean", 0) => ("sharp_ob_end_clean", &[], Bool),
+        (b"ob_end_flush", 0) => ("sharp_ob_end_flush", &[], Bool),
         _ => return None,
     };
 
