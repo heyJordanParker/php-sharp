@@ -1264,3 +1264,74 @@ throw new Deeper('m', 2, new Mine('before'));
 
     Ok(())
 }
+
+/// A web program starts in the server's `main`, and its call by name finds the class there too.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_web_program_calls_a_method_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    use std::io::Read;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::process::Stdio;
+
+    use mago_native::link::System;
+
+    let source = b"<?php
+
+class Made
+{
+    public function label(int $by): int
+    {
+        return $by;
+    }
+
+    public static function named(mixed $one): int
+    {
+        return (int) $one->label(6);
+    }
+
+    public static function run(int $n): int
+    {
+        (new Made())->label($n);
+        return self::named(new Made());
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let settings = br#"{"listen": "127.0.0.1:0", "max-request-body-size": 1024, "max-request-headers-total-size": 8192,
+        "max-request-header-count": 100, "max-request-line-size": 4096, "keep-alive-timeout": 5,
+        "request-headers-timeout": 5, "min-request-body-data-rate": 240, "min-response-data-rate": 240,
+        "request-timeout": null, "shutdown-timeout": 5, "heap-hard-limit": null, "known-proxies": [],
+        "known-networks": [], "forward-limit": 1, "certificate": null}"#;
+
+    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let folder = tempfile::tempdir()?;
+    let object = folder.path().join("program.o");
+    let executable = folder.path().join("program");
+    mago_native::llvm::write_web_object(&program, settings, &object)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &system, &executable)?;
+
+    let mut server = Command::new(&executable).stdout(Stdio::piped()).spawn()?;
+    let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
+    let mut listening = String::new();
+    said.read_line(&mut listening)?;
+    let address = listening.split_whitespace().last().ok_or("the server named no address")?;
+    let address = address.trim_start_matches("http://").trim_end_matches('/');
+    let mut connection = std::net::TcpStream::connect(address)?;
+    connection.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    connection.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer)?;
+    server.kill()?;
+    server.wait()?;
+
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    Ok(())
+}
