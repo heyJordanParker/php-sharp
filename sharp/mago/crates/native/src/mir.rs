@@ -359,6 +359,10 @@ pub enum Expression {
     /// Calls the method of the name on the first argument, an object of no known class, which the table of names finds
     /// while the program runs. Each argument is a value of any type, which the method takes the holder of.
     Named(Box<Expression>, Vec<Expression>),
+    /// Where the local holds its value, which the runtime reads and replaces.
+    Address(Local),
+    /// Runs the statements, then gives the value, once the statements after it ran.
+    Around(Vec<Statement>, Box<Expression>, Vec<Statement>),
     /// As `Runtime`, for a function that takes the holder of each argument, where `Runtime`'s only reads them.
     Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.
