@@ -3,6 +3,7 @@
 mod array;
 mod base64;
 mod bcmath;
+mod builtin;
 mod csv;
 mod date;
 mod file;

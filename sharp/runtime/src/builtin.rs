@@ -291,3 +291,9 @@ pub extern "C" fn sharp_list_remove_text(list: &mut List<Text>, value: ManuallyD
     let found = list.iter().position(|held| **held == **value);
     found.map(|at| list.change(|values| values.remove(at))).is_some()
 }
+
+/// `Internal.text`: `bytes` as UTF-8, each maximal sequence that is not UTF-8 replaced by U+FFFD.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_of_bytes(bytes: ManuallyDrop<Text>) -> Text {
+    Text::new(String::from_utf8_lossy(&bytes).into_owned().into_bytes())
+}
