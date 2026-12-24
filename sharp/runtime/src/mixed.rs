@@ -100,11 +100,25 @@ impl Mixed {
             // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
             STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
             // SAFETY: as above.
-            ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) })),
+            ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) })),
             // SAFETY: as above.
             OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
             _ => Mixed::of_slot(&[value, tag]),
         })
+    }
+
+    /// PHP's `gettype`.
+    #[must_use]
+    pub fn gettype(&self) -> &'static [u8] {
+        match self {
+            Mixed::Null => b"NULL",
+            Mixed::Bool(_) => b"boolean",
+            Mixed::Int(_) => b"integer",
+            Mixed::Float(_) => b"double",
+            Mixed::String(_) => b"string",
+            Mixed::Array(_) => b"array",
+            Mixed::Object(_) => b"object",
+        }
     }
 
     /// Whether PHP reads the value as `true`.
