@@ -79,7 +79,13 @@ impl Prepared {
 
     /// Runs the first function in the scope of the code that runs it: each variable starts as `scope` holds it, and
     /// `scope` holds it as the text left it, also when the text ends early. `this` is the object of that code, or null.
-    pub(crate) fn evaluate_in(&self, scope: &mut Array, this: Mixed, output: &mut impl Write) -> Result<Mixed, String> {
+    pub(crate) fn evaluate_in(
+        &self,
+        scope: &mut Array,
+        this: Mixed,
+        class: &[u8],
+        output: &mut impl Write,
+    ) -> Result<Mixed, String> {
         let key = |name: &[u8]| Key::Text(Text::new(name.to_vec()));
         let mut held: Vec<_> = self
             .variables
@@ -90,7 +96,7 @@ impl Prepared {
                 (*register, value.unwrap_or(Mixed::Null))
             })
             .collect();
-        let returned = execute(&self.written, self.main, Vec::new(), &mut held, output).map_err(Fault::message);
+        let returned = execute(&self.written, self.main, Vec::new(), &mut held, class, output).map_err(Fault::message);
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             let key = key(name);
             // A variable the text only read is not set by reading it.
@@ -121,7 +127,7 @@ impl Prepared {
     ///
     /// Returns what ended the program early.
     pub fn call(&self, function: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, String> {
-        execute(&self.written, function, arguments, &mut [], output).map_err(Fault::message)
+        execute(&self.written, function, arguments, &mut [], &[], output).map_err(Fault::message)
     }
 
     /// Runs the instructions, and gives what the main function returns.
@@ -508,6 +514,8 @@ enum By {
 }
 
 struct Code {
+    /// The class whose method this is, or nothing, which decides what its calls by name reach.
+    class: Vec<u8>,
     instructions: Vec<Instruction>,
     /// Where each parameter goes, and its type.
     parameters: Vec<(Slot, Type)>,
@@ -563,6 +571,7 @@ fn execute(
     main: usize,
     arguments: Vec<Mixed>,
     scope: &mut [(Register, Mixed)],
+    class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let code = written.functions.get(main).ok_or(Fault::Form)?;
@@ -570,7 +579,7 @@ fn execute(
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let returned = run_frames(written, main, arguments, &mut values, output);
+    let returned = run_frames(written, main, arguments, &mut values, class, output);
     for (register, value) in scope {
         *value =
             values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
@@ -584,6 +593,8 @@ fn run_frames(
     main: usize,
     arguments: Vec<Mixed>,
     values: &mut Vec<Mixed>,
+    // The class the first function's code is in, when it is a text a method runs.
+    class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let mut function = main;
@@ -753,10 +764,11 @@ fn run_frames(
                 Instruction::CallNamed { to, name, by, first, count } => {
                     let given = v[first as usize..][..count as usize].to_vec();
                     let texts = &written.texts[name as usize..];
+                    let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
                     let returned = match (by, texts) {
-                        (By::Static, [class, held, ..]) => names::invoke_static(class, held, given),
+                        (By::Static, [class, held, ..]) => names::invoke_static(class, held, given, from),
                         (By::Function, [held, ..]) => names::invoke_function(held, given),
-                        (By::Object, [held, ..]) => names::invoke_method(held, given),
+                        (By::Object, [held, ..]) => names::invoke_method(held, given, from),
                         (By::New, [class, ..]) => names::invoke_new(class, given),
                         _ => return Err(Fault::Form),
                     };
