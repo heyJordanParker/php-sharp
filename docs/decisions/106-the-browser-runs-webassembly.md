@@ -4,7 +4,7 @@ A developer writes a full stack app in PHP#, so the code in the browser needs a 
 
 ## Decision
 
-PHP# compiles to WebAssembly for the browser, with the compiler that writes the native build. The framework is PHP#'s own and part of the language. It is modelled on SvelteKit, with PHP#'s routing and folders. Packages from npm are a separate part: PHP# code uses one as it is, whether it draws something, as a React component does, or only holds functions, as Zod and date-fns do. PHP# never rebuilds one. Support is broad before it is perfect, so a package that PHP# can't check fully still works.
+PHP# compiles to WebAssembly for the browser, with the compiler that writes the native build. The framework is PHP#'s own and part of the language. It is modelled on SvelteKit, with PHP#'s routing and folders. Packages from npm are a separate part: PHP# code uses one as it is, whether it draws something, as a React component does, or only holds functions, as Zod and date-fns do. PHP# never rebuilds one. Support is broad before it is perfect, so a package that PHP# can't check fully still works. A React, Svelte or Vue component is drawn in the browser only, never on the server, so the server runs JavaScript only for a package that server code calls.
 
 ## Options
 
