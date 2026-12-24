@@ -3247,5 +3247,66 @@ if (($(grep -c 'closed as the request ended' "$project/ending.log") != 2)); then
 fi
 echo "The native web program closed what each request left paused."
 
+# An `HttpHeaders` reads a header by its name written in any case, loops over each as a pair, and refuses a line break
+# and two names that differ only in case.
+cd "$project"
+"$sharp" new console headers-app
+cd headers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpHeaders;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const headers = new HttpHeaders(["Accept-Language": "en", "X-Trace": "abc"]);
+        this.console.writeLine(headers["accept-language"] ?? "none");
+        this.console.writeLine(headers["X-TRACE"] ?? "none");
+        this.console.writeLine(headers["cookie"] ?? "none");
+        for (const [name, value] of headers) {
+            this.console.writeLine(`${name}=${value}`);
+        }
+        for (const header of headers) {
+            const [name, value] = header;
+            this.console.writeLine(`${value} ${name}`);
+        }
+        this.refused(["a\n": "b"]);
+        this.refused(["a": "b\r"]);
+        this.refused(["Host": "one", "host": "two"]);
+    }
+
+    private void refused(Map<string, string> values)
+    {
+        try {
+            const headers = new HttpHeaders(values);
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/headers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/headers" > headers.out
+diff - headers.out <<'OUTPUT'
+en
+abc
+none
+accept-language=en
+x-trace=abc
+en accept-language
+abc x-trace
+HttpRequest: a header name holds a line break
+HttpRequest: the value of the header "a" holds a line break
+HttpRequest: the headers `Host` and `host` differ only in case
+OUTPUT
+echo "The native program's headers ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
