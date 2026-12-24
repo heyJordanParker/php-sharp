@@ -20,6 +20,7 @@ use inkwell::targets::FileType;
 use inkwell::targets::InitializationConfig;
 use inkwell::targets::RelocMode;
 use inkwell::targets::Target;
+use inkwell::targets::TargetMachine;
 use inkwell::targets::TargetTriple;
 use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::BasicType;
@@ -52,7 +53,11 @@ use crate::mir::Unary;
 
 mod coroutine;
 mod cycles;
+mod layouts;
 mod web;
+
+pub use layouts::Measured;
+pub use layouts::measured;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
@@ -92,7 +97,8 @@ pub fn write_web_object(program: &Program, settings: &[u8], object: &Path) -> Re
     write(program, Some(settings), object)
 }
 
-fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
+/// The machine the executable runs on, and its target triple.
+fn machine() -> Result<(TargetTriple, TargetMachine), String> {
     Target::initialize_native(&InitializationConfig::default())?;
     // The executable runs on this macOS and each later one, or on any Linux, as musl is linked in whole.
     let triple = if cfg!(target_os = "macos") {
@@ -108,6 +114,11 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
         .create_target_machine(&triple, "generic", "", level, RelocMode::PIC, CodeModel::Default)
         .ok_or_else(|| format!("LLVM has no target machine for {triple}."))?;
 
+    Ok((triple, machine))
+}
+
+fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<(), String> {
+    let (triple, machine) = machine()?;
     let context = Context::create();
     let module = context.create_module("program");
     module.set_triple(&triple);
@@ -369,19 +380,6 @@ fn signature<'context>(
     }
 }
 
-fn text_type(context: &Context) -> StructType<'_> {
-    context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
-}
-
-/// The slots of [`EXCEPTION_HEADER`].
-fn exception_slots(context: &Context) -> Vec<BasicTypeEnum<'_>> {
-    let integer = context.i64_type();
-    let pointer = context.ptr_type(AddressSpace::default());
-    let text = text_type(context);
-
-    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
-}
-
 /// The exception object, as sharp/runtime reads it: the count and table of every object, its type, the type's name,
 /// its message, a `string` it holds, its file and its line.
 #[derive(Clone, Copy)]
@@ -403,7 +401,7 @@ impl<'context> ExceptionLayout<'context> {
         counting: &Counting<'context, '_>,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
-        let object = context.struct_type(&exception_slots(context), false);
+        let object = context.struct_type(&layouts::exception(context), false);
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let drop = module.add_function("drop.exception", signature, Some(Linkage::Internal));
         let builder = context.create_builder();
@@ -528,7 +526,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
-        let header = context.struct_type(&[integer.into(), pointer.into()], false);
+        let header = layouts::header(context);
         for (function, step) in [(retain, 1i64), (release, -1)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
@@ -546,7 +544,7 @@ impl<'context, 'module> Counting<'context, 'module> {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
                 let roots = context.append_basic_block(function, "roots");
-                let entries = context.struct_type(&[pointer.into(), pointer.into()], false);
+                let entries = layouts::table(context);
                 let last = builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
                 builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
@@ -577,9 +575,9 @@ impl<'context, 'module> Counting<'context, 'module> {
     fn class(&self, name: &str, before: u32, fields: &[Type], cyclic: bool) -> Result<Layout<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
-            exception_slots(self.context)
+            layouts::exception(self.context)
         } else {
-            vec![self.context.i64_type().into(), pointer.into()]
+            layouts::header(self.context).get_field_types()
         };
         let slots: Vec<BasicTypeEnum<'context>> =
             header.into_iter().chain(fields.iter().map(|kind| value_type(self.context, *kind))).collect();
@@ -1150,18 +1148,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let [bytes, length] = self.text(text);
-        let object = self.context.const_struct(
-            &[
-                integer.const_int(1 << 62, false).into(),
-                self.literal.into(),
-                bytes.into_pointer_value().into(),
-                length.into_int_value().into(),
-                pointer.const_null().into(),
-                // The hash, which the runtime writes once a `Map` asks for it.
-                integer.const_zero().into(),
-            ],
-            false,
-        );
+        let object = layouts::string(self.context).const_named_struct(&[
+            integer.const_int(1 << 62, false).into(),
+            self.literal.into(),
+            bytes.into_pointer_value().into(),
+            length.into_int_value().into(),
+            pointer.const_null().into(),
+            // The hash, which the runtime writes once a `Map` asks for it.
+            integer.const_zero().into(),
+        ]);
         // Each holder writes the count, so the object is no constant.
         let global = self.module.add_global(object.get_type(), None, "literal");
         global.set_initializer(&object);
@@ -1174,8 +1169,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn held_text(&self, object: PointerValue<'context>) -> Result<[BasicMetadataValueEnum<'context>; 2], Failure> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let header = [integer.into(), pointer.into(), pointer.into(), integer.into()];
-        let layout = self.context.struct_type(&header, false);
+        let layout = layouts::string(self.context);
         let start = self.builder.build_struct_gep(layout, object, 2, "")?;
         let start = self.builder.build_load(pointer, start, "")?;
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
@@ -1259,8 +1253,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let header = [integer.into(), pointer.into(), pointer.into(), integer.into()];
-        let layout = self.context.struct_type(&header, false);
+        let layout = layouts::list(self.context);
         let start = self.builder.build_struct_gep(layout, object, 2, "")?;
         let start = self.builder.build_load(pointer, start, "")?.into_pointer_value();
         let length = self.builder.build_struct_gep(layout, object, 3, "")?;
@@ -1425,7 +1418,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
     fn slot_type(&self) -> BasicTypeEnum<'context> {
-        self.context.i64_type().array_type(2).into()
+        layouts::slot(self.context)
     }
 
     fn table(
@@ -1608,8 +1601,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// How many entries the `Map` or `Set` object holds, the first word of what follows its header.
     fn size(&self, object: PointerValue<'context>) -> Result<IntValue<'context>, Failure> {
         let integer = self.context.i64_type();
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = self.context.struct_type(&[integer.into(), pointer.into(), integer.into()], false);
+        let layout = layouts::keyed(self.context);
         let length = self.builder.build_struct_gep(layout, object, 2, "")?;
 
         Ok(self.builder.build_load(integer, length, "")?.into_int_value())
@@ -1764,9 +1756,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write_text(&self, object: PointerValue<'context>, position: u32, text: &[u8]) -> Result<(), Failure> {
         let [pointer, length] = self.text(text);
         let slot = self.builder.build_struct_gep(self.exception.object, object, position, "")?;
-        let bytes = self.builder.build_struct_gep(text_type(self.context), slot, 0, "")?;
+        let bytes = self.builder.build_struct_gep(layouts::text(self.context), slot, 0, "")?;
         self.builder.build_store(bytes, pointer.into_pointer_value())?;
-        let count = self.builder.build_struct_gep(text_type(self.context), slot, 1, "")?;
+        let count = self.builder.build_struct_gep(layouts::text(self.context), slot, 1, "")?;
         self.builder.build_store(count, length.into_int_value())?;
 
         Ok(())
@@ -2255,7 +2247,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
         let object = values.first().ok_or(Failure::new("a call of an interface method takes no object"))?;
-        let header = self.context.struct_type(&[self.context.i64_type().into(), pointer.into()], false);
+        let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
         // The table's first two entries free and visit an object, so the slots start after them.

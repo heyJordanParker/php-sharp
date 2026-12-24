@@ -1,0 +1,105 @@
+//! The objects compiled code and sharp/runtime both write or read, as compiled code lays them out. A test compares each
+//! with the runtime's own struct.
+
+use inkwell::AddressSpace;
+use inkwell::context::Context;
+use inkwell::types::BasicTypeEnum;
+use inkwell::types::StructType;
+
+/// The size of one object as LLVM lays it out on the machine the executable runs on, and the offset of each field.
+pub struct Measured {
+    pub name: &'static str,
+    pub offsets: Vec<u64>,
+    pub size: u64,
+}
+
+/// Each object, named as sharp/runtime's `layout` names it.
+///
+/// # Errors
+///
+/// Returns LLVM's message when it has no machine for this target.
+pub fn measured() -> Result<Vec<Measured>, String> {
+    let context = Context::create();
+    let (_, machine) = super::machine()?;
+    let target = machine.get_target_data();
+    let exception = context.struct_type(&exception(&context), false);
+    let objects: [(&'static str, BasicTypeEnum<'_>); 8] = [
+        ("header", header(&context).into()),
+        ("table", table(&context).into()),
+        ("string", string(&context).into()),
+        ("List", list(&context).into()),
+        ("Map and Set", keyed(&context).into()),
+        ("Map value's slot", slot(&context)),
+        ("exception's text", text(&context).into()),
+        ("exception", exception.into()),
+    ];
+    let measure = |(name, built): (&'static str, BasicTypeEnum<'_>)| {
+        let offsets = match built {
+            BasicTypeEnum::StructType(built) => {
+                (0..built.count_fields()).filter_map(|field| target.offset_of_element(&built, field)).collect()
+            }
+            _ => Vec::new(),
+        };
+
+        Measured { name, offsets, size: target.get_abi_size(&built) }
+    };
+
+    Ok(objects.into_iter().map(measure).collect())
+}
+
+/// The count and table every object starts with.
+pub(super) fn header(context: &Context) -> StructType<'_> {
+    context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
+}
+
+/// The first entries of an object's table: what frees it and what visits what it holds.
+pub(super) fn table(context: &Context) -> StructType<'_> {
+    let pointer = context.ptr_type(AddressSpace::default());
+
+    context.struct_type(&[pointer.into(), pointer.into()], false)
+}
+
+/// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
+pub(super) fn string(context: &Context) -> StructType<'_> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+
+    context.struct_type(
+        &[integer.into(), pointer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()],
+        false,
+    )
+}
+
+/// The start of a `List`, which compiled code reads: its elements and their number.
+pub(super) fn list(context: &Context) -> StructType<'_> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+
+    context.struct_type(&[integer.into(), pointer.into(), pointer.into(), integer.into()], false)
+}
+
+/// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries.
+pub(super) fn keyed(context: &Context) -> StructType<'_> {
+    let integer = context.i64_type();
+
+    context.struct_type(&[integer.into(), context.ptr_type(AddressSpace::default()).into(), integer.into()], false)
+}
+
+/// The bytes compiled code writes a value of a `Map` in.
+pub(super) fn slot(context: &Context) -> BasicTypeEnum<'_> {
+    context.i64_type().array_type(2).into()
+}
+
+/// A `string` an exception holds without counting: its bytes and their length.
+pub(super) fn text(context: &Context) -> StructType<'_> {
+    context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
+}
+
+/// The exception object: the header, its type's tag, the type's name, its message, its file and its line.
+pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
+    let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
+    let text = text(context);
+
+    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
+}
