@@ -167,7 +167,8 @@ fn compile_library(database: &mut Database<'_>) {
     let paths = |classes: &BTreeSet<Vec<u8>>| -> Vec<Vec<u8>> {
         classes
             .iter()
-            .filter(|class| class.starts_with(b"sharp\\"))
+            // The compiler writes the exceptions itself.
+            .filter(|class| class.strip_prefix(b"sharp\\").is_some_and(|name| !is_built_in(name)))
             .map(|class| {
                 let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
 
@@ -200,6 +201,11 @@ fn declares_an_interface(file: &File) -> bool {
     let program = parse_file(&arena, file);
 
     !Node::Program(program).filter_map(|node| matches!(node, Node::Interface(_)).then_some(())).is_empty()
+}
+
+/// Whether the class of this name in `Sharp` is an exception the compiler writes.
+fn is_built_in(name: &[u8]) -> bool {
+    mago_native::mir::Exception::ALL.iter().any(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
 }
 
 fn refuse_all(issues: &IssueCollection) -> ExitCode {
