@@ -2328,5 +2328,69 @@ true true true false
 OUTPUT
 echo "The native program's members ran as expected."
 
+# `Json.encode` of each kind of value a native program holds in an `Any`, and what it throws.
+mkdir -p "$project/json/app"
+cd "$project/json"
+printf '[workspace]\nname = "app/json"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Map<string, int> none = [:];
+        List<int> empty = [];
+        Map<int, string> numbered = [0: "a", 1: "b"];
+        Map<string, int> digits = ["5": 1];
+        Set<string> tags = ["a", "b"];
+        Map<string, Map<string, int>> maps = ["none": none];
+        Map<string, List<int>> lists = ["empty": empty];
+        this.console.writeLine(Json.encode(none));
+        this.console.writeLine(Json.encode(empty));
+        this.console.writeLine(Json.encode(maps));
+        this.console.writeLine(Json.encode(lists));
+        this.console.writeLine(Json.encode(numbered));
+        this.console.writeLine(Json.encode(digits));
+        this.console.writeLine(Json.encode(tags));
+        this.console.writeLine(Json.encode("é/<a>'\"&"));
+        this.console.writeLine(Json.encode("é/<a>", true, true, true, 0, false));
+        this.console.writeLine(Json.encode([1.0, 2.5], false, false, false));
+        this.console.writeLine(Json.encode(maps, false, false, true, 2));
+        this.console.writeLine(Json.encode(null));
+        try {
+            this.console.writeLine(Json.encode(1, false, false, true, -1));
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" --colors never debug native json --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./json > json.out
+diff - json.out <<'OUTPUT'
+{}
+[]
+{"none":{}}
+{"empty":[]}
+{"0":"a","1":"b"}
+{"5":1}
+["a","b"]
+"é/\u003Ca\u003E\u0027\u0022\u0026"
+"\u00e9\/<a>"
+[1,2.5]
+{
+  "none": {}
+}
+null
+Json.encode: indent is -1, and it must be 0 or more
+OUTPUT
+echo "The native program's JSON ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
