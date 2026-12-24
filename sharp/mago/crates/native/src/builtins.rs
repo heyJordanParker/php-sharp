@@ -11,9 +11,22 @@ pub(crate) struct Builtin {
     pub symbol: &'static str,
     pub parameters: &'static [Type],
     pub returns: Type,
+    /// Whether it gives -1 where PHP gives `false`, which compiled code reads as null.
+    pub missing: bool,
 }
 
-pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
+impl Builtin {
+    /// What a call of it gives in compiled code.
+    pub(crate) fn kind(self) -> Type {
+        if self.missing { self.returns.maybe() } else { self.returns }
+    }
+}
+
+/// The function `name`, for a call with `arguments` arguments.
+pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
+    if let Some(builtin) = text(name, arguments) {
+        return Some(builtin);
+    }
     const FLOAT: &[Type] = &[Type::Float];
     const TEXT: &[Type] = &[Type::Text];
     const TEXTS: &[Type] = &[Type::Text, Type::Text];
@@ -57,14 +70,58 @@ pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
         _ => return None,
     };
 
-    Some(Builtin { symbol, parameters, returns })
+    Some(Builtin { symbol, parameters, returns, missing: false })
+}
+
+/// The functions `string`'s members run.
+fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
+    const TEXT: Type = Type::Text;
+    const INT: Type = Type::Int;
+    const TEXTS: Type = Type::List(Element::Counted);
+    let (symbol, parameters, returns, missing): (_, &[Type], _, _) = match name {
+        b"mb_strlen" => ("sharp_mb_strlen", &[TEXT, TEXT], INT, false),
+        b"mb_substr" => ("sharp_mb_substr", &[TEXT, INT, INT, TEXT], TEXT, false),
+        b"mb_strpos" => ("sharp_mb_strpos", &[TEXT, TEXT, INT, TEXT], INT, true),
+        b"mb_strrpos" => ("sharp_mb_strrpos", &[TEXT, TEXT, INT, TEXT], INT, true),
+        b"mb_convert_case" => ("sharp_mb_convert_case", &[TEXT, INT, TEXT], TEXT, false),
+        b"mb_trim" => ("sharp_mb_trim", &[TEXT, TEXT], TEXT, false),
+        b"mb_ltrim" => ("sharp_mb_ltrim", &[TEXT, TEXT], TEXT, false),
+        b"mb_rtrim" => ("sharp_mb_rtrim", &[TEXT, TEXT], TEXT, false),
+        b"mb_strtolower" => ("sharp_mb_strtolower", &[TEXT, TEXT], TEXT, false),
+        b"mb_strtoupper" => ("sharp_mb_strtoupper", &[TEXT, TEXT], TEXT, false),
+        b"mb_ucfirst" => ("sharp_mb_ucfirst", &[TEXT, TEXT], TEXT, false),
+        b"mb_lcfirst" => ("sharp_mb_lcfirst", &[TEXT, TEXT], TEXT, false),
+        b"mb_str_pad" => ("sharp_mb_str_pad", &[TEXT, INT, TEXT, INT, TEXT], TEXT, false),
+        b"mb_str_split" => ("sharp_mb_str_split", &[TEXT, INT, TEXT], TEXTS, false),
+        b"mb_ord" => ("sharp_mb_ord", &[TEXT, TEXT], INT, true),
+        b"substr" if arguments == 2 => ("sharp_substr_from", &[TEXT, INT], TEXT, false),
+        b"substr" => ("sharp_substr", &[TEXT, INT, INT], TEXT, false),
+        b"str_repeat" => ("sharp_str_repeat", &[TEXT, INT], TEXT, false),
+        b"implode" => ("sharp_implode", &[TEXT, TEXTS], TEXT, false),
+        b"explode" => ("sharp_explode", &[TEXT, TEXT, INT], TEXTS, false),
+        b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
+        b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
+        b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
+        b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),
+        _ => return None,
+    };
+
+    Some(Builtin { symbol, parameters, returns, missing })
 }
 
 /// The function of `Internal.name`.
 pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
-        b"processorCount" => Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int }),
-        b"text" => Some(Builtin { symbol: "sharp_text_of_bytes", parameters: &[Type::Text], returns: Type::Text }),
+        b"processorCount" => {
+            Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
+        }
+        b"text" => Some(Builtin {
+            symbol: "sharp_text_of_bytes",
+            parameters: &[Type::Text],
+            returns: Type::Text,
+            missing: false,
+        }),
         _ => None,
     }
 }
@@ -75,6 +132,10 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"M_E" => Expression::Float(std::f64::consts::E),
         b"PHP_INT_MAX" => Expression::Int(i64::MAX),
         b"PHP_INT_MIN" => Expression::Int(i64::MIN),
+        b"MB_CASE_TITLE" => Expression::Int(2),
+        b"MB_CASE_FOLD_SIMPLE" => Expression::Int(7),
+        b"STR_PAD_LEFT" => Expression::Int(0),
+        b"STR_PAD_RIGHT" => Expression::Int(1),
         _ => return None,
     })
 }
