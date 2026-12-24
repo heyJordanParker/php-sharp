@@ -4518,6 +4518,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
  "hex",
+ "indexmap",
  "itoa",
  "libc",
  "memchr",
