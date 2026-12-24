@@ -93,6 +93,7 @@ fn long(value: &Mixed) -> i64 {
         Mixed::Float(value) => *value as i64,
         Mixed::String(_) => double(value) as i64,
         Mixed::Array(array) => i64::from(!array.is_empty()),
+        Mixed::Map(table) | Mixed::Set(table) => i64::from(!table.is_empty()),
         Mixed::Object(_) => 1,
         Mixed::Resource(resource) => resource.id(),
     }
@@ -169,6 +170,7 @@ fn double(value: &Mixed) -> f64 {
             number::numeric_prefix(text).and_then(|(written, _)| written.parse().ok()).unwrap_or(0.0)
         }
         Mixed::Array(array) => f64::from(u8::from(!array.is_empty())),
+        Mixed::Map(table) | Mixed::Set(table) => f64::from(u8::from(!table.is_empty())),
         Mixed::Object(_) => 1.0,
         Mixed::Resource(resource) => resource.id() as f64,
     }
