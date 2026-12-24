@@ -327,3 +327,48 @@ print 'hi';
 
     Ok(())
 }
+
+#[test]
+fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Counter
+{
+    private int $total = 10;
+    public string $label;
+
+    public function __construct(string $label)
+    {
+        $this->label = $label;
+    }
+
+    public function add(int $by): static
+    {
+        $this->total += $by;
+        return $this;
+    }
+
+    public function total(): int
+    {
+        return $this->total;
+    }
+}
+
+class Report
+{
+    public static function of(Counter $counter): void
+    {
+        $same = $counter;
+        $counter->add(2);
+        echo $counter->label, ' ', $same->total();
+    }
+}
+
+Report::of((new Counter('sum'))->add(5));
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "sum 17");
+
+    Ok(())
+}
