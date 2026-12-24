@@ -87,5 +87,9 @@ public class Project
 
     // What a program printed, without `sharp`'s own progress lines.
     private static string printed(string text) =>
-        text.split("\n").filter(line => !line.contains(" INFO ")).join("\n").trim();
+        text
+            .split("\n")
+            .filter(line => !line.contains(" INFO "))
+            .join("\n")
+            .trim();
 }

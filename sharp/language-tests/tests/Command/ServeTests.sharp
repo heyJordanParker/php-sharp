@@ -29,15 +29,19 @@ module : Tests.Command
 // What `sharp run` and `sharp watch` serve.
 public class ServeTests
 {
-    public ServeTests(private Projects projects, private Server server) {}
+    public ServeTests(
+        private Projects projects,
+        private Server server,
+    ) {}
 
     [Test]
     public async void runServesTheWebAppAndTheFilesOfPublic()
     {
-        const project = await this.projects.create("run-web", [
-            "app/Web.sharp": ServeTests.replying("ok"),
-            "public/robots.txt": "User-agent: *\n",
-        ]);
+        const project =
+            await this.projects.create("run-web", [
+                "app/Web.sharp": ServeTests.replying("ok"),
+                "public/robots.txt": "User-agent: *\n",
+            ]);
         const url = this.server.url(0);
         const running = project.start(["run", "--urls", url]);
 
@@ -64,7 +68,8 @@ public class ServeTests
     }
 
     // A web front controller that answers each request with `reply`.
-    private static string replying(string reply) => `namespace App;
+    private static string replying(string reply) =>
+        `namespace App;
 
 import Sharp.Net.HttpContext;
 
