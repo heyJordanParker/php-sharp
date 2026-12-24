@@ -1,6 +1,6 @@
-# The order desk uses three packages from npm
+# The order desk uses packages from npm
 
-It adds a delivery date to the order desk: React's date picker chooses it, date-fns counts working days, and Zod checks a file another company sends. Nothing here is built.
+It extends the order desk of `a-page-runs-php-sharp-in-the-browser`. On an order's page, staff picks the delivery day in React's date picker. date-fns counts working days, Zod checks a file another company sends, and a React chart the shop wrote itself shows the week. Nothing here is built.
 
 ```toml
 # sharp.toml
@@ -8,9 +8,16 @@ It adds a delivery date to the order desk: React's date picker chooses it, date-
 react-day-picker = { npm = "^9" }
 date-fns = { npm = "^4" }
 zod = { npm = "^4" }
+frontend = { path = "frontend" }
 ```
 
 `sharp add package react-day-picker --npm` writes such a line. React comes with it, because the package asks for it.
+
+```css
+/* app/Web.css */
+@import "tailwindcss";
+@import "react-day-picker/style.css";
+```
 
 ## A React component, as a tag
 
@@ -18,33 +25,79 @@ zod = { npm = "^4" }
 @* app/Orders/PickDelivery.sharphtml *@
 @import DateFns;
 @import ReactDayPicker.DayPicker;
-@import Sharp.Time.Instant;
+@import Sharp.Time.Date;
 
 <DayPicker
   mode="single"
   selected=@this.day
-  disabled=@((Instant day) => DateFns.isWeekend(day))
+  disabled=@((Date day) => DateFns.isWeekend(day))
   onSelect=@this.pick
-/>
+>
+  <p slot="footer">We deliver on working days.</p>
+</DayPicker>
 
 @code {
-    [Parameter] public Function<void(Instant)> onPick { get; init; }
+    [Parameter] public Date? day { get; init; }
+    [Parameter] public Function<void(Date)> onPick { get; init; }
 
-    private Instant? day = null;
-
-    private void pick(Instant? day)
+    private void pick(Date? day)
     {
-        this.day = day;
-        if (day is Instant chosen) {
+        if (day is Date chosen) {
             this.onPick(chosen);
         }
     }
 }
 ```
 
+`footer` is a prop of `DayPicker` that React draws. Its content is PHP#.
+
 ```text
 <DayPicker mode="singel" />     compile error: `mode` of `DayPicker` takes "single", "multiple" or "range".
 <DayPicker onSelct=@this.pick/> compile error: `DayPicker` has no `onSelct`. Did you mean `onSelect`?
+```
+
+## The page that shows it, and saves the day
+
+```sharphtml
+@* app/Orders/OrderPage.sharphtml *@
+@import App.Components.Skeleton;
+@import App.Layout;
+@import Sharp.Time.Date;
+
+<Layout title="Order">
+  @await (const order = this.desk.find(this.id)) {
+    @if (order is Order found) {
+      <h1>@found.customer.value</h1>
+      <p>@(found.delivery is Date day ? `Delivery on ${day.toString()}` : "No delivery day yet")</p>
+      <PickDelivery day=@found.delivery onPick=@((Date day) => this.desk.deliverOn(this.id, day)) />
+    } else {
+      <p>You have no order with this number.</p>
+    }
+  } loading {
+    <Skeleton class="h-10" />
+  } catch {
+    <p>The order did not load.</p>
+  }
+</Layout>
+
+@code {
+    [Parameter] public int id { get; init; }
+    [Inject] private OrderDesk desk { get; }
+}
+```
+
+`Order` gains `internal Date? delivery { get; }`, and `OrderDesk` one method:
+
+```csharp
+    [Command]
+    internal async void deliverOn(int id, Date day)
+    {
+        await this.database.execute(
+            "update orders set delivery = ? where staff = ? and id = ?",
+            [day.value, await this.staff.name(), id],
+        );
+        await emit new OrdersChanged(await this.staff.name());
+    }
 ```
 
 ## A helper library, as functions
@@ -54,17 +107,27 @@ zod = { npm = "^4" }
 namespace App.Orders;
 
 import DateFns;
-import Sharp.Time.Instant;
+import Sharp.Time.Date;
 
 internal static class Delivery
 {
-    internal static Instant due(Instant paid) => DateFns.addBusinessDays(paid, 5);
+    internal static Date due(Date paid) => DateFns.addBusinessDays(paid, 5);
 }
 ```
 
-`Delivery.due` gives the same day in the browser and on the server.
+An order paid on Friday 18 December is due on 25 December, in the page and on the server, in Sofia and in New York. A `Date` holds a day and no hour, so no time zone can move it.
 
 ## Zod, as objects you call
+
+```csharp
+// app/Orders/PartnerOrder.sharp
+namespace App.Orders;
+
+internal struct PartnerOrder
+{
+    public PartnerOrder(internal string email { get; }, internal int pieces { get; }) {}
+}
+```
 
 ```csharp
 // app/Orders/PartnerOrders.sharp
@@ -74,16 +137,85 @@ import Zod;
 
 internal class PartnerOrders
 {
-    internal PartnerOrder read(string json)
+    internal PartnerOrder read(Map<string, string> row)
     {
         const rules = Zod.object([
             "email": Zod.email(),
-            "pieces": Zod.int().min(1),
+            "pieces": Zod.coerce.number().int().min(1),
         ]);
 
-        return rules.parse<PartnerOrder>(Json.parse<Any>(json));
+        return rules.parse<PartnerOrder>(row);
     }
 }
 ```
 
-`PartnerOrder` is the app's own struct. Zod works its result's type out from the rules, and PHP# can't write that type, so the call names the type and PHP# checks the answer against it.
+Zod works its result's type out from the rules, and PHP# can't write that type. So the call names `PartnerOrder`, and PHP# checks the answer against it. Building the rules returns only objects, so all of it goes to Zod together with `parse`, in one trip.
+
+## React the shop wrote itself
+
+`frontend/` is a React project like any other, with a `package.json`. `npx shadcn add chart` works in it.
+
+```tsx
+// frontend/index.tsx
+import { Bar, BarChart } from 'recharts'
+import { ChartContainer } from './components/ui/chart'
+
+export function WeekChart({ days }: { days: { name: string; orders: number }[] }) {
+  return (
+    <ChartContainer config={{ orders: { label: 'Orders' } }}>
+      <BarChart data={days}><Bar dataKey="orders" /></BarChart>
+    </ChartContainer>
+  )
+}
+```
+
+```sharphtml
+@import Frontend.WeekChart;
+
+<WeekChart days=@this.week />
+```
+
+`week` is a `List` of the app's own struct with a `string name` and an `int orders`. A field that `WeekChart` needs and the struct lacks is a compile error.
+
+## The tests
+
+```csharp
+// tests/Orders/DeliveryTests.sharp
+namespace Tests.Orders;
+
+import App.Orders.Delivery;
+import App.Orders.PartnerOrders;
+import App.Web;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Testing.TestBrowser;
+import Sharp.Time.Date;
+
+public class DeliveryTests
+{
+    [Test]
+    public void aWeekendDoesNotCount()
+        => Expect.that(Delivery.due(new Date(2026, 12, 18)) == new Date(2026, 12, 25));
+
+    [Test]
+    public void aPartnersRowBecomesAnOrder()
+        => Expect.that(new PartnerOrders().read(["email": "ada@example.com", "pieces": "3"]).pieces == 3);
+
+    [Test]
+    public async void aPickedDayIsSaved()
+    {
+        const page = await new TestBrowser<Web>().open("/");
+        await page.field("Your name").fill("Mia");
+        await page.button("Sign in").click();
+        await page.button("Add an order").click();
+        await page.field("Customer").fill("Ada");
+        await page.field("Amount in cents").fill("1200");
+        await page.button("Add").click();
+        await page.link("Ada").click();
+
+        Expect.that(await page.text("We deliver on working days.").isVisible());
+        await page.button("15").click();
+        Expect.that(await page.text("Delivery on").isVisible());
+    }
+}
+```
