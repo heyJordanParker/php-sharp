@@ -103,6 +103,10 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             return None;
         }
         let (class, method) = (&function.name[..at], &function.name[at + 2..]);
+        // What makes a thrown object at one place in a file is called by no name.
+        if method.len() > MAKES.len() && method.starts_with(MAKES) {
+            return None;
+        }
         // What makes an object is called by name with the constructor's arguments, so the wrapper makes the object.
         let taken = if method == MAKES { &taken[1..] } else { taken };
         let signature = signatures.get(&place).copied();
