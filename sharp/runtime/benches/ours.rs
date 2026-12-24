@@ -73,6 +73,20 @@ fn file_cases() {
         answered!("is_writable", size, |v| flag(v).to_vec(), file::is_writable(black_box(&path)));
         answered!("realpath", size, |v| v.unwrap(), file::realpath(black_box(&path)));
         answered!("copy", size, |v| flag(v).to_vec(), file::copy(black_box(&path), &other));
+        answered!(
+            "file",
+            size,
+            |v| text(v.len() as i64),
+            file::file(black_box(&path), 0, &mut |_| {}).unwrap().unwrap()
+        );
+        answered!("filemtime", size, |v| text(v), file::filemtime(black_box(&path), &mut |_| {}).unwrap());
+        answered!("fileperms", size, |v| text(v), file::fileperms(black_box(&path), &mut |_| {}).unwrap());
+        answered!("is_link", size, |v| flag(v).to_vec(), file::is_link(black_box(&path)));
+        let folder = [path.as_slice(), b".d"].concat();
+        case("mkdir_rmdir", size, None, || {
+            let made = file::mkdir(&folder, 0o777, false, &mut |_| {});
+            assert!(made && file::rmdir(&folder, &mut |_| {}), "the folder is made and removed");
+        });
         case("tempnam", size, None, || {
             file::tempnam(b"/tmp", b"sharp").map(|made| std::fs::remove_file(OsStr::from_bytes(&made)))
         });
