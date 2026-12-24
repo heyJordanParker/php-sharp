@@ -208,12 +208,28 @@ if ($sum > 5) {
     echo $word . $sum, PHP_EOL;
 }
 $word = 7;
-echo $word * 3;
+echo $word * 3, ';';
+
+function fibonacci($n)
+{
+    if ($n < 2) {
+        return $n;
+    }
+    return fibonacci($n - 1) + fibonacci($n - 2);
+}
+
+function greet(string $name, $end = '!')
+{
+    echo 'hi ', $name, $end;
+}
+
+echo fibonacci(10), ';';
+greet('you');
 ";
     let mut output = Vec::new();
     mago_native::eval::run(text, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, "1;2;3;4;sum is 10\n21");
+    assert_eq!(String::from_utf8(output)?, "1;2;3;4;sum is 10\n21;55;hi you!");
 
     Ok(())
 }
