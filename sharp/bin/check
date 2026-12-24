@@ -2085,6 +2085,27 @@ CASES
     echo "sharp/bin/land-free refused on a thread's second run on this master: $printed" >&2
     failed=1
   fi
+  # GitHub lists a push's run some seconds after the push, so a land head with no run listed yet is ahead too.
+  : > "$folder/bin/runs"
+  local seconds
+  for seconds in "30 1" "1200 0"; do
+    read -r ago expected <<< "$seconds"
+    git -C "$folder/tree" switch -q -c "unlisted-$ago" "$head~1"
+    GIT_COMMITTER_DATE="@$((now - ago)) +0000" git -C "$folder/tree" commit -q --allow-empty -m "release: 0.1.1" \
+      -m "Version: 0.1.1"
+    git -C "$folder/tree" push -q --force origin HEAD:refs/heads/land/other
+    git -C "$folder/tree" switch -q mine
+    status=0
+    printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)" || status=$?
+    if ((status != expected)); then
+      echo "sharp/bin/land-free exited $status, not $expected, on a head pushed $ago s ago with no run, and printed: $printed" >&2
+      failed=1
+    elif ((expected == 1)) && [[ $printed != *"land/other holds "*", pushed to master "*", and GitHub lists no run for it yet"* ]]; then
+      echo "sharp/bin/land-free didn't name the head ahead: $printed" >&2
+      failed=1
+    fi
+  done
+  git -C "$folder/tree" push -q --force origin "$head:refs/heads/land/other"
   printf '7 %s land/other in_progress null %s\n' "$head" "$now" > "$folder/bin/runs"
   git -C "$folder/tree" commit -q --allow-empty -m "chore: mine"
   note_passed "$folder" mine
