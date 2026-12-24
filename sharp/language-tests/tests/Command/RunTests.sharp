@@ -21,7 +21,9 @@ module : Tests.Command
 // What `sharp run` runs, and what it says when it can't.
 public class RunTests
 {
-    public RunTests(private Projects projects) {}
+    public RunTests(
+        private Projects projects,
+    ) {}
 
     [Test]
     public async void aProjectWithNoEntryExitsAndSaysWhatToWrite()
@@ -31,7 +33,10 @@ public class RunTests
         const result = await project.sharp(["run"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.errorOutput == "error: this project has no app/Web.sharp or app/Commands.sharp to run. Write one, or run a program: sharp run <file.sharp>");
+        Expect.that(
+            result.errorOutput
+            == "error: this project has no app/Web.sharp or app/Commands.sharp to run. Write one, or run a program: sharp run <file.sharp>",
+        );
         await project.remove();
     }
 }
