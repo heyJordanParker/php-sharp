@@ -60,8 +60,6 @@ pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
 const MAP: u64 = COUNTED_TAG + 4;
 const SET: u64 = COUNTED_TAG + 5;
-/// A table's entry that holds a shared value, which every read of the entry reads through. A list holds none.
-const SHARED: u64 = COUNTED_TAG + 6;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
@@ -509,7 +507,7 @@ pub(crate) unsafe fn stands_over_a_table(object: NonNull<Header>) -> bool {
 }
 
 /// Whether a value is one a cycle can run through.
-pub(crate) fn can_cycle(value: &Mixed) -> bool {
+fn can_cycle(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
 }
 
@@ -518,9 +516,20 @@ unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *
     // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
     match unsafe { value::body_of::<Store>(object) } {
         Store::List(values) => {
-            for slot in values.iter_mut().filter_map(counted_slot) {
-                // SAFETY: the slot is one of the list's own.
-                unsafe { each(slot, context) };
+            for value in values {
+                let held = match value {
+                    Mixed::Array(array) => slot(&mut array.0),
+                    Mixed::Object(object) => slot(object),
+                    Mixed::Map(table) | Mixed::Set(table) => std::ptr::from_mut(table).cast(),
+                    Mixed::Null
+                    | Mixed::Bool(_)
+                    | Mixed::Int(_)
+                    | Mixed::Float(_)
+                    | Mixed::String(_)
+                    | Mixed::Resource(_) => continue,
+                };
+                // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
+                unsafe { each(held, context) };
             }
         }
         // SAFETY: as above, with the table's one pointer.
@@ -580,7 +589,7 @@ impl Array {
     pub(crate) fn of_map(table: &Keyed) -> Self {
         let mut array = Self::new();
         for (key, slot) in table.iter() {
-            let key = match &*key {
+            let key = match key {
                 Key::Text(text) => key_of(text),
                 Key::Word(word) => Key::Word(*word),
             };

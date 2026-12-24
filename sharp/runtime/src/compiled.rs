@@ -32,7 +32,8 @@ pub fn key(value: &Mixed) -> Key {
         Mixed::Int(value) => Key::Word(*value),
         Mixed::Float(value) => Key::Word(*value as i64),
         Mixed::String(text) => key_of(text),
-        Mixed::Array(_) | Mixed::Object(_) => panic!("Illegal offset type"),
+        Mixed::Resource(resource) => Key::Word(resource.id()),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) => panic!("Illegal offset type"),
     }
 }
 
@@ -182,6 +183,7 @@ pub fn int(value: &Mixed) -> i64 {
                 .unwrap_or(0)
         }
         Mixed::Array(array) => i64::from(!array.is_empty()),
+        Mixed::Map(table) | Mixed::Set(table) => i64::from(!table.is_empty()),
         Mixed::Object(_) => 1,
     }
 }
@@ -215,7 +217,9 @@ fn number(value: &Mixed) -> Number {
         Mixed::String(text) => {
             number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
         }
-        Mixed::Array(_) | Mixed::Object(_) => panic!("Unsupported operand types"),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
+            panic!("Unsupported operand types")
+        }
     }
 }
 
@@ -290,7 +294,8 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
-        (Mixed::Array(_) | Mixed::Object(_), _) | (_, Mixed::Array(_) | Mixed::Object(_)) => {
+        (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
+        | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
         }
         _ => match (number(one), number(two)) {
@@ -365,7 +370,7 @@ pub fn check(value: Mixed, mask: u64) -> Mixed {
         Mixed::Int(_) => INT,
         Mixed::Float(_) => FLOAT,
         Mixed::String(_) => STRING,
-        Mixed::Array(_) => ARRAY,
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => ARRAY,
         Mixed::Object(_) => OBJECT,
     };
     if takes(own) {
