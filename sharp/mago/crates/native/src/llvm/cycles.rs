@@ -33,7 +33,8 @@ impl<'context> Counting<'context, '_> {
         };
         let (held, call, given) = (parameter(0)?, parameter(1)?, parameter(2)?);
         for (index, kind) in (first..).zip(fields.iter().copied()) {
-            if kind.is_counted() {
+            // A value of any type is two words, not a slot of an object, so a cycle through one stays in memory.
+            if kind.is_counted() && kind != Type::Mixed {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 builder.build_indirect_call(each, call, &[slot.into(), given.into()], "")?;
             }

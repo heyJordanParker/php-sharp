@@ -71,6 +71,8 @@ pub enum Type {
     Function(u32),
     /// A counted reference to an `Async`, a call that has not run yet or that ran once.
     Async,
+    /// A PHP value of any type: its word, then what the word is.
+    Mixed,
     /// An `int?`, held with whether it is there. A counted `T?` is its own type, and null is no object.
     MaybeInt,
     MaybeFloat,
@@ -92,7 +94,16 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async)
+        matches!(
+            self,
+            Type::Object
+                | Type::Text
+                | Type::List(_)
+                | Type::Table { .. }
+                | Type::Function(_)
+                | Type::Async
+                | Type::Mixed
+        )
     }
 
     /// Whether a value of the type can lead back to an object that holds it: a `string` is counted and holds nothing.
@@ -127,6 +138,8 @@ impl Type {
             Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
                 Element::Counted
             }
+            // The front refuses a collection of values of any type, whose elements would take two words.
+            Type::Mixed => Element::Counted,
         }
     }
 }
@@ -326,6 +339,8 @@ pub enum Expression {
     Statics(ClassId),
     /// A new `List` of the values, each held as the element says.
     List(Element, Vec<Expression>),
+    /// A value of the type as a value of any type.
+    Boxed(Type, Box<Expression>),
     /// A new `List` of the elements of the first list, then of the second.
     ListJoin(Element, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
