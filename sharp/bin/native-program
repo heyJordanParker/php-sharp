@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
-# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
+# console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
@@ -1590,6 +1590,88 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's values of any type held $memory MB."
+
+# A generic `async` method of an abstract class, run with an `async` lambda that has a block and with one that has not,
+# as `Database.transaction` is.
+cd "$project"
+"$sharp" new console transaction-app
+cd transaction-app
+cat > app/Store.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Store
+{
+    public List<string> log { get; set; } = [];
+
+    protected abstract async void begin();
+
+    public async T transaction<T>(Function<Async<T>()> body)
+    {
+        await this.begin();
+        for (int attempt = 1;; attempt += 1) {
+            bool committed = false;
+            try {
+                T result = await body();
+                committed = true;
+                return result;
+            } catch (Throwable failure) {
+                if (attempt == 2) {
+                    throw failure;
+                }
+            } finally {
+                this.log.add(committed ? "commit" : "rollback");
+            }
+        }
+    }
+}
+SHARP
+cat > app/Memory.sharp <<'SHARP'
+namespace App;
+
+internal class Memory : Store
+{
+    protected override async void begin()
+    {
+        return;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private async int count() => 2;
+
+    public async void main()
+    {
+        Memory store = new Memory();
+        int rows = await store.transaction(() => this.count());
+        string name = await store.transaction(async () => {
+            int first = await this.count();
+            return `rows ${first}`;
+        });
+        this.console.writeLine(`${rows} ${name}`);
+        for (const line of store.log) {
+            this.console.writeLine(line);
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/transaction" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/transaction" > transaction.out
+diff - transaction.out <<'OUTPUT'
+2 rows 2
+commit
+commit
+OUTPUT
+echo "The native program's transactions ran as expected."
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
