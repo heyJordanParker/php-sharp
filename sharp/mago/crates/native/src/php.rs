@@ -1502,11 +1502,20 @@ impl<'program> Front<'program> {
             };
             let local = clause.variable.as_ref().map(|variable| {
                 let local = body.temporary((Type::Object, class));
-                body.names.insert(variable.name.to_vec(), local);
+                // A method that runs text holds the variable in its scope's local, which takes the exception.
+                let held = body.scope.and_then(|_| body.names.get(variable.name).copied());
+                if held.is_none() {
+                    body.names.insert(variable.name.to_vec(), local);
+                }
                 body.set.insert(variable.name.to_vec());
-                local
+                (local, held)
             });
-            let taken = self.statements(body, clause.block.statements.as_slice())?;
+            let mut taken = self.statements(body, clause.block.statements.as_slice())?;
+            if let Some((local, Some(held))) = local {
+                let caught = boxed(Type::Object, mir::Expression::Local(local));
+                taken.insert(0, mir::Statement::Set(held, caught));
+            }
+            let local = local.map(|(local, _)| local);
             if !ends(&taken) {
                 match &mut after {
                     Some(after) => after.retain(|name| body.set.contains(name)),
@@ -2481,7 +2490,7 @@ impl<'program> Front<'program> {
     /// The call that runs text: an interpreted script shares its scope itself, and a method hands its own over.
     fn text_run(
         &self,
-        body: &Body,
+        body: &mut Body,
         node: &Expression<'_>,
         symbol: &'static str,
         arguments: Vec<mir::Expression>,
