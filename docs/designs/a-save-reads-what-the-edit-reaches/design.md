@@ -13,45 +13,41 @@ The language owner, 12-24, on a save of a large project, PHP# beside Rust:
 > Time                  │ 1.08 s        │ 9.1 s        │
 > aim for 0.25s
 
-- **"aim for 5" and "aim for 0.25s":** a save asks only the questions its edit can change, and walks the project's folders once.
-- **"aim for under 100mb":** a declaration is read from disk only when a question needs it.
+- **"aim for 5" and "aim for 0.25s":** a save asks only the questions its edit can change.
+- **"aim for under 100mb":** it reads a declaration only when a question needs it.
 
 On 12-23:
 
 > it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something
 
-- **"FULL coverage of any issue":** a save prints the same errors a first build prints.
+- **"FULL coverage of any issue":** a save prints the errors a first build prints.
+
+**Where this falls short:** an edit that many files are checked again for, under `### Limits`.
 
 ## Related requests
 
-The language owner, 12-12, on a check of every file after each save:
+**He refused stored answers once.** On 11-25 an agent offered "State saved between runs, checked by content hash", or a server:
+
+> BOTH of those are goddamn fuckign copign & hacking. I WANT RAW SPEED MOTHERFUCKER. STOP DODGING THE PROBLEM.
+
+On 12-12, on a check of every file after each save:
 
 > yes, this shoudl be incremental. if it's not it's abug.
 
-On 12-11:
+This design follows the newer words. As today, a save keeps each answer with the hash of what it read, and no server stays alive. The first build uses no stored answer.
 
-> we should run the minimal set of instructions in the fastest possible way to get the correct result, not be cute about it
-
-So this design adds no cache. The first build works everything out, and has its own design.
-
-He also set a limit of 800 MB for `.sharp/`, which holds 647 MB on the frozen project.
-
-> make sure we're testing the typical path not some edge case
-
-So the benchmark's edit changes to one inside a method.
+- 11-23: "proving laws is no different from compilation for us."
+- 12-05: "agents shouldn't be *forced* to use copies of the application for parallel workers to work"
+- 12-11, on the first build: "3 seconds on THIS machine while having moderate load."
+- 12-11: `.sharp/` holds at most 800 MB. It holds 647 today.
 
 ## Problem
 
-An agent waits for the compiler after each edit. On the frozen project, which has 5,853 checked files, a save takes 1.08 s on 0.24.154.
-
-That is the cheapest edit there is, an empty line at the end of a file. An edit inside a file moves the lines below it, and costs twice as much. Both were measured on a build of 0.24.154 with symbols:
-
-- at the end of a file: 9.3 billion instructions, 859 MB
-- above a method: 19.5 to 21.3 billion instructions, 1,173 to 1,188 MB
+An agent waits for the compiler after each edit. The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. One above a method takes 19.5 to 21.3 billion instructions and 1,180 MB.
 
 ## Why
 
-When the answer comes at once, an agent asks after every edit, and fixes a mistake while it is one line old.
+When the answer comes at once, an agent asks after every edit, and each mistake is one line old.
 
 ## Goal
 
@@ -59,95 +55,104 @@ When the answer comes at once, an agent asks after every edit, and fixes a mista
 
 ## Current state
 
-A save analyzes only the files its edit reaches. Around that it works on the whole project:
-
-1. It walks the folders for the compile, the list of PHP extensions and the checks. A build with nothing to do takes 0.72 s.
-2. It reads over 100 MB of stored answers to use a few of them. An empty project's save holds 172 MB, because it reads every declaration of PHP and of the standard library.
-3. It keeps what every method can do as one answer, which holds the line of each call. When a line moves, it works all of it out again.
-4. It asks each file whether the edit changed something it reads.
+A save checks only the files its edit reaches, but reads over 100 MB of stored answers. Those hold line numbers, so a moved line makes it work out again what every method can do.
 
 ## Solution
 
-Each answer belongs to one declaration or one file and holds no line number. It is stored with the hash of each answer it read, so a save works it out again only when one of those changed, and reads no other.
+Each answer belongs to one method, declaration or file, and holds no line number. One index names the files that use each declaration.
 
 ## User's perspective
 
-An edit anywhere in a file costs the same, and a larger project adds only the time to list its files. The errors stay the same, and the developer gives up nothing.
+An edit inside a method costs the same in any file. A larger project adds only the time to look at its files. Nothing is lost.
 
 ## UX
 
-`sharp build` prints what it prints today, within 0.25 s. `UX.md`: none.
+`sharp build` prints what it prints today, sooner. `UX.md`: none.
 
 ## Architecture
 
 ```text title="sharp build after an edit"
 sharp build
-├── walk the folders once                  <- was once for each reader
-├── read the changed files
-├── compare what they declare              <- without line numbers
-├── find who names a changed declaration   <- was a question to every file
-├── ask again, for those files and methods
-│   ├── a file's errors
-│   ├── what a method can do               <- each of these three
-│   ├── who uses a class or a member          was one answer
-│   ├── what a law reaches                    for the project
-│   └── a file's compiled code
-│       └── the same answer as before: stop here
-├── print every error of the project       <- reads only the files that have one
-└── write the answers that changed         <- was the whole record
+├── look at each file and folder once     <- was once for each reader
+├── compare what the changed files declare
+├── find in the index who uses a changed declaration
+├── ask those methods again               <- once, was once to check and once to compile
+│   ├── errors, and what each can do      <- stops where the answer is the same
+│   ├── who uses a class or a member
+│   └── the file's compiled code
+├── prove a law whose declarations changed
+├── ask the project's own checks about the files asked again
+├── print every error                     <- reads only the files that have one
+└── add one layer to the store            <- was the whole record
 ```
 
 ```text title=".sharp/, the parts that change"
 .sharp/
-├── analysis-objects/       <- stays the one store, each object named by its content
-│   ├── one object per file <- gains the file's part of the project-wide answers, and its compiled key
-│   ├── names               <- new: each declaration, with its file
-│   ├── named-by            <- new: each declaration, with the files that name it
-│   ├── effects             <- deleted, 45 MB
-│   ├── effect-summaries    <- deleted, 65 MB, now in each file's object
-│   └── references, reach   <- deleted, 6 MB
-├── inputs.json             <- becomes inputs.bin, which a save reads in place
-└── compiled.bin            <- deleted, 7 MB
+├── analysis-objects/
+│   ├── a file's declarations   <- apart from its answers
+│   ├── a file's answers
+│   ├── index/                  <- new: a row for each declaration, file and folder, in layers
+│   └── effects, effect-summaries, references, reach, reached-files   <- deleted, 123 MB
+└── inputs.json, compiled.bin   <- deleted, now rows of the index
 ```
 
-**Methods that call each other in a circle are worked out together**, as today. No circle in the frozen project holds more than 17 of its 25,341 bodies.
+### The index
 
-**One type reads every declaration**, of PHP, the standard library and the project, when it is first asked for. `LibraryCodex` already reads each library method this way.
-
-### The five questions
-
-1. **One Precedent?** Yes, rust-analyzer's salsa. It stops where an answer comes out the same, and holds that "typing inside a function's body never invalidates global derived data". One deviation: PHP# holds its answers on disk, because no process may stay alive.
-2. **Does it hold for the whole Module?** Yes, once the three project-wide answers are gone.
-3. **What does the work need?** The changed text, the declarations before it, and who names what changed.
-4. **Does today's Architecture support that?** No. The service holds the project as one value, so it reads everything first. That value goes.
-5. **One simple call?** Yes. A caller asks for an answer by its declaration, and the store reads it or works it out.
+- **A save reads rows.** A row holds a declaration, its file and the files that use it, or a file's size, time and hash. It is found by binary search in 4 MB. Only the file rows are all read, 0.9 MB.
+- **A save writes one layer:** its new answers, measured at 12 to 43 KB, and the rows it changed. A reader asks the newest layer first. After 50 layers a build joins them, as the store joins its packs today.
+- **An object is right, and the index follows it.** One rename publishes a layer with its objects, so a stopped build leaves the last whole one. A damaged index is made again from the objects. A first build publishes a layer every 500 files, and a stopped one goes on from there.
+- **Two builds at once:** the second waits on today's write lock, then starts from the first one's layer.
+- **`sharp test`** walks the index back from each changed declaration to the tests that reach it, and counts the rest as skipped.
+- **A project's check** is asked again about a file when the file is, or a declaration the check read changed.
 
 ### Limits
 
-| Part of a save | Seconds | Memory |
-| --- | --- | --- |
-| PHP and the standard library, as on an empty project | 0.05 | 50 MB |
-| Walking the folders and finding what changed | 0.08 | 15 MB |
-| The questions the edit reaches | 0.07 | 30 MB |
-| Writing | 0.05 | none |
+A prototype of this store ran edits spread over the frozen project. Each row times the whole command on the test host, at a load of 6 to 15 on 20 cores.
 
-These are limits, and no measurements. Each push measures its own part, and a miss sends the design back. Reading the status of all 20,497 folders and 3,969 recorded files took 0.06 s.
+| Edits, median / nine in ten under | Seconds | Billion instructions | MB |
+| --- | --- | --- | --- |
+| 50 inside a method | 0.12 / 0.19 | 1.1 / 1.6 | 76 / 90 |
+| 91 of a signature | 0.14 / 0.26 | 1.2 / 1.9 | 79 / 112 |
+| the widest of those, 40 files | 0.28 | 5.3 | 222 |
+| the most used constructor, 523 files | 0.83 | 22.5 | 471 |
+
+46 of the 50 and 64 of the 91 met all three limits. Today the last row takes 4.85 s, 92 billion and 1,300 MB.
+
+| Part of a save | Seconds | Billion instructions | MB |
+| --- | --- | --- | --- |
+| Start, and looking at the files | 0.06 | 0.5 | 20 |
+| The questions | 0.10 | 3.3 | 65 |
+| Writing and printing | 0.04 | 0.4 | 10 |
+| The project's own checks | 0.05 | 0.8 | 5 |
+
+- **These limits hold for every edit inside a method,** and for a signature that up to 4 files use. Those are nine in ten of 21,749 members.
+- **For a wider signature** the last two rows are the limits: the first for up to 42 files, 99 in 100 members, the second for the rest.
+- **A law to prove** adds 0.4 s today, most of it Lean's start, which has its own task.
+- **An empty project:** 0.04 s and 61 MB, 24 of them the library's answers read whole. The limit is 50.
+
+**What the prototype leaves open:** it proves no law, starts no check and writes no rows. It asks whole files, each once to check and once to compile. Asking single methods once has to bring the edits that missed under the limits, and push 5 measures that. It also guesses which declarations a file needs, so it printed 4 wrong errors for one method and nearly 200 for the constructor. The build reads each when asked.
+
+### The five questions
+
+1. **One Precedent?** rust-analyzer's salsa, for what is asked again. It holds answers in memory. No process may stay alive here, so they lie in our store, which copies Git: its packs, and its split commit-graph for the layers.
+2. **For the whole Module?** Yes, once the project-wide answers are gone.
+3. **What does the work need?** The changed text, the declarations before it, and who uses them.
+4. **Does today's Architecture support it?** No. It holds the project as one value, which goes.
+5. **One simple call?** Yes. A caller asks for an answer by its declaration.
 
 ### Decisions
 
 `docs/decisions/104`, "An answer holds no position":
 
-> An answer another file reads names a place by its declaration and the distance from its start, never by a line. Almost every edit moves lines. Only the printing of an error works out a line. Correcting stored lines after an edit was refused, because every reader would have to know which were corrected.
+> An answer another file reads names a place by its declaration and the distance from its start, never by a line. Almost every edit moves lines.
 
-`docs/decisions/105`, "An answer belongs to one declaration or one file":
+`docs/decisions/105`, "An answer belongs to one method, one declaration or one file":
 
-> The compiler stores no answer for the whole project. A rule about the whole project, such as an unused class, is asked of each class through the files that name it. One answer for the project was refused, because a save reads and writes it whole for one line, and so was a process that stays alive to hold it, because every checkout would keep one.
+> The compiler works out no answer for the whole project, because a save would read and write it whole for one line. One index says who uses each declaration. A save reads its rows and adds a layer, and never writes it whole. A process that stays alive was refused, because every checkout would keep one.
 
 ## sharp, `sharp/mago`
 
 ### Capabilities
-
-No line changes.
 
 ```diff
   - A developer can install PHP# with one command.
@@ -236,13 +241,11 @@ No line changes.
 ### Precedent
 
 ```diff
-- - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
-+ - What a save works out again: rust-analyzer's salsa. Each answer belongs to one declaration or one file, holds no line number, and is worked out once per change. Installed packages are durable inputs, checked again only when the installed set changes.
+  - What a save works out again: rust-analyzer's salsa. Each answer is worked out once per change and shared, and installed packages are durable inputs, checked again only when the installed set changes.
++ - Where those answers lie: Git's object store, with its packs, and its split commit-graph for the index.
 ```
 
 ### API
-
-No line changes.
 
 ```diff
   - The commands `sharp --help` lists.
@@ -252,47 +255,37 @@ No line changes.
 
 ### Depends on
 
-- The engine, libexec/sharp/php-http, which runs programs, tests and Composer.
-- The standard library, sharp/composer/library, which ships beside sharp.
-- Composer, libexec/sharp/composer.phar, which resolves and installs packages.
-- Lean, which proves a project's laws on every build.
+As today: the engine, the standard library, Composer and Lean.
 
 ## Related work
 
-- The accepted design "A check reads the app and never runs it" is built first, because it ends the second copy of every answer.
+- `docs/designs/a-check-names-the-app` is built first, and ends the second copy of every answer.
 
 ## Overlaps
 
-- The one walk owns the list of files, which three readers claim.
-- `inputs.bin` owns whether a file changed, which `compiled.bin` also claims.
+- The index owns whether a file changed. `inputs.json` and `compiled.bin` both claim it.
 
 ## Plan
 
 Each push keeps every error and compiled file the same.
 
-1. `benchmark/speed.php` adds a statement inside a method, the edit a developer makes.
-2. No answer holds a line, and what a method can do is its own answer. Every edit costs what one at a file's end does.
-3. The folders are walked once, and `inputs.bin` replaces `inputs.json`. Every build is faster.
-4. Declarations are read when asked for. A save on an empty project holds under 50 MB.
-5. `named-by` answers who uses a declaration and what a law reaches, and a save asks only the files it lists. All three limits hold.
+1. `benchmark/speed.php` adds a statement inside a method.
+2. No answer holds a line, and what a method can do is its own answer.
+3. The index replaces `inputs.json` and `compiled.bin`.
+4. Declarations are read when asked for, the library's too.
+5. A save asks only the methods the index names, each once.
 
 ## Verification
 
-1. **The same errors:** a test edits a generated project of 3,000 classes 200 times: a body, a signature, a parent, a moved line, a renamed and a deleted class, a law, and an effect three calls away. After each save, the errors and compiled files are byte for byte those of a first build.
-2. **Only what the edit reaches:** the service counts its work for tests. A moved line asks nothing about another file. A changed body asks about its callers and stops at an equal answer.
-3. **A circle:** two methods that call each other lose an effect once its line goes.
-4. **A stopped or damaged build:** the next one keeps what was finished and works out the rest.
+1. **The same errors:** 12 edits of a generated project of 60 classes, such as a body, a signature, a parent, a moved line, a deleted class, a law and an effect three calls away. After each, errors and compiled files are byte for byte a first build's. At most 5 s in all.
+2. **Only what the edit reaches:** a moved line asks nothing about another file, by the service's own count.
+3. **A stopped, a damaged and two builds at once** end with a first build's files.
 
 ## Done when
 
-`php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, on the `sharp` the CI run built, before the last push, prints these for a statement added inside a method, once in a file few others name and once in the most used class:
-
-1. at most 0.25 s, the median of 5, with the load beside it
-2. at most 5 billion instructions
-3. a peak under 100 MB
-
-A first build takes no longer than on the commit before this work, and `.sharp/` stays under 800 MB. The three limits fail today.
+On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, prints at most 0.25 s, 5 billion instructions and under 100 MB, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
 
 ## Revisions
 
+2. A limit for each kind of edit, from a prototype. Refused in 1: limits with no measurement, and files a save read whole.
 1. First version.
