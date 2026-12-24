@@ -2141,7 +2141,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 values
             }
             Expression::Null(kind) => value_type(self.context, *kind).const_zero(),
-            Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Some(value) => {
                 let value = self.value(value)?;
                 self.some(value)?
