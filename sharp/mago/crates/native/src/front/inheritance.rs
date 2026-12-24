@@ -134,7 +134,7 @@ pub(super) fn slots(
                     continue;
                 }
                 let unknown = || format!("`{}` is not compiled yet.", String::from_utf8_lossy(&method.name));
-                if !method.type_parameters.is_empty() {
+                if !method.type_parameters.is_empty() || method.variadic {
                     return Err(unknown());
                 }
                 let first =
@@ -284,6 +284,9 @@ impl<'program> Front<'program, '_> {
         };
         if constructor.takes_console {
             return self.refuse(node, "A base class's constructor that takes a `Console`");
+        }
+        if constructor.variadic.is_some() && initializer.is_some() {
+            return self.refuse(node, "A `super(…)` of a `...` constructor");
         }
         let mut values = vec![object];
         match initializer {
