@@ -87,7 +87,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
         made: HashSet::default(),
         closures: HashMap::default(),
     };
-    let mut body = Body::default();
+    let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     for statement in statements {
         match statement {
@@ -96,14 +96,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
         }
     }
     // The statements are written first, since a function they call takes its place after theirs.
-    let script = mir::Function {
-        asynchronous: false,
-        name: FILE.as_bytes().to_vec(),
-        parameters: 0,
-        locals: body.locals,
-        returns: None,
-        body: written,
-    };
+    let script = scripted(FILE.as_bytes(), 0, body, written);
     let (classes, mut functions) = front.program(Vec::new())?;
     functions.insert(0, script);
 
@@ -168,18 +161,27 @@ impl Front<'_> {
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
         }
-        // PHP gives null from a function that ends with no `return`.
-        if !matches!(statements.last(), Some(mir::Statement::Return(_))) {
-            statements.push(mir::Statement::Return(Some(mir::Expression::Null(mir::Type::Mixed))));
-        }
+        Ok(scripted(name, parameters, body, statements))
+    }
+}
 
-        Ok(mir::Function {
-            asynchronous: false,
-            name: name.to_vec(),
-            parameters,
-            locals: body.locals,
-            returns: Some(mir::Type::Mixed),
-            body: statements,
-        })
+/// A function of a script, whose variables are null until they are written, and which gives null where it ends with no
+/// `return`.
+fn scripted(name: &[u8], parameters: usize, body: Body, written: Vec<mir::Statement>) -> mir::Function {
+    let unset = body.locals.iter().enumerate().skip(parameters).filter(|(_, kind)| **kind == mir::Type::Mixed);
+    let null = || mir::Expression::Null(mir::Type::Mixed);
+    let mut statements: Vec<_> = unset.map(|(at, _)| mir::Statement::Set(mir::Local(at), null())).collect();
+    statements.extend(written);
+    if !matches!(statements.last(), Some(mir::Statement::Return(_))) {
+        statements.push(mir::Statement::Return(Some(null())));
+    }
+
+    mir::Function {
+        asynchronous: false,
+        name: name.to_vec(),
+        parameters,
+        locals: body.locals,
+        returns: Some(mir::Type::Mixed),
+        body: statements,
     }
 }
