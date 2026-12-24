@@ -1003,3 +1003,62 @@ class Made
 
     Ok(())
 }
+
+/// PHP prints these messages: a compiled `catch` takes each error the text itself causes.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_catches_the_errors_a_text_causes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private static function hidden(): void {}
+
+    public static function said(string $text): string
+    {
+        try {
+            eval($text);
+        } catch (ParseError $caught) {
+            return 'parse';
+        } catch (DivisionByZeroError $caught) {
+            return $caught->getMessage();
+        } catch (Error $caught) {
+            return $caught->getMessage();
+        }
+        return 'none';
+    }
+
+    public static function run(int $n): int
+    {
+        $texts = [
+            'intdiv(1, 0);',
+            '$n = 0; return 1 % $n;',
+            'nope(1);',
+            'new Missing();',
+            'Made::gone();',
+            'return (;',
+        ];
+        $said = [];
+        foreach ($texts as $text) {
+            $said[] = self::said($text);
+        }
+        return $said === [
+            'Division by zero',
+            'Modulo by zero',
+            'Call to undefined function nope()',
+            'Class \"Missing\" not found',
+            'Call to undefined method Made::gone()',
+            'parse',
+        ] ? 1 : 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "1\n");
+
+    Ok(())
+}

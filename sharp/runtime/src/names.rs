@@ -190,6 +190,10 @@ pub fn declare_method(
 ) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let held = names.classes.entry(folded(class)).or_default();
+    // A class of static methods alone is declared by its methods.
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
     let callable = Callable { call, context };
     held.methods.insert(folded(method), Method { callable, visibility, declared_by: declared_by.to_vec() });
 }
@@ -344,8 +348,35 @@ fn magic_arguments(method: &[u8], arguments: &[Words]) -> [Words; 2] {
     [Words::new(Mixed::String(Text::new(method.to_vec()))), Words::new(Mixed::Array(held))]
 }
 
-fn missing(what: &str, name: &[u8]) -> ! {
-    panic!("Call to undefined {what} {}()", String::from_utf8_lossy(name))
+fn missing(what: &str, name: &[u8]) -> String {
+    format!("Call to undefined {what} {}()", String::from_utf8_lossy(name))
+}
+
+/// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
+/// has no such class compiled.
+#[must_use]
+pub fn raise(class: &[u8], message: &str) -> bool {
+    if !makes(class) {
+        return false;
+    }
+    let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
+
+    throw(invoke_new(class, vec![message]))
+}
+
+/// What a call by name that can't be made gives: it throws PHP's `Error`, and takes the arguments the call gave up.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+fn failed(message: &str, arguments: &[Words]) -> Words {
+    for argument in arguments {
+        // SAFETY: the caller gives one holder of each.
+        drop(unsafe { argument.take() });
+    }
+    assert!(raise(b"error", message), "{message}");
+
+    Words::default()
 }
 
 /// Calls the function of the name.
@@ -356,7 +387,10 @@ fn missing(what: &str, name: &[u8]) -> ! {
 pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
     let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(&folded(name)).copied();
 
-    run(found.unwrap_or_else(|| missing("function", name)), arguments)
+    match found {
+        Some(callable) => run(callable, arguments),
+        None => failed(&missing("function", name), arguments),
+    }
 }
 
 /// Calls the static method of the class from code of the class `from`, or of no class.
@@ -372,7 +406,7 @@ pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]
     match found {
         Found::Method(callable) => run(callable, arguments),
         Found::Magic(callable) => run(callable, &magic_arguments(method, arguments)),
-        Found::Refused(why) => panic!("{why}"),
+        Found::Refused(why) => failed(&why, arguments),
     }
 }
 
@@ -385,7 +419,14 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
     let found =
         NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.get(&folded(class)).and_then(|class| class.make);
 
-    run(found.unwrap_or_else(|| missing("class", class)), arguments)
+    match found {
+        Some(callable) => run(callable, arguments),
+        None => {
+            let why = format!("Class \"{}\" not found", String::from_utf8_lossy(class));
+
+            failed(&why, arguments)
+        }
+    }
 }
 
 /// Whether the table has what makes objects of the class.
@@ -448,7 +489,7 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
 /// nor `__call`.
 pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     let Some((object, rest)) = arguments.split_first().filter(|(first, _)| first.tag == crate::mixed::OBJECT) else {
-        missing("method", method);
+        return failed(&missing("method", method), arguments);
     };
     let slot = [object.word, object.tag];
     let interpreted = match &*crate::mixed::borrowed(&slot) {
@@ -462,7 +503,7 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
         None => names.tables.get(&table),
     };
     let Some(class) = class else {
-        missing("method", method);
+        return failed(&missing("method", method), arguments);
     };
     let found = names.method(class, method, from, b"__call");
     drop(names);
@@ -474,7 +515,7 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
 
             run(callable, &[*object, name, held])
         }
-        Found::Refused(why) => panic!("{why}"),
+        Found::Refused(why) => failed(&why, arguments),
     }
 }
 
