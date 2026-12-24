@@ -24,7 +24,9 @@ set -euo pipefail
 # the one jobs clone, and renames it once its last step passes, so no job stops for it. Every clone carries the one
 # registration, whose credential the runner never rewrites, and runs its runner with `run.sh --once`, which takes one
 # job and exits; the machine then shuts itself down. GitHub refuses a second session for one registration, so one
-# clone runs at a time.
+# clone runs at a time. A clone can hang as it boots, with no address and no runner, while GitHub shows its job as
+# queued, so `serve` stops one whose runner isn't up within boot_limit seconds and starts the next. A runner that is up
+# runs its job with no limit.
 #
 # `image` installs a launchd job on the build host that runs `sharp/bin/mac-runner serve`, the loop that clones the
 # image machine, runs the clone until its job ends, and deletes it, as the runner's own svc.sh installs a launchd job
@@ -76,6 +78,10 @@ packer_version=1.16.3
 home="$HOME/.github-runners/$runner"
 tart="$home/tart-$tart_version/tart.app/Contents/MacOS/tart"
 packer="$home/packer-$packer_version/packer"
+key="$home/id_ed25519"
+ssh_options=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
+# The seconds a clone has to get an address and a listening runner. A healthy one takes its ssh login in 12.7 s.
+boot_limit=180
 # The repository's {owner}/{repo}, from the origin of the checkout this script runs from.
 repository() {
   git -C "$(dirname "$0")" remote get-url origin | sed -E 's|^.*github\.com[:/]||; s|\.git$||'
@@ -143,6 +149,21 @@ host() {
   done
 }
 
+# Whether the clone, which the process $1 runs, brings its runner up within boot_limit seconds. A machine that has
+# already ended counts as up, since its tart run says how it ended.
+comes_up() {
+  local deadline=$((SECONDS + boot_limit)) ip
+  ip="$("$tart" ip "$job" --wait "$boot_limit")" || return 1
+  while ((SECONDS < deadline)); do
+    if ! kill -0 "$1" 2> /dev/null || ssh "${ssh_options[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+      -i "$key" "admin@$ip" 'pgrep -f Runner.Listener' > /dev/null 2>&1; then
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
 if [[ $1 == serve ]]; then
   # A clone a crash left is deleted before the next, so every job starts on the image machine as built.
   while true; do
@@ -150,7 +171,15 @@ if [[ $1 == serve ]]; then
       "$tart" delete "$job"
     fi
     "$tart" clone "$built" "$job"
-    "$tart" run --no-graphics "$job"
+    "$tart" run --no-graphics "$job" &
+    run=$!
+    if comes_up "$run"; then
+      wait "$run"
+    else
+      echo "$(date -u +%FT%TZ) $job had no runner within $boot_limit s of its start, so it is stopped and replaced." >&2
+      "$tart" stop "$job" || true
+      wait "$run" || true
+    fi
     "$tart" delete "$job"
   done
 fi
@@ -207,8 +236,6 @@ if ! "$tart" list --source oci --quiet | grep -qxF "$vanilla"; then
   fi
 fi
 
-key="$home/id_ed25519"
-ssh_options=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10)
 guest() {
   ssh "${ssh_options[@]}" -i "$key" "admin@$("$tart" ip "$next" --wait 300)" "$@"
 }
