@@ -176,7 +176,7 @@ impl Front<'_> {
         let offset = expression.span().start.offset;
         let function = self.function_of(self.class, &name);
         self.closures.insert(
-            function,
+            function.0 - self.first,
             mir::Function {
                 asynchronous: false,
                 name: [name.as_slice(), format!(" at {offset}").as_bytes()].concat(),
