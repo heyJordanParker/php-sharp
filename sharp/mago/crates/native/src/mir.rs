@@ -56,6 +56,12 @@ pub enum Type {
     Text,
     /// A counted reference to a `List`, as sharp/runtime holds it.
     List(Element),
+    /// A counted reference to a `Map` or a `Set`, as sharp/runtime holds it, whose keys are `string`s when `text` is set,
+    /// and whose values are counted when `counted` is.
+    Table {
+        text: bool,
+        counted: bool,
+    },
     /// An `int?`, held with whether it is there. A counted `T?` is its own type, and null is no object.
     MaybeInt,
     MaybeFloat,
@@ -77,7 +83,7 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_))
+        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. })
     }
 
     /// The type of a `T?` of the type.
@@ -103,7 +109,7 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) => Element::Counted,
+            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } => Element::Counted,
         }
     }
 }
@@ -142,6 +148,8 @@ pub enum Statement {
         value: Expression,
         shape: Vec<u8>,
     },
+    /// Removes every entry of the `Set` the place holds.
+    Clear(Place),
     /// Adds the value at the end of the list the place holds.
     Append(Place, Expression),
     /// Runs `body`. A throw in it runs the first of `catches` that takes the exception. `finally` runs however the
@@ -297,6 +305,27 @@ pub enum Expression {
     Unwrap(Box<Expression>),
     /// Whether a `T?` is null.
     IsNull(Box<Expression>),
+    /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.
+    Table {
+        key: Type,
+        counted: bool,
+        entries: Vec<(Expression, Option<Expression>)>,
+    },
+    /// The value of the key, of the first type, in the `Map`, as a `T?` of the second type.
+    Lookup(Box<Expression>, Box<Expression>, Type, Type),
+    /// Whether the `Map` or the `Set` has the key, of the type.
+    Has(Box<Expression>, Box<Expression>, Type),
+    /// Adds or replaces a key, of the type, of the `Map` or the `Set` the place holds. Gives the value for a `Map`, and
+    /// whether the key is new for a `Set`, which has none.
+    Put(Box<Place>, Box<Expression>, Option<Box<Expression>>, Type),
+    /// Removes the key, of the type, from the `Map` or the `Set` the place holds, and gives whether it had it.
+    Remove(Box<Place>, Box<Expression>, Type),
+    /// How many entries the `Map` or the `Set` has.
+    Size(Box<Expression>),
+    /// The `List` of the keys, of the type, of the `Map` or the `Set`.
+    Keys(Box<Expression>, Type),
+    /// The `List` of the values, of the type, of the `Map`.
+    Values(Box<Expression>, Type),
     /// How many elements the list has.
     Count(Box<Expression>),
     /// The expression, which the source writes at the site.
