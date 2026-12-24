@@ -2343,7 +2343,7 @@ impl<'program> Front<'program> {
         };
         if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
             let id = self.use_class(class)?;
-            let cases = (0..self.cases_of(class).len())
+            let cases: Vec<_> = (0..self.cases_of(class).len())
                 .map(|index| boxed(Type::Object, mir::Expression::Case(id, index)))
                 .collect();
             return Ok((
@@ -2553,7 +2553,7 @@ impl<'program> Front<'program> {
             for argument in &arguments[..first] {
                 passed.push(self.value_of(body, argument, Type::Text)?);
             }
-            let rest = arguments[first..]
+            let rest: Vec<_> = arguments[first..]
                 .iter()
                 .map(|argument| self.value_of(body, argument, Type::Mixed))
                 .collect::<Result<_, _>>()?;
