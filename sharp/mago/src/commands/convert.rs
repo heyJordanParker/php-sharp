@@ -695,14 +695,13 @@ impl<'configuration> Session<'configuration> {
         let issues = keys(&self.server, analysis.issues);
         let stamps = unit::Stamps::new(&prover.root);
         stamps.load(self.server.database().files());
-        let ((compilations, _), _) = self.server.compile(
+        let (compilations, _) = self.server.compile(
             Folder {
                 last: CompiledFiles::default(),
                 compiled: &|_| Ok(None),
                 intact: &mut |_| false,
                 write: &|_, _| (),
             },
-            None,
             |path| stamps.stamp(path),
             |_, _, _| Ok(Default::default()),
             &prover.standard_library,

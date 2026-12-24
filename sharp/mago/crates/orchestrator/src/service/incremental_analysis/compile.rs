@@ -303,11 +303,6 @@ impl<'codex> Fingerprints<'codex> {
     fn get(&self, name: &[u8]) -> u64 {
         self.own.get(name).copied().or_else(|| Some(self.codex?.form(name)?.fingerprint())).unwrap_or(0)
     }
-
-    /// Whether both hold the same compiled forms, as the codex is the same one.
-    fn same_forms(&self, other: &Self) -> bool {
-        self.own == other.own
-    }
 }
 
 /// A lowered `.sharp` file, with what its inputs depend on.
@@ -723,13 +718,6 @@ fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
 }
 
 impl CompiledFiles {
-    /// Whether the compile that wrote these refused the file `name`, so its folder holds no compiled file of it until it
-    /// or something it uses changes.
-    #[must_use]
-    pub fn refuses(&self, name: &[u8]) -> bool {
-        self.refused.contains_key(name)
-    }
-
     /// The bytes [`Self::decode`] reads back: `checker`, the build ID of the checker that compiled the files, the hash of
     /// the `configuration` they were compiled with, then the files.
     ///
@@ -850,14 +838,6 @@ impl CompiledFiles {
     /// the next compile checks those laws again.
     pub fn forget_law_refusals(&mut self) {
         self.refused.retain(|_, refused| matches!(refused, RefusedFile::Errors(..) | RefusedFile::Lowering(..)));
-    }
-
-    /// Forgets each of `files`, its compiled file and its refusal, as a compile into the folder that wrote them since
-    /// this record was taken keeps them, so the next compile lowers each of them again.
-    pub fn forget_files(&mut self, files: impl IntoIterator<Item = FileId>) {
-        let files: HashSet<FileId> = files.into_iter().collect();
-        self.files.retain(|name, _| !files.contains(&FileId::new(name)));
-        self.refused.retain(|name, _| !files.contains(&FileId::new(name)));
     }
 
     /// The files `bytes` hold, or none when a checker build other than `checker` or another `configuration` compiled
@@ -1403,7 +1383,7 @@ impl IncrementalAnalysisService {
 
     /// Compiles each `.sharp` file of the last analysis, in file name order, then refuses each plain PHP file whose
     /// class the engine would refuse to link, as [`Self::unlinkable_plain_php_classes`] finds them. Gives each
-    /// compilation, and the [`CompiledFiles`] the next compile keeps files by, of `folder` and of `hosts`.
+    /// compilation, and the [`CompiledFiles`] the next compile keeps files by, of `folder`.
     ///
     /// A file is accepted when the analysis reported no error-level issue in it. The standard library's files, those
     /// `File::is_standard_library` marks, lower first, and the others inline their forms.
@@ -1458,11 +1438,7 @@ impl IncrementalAnalysisService {
     /// project's classes from. A file whose errors refuse nothing lowers as far as its code allows, as `tsc` emits
     /// despite type errors, and a file whose lowering fails on them is refused with them.
     ///
-    /// `hosts`, when given, is the folder the extension hosts load the project's classes from, which the same compile
-    /// fills: no error and no law refuses a file there, as for the compile whose `refusing` keeps none. A file both
-    /// folders lower the same, one neither refuses that inlines the same forms in both, is lowered once.
-    ///
-    /// Each folder's `write` takes the bytes of each compiled file the folder accepts as soon as they are made, once the
+    /// The folder's `write` takes the bytes of each compiled file the folder accepts as soon as they are made, once the
     /// laws are checked, so a compile that fails after that may have written some of them.
     ///
     /// # Errors
@@ -1470,10 +1446,9 @@ impl IncrementalAnalysisService {
     /// Returns [`OrchestratorError`] when no analysis ran yet, when re-analyzing a file fails, or when `compiled`,
     /// `stamp` or `check` fails.
     #[allow(clippy::too_many_arguments)]
-    pub fn compile<'folder, Written>(
+    pub fn compile<Written>(
         &mut self,
-        folder: Folder<'folder, Written>,
-        hosts: Option<Folder<'folder, Written>>,
+        folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: impl FnOnce(
             Vec<Arc<Translation>>,
@@ -1482,11 +1457,11 @@ impl IncrementalAnalysisService {
         ) -> std::io::Result<HashMap<FileId, IssueCollection>>,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
-    ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
+    ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
     {
-        self.compile_checking(folder, hosts, stamp, Some(check), standard_library, refusing)
+        self.compile_checking(folder, stamp, Some(check), standard_library, refusing)
     }
 
     /// Lowers the files [`Self::set_lowering_files`] names into `folder` alone, as [`Self::compile`] lowers them into
@@ -1508,16 +1483,13 @@ impl IncrementalAnalysisService {
         self.lowered_ahead = None;
         let unchecked = None::<NoLawCheck>;
         let none_refused = |_| IssueCollection::default();
-        let (compiled, _) = self.compile_checking(folder, None, stamp, unchecked, standard_library, none_refused)?;
-
-        Ok(compiled)
+        self.compile_checking(folder, stamp, unchecked, standard_library, none_refused)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn compile_checking<'folder, Written>(
+    fn compile_checking<Written>(
         &mut self,
-        folder: Folder<'folder, Written>,
-        hosts: Option<Folder<'folder, Written>>,
+        folder: Folder<'_, Written>,
         stamp: impl Fn(&[u8]) -> Result<Option<Input>, DatabaseError> + Sync,
         check: Option<
             impl FnOnce(
@@ -1528,7 +1500,7 @@ impl IncrementalAnalysisService {
         >,
         standard_library: &Library,
         refusing: impl FnOnce(IssueCollection) -> IssueCollection,
-    ) -> Result<(Compiled<Written>, Option<Compiled<Written>>), OrchestratorError>
+    ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
     {
@@ -1540,9 +1512,6 @@ impl IncrementalAnalysisService {
         let files = self.sharp_files();
         let (errors, unrefused) = self.errors(refusing);
         let errored: HashSet<FileId> = errors.keys().chain(unrefused.keys()).copied().collect();
-        // Spec section 27: a type error refuses no file in the hosts' folder, which lowers its code as written, and a
-        // file that doesn't lower is refused by the errors that say so alone.
-        let mut hosts = hosts.map(|hosts| Target::new(hosts, lowering_refusals(&errors)));
         let mut first = Target::new(folder, errors);
         let session = self.plugin_registry.has_external_analyzer().then(|| self.external_session());
         let (library, rest): (Vec<_>, Vec<_>) = files.iter().partition(|file| file.is_standard_library);
@@ -1561,27 +1530,11 @@ impl IncrementalAnalysisService {
         let engine_calls = self.engine_call_forms(&library, &first.errors, effects, session.as_ref())?;
         let engine_fingerprints = Fingerprints::of(&engine_calls, None);
         let engine_forms: InlineForms = engine_calls.into_iter().collect();
-        for target in std::iter::once(&mut first).chain(hosts.as_mut()) {
-            self.keep(target, &library, &reads, &engine_fingerprints, effects)?;
-        }
+        self.keep(&mut first, &library, &reads, &engine_fingerprints, effects)?;
         self.lower_into(&mut first, &library, &[], &engine_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        if let Some(hosts) = hosts.as_mut() {
-            self.lower_into(
-                hosts,
-                &library,
-                &[(&first.errors, &first.lowered)],
-                &engine_forms,
-                &reach,
-                effects,
-                session.as_ref(),
-                &mut lowerings,
-            )?;
-        }
         let forms = first.library_forms(&library, &lowerings);
         let codex = self.library.as_deref();
         let fingerprints = Fingerprints::of(&forms, codex);
-        let hosts_forms = hosts.as_ref().map(|hosts| hosts.library_forms(&library, &lowerings));
-        let hosts_fingerprints = hosts_forms.as_deref().map(|forms| Fingerprints::of(forms, codex));
         let forms = self.inline_forms(forms);
         self.keep(&mut first, &rest, &reads, &fingerprints, effects)?;
         let taken: Vec<Taken<'_>> = ahead
@@ -1590,25 +1543,6 @@ impl IncrementalAnalysisService {
             .map(|(errors, lowered, _)| (errors, lowered))
             .collect();
         self.lower_into(&mut first, &rest, &taken, &forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        if let (Some(hosts), Some(hosts_forms), Some(hosts_fingerprints)) =
-            (hosts.as_mut(), hosts_forms, hosts_fingerprints)
-        {
-            self.keep(hosts, &rest, &reads, &hosts_fingerprints, effects)?;
-            // A file lowers the same for both folders when it inlines the same forms in both.
-            let taken: Vec<Taken<'_>> = hosts_fingerprints
-                .same_forms(&fingerprints)
-                .then_some((&first.errors, &first.lowered))
-                .into_iter()
-                .chain(
-                    ahead
-                        .iter()
-                        .filter(|(.., forms)| *forms == hosts_fingerprints.own)
-                        .map(|(errors, lowered, _)| (errors, lowered)),
-                )
-                .collect();
-            let hosts_forms = self.inline_forms(hosts_forms);
-            self.lower_into(hosts, &rest, &taken, &hosts_forms, &reach, effects, session.as_ref(), &mut lowerings)?;
-        }
         // The laws of a file are checked again when it or a file they reach was lowered again, with each file they reach
         // that kept its compiled file translated beside them. A file that kept the refusal of a law checked again is
         // lowered for that check, which may reach the laws of more files.
@@ -1705,7 +1639,6 @@ impl IncrementalAnalysisService {
             .chain(markup_present.map(|id| (id, [0; 16])))
             .collect();
         let first_recorded = first.recorded(&mut names, &mut stamped_first);
-        let hosts_recorded = hosts.as_ref().map(|hosts| hosts.recorded(&mut names, &mut stamped_first));
         let mut stamps = stamp_each(&stamp, stamped_first.into_iter().collect())?;
         let mut every_file_inputs: Vec<&Input> = every_file_paths.iter().map(|(id, _)| &stamps[id]).collect();
         every_file_inputs.sort_unstable_by(|left, right| left.path.cmp(&right.path));
@@ -1719,7 +1652,6 @@ impl IncrementalAnalysisService {
                 })
         };
         let first_held = every_file_held(&first.folder.last);
-        let hosts_held = hosts.as_ref().is_some_and(|hosts| every_file_held(&hosts.folder.last));
         let mut first_inputs = self.inputs(
             &first,
             refused,
@@ -1736,31 +1668,12 @@ impl IncrementalAnalysisService {
             first_held,
             holds_markup,
         );
-        let mut hosts_inputs = hosts.as_ref().zip(hosts_recorded.as_deref()).map(|(hosts, recorded)| {
-            self.inputs(
-                hosts,
-                HashMap::default(),
-                &files,
-                &lowerings,
-                &reach,
-                &dependencies,
-                &modules,
-                &folder_files,
-                &read_by_every_file,
-                &mut names,
-                recorded,
-                &stamps,
-                hosts_held,
-                holds_markup,
-            )
-        });
         let (names, places) = names.ordered();
         stamps = stamps.into_iter().map(|(id, input)| (places[id as usize], input)).collect();
         let in_byte_order = |recorded: &[Option<PathId>]| -> Vec<Option<PathId>> {
             recorded.iter().map(|id| id.map(|id| places[id as usize])).collect()
         };
         let first_recorded = in_byte_order(&first_recorded);
-        let hosts_recorded = hosts_recorded.as_deref().map(in_byte_order).unwrap_or_default();
         let in_place = |paths: &mut Vec<InputPath>| {
             for path in paths.iter_mut() {
                 path.0 = places[path.0 as usize];
@@ -1768,9 +1681,7 @@ impl IncrementalAnalysisService {
             in_path_order(paths);
         };
         in_place(&mut every_file_paths);
-        for inputs in std::iter::once(&mut first_inputs).chain(hosts_inputs.as_mut()) {
-            inputs.input_paths.values_mut().for_each(in_place);
-        }
+        first_inputs.input_paths.values_mut().for_each(in_place);
         let mut counts: Vec<usize> =
             files.iter().filter_map(|file| Some(first_inputs.input_paths.get(&file.id)?.len())).collect();
         counts.sort_unstable();
@@ -1785,14 +1696,10 @@ impl IncrementalAnalysisService {
         // can't be read fails the compile, as reading them one after another did.
         let read_paths: Vec<(PathId, &[u8])> = {
             let mut seen = vec![false; names.len()];
-            std::iter::once((&first, &first_inputs))
-                .chain(hosts.as_ref().zip(hosts_inputs.as_ref()))
-                .flat_map(|(target, inputs)| {
-                    files
-                        .iter()
-                        .filter(|file| inputs.accepted(target, file, &lowerings))
-                        .flat_map(|file| inputs.input_paths.get(&file.id).into_iter().flatten().copied())
-                })
+            files
+                .iter()
+                .filter(|file| first_inputs.accepted(&first, file, &lowerings))
+                .flat_map(|file| first_inputs.input_paths.get(&file.id).into_iter().flatten().copied())
                 .map(|(id, _)| id)
                 .filter(|id| !stamps.contains_key(id) && !std::mem::replace(&mut seen[*id as usize], true))
                 .map(|id| (id, names[id as usize].as_ref()))
@@ -1813,26 +1720,12 @@ impl IncrementalAnalysisService {
             &first_recorded,
             standard_library,
         )?;
-        let hosts = match hosts.zip(hosts_inputs) {
-            Some((hosts, hosts_inputs)) => Some(self.compiled(
-                hosts,
-                hosts_inputs,
-                &files,
-                &lowerings,
-                &reads,
-                &every_file_paths,
-                &stamps,
-                &hosts_recorded,
-                standard_library,
-            )?),
-            None => None,
-        };
         write.end();
         if let Some((errors, lowered, forms)) = made_ahead {
             self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
         }
 
-        Ok((compiled, hosts))
+        Ok(compiled)
     }
 
     /// Checks again, through `check`, the laws of each law file a file of `lowered_again` reaches, keeps each law
