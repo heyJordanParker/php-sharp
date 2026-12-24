@@ -1019,7 +1019,7 @@ class Made
         try {
             eval($text);
         } catch (ParseError $caught) {
-            return 'parse';
+            return $caught->getMessage();
         } catch (DivisionByZeroError $caught) {
             return $caught->getMessage();
         } catch (Error $caught) {
@@ -1037,6 +1037,8 @@ class Made
             'new Missing();',
             'Made::gone();',
             'return (;',
+            '$a = 1 $b;',
+            'foo bar;',
         ];
         $said = [];
         foreach ($texts as $text) {
@@ -1048,7 +1050,9 @@ class Made
             'Call to undefined function nope()',
             'Class \"Missing\" not found',
             'Call to undefined method Made::gone()',
-            'parse',
+            'syntax error, unexpected token \";\"',
+            'syntax error, unexpected variable \"$b\"',
+            'syntax error, unexpected identifier \"bar\"',
         ] ? 1 : 0;
     }
 }
