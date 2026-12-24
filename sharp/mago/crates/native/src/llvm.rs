@@ -396,6 +396,21 @@ fn emit<'context>(
                 builder.build_call(declare_fields, &arguments, "")?;
             }
         }
+        for class in &program.classes {
+            for (method, function) in &class.inherited {
+                let held = program.functions.get(function.0).map(|held| held.name.as_slice());
+                let found = methods.iter().find(|(wrapper, _)| {
+                    let name = [wrapper.class.as_slice(), b"::", wrapper.method.as_slice()].concat();
+                    held == Some(name.as_slice())
+                });
+                let Some((_, called)) = found else {
+                    continue;
+                };
+                let (class, method) = (names.literal(&class.name), names.literal(method));
+                let arguments = [class.into(), method.into(), (*called).into(), pointer.const_null().into()];
+                builder.build_call(declare_method, &arguments, "")?;
+            }
+        }
         for (wrapper, called) in methods {
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
             let arguments = [class.into(), method.into(), called.into(), pointer.const_null().into()];
