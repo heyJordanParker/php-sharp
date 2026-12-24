@@ -177,7 +177,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Access<'arena> {
                     if context.dialect.is_sharp()
                         && !context.codebase.class_like_exists(word(context.resolved_names.get(&class_name.name))) =>
                 {
-                    report_unknown_class_read(context, artifacts, access, &class_name.name);
+                    report_unknown_class_read(context, block_context, artifacts, access, &class_name.name);
 
                     Ok(())
                 }
@@ -417,19 +417,31 @@ fn report_full_name_from(
 /// nothing that uses it reports again.
 fn report_unknown_class_read(
     context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
     artifacts: &mut AnalysisArtifacts,
     read: &PropertyAccess<'_>,
     name: &Identifier<'_>,
 ) {
     artifacts.set_expression_type(read, TUnion::from_atomic(TAtomic::Error));
-    report_unknown_member_owner(context, name);
+    report_unknown_member_owner(context, block_context, artifacts, name);
 }
 
 /// Reports `name`, written before a member, as in `name.member` and `name.member(…)`, when it names no class, no
 /// namespace the file imports, and no namespace with a function or constant of that member's name: what the spec says
 /// the code meant, as [`report_unknown_sharp_class`] says, or else the name that names nothing.
-pub(crate) fn report_unknown_member_owner(context: &mut Context<'_, '_>, name: &Identifier<'_>) {
+pub(crate) fn report_unknown_member_owner(
+    context: &mut Context<'_, '_>,
+    block_context: &BlockContext<'_>,
+    artifacts: &mut AnalysisArtifacts,
+    name: &Identifier<'_>,
+) {
     let resolved = context.resolved_names.get(name);
+    // The file read that the name names nothing, so declaring it analyzes the file again.
+    artifacts.symbol_references.add_reference_to_symbol(
+        &block_context.scope,
+        context.codebase.class_key(word(resolved)),
+        false,
+    );
     if crate::utils::casing::report_sharp_class_like_in_another_case(context, resolved, name.span())
         || report_unknown_sharp_class(context, resolved, name.span())
     {
