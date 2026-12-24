@@ -15,7 +15,7 @@ use crate::value::Text;
 
 /// A value of any type as a slot holds it, with its holder.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Words {
     word: u64,
     tag: u64,
