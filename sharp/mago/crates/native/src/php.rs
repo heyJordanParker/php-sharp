@@ -302,7 +302,7 @@ struct Front<'program> {
     /// The classes some function makes an object of.
     made: HashSet<usize>,
     /// The function of each closure a call writes, until it takes its place among the functions.
-    closures: HashMap<mir::FunctionId, mir::Function>,
+    closures: HashMap<usize, mir::Function>,
 }
 
 /// The locals of the function being written.
@@ -486,7 +486,7 @@ impl<'program> Front<'program> {
         let tables = loop {
             while let Some((class, name)) = self.called.get(functions.len()).cloned() {
                 // A closure's function was written where the call that takes it was.
-                let written = self.closures.remove(&mir::FunctionId(self.first + functions.len()));
+                let written = self.closures.remove(&functions.len());
                 let function = match written {
                     Some(function) => function,
                     None => self.function(class, &name)?,
