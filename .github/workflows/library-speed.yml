@@ -1,0 +1,52 @@
+# Times sharp/runtime on x86_64, this commit and then master's source under the same benches, on one machine. The
+# measure-x86 branches hold it, and it never lands.
+name: Library speed, measured
+on:
+  push:
+    branches:
+      - measure-x86*
+permissions:
+  contents: read
+  packages: read
+jobs:
+  MEASURE:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
+    steps:
+      - name: git checkout
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /rust-toolchain.toml
+            /sharp/bin/
+            /sharp/docker/
+            /sharp/.cargo/
+            /sharp/mago/
+            /sharp/runtime/
+            /ext/sharp/
+            /ext/pcre/pcre2lib/
+            /benchmark/natives.php
+            /benchmark/natives-lines.php
+      - name: git checkout of master's source
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          path: master
+          sparse-checkout: sharp/runtime/src
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - name: Time the commit
+        run: sharp/bin/library-speed || true
+      - name: Time the source of master
+        run: |
+          cp -R master/sharp/runtime/src/. sharp/runtime/src/
+          sharp/bin/library-speed || true
