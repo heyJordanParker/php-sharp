@@ -3608,6 +3608,11 @@ impl<'program> Front<'program, '_> {
         if let Some(builtin) = builtin_of(expression) {
             return Ok(builtin.kind());
         }
+        if let Expression::As(converted) = expression.unparenthesized()
+            && let Some(builtin) = builtin_of(converted.value)
+        {
+            return Ok(builtin.kind());
+        }
         match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
             None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
@@ -5522,6 +5527,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::LessOrEqual
                     | mir::Binary::Greater
                     | mir::Binary::GreaterOrEqual
+                    | mir::Binary::Compare
             ),
         };
         if !compiled {
