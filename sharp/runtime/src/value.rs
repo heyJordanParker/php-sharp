@@ -449,7 +449,7 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => **left == **right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
             _ => false,
         }
     }
