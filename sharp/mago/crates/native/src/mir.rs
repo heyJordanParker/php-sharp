@@ -309,6 +309,8 @@ pub enum Expression {
     Call(FunctionId, Vec<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
+    /// sharp/runtime's function that changes the `List` at the place, with the values it takes, and what it gives.
+    Mutate(&'static str, Box<Place>, Vec<Expression>, Option<Type>),
     /// Throws the exception where a value of the type is written.
     Throw(Box<Expression>, Type),
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
