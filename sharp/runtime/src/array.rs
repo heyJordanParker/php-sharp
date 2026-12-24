@@ -133,7 +133,7 @@ pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_key
     if let Some(values) = array.as_list()
         && (!preserve_keys || taken.start == 0)
     {
-        return Array::from(values[taken].to_vec());
+        return Array::copy_of(&values[taken]);
     }
     let mut slice = Array::new();
     for (key, value) in array.iter().skip(taken.start).take(taken.len()) {
@@ -756,13 +756,17 @@ pub fn array_intersect_key(array: &Array, others: &[Array]) -> Array {
 /// PHP's `array_diff_assoc`: the entries of `array` that no array of `others` holds under their key, by their text.
 #[must_use]
 pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let mut same = |held: &Mixed, value: &Mixed| match (held, value) {
+        (Mixed::Int(held), Mixed::Int(value)) => held == value,
+        (Mixed::String(held), Mixed::String(value)) => **held == **value,
+        _ => same_text(held, warn) == same_text(value, warn),
+    };
+
     only(array, |key, value| {
-        !others.iter().any(|other| {
-            other.get(key).is_some_and(|held| match (&held, value) {
-                (Mixed::Int(held), Mixed::Int(value)) => held == value,
-                (Mixed::String(held), Mixed::String(value)) => **held == **value,
-                _ => same_text(&held, warn) == same_text(value, warn),
-            })
+        !others.iter().any(|other| match (other.as_list(), key) {
+            // A list's value is compared where it is.
+            (Some(held), Key::Word(at)) => held.get(*at as usize).is_some_and(|held| same(held, value)),
+            _ => other.get(key).is_some_and(|held| same(&held, value)),
         })
     })
 }
