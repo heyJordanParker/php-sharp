@@ -1683,5 +1683,47 @@ commit
 OUTPUT
 echo "The native program's transactions ran as expected."
 
+# A class value is its class, so two are equal when they name the same one.
+cd "$project"
+"$sharp" new console values-app
+cd values-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const first = typeof(Item);
+        this.console.writeLine(`${this.same(first, typeof(Item))} ${this.same(first, typeof(Holder))}`);
+    }
+
+    private bool same(Class<Any?> left, Class<Any?> right) => left == right;
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder {}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal class Item {}
+SHARP
+"$sharp" debug native "$project/values" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$("$project/values")"
+if [[ $output != "true false" ]]; then
+  echo "The native program's class values printed: $output" >&2
+  exit 1
+fi
+echo "The native program's class values ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
