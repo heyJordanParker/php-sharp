@@ -35,6 +35,7 @@ pub mod mbstring;
 pub mod memory;
 pub mod mixed;
 pub mod mt;
+pub mod names;
 pub mod network;
 pub mod number;
 pub mod pack;
