@@ -168,12 +168,37 @@ public class Commands
         const lengths = byLength.map(name => `<${name}>`);
         const total = set.sumOf(number => number);
         this.console.writeLine(`${lengths[0]} ${total} ${set.any(number => number == 9)}`);
+        let changed = numbers;
+        changed.insert(1, 7);
+        changed.insert(4, 2);
+        const first = changed.removeFirst();
+        const second = changed.removeAt(1);
+        const last = changed.removeLast();
+        const gone = changed.remove(4);
+        this.console.writeLine(`${first} ${second} ${last} ${gone} ${changed.count()} ${changed[0]} ${numbers.count()}`);
+        this.console.writeLine(`${numbers.max()} ${numbers.min()} ${numbers.flatMap(number => [number, number]).count()}`);
+        changed.clear();
+        try {
+            changed.removeLast();
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        try {
+            changed.insert(3, 1);
+        } catch (ArgumentOutOfRangeException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        let words = names;
+        words.insert(0, `z${by}`);
+        this.console.writeLine(`${changed.count()} ${words.remove(wanted)} ${words[0]} ${words.count()} ${names.count()}`);
+        const extra = [9, 11].toSet();
+        this.console.writeLine(`${set.union(extra).count()} ${set.intersect(extra).count()} ${set.subtract(extra).count()} ${extra.isSubsetOf(set)}`);
     }
 }
 SHARP
 (cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 output="$("$project/lists.out")"
-if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3\n3 2 3 true\n39 93 b3\n9 0 2 ada 9 4\n<ada> 16 true' ]]; then
+if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3\n3 2 3 true\n39 93 b3\n9 0 2 ada 9 4\n<ada> 16 true\n3 9 2 true 1 7 3\n9 3 6\nThe list is empty.\nUndefined array key 3\n0 true z3 2 2\n4 1 2 false' ]]; then
   echo "The native program of lists printed: $output" >&2
   exit 1
 fi

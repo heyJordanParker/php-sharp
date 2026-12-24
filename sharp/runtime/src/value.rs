@@ -334,11 +334,21 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
+        self.change(|held| held.push(element));
+    }
+
+    /// Changes the elements as a `Vec`'s. A list with other holders becomes a copy first, which they don't see change.
+    pub fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R
+    where
+        T: Clone,
+    {
         let elements = self.own();
-        // SAFETY: the parts are a `Vec`'s, and go back into the object once it holds the element.
+        // SAFETY: the parts are a `Vec`'s, and go back into the object once it has changed.
         let mut held = unsafe { Vec::from_raw_parts(elements.start.as_ptr(), elements.length, elements.capacity) };
-        held.push(element);
+        let given = change(&mut held);
         std::mem::forget(std::mem::replace(elements, Elements::new(held)));
+
+        given
     }
 }
 
