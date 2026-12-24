@@ -2300,6 +2300,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 value_type(self.context, *kind).const_zero()
             }
             Expression::Named(name, arguments) => self.named(name, arguments)?,
+            Expression::Address(local) => self.locals[local.0].into(),
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                let value = self.value(value)?;
+                let mark = self.kept.len();
+                self.keep(value);
+                self.statements(after)?;
+                self.kept.truncate(mark);
+                value
+            }
             Expression::Given(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
