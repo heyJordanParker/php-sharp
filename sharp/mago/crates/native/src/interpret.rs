@@ -59,6 +59,19 @@ impl Prepared {
         Ok(Self { written: write::program(program)?, main: program.main.0 })
     }
 
+    /// A new object of the class, whose fields are null.
+    pub(crate) fn instance(&self, class: usize, fields: usize) -> Mixed {
+        let declared = self.written.declared.get(class).copied().unwrap_or(u32::MAX);
+        let class = u32::try_from(class).unwrap_or(u32::MAX);
+
+        Mixed::Object(Reference::instance(class, declared, fields))
+    }
+
+    /// Says what the table of names knows each class by, which its objects then say.
+    pub(crate) fn declared_as(&mut self, declared: Vec<u32>) {
+        self.written.declared = declared;
+    }
+
     /// Runs one of the program's functions with these arguments, and gives what it returns.
     ///
     /// # Errors
@@ -363,12 +376,12 @@ enum Instruction {
         values: Register,
         to: Slot,
     },
-    /// Calls the function the table of names holds, with the `count` values from `first`.
+    /// Calls what the table of names holds, with the `count` values from `first`.
     CallNamed {
         to: Register,
-        /// The text of the function's name, or the class's, which the method's follows.
+        /// The text of the function's, method's or class's name. A static method's name follows its class's.
         name: u32,
-        method: bool,
+        by: By,
         first: Register,
         count: Register,
     },
@@ -441,6 +454,16 @@ enum Instruction {
 const FRAME: usize = 1 << 16;
 
 /// One function's instructions, and the registers its frame takes for values.
+/// How `CallNamed` finds what it calls.
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Function,
+    Static,
+    /// A method of the object, the first value.
+    Object,
+    New,
+}
+
 struct Code {
     instructions: Vec<Instruction>,
     /// Where each parameter goes, and its type.
@@ -451,6 +474,8 @@ struct Code {
 
 struct Written {
     functions: Vec<Code>,
+    /// What the table of names knows each class by, for each declared in it.
+    declared: Vec<u32>,
     /// Each class's function for each method slot.
     methods: Vec<Vec<Option<u32>>>,
     /// The `string`s the program writes, each held once.
@@ -643,7 +668,8 @@ fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut i
                     enter!(callee, first, first_value, to);
                 }
                 Instruction::New { to, class, fields } => {
-                    value!(to) = Mixed::Object(Reference::instance(class, usize::from(fields)));
+                    let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
+                    value!(to) = Mixed::Object(Reference::instance(class, declared, usize::from(fields)));
                 }
                 Instruction::Field { to, object, at: field } => {
                     let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
@@ -653,13 +679,15 @@ fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut i
                     let value = value!(from).clone();
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
-                Instruction::CallNamed { to, name, method, first, count } => {
+                Instruction::CallNamed { to, name, by, first, count } => {
                     let given = v[first as usize..][..count as usize].to_vec();
                     let texts = &written.texts[name as usize..];
-                    let returned = match texts {
-                        [class, held, ..] if method => names::invoke_static(class, held, given),
-                        [held, ..] => names::invoke_function(held, given),
-                        [] => return Err(Fault::Form),
+                    let returned = match (by, texts) {
+                        (By::Static, [class, held, ..]) => names::invoke_static(class, held, given),
+                        (By::Function, [held, ..]) => names::invoke_function(held, given),
+                        (By::Object, [held, ..]) => names::invoke_method(held, given),
+                        (By::New, [class, ..]) => names::invoke_new(class, given),
+                        _ => return Err(Fault::Form),
                     };
                     value!(to) = returned;
                 }
