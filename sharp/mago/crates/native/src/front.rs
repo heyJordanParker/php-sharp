@@ -1395,8 +1395,11 @@ impl<'program> Front<'program, '_> {
             return Some(Concrete::Value(Type::Text));
         }
         if let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() {
-            let returns = signature.get_return_type()?;
-            let returns = if returns.is_void() { None } else { Some(Box::new(Self::concrete(returns, arguments)?)) };
+            // A lambda whose block gives nothing is `void`.
+            let returns = match signature.get_return_type().filter(|returns| !returns.is_void() && !returns.is_null()) {
+                Some(returns) => Some(Box::new(Self::concrete(returns, arguments)?)),
+                None => None,
+            };
             let parameters = signature
                 .get_parameters()
                 .iter()
@@ -1907,6 +1910,8 @@ impl<'program> Front<'program, '_> {
             Hint::Float(_) => Written::Value(Type::Float),
             Hint::Bool(_) => Written::Value(Type::Bool),
             Hint::String(_) => Written::Value(Type::Text),
+            // What may not be written through a value changes nothing about how it is held.
+            Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
             Hint::Function(function) => {
                 let returns = match function.return_type {
