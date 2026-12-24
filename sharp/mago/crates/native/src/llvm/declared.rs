@@ -65,6 +65,8 @@ pub(super) struct Wrapper {
     pub method: Vec<u8>,
     /// The place of the method's function in the program.
     pub place: usize,
+    /// Whether it takes its object first.
+    pub instance: bool,
     /// One for each count of arguments a call may give, the fewest first. The last takes them all.
     pub functions: Vec<Function>,
     /// What `sharp_arguments` reads a call's arguments by, for a method whose parameters are known.
@@ -167,6 +169,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             class: class.to_vec(),
             method: method.to_vec(),
             place,
+            instance: signature.is_some() && method != MAKES && first == 1,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
         })
