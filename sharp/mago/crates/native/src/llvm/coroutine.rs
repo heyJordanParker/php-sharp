@@ -3,6 +3,10 @@
 //! A call of an `async` method gives an `Async` object: the count and table of every object, the coroutine's frame,
 //! whether it has run, what it threw, and the value it gave. The coroutine stops before its body, so the call runs
 //! nothing. The `await` resumes it to its end and reads the object, and the object's release destroys the frame.
+//!
+//! Until it runs, the object also holds the counted values the call gave it, where the cycle collector visits them. The
+//! object's release releases them, and not the coroutine: LLVM takes a slot it reads back to hold what it stored there,
+//! and the collector writes over it.
 
 use std::ffi::CStr;
 
@@ -40,7 +44,8 @@ use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Type;
 
-/// The slots of an `Async` object, after its count and table. A `void` one has no [`VALUE`].
+/// The slots of an `Async` object, after its count and table. A `void` one has no [`VALUE`]. The values the call gave
+/// follow the last slot.
 const FRAME: u32 = 2;
 const RAN: u32 = 3;
 const THROWN: u32 = 4;
@@ -49,6 +54,7 @@ const VALUE: u32 = 5;
 /// The coroutine being written.
 #[derive(Clone, Copy)]
 pub(super) struct Frame<'context> {
+    gives: Option<Type>,
     object: PointerValue<'context>,
     layout: StructType<'context>,
     /// Where each return and each throw goes, with the object holding what it gave.
@@ -62,11 +68,11 @@ pub(super) struct Frame<'context> {
     handle: LLVMValueRef,
 }
 
-fn layout(context: &Context, gives: Option<Type>) -> StructType<'_> {
+fn layout<'context>(context: &'context Context, gives: Option<Type>, taken: &[Type]) -> StructType<'context> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (count, ran) = (context.i64_type().into(), context.bool_type().into());
     let mut slots: Vec<BasicTypeEnum<'_>> = vec![count, pointer.into(), pointer.into(), ran, pointer.into()];
-    slots.extend(gives.map(|kind| value_type(context, kind)));
+    slots.extend(gives.into_iter().chain(taken.iter().copied()).map(|kind| value_type(context, kind)));
 
     context.struct_type(&slots, false)
 }
@@ -114,7 +120,7 @@ fn no_token(module: &Module<'_>) -> LLVMValueRef {
 
 impl<'context> Writer<'context, '_, '_> {
     /// Allocates the frame and the `Async` object of the coroutine, whose body gives a value of the type, or none.
-    pub(super) fn coroutine(&self, gives: Option<Type>) -> Result<Frame<'context>, Failure> {
+    pub(super) fn coroutine(&self, gives: Option<Type>, taken: &[Type]) -> Result<Frame<'context>, Failure> {
         let integer = self.context.i64_type();
         let null = self.context.ptr_type(AddressSpace::default()).const_null().as_value_ref();
         let none = self.context.i32_type().const_zero().as_value_ref();
@@ -127,29 +133,42 @@ impl<'context> Writer<'context, '_, '_> {
         let begin = c"llvm.coro.begin";
         let handle = intrinsic(&self.builder, self.module, begin, &mut [], &mut [id, memory.as_value_ref()])?;
 
-        let layout = layout(self.context, gives);
+        let layout = layout(self.context, gives, taken);
         let size = layout.size_of().ok_or(Failure::new("an `Async` has no size"))?;
         let object = self.memory(size)?;
         self.builder.build_store(object, integer.const_int(1, false))?;
         let table = self.builder.build_struct_gep(layout, object, 1, "")?;
-        self.builder.build_store(table, self.table_of_asyncs(gives)?)?;
+        self.builder.build_store(table, self.table_of_asyncs(gives, taken)?)?;
         let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
         // SAFETY: `llvm.coro.begin` gives a pointer.
         self.builder.build_store(frame, unsafe { PointerValue::new(handle) })?;
         let (finishes, frees, suspends) = (self.block("finishes"), self.block("frees"), self.block("suspends"));
 
-        Ok(Frame { object, layout, finishes, frees, suspends, id, handle })
+        Ok(Frame { gives, object, layout, finishes, frees, suspends, id, handle })
     }
 
-    /// Stops the coroutine before its body, which the first `await` resumes. An `Async` that is released before that
-    /// releases the values the call gave it.
-    pub(super) fn wait_to_run(&self, frame: Frame<'context>) -> Result<(), Failure> {
-        let (runs, abandoned) = (self.block("runs"), self.block("abandoned"));
-        self.suspend(frame, false, runs, abandoned)?;
-        self.builder.position_at_end(abandoned);
-        self.release_locals()?;
-        self.builder.build_unconditional_branch(frame.frees)?;
+    /// Stops the coroutine before its body, which the first `await` resumes. The counted values the call gave, which
+    /// `given` names with the local of each, stay in the `Async` until then. The body owns them once it runs.
+    pub(super) fn wait_to_run(
+        &self,
+        frame: Frame<'context>,
+        given: &[(PointerValue<'context>, Type)],
+    ) -> Result<(), Failure> {
+        let first = VALUE + u32::from(frame.gives.is_some());
+        let mut held = Vec::new();
+        for (index, (local, kind)) in (first..).zip(given.iter().copied()) {
+            let slot = self.builder.build_struct_gep(frame.layout, frame.object, index, "")?;
+            let kind = value_type(self.context, kind);
+            let value = self.builder.build_load(kind, local, "")?;
+            self.builder.build_store(slot, value)?;
+            held.push((slot, kind));
+        }
+        let runs = self.block("runs");
+        self.suspend(frame, false, runs, frame.frees)?;
         self.builder.position_at_end(runs);
+        for (slot, kind) in held {
+            self.builder.build_store(slot, kind.const_zero())?;
+        }
 
         Ok(())
     }
@@ -219,8 +238,8 @@ impl<'context> Writer<'context, '_, '_> {
 
     /// The table of the `Async` objects of the type, whose one function destroys the frame and releases what the
     /// object holds.
-    fn table_of_asyncs(&self, gives: Option<Type>) -> Result<PointerValue<'context>, Failure> {
-        let kind = gives.map_or_else(|| "nothing".to_owned(), |kind| format!("{kind:?}"));
+    fn table_of_asyncs(&self, gives: Option<Type>, taken: &[Type]) -> Result<PointerValue<'context>, Failure> {
+        let kind = format!("{gives:?}.{taken:?}");
         let name = format!("table.async.{kind}");
         if let Some(table) = self.module.get_global(&name) {
             return Ok(table.as_pointer_value());
@@ -231,19 +250,28 @@ impl<'context> Writer<'context, '_, '_> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        let layout = layout(self.context, gives);
+        let layout = layout(self.context, gives, taken);
         let frame = builder.build_struct_gep(layout, held, FRAME, "")?;
         let frame = builder.build_load(pointer, frame, "")?;
         intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
         let value = gives.filter(|kind| kind.is_counted()).map(|_| VALUE);
-        for slot in value.into_iter().chain([THROWN]) {
+        let first = VALUE + u32::from(gives.is_some());
+        for slot in value.into_iter().chain([THROWN]).chain((first..).take(taken.len())) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
             let owned = builder.build_load(pointer, slot, "")?;
             builder.build_call(self.counting.release, &[owned.into()], "")?;
         }
+        // What the call gave and what the body gave or threw follow one another, from what it threw.
+        let fields: Vec<Type> = std::iter::once(Type::Object).chain(gives).chain(taken.iter().copied()).collect();
+        let visit = if gives.into_iter().chain(taken.iter().copied()).any(Type::may_hold_objects) {
+            builder.build_call(self.counting.forget, &[held.into()], "")?;
+            self.counting.visit(&format!("async.{kind}"), layout, THROWN, &fields)?
+        } else {
+            pointer.const_null()
+        };
         builder.build_call(self.counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
+        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), visit]);
         let table = self.module.add_global(entries.get_type(), None, &name);
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -261,7 +289,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         gives: Option<Type>,
     ) -> Result<Option<BasicValueEnum<'context>>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
-        let layout = layout(self.context, gives);
+        let layout = layout(self.context, gives, &[]);
         let object = self.value(operand)?.into_pointer_value();
         let mark = self.kept.len();
         self.keep(object.into());

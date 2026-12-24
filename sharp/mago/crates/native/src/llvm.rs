@@ -637,9 +637,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_store(local, parameter)?;
         }
         if function.asynchronous {
-            let frame = self.coroutine(function.returns)?;
+            let given: Vec<(PointerValue<'context>, Type)> = self.locals[..function.parameters]
+                .iter()
+                .copied()
+                .zip(function.locals.iter().copied())
+                .filter(|(_, kind)| kind.is_counted())
+                .collect();
+            let kinds: Vec<Type> = given.iter().map(|(_, kind)| *kind).collect();
+            let frame = self.coroutine(function.returns, &kinds)?;
             self.coroutine = Some(frame);
-            self.wait_to_run(frame)?;
+            self.wait_to_run(frame, &given)?;
         }
         let goes_on = self.statements(&function.body)?;
         match function.returns {
