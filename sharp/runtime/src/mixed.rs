@@ -12,6 +12,7 @@ use crate::value::Keyed;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::value::give_up;
 
 /// PHP's `mixed`.
 #[derive(Debug, Clone)]
@@ -240,6 +241,7 @@ fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
 }
 
 /// PHP's `array`: an ordered hash table whose keys are ints and strings.
+#[repr(transparent)]
 #[derive(Debug, Clone)]
 pub struct Array(Reference);
 
@@ -357,6 +359,37 @@ impl Array {
             return;
         }
         self.table().put(key, value.into_slot());
+    }
+
+    /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
+    pub(crate) fn update(&mut self, key: Key, change: impl FnOnce(Option<Mixed>) -> Mixed) {
+        if let (Store::List(values), Key::Word(word)) = (self.own(), &key)
+            && let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at))
+        {
+            *held = change(Some(held.clone()));
+            return;
+        }
+        let table = self.table();
+        if let Some(slot) = table.find_mut(&key) {
+            let changed = change(Some(Mixed::of_slot(slot))).into_slot();
+            give_up(std::mem::replace(slot, changed));
+        } else {
+            table.put(key, change(None).into_slot());
+        }
+    }
+
+    /// The first entry at or after `position`, and the position after it.
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
+        match self.store() {
+            Store::List(values) => {
+                values.get(position).map(|value| (position + 1, Key::Word(position as i64), value.clone()))
+            }
+            Store::Table(table) => {
+                let (found, key, slot) = table.entry_from(position)?;
+
+                Some((found + 1, key.clone(), Mixed::of_slot(slot)))
+            }
+        }
     }
 
     /// PHP's `$array[] = $value`.

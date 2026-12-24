@@ -685,6 +685,13 @@ impl Drop for Entries {
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
 
+/// Releases the holder a slot of a value of any type is.
+pub(crate) fn give_up(value: Slot) {
+    if counts(false, true, value) {
+        release(value);
+    }
+}
+
 fn counts(counted: bool, mixed: bool, value: Slot) -> bool {
     counted || (mixed && value[1] >= COUNTED_TAG)
 }
@@ -796,7 +803,7 @@ impl Keyed {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
     }
 
-    /// The value of the key, to change in place. A table with other holders becomes a copy first.
+    /// The value of the key, when the table has it. A table with other holders becomes a copy first.
     pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
         let entries = self.own();
         let place = entries.place(entries.hash(key), key)?;
