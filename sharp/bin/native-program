@@ -2575,5 +2575,79 @@ diff - gstat.out <<'OUTPUT'
 OUTPUT
 echo "The native program's generic statics ran as expected."
 
+# A named argument fills its parameter, and the arguments run in the order written.
+cd "$project"
+"$sharp" new console named-app
+cd named-app
+cat > app/Ticket.sharp <<'SHARP'
+namespace App;
+
+internal class Ticket
+{
+    private int drawn = 0;
+
+    public int next(string label)
+    {
+        this.drawn += 1;
+        return this.drawn * 10 + label.length();
+    }
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price
+{
+    public int cents { get; set; }
+    public string currency { get; set; }
+
+    public Price(int cents, string currency = "USD")
+    {
+        this.cents = cents;
+        this.currency = currency;
+    }
+
+    public string text(string prefix = "", int scale = 1, string suffix = ".")
+    {
+        return `${prefix}${this.cents * scale} ${this.currency}${suffix}`;
+    }
+
+    public static string join(string first, string second) => `${first}|${second}`;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const ticket = new Ticket();
+        const price = new Price(currency: "EUR", cents: ticket.next("a"));
+        this.console.writeLine(price.text(suffix: "!", scale: 2));
+        this.console.writeLine(Price.join(second: `${ticket.next("bb")}`, first: `${ticket.next("c")}`));
+        this.console.writeLine(new Price(5).text(prefix: "~"));
+        const fruit = price.currency;
+        const other = Price.join(fruit, fruit);
+        this.console.writeLine(`${other.equals(fruit, ignoreCase: true)} ${fruit.equals(price.currency, ignoreCase: true)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/named" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/named" > named.out
+diff - named.out <<'OUTPUT'
+22 EUR!
+31|22
+~5 USD.
+false true
+OUTPUT
+echo "The native program's named arguments ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
