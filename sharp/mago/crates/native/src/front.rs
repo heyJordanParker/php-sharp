@@ -6090,6 +6090,7 @@ impl<'program> Front<'program, '_> {
                         mir::Element::Word => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
                         mir::Element::Counted => "sharp_list_set_references",
+                        mir::Element::Mixed => return self.refuse(expression, "`set` of a `List` of these values"),
                     };
                     let index = mir::Expression::Local(held);
                     let replaced = mir::Expression::Mutate(symbol, place, vec![index, value], Some(element));
@@ -6362,6 +6363,7 @@ impl<'program> Front<'program, '_> {
             mir::Element::Word => 0,
             mir::Element::Byte => 1,
             mir::Element::Counted => 2,
+            mir::Element::Mixed => return self.refuse(expression, "This function over a `List` of these values"),
         };
 
         Ok(Some(match (name, values.get(1), values.get(2)) {
