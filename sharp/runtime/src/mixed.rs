@@ -105,6 +105,20 @@ impl Mixed {
         }
     }
 
+    /// PHP's `gettype`.
+    #[must_use]
+    pub fn gettype(&self) -> &'static [u8] {
+        match self {
+            Mixed::Null => b"NULL",
+            Mixed::Bool(_) => b"boolean",
+            Mixed::Int(_) => b"integer",
+            Mixed::Float(_) => b"double",
+            Mixed::String(_) => b"string",
+            Mixed::Array(_) => b"array",
+            Mixed::Object(_) => b"object",
+        }
+    }
+
     /// Whether PHP reads the value as `true`.
     #[must_use]
     pub fn to_bool(&self) -> bool {

@@ -1,6 +1,7 @@
 use sharp_runtime::ValueError;
 use sharp_runtime::hash::hash;
 use sharp_runtime::hash::hash_equals;
+use sharp_runtime::hash::md5;
 
 #[test]
 fn hash_writes_sha2_in_hex() {
@@ -17,4 +18,10 @@ fn hash_equals_takes_only_the_same_bytes() {
     assert!(hash_equals(b"abc", b"abc"));
     assert!(!hash_equals(b"abc", b"abx"));
     assert!(!hash_equals(b"abc", b"ab"));
+}
+
+#[test]
+fn md5_writes_phps_digest() {
+    assert_eq!(md5(b"abc", false), b"900150983cd24fb0d6963f7d28e17f72");
+    assert_eq!(md5(b"abc", true).len(), 16);
 }

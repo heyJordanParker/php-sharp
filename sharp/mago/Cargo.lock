@@ -4523,6 +4523,7 @@ dependencies = [
  "indexmap",
  "itoa",
  "libc",
+ "md-5 0.10.6",
  "memchr",
  "mimalloc",
  "pcre2",
