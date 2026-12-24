@@ -233,17 +233,29 @@ pub fn rawurlencode(text: &[u8]) -> Vec<u8> {
 /// PHP's `rawurldecode`: a `%` that two hex digits don't follow stays.
 #[must_use]
 pub fn rawurldecode(text: &[u8]) -> Vec<u8> {
-    let digit = |byte: u8| char::from(byte).to_digit(16);
+    // Each byte's value as a hex digit, and 16 for any other.
+    const HEX: [u8; 256] = {
+        let mut values = [16; 256];
+        let mut value = 0;
+        while value < 16 {
+            values[b"0123456789abcdef"[value] as usize] = value as u8;
+            values[b"0123456789ABCDEF"[value] as usize] = value as u8;
+            value += 1;
+        }
+
+        values
+    };
     let mut decoded: Vec<u8> = Vec::with_capacity(text.len());
     let start = decoded.as_mut_ptr();
     let mut end = start;
     let mut at = 0;
     while at < text.len() {
         let byte = if let [b'%', high, low, ..] = text[at..]
-            && let (Some(high), Some(low)) = (digit(high), digit(low))
+            && let (high, low) = (HEX[usize::from(high)], HEX[usize::from(low)])
+            && high | low < 16
         {
             at += 3;
-            (high * 16 + low) as u8
+            (high << 4) | low
         } else {
             at += 1;
             text[at - 1]

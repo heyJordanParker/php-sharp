@@ -109,6 +109,7 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 
 /// PHP's `trim`: `text` without the bytes of `characters` at its two ends, as [`rtrim`] reads them.
 #[must_use]
+#[inline]
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
         None => cut_start(cut_end(text, is_space), is_space),
@@ -205,9 +206,15 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
     };
     let mut pieces = Vec::new();
     let mut start = 0;
-    for at in memmem::find_iter(text, separator).take(most - 1) {
+    let mut cut = |at: usize| {
         pieces.push(&text[start..at]);
         start = at + separator.len();
+    };
+    // One byte needs no substring searcher.
+    if let &[byte] = separator {
+        memchr::memchr_iter(byte, text).take(most - 1).for_each(&mut cut);
+    } else {
+        memmem::find_iter(text, separator).take(most - 1).for_each(&mut cut);
     }
     pieces.push(&text[start..]);
     if limit < 0 {
@@ -366,15 +373,15 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 /// The most pairs `strtr` compares with each byte, past which its table is faster.
 const COMPARED_PAIRS: usize = 8;
 
-/// `strtr` of a few pairs, which compares 16 bytes at a time with each. The compiler does that in vectors on every
+/// `strtr` of a few pairs, which compares 32 bytes at a time with each. The compiler does that in vectors on every
 /// processor, where a table takes one byte at a time.
 #[inline(never)]
 fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let changed_byte =
         |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
     let mut changed = Vec::with_capacity(text.len());
-    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<16>();
-    let (blocks, rest) = text.as_chunks::<16>();
+    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<32>();
+    let (blocks, rest) = text.as_chunks::<32>();
     for (written, block) in written.iter_mut().zip(blocks) {
         let mut bytes = *block;
         for (&from, &to) in from.iter().zip(to) {
