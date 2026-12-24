@@ -136,9 +136,13 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
-            context.ptr_type(AddressSpace::default()).into()
-        }
+        Type::Object
+        | Type::Text
+        | Type::List(_)
+        | Type::Table { .. }
+        | Type::Function(_)
+        | Type::Tuple(_)
+        | Type::Async => context.ptr_type(AddressSpace::default()).into(),
         Type::Mixed => context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false).into(),
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
@@ -2084,7 +2088,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Mixed => {
+                    Type::List(_)
+                    | Type::Table { .. }
+                    | Type::Function(_)
+                    | Type::Tuple(_)
+                    | Type::Async
+                    | Type::Mixed => {
                         return Err(Failure::new("an operator on collections, functions, an `Async` or an `Any`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
