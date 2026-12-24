@@ -113,7 +113,7 @@ pub extern "C" fn sharp_array_spread(array: &mut Array, word: u64, tag: u64) {
 ///
 /// Panics for a value that is no array, as PHP's `Error` does.
 pub fn spread(array: &mut Array, values: &Mixed) {
-    let Mixed::Array(values) = values else {
+    let Mixed::Array(values) = values.clone().received() else {
         panic!("Only arrays and Traversables can be unpacked");
     };
     for (key, value) in values.iter() {
