@@ -1,5 +1,8 @@
 use sharp_runtime::mbstring as mb;
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::value::Key;
+use sharp_runtime::value::Text;
 
 fn quiet(message: &str) {
     panic!("{message}");
@@ -61,4 +64,19 @@ fn a_wrong_argument_is_phps_value_error() {
 #[test]
 fn a_read_past_the_end_of_macjapanese_text_is_empty() {
     assert_eq!(mb::mb_substr(b"abc", 5, None, Some(b"SJIS-mac"), &mut quiet), Ok(Vec::new()));
+}
+
+#[test]
+fn a_checked_string_answers_the_same_again_and_stays_the_same_key() {
+    let valid = Text::new("é!".as_bytes().to_vec());
+    let broken = Text::new(b"a\xFF".to_vec());
+    let mut array = Array::new();
+    array.insert(Key::Text(valid.clone()), Mixed::Int(1));
+    for _ in 0..2 {
+        assert_eq!(mb::mb_strlen(&valid, None, &mut |_| {}), Ok(2));
+        assert_eq!(mb::mb_scrub(&broken, None, &mut |_| {}), Ok(b"a?".to_vec()));
+    }
+    assert!(array.get(&Key::Text(Text::new("é!".as_bytes().to_vec()))).is_some());
+    array.insert(Key::Text(broken), Mixed::Int(2));
+    assert!(array.get(&Key::Text(Text::new(b"a\xFF".to_vec()))).is_some());
 }
