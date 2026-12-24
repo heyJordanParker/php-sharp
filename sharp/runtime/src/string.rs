@@ -772,3 +772,211 @@ pub fn crc32(text: &[u8]) -> i64 {
     // The answer is in the low 32 bits.
     i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
 }
+
+/// PHP's `strip_tags`, `php_strip_tags_ex`. `allow` holds the tags to keep, as `<a><br>`.
+#[must_use]
+pub fn strip_tags(text: &[u8], allow: Option<&[u8]>) -> Vec<u8> {
+    let allow = allow.map(|allow| allow.to_ascii_lowercase());
+    // C reads the tags, which end at their first NUL.
+    let allow = allow.as_deref().map(|allow| &allow[..memchr(0, allow).unwrap_or(allow.len())]);
+    Stripper { text, allow, kept: Vec::with_capacity(text.len()), tag: Vec::new(), depth: 0, quote: 0 }.run()
+}
+
+struct Stripper<'text> {
+    text: &'text [u8],
+    allow: Option<&'text [u8]>,
+    kept: Vec<u8>,
+    tag: Vec<u8>,
+    depth: usize,
+    quote: u8,
+}
+
+/// Where the reader is: text, an HTML tag, a PHP block, a `<!` declaration or a comment.
+enum State {
+    Text,
+    Tag,
+    Code,
+    Declaration,
+    Comment,
+}
+
+impl Stripper<'_> {
+    fn run(mut self) -> Vec<u8> {
+        let text = self.text;
+        let mut state = State::Text;
+        // The last of `(`, `)` and a quote a PHP block held, and its open brackets.
+        let (mut last, mut brackets, mut xml) = (0u8, 0i64, false);
+        let mut at = 0;
+        while at < text.len() {
+            let byte = text[at];
+            let before = |back: usize| if at >= back { text[at - back] } else { 0 };
+            let spaced = text.get(at + 1).is_some_and(|&next| next.is_ascii_whitespace() || next == 0x0B);
+            match state {
+                State::Text => match byte {
+                    0 => {}
+                    b'<' if self.quote != 0 => {}
+                    b'<' if spaced => self.kept.push(byte),
+                    b'<' => {
+                        last = b'<';
+                        state = State::Tag;
+                        if self.allow.is_some() {
+                            self.tag.push(b'<');
+                        }
+                    }
+                    b'>' if self.depth > 0 => self.depth -= 1,
+                    b'>' if self.quote != 0 => {}
+                    _ => {
+                        // A run of plain text is copied whole.
+                        let run = text[at + 1..]
+                            .iter()
+                            .position(|&byte| matches!(byte, 0 | b'<' | b'>'))
+                            .unwrap_or(text.len() - at - 1);
+                        self.kept.extend_from_slice(&text[at..=at + run]);
+                        at += run;
+                    }
+                },
+                State::Tag => match byte {
+                    0 => {}
+                    b'<' if self.quote != 0 => {}
+                    b'<' if spaced => self.hold(byte),
+                    b'<' => self.depth += 1,
+                    b'>' if self.depth > 0 => self.depth -= 1,
+                    b'>' if self.quote != 0 => {}
+                    b'>' => {
+                        last = b'>';
+                        if !(xml && before(1) == b'-') {
+                            self.quote = 0;
+                            state = State::Text;
+                            xml = false;
+                            self.close_tag();
+                        }
+                    }
+                    b'!' if before(1) == b'<' => {
+                        state = State::Declaration;
+                        last = byte;
+                    }
+                    b'?' if before(1) == b'<' => {
+                        brackets = 0;
+                        state = State::Code;
+                    }
+                    b'"' | b'\'' => {
+                        self.toggle_quote(byte, at);
+                        self.hold(byte);
+                    }
+                    _ => self.hold(byte),
+                },
+                State::Code => match byte {
+                    b'(' if last != b'"' && last != b'\'' => {
+                        last = b'(';
+                        brackets += 1;
+                    }
+                    b')' if last != b'"' && last != b'\'' => {
+                        last = b')';
+                        brackets -= 1;
+                    }
+                    b'>' if self.depth > 0 => self.depth -= 1,
+                    b'>' if self.quote == 0 && brackets == 0 && at >= 1 && last != b'"' && before(1) == b'?' => {
+                        self.quote = 0;
+                        state = State::Text;
+                        self.tag.clear();
+                    }
+                    b'"' | b'\'' if at >= 1 && before(1) != b'\\' => {
+                        if last == byte {
+                            last = 0;
+                        } else if last != b'\\' {
+                            last = byte;
+                        }
+                        self.toggle_quote(byte, at);
+                    }
+                    // `<?xml` is a tag, not PHP.
+                    b'l' | b'L'
+                        if at > 4
+                            && before(1).eq_ignore_ascii_case(&b'm')
+                            && before(2).eq_ignore_ascii_case(&b'x')
+                            && before(3) == b'?'
+                            && before(4) == b'<' =>
+                    {
+                        state = State::Tag;
+                        xml = true;
+                    }
+                    _ => {}
+                },
+                State::Declaration => match byte {
+                    b'>' if self.depth > 0 => self.depth -= 1,
+                    b'>' if self.quote != 0 => {}
+                    b'>' => {
+                        state = State::Text;
+                        self.tag.clear();
+                    }
+                    b'"' | b'\'' if at != 0 && before(1) != b'\\' => self.toggle_quote(byte, at),
+                    b'-' if at >= 2 && before(1) == b'-' && before(2) == b'!' => state = State::Comment,
+                    b'E' | b'e' if at > 6 && text[at - 6..at].eq_ignore_ascii_case(b"doctyp") => state = State::Tag,
+                    _ => {}
+                },
+                State::Comment => {
+                    if byte == b'>' && self.quote == 0 && at >= 2 && before(1) == b'-' && before(2) == b'-' {
+                        state = State::Text;
+                        self.tag.clear();
+                    }
+                }
+            }
+            at += 1;
+        }
+
+        self.kept
+    }
+
+    fn hold(&mut self, byte: u8) {
+        if self.allow.is_some() {
+            self.tag.push(byte);
+        }
+    }
+
+    fn toggle_quote(&mut self, byte: u8, at: usize) {
+        if at != 0 && (self.quote == 0 || byte == self.quote) {
+            self.quote = if self.quote == 0 { byte } else { 0 };
+        }
+    }
+
+    /// Keeps the tag that just closed when it is one of those allowed.
+    fn close_tag(&mut self) {
+        let Some(allow) = self.allow else {
+            return;
+        };
+        self.tag.push(b'>');
+        if allowed_tag(&self.tag, allow) {
+            self.kept.extend_from_slice(&self.tag);
+        }
+        self.tag.clear();
+    }
+}
+
+/// `php_tag_find`: whether `<a href="">` or `</a>`, read as `<a>`, is among the allowed.
+fn allowed_tag(tag: &[u8], allow: &[u8]) -> bool {
+    let mut name = Vec::with_capacity(tag.len() + 1);
+    let mut started = false;
+    for (at, &byte) in tag.iter().enumerate() {
+        let byte = byte.to_ascii_lowercase();
+        match byte {
+            b'<' => name.push(byte),
+            b'>' | 0 => break,
+            _ if byte.is_ascii_whitespace() || byte == 0x0B => {
+                if started {
+                    break;
+                }
+            }
+            _ => {
+                started = true;
+                let closing = byte == b'/'
+                    && (at.checked_sub(1).and_then(|back| tag.get(back)) == Some(&b'<')
+                        || tag.get(at + 1) == Some(&b'>'));
+                if !closing {
+                    name.push(byte);
+                }
+            }
+        }
+    }
+    name.push(b'>');
+
+    memchr::memmem::find(allow, &name).is_some()
+}
