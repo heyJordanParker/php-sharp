@@ -4219,6 +4219,59 @@ impl<'program> Front<'program, '_> {
 
     /// A `for … of` over a `List`, a `Set` or a `Map`: a loop over the elements, or the keys and values, as they stood
     /// when the loop began, which a write in it copies.
+    /// Declares each variable a loop takes its turn's values in, from `values`, which holds the key and the value of a
+    /// `Map`, or the one element of anything else.
+    fn bind(
+        &self,
+        body: &mut Body<'_>,
+        each: &ForOf<'_>,
+        mut values: Vec<(Type, mir::Expression)>,
+        turn: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        // A `Map`'s entry is a tuple of its key and value, and a loop that unpacks takes the elements of one.
+        let targets = match &each.target {
+            ForOfTarget::Value(target) => {
+                if let [(key, _), (value, _)] = values.as_slice() {
+                    let elements = [*key, *value];
+                    let entry = self.tuple(
+                        body,
+                        &elements,
+                        std::mem::take(&mut values).into_iter().map(|(_, value)| value).collect(),
+                    );
+                    values.push((tuple_type(elements.to_vec()), entry));
+                }
+                vec![target]
+            }
+            ForOfTarget::Unpack(target) => {
+                if let [(element, _)] = values.as_slice() {
+                    let element = *element;
+                    let Some(elements) = tuple_of(element).filter(|elements| elements.len() >= 2) else {
+                        return self.refuse(each.expression, "A loop that unpacks a value that is no tuple");
+                    };
+                    let held = body.temporary(element);
+                    turn.extend(
+                        std::mem::take(&mut values).into_iter().map(|(_, value)| mir::Statement::Set(held, value)),
+                    );
+                    values.extend([0, 1].map(|at| (elements[at], self.element(body, held, &elements, at))));
+                }
+                vec![&target.first, &target.second]
+            }
+        };
+        for (target, (element, value)) in targets.into_iter().zip(values) {
+            let kind = match target.hint {
+                Some(hint) => self.value_type(body, hint)?,
+                None => element,
+            };
+            if kind != element {
+                return self.refuse(each.expression, "A loop variable of another type than the elements");
+            }
+            // Each pass has a variable of its own, so a lambda keeps the one of its pass.
+            turn.push(self.declare(body, target.name.value, target.name.span.start.offset, element, value));
+        }
+
+        Ok(())
+    }
+
     fn each(
         &self,
         body: &mut Body<'_>,
@@ -4229,21 +4282,10 @@ impl<'program> Front<'program, '_> {
             return self.refuse(each.expression, "A loop with a label");
         }
         if let Some((element, source)) = self.iterable(body, each.expression)? {
-            let ForOfTarget::Value(target) = &each.target else {
-                return self.refuse(each.expression, "A loop that unpacks its elements");
-            };
-            let kind = match target.hint {
-                Some(hint) => self.value_type(body, hint)?,
-                None => element,
-            };
-            if kind != element {
-                return self.refuse(each.expression, "A loop variable of another type than the elements");
-            }
             body.scopes.push(HashMap::default());
             let held = body.temporary(Type::Async);
-            let value = mir::Expression::Current(held, element);
-            let item = self.declare(body, target.name.value, target.name.span.start.offset, element, value);
-            let mut turn = vec![item];
+            let mut turn = Vec::new();
+            self.bind(body, each, vec![(element, mir::Expression::Current(held, element))], &mut turn)?;
             turn.append(&mut self.statements(body, std::slice::from_ref(each.body))?);
             body.scopes.pop();
             written.append(&mut read_all(held, source, turn));
@@ -4301,46 +4343,7 @@ impl<'program> Front<'program, '_> {
             let found = stored(*read(map), held.clone(), key, value);
             values.push((value, found));
         }
-        // A `Map`'s entry is a tuple of its key and value, and a loop that unpacks takes the elements of one.
-        let targets = match &each.target {
-            ForOfTarget::Value(target) => {
-                if let [(key, _), (value, _)] = values.as_slice() {
-                    let elements = [*key, *value];
-                    let entry = self.tuple(
-                        body,
-                        &elements,
-                        std::mem::take(&mut values).into_iter().map(|(_, value)| value).collect(),
-                    );
-                    values.push((tuple_type(elements.to_vec()), entry));
-                }
-                vec![target]
-            }
-            ForOfTarget::Unpack(target) => {
-                if let [(element, _)] = values.as_slice() {
-                    let element = *element;
-                    let Some(elements) = tuple_of(element).filter(|elements| elements.len() >= 2) else {
-                        return self.refuse(each.expression, "A loop that unpacks a value that is no tuple");
-                    };
-                    let held = body.temporary(element);
-                    turn.extend(
-                        std::mem::take(&mut values).into_iter().map(|(_, value)| mir::Statement::Set(held, value)),
-                    );
-                    values.extend([0, 1].map(|at| (elements[at], self.element(body, held, &elements, at))));
-                }
-                vec![&target.first, &target.second]
-            }
-        };
-        for (target, (element, value)) in targets.into_iter().zip(values) {
-            let kind = match target.hint {
-                Some(hint) => self.value_type(body, hint)?,
-                None => element,
-            };
-            if kind != element {
-                return self.refuse(each.expression, "A loop variable of another type than the elements");
-            }
-            // Each pass has a variable of its own, so a lambda keeps the one of its pass.
-            turn.push(self.declare(body, target.name.value, target.name.span.start.offset, element, value));
-        }
+        self.bind(body, each, values, &mut turn)?;
         written.append(&mut before);
         written.push(mir::Statement::Set(index, mir::Expression::Int(0)));
         let condition = mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), Box::new(count));
@@ -5112,7 +5115,8 @@ impl<'program> Front<'program, '_> {
             return self.boxed(body, expression);
         }
         // An `Async` is its own object. A `List` and an object of a class that names `Iterable` give one.
-        if kind == Some(Type::Async) {
+        // The engine declares the loop of `HttpHeaders` an array, and the compiler writes it an `Iterable` already.
+        if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
             match self.value_of(body, expression) {
                 Some(Concrete::List(element)) => {
                     let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None) else {
@@ -6198,6 +6202,13 @@ impl<'program> Front<'program, '_> {
         if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
         {
+            if !names_global(object)
+                && let Some((function, parameters)) = self.headers_native(body, name.value)
+            {
+                let values = self.arguments(body, expression, arguments, &parameters, None, &[])?;
+
+                return Ok(mir::Expression::Call(function, values));
+            }
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())
             } else {
@@ -6877,6 +6888,91 @@ impl<'program> Front<'program, '_> {
             }
             _ => return self.refuse(expression, "`distinct` of a `List` of these values"),
         }))
+    }
+
+    /// The function the compiler writes for a native of `HttpHeaders` that throws or gives each header in turn, and
+    /// the types it takes.
+    fn headers_native(&self, body: &Body<'_>, name: &[u8]) -> Option<(mir::FunctionId, Vec<Type>)> {
+        let tables = body.tables;
+        let read = |local| mir::Expression::Local(mir::Local(local));
+        let runtime = |symbol, returns, values| mir::Expression::Runtime(symbol, returns, values);
+        let returned = |value| mir::Statement::Return(Some(value));
+
+        match name {
+            b"headers" => {
+                let map = Type::Table { text: true, values: mir::Element::Counted };
+                let refused = runtime("sharp_headers_refusal", Type::Text, vec![read(0)]);
+                let empty = mir::Expression::Text(Vec::new());
+                let holds =
+                    mir::Expression::Binary(mir::Binary::NotEqual, Type::Text, Box::new(read(1)), Box::new(empty));
+                let thrown = mir::Expression::Exception(mir::Exception::Argument, Box::new(read(1)));
+                let body = vec![
+                    mir::Statement::Set(mir::Local(1), refused),
+                    mir::Statement::If {
+                        condition: holds,
+                        then: vec![mir::Statement::Throw(thrown)],
+                        otherwise: Vec::new(),
+                    },
+                    returned(runtime("sharp_headers", Type::Mixed, vec![read(0)])),
+                ];
+
+                Some((tables.written("headers", 1, vec![map, Type::Text], Type::Mixed, body), vec![map]))
+            }
+            b"headerEntries" => {
+                let strings = Type::List(Type::Text.element());
+                let pair = [Type::Text, Type::Text];
+                let class = tables.add_class(b"tuple", pair.to_vec(), None);
+                let [names, values, index] = [0, 1, 2].map(mir::Local);
+                let at = |list| mir::Expression::Index(Box::new(read(list)), Box::new(read(2)), Type::Text);
+                let entry = mir::Expression::Initialize(
+                    Box::new(mir::Expression::Allocate(class)),
+                    class,
+                    vec![(0, at(names.0)), (1, at(values.0))],
+                );
+                let count = mir::Expression::Count(Box::new(read(names.0)));
+                let condition =
+                    mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(read(index.0)), Box::new(count));
+                let one = Box::new(mir::Expression::Int(1));
+                let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(read(index.0)), one);
+                let walk = vec![
+                    mir::Statement::Set(index, mir::Expression::Int(0)),
+                    mir::Statement::Loop {
+                        condition,
+                        body: vec![mir::Statement::Yield(entry)],
+                        step: vec![mir::Statement::Set(index, next)],
+                        test_first: true,
+                    },
+                ];
+                let walked = tables.number_function();
+                tables.write_function(
+                    walked,
+                    mir::Function {
+                        name: format!("headerEntries${}", walked.0).into_bytes(),
+                        parameters: 2,
+                        locals: vec![strings, strings, Type::Int],
+                        returns: None,
+                        asynchronous: false,
+                        yields: Some(tuple_type(pair.to_vec())),
+                        body: walk,
+                    },
+                );
+                let lists = vec![
+                    runtime("sharp_header_names", strings, vec![read(0)]),
+                    runtime("sharp_header_values", strings, vec![read(0)]),
+                ];
+                let body = vec![returned(mir::Expression::Call(walked, lists))];
+
+                Some((tables.written("headerEntries", 1, vec![Type::Mixed], Type::Async, body), vec![Type::Mixed]))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `expression` calls the native `name`.
+    fn calls_native(&self, expression: &Expression<'_>, name: &[u8]) -> bool {
+        matches!(expression.unparenthesized(), Expression::Call(Call::Method(call))
+            if self.names_internal(call.object)
+                && matches!(&call.method, ClassLikeMemberSelector::Identifier(method) if method.value == name))
     }
 
     /// Whether `expression` is `Internal`, the class of the natives.

@@ -1152,6 +1152,18 @@ impl Keyed {
         entries.listed[*place].as_ref().map(|entry| &entry.value)
     }
 
+    /// Each entry of a `Map<string, string>`, its value held once more.
+    pub(crate) fn strings(&self) -> impl Iterator<Item = (&Text, Text)> {
+        self.iter().filter_map(|(key, value)| match key {
+            Key::Text(name) => {
+                retain(*value);
+
+                ManuallyDrop::into_inner(held(*value)).map(|value| (name, Text(value)))
+            }
+            Key::Word(_) => None,
+        })
+    }
+
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
