@@ -127,3 +127,12 @@ of_two_strings! {
     sharp_str_ends_with string::str_ends_with,
     sharp_str_starts_with string::str_starts_with,
 }
+
+/// `Internal.processorCount`: the processors online, and 1 where the system cannot say.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_processor_count() -> i64 {
+    // SAFETY: the call reads only the name it is given.
+    let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+
+    i64::from(online).max(1)
+}

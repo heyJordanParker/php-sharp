@@ -1,5 +1,5 @@
-//! The PHP functions and constants `global.name` reaches: a function is a direct call of sharp/runtime's function, with
-//! the types the standard library declares, and a constant is its value.
+//! The functions and constants of PHP, which `global.name` reaches, and the natives of `Internal.name`: a function is a
+//! direct call of sharp/runtime's function, with the types the standard library declares, and a constant is its value.
 
 use crate::mir::Expression;
 use crate::mir::Type;
@@ -53,6 +53,14 @@ pub(crate) fn function(name: &[u8]) -> Option<Builtin> {
     };
 
     Some(Builtin { symbol, parameters, returns })
+}
+
+/// The function of `Internal.name`.
+pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
+    match name {
+        b"processorCount" => Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int }),
+        _ => None,
+    }
 }
 
 pub(crate) fn constant(name: &[u8]) -> Option<Expression> {

@@ -1213,7 +1213,8 @@ impl<'program> Front<'program, '_> {
                     });
                 }
                 Statement::Interface(_) => {}
-                Statement::Use(_) | Statement::Module(_) => {}
+                // An `extern` line states effects, which the checker reads.
+                Statement::Use(_) | Statement::Module(_) | Statement::Extern(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
             }
         }
@@ -4196,10 +4197,12 @@ impl<'program> Front<'program, '_> {
         let tables = body.tables;
         let safely = receiver.is_some();
         if let Some(object) = object
-            && names_global(object)
+            && (names_global(object) || self.names_internal(object))
         {
-            let Some(builtin) = builtins::function(name.value) else {
-                return self.refuse(expression, "A call of this PHP function");
+            let builtin =
+                if names_global(object) { builtins::function(name.value) } else { builtins::internal(name.value) };
+            let Some(builtin) = builtin else {
+                return self.refuse(expression, "A call of this PHP function or native");
             };
             let values = self.arguments(body, expression, arguments, builtin.parameters)?;
 
@@ -4443,6 +4446,13 @@ impl<'program> Front<'program, '_> {
             Some(returns) if !safely => self.narrowed(body, expression, returns, called),
             _ => called,
         })
+    }
+
+    /// Whether `expression` is `Internal`, the class of the natives.
+    fn names_internal(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::ConstantAccess(name)
+            if matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+                && self.checked.names().get(&name.name).eq_ignore_ascii_case(b"Sharp\\Internal"))
     }
 
     /// Calls the function value `callee` of the function type `kind`.
