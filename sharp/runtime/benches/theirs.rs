@@ -173,7 +173,19 @@ fn entry(format: &str) -> (u8, usize) {
     (code.as_bytes()[0], count)
 }
 
+fn json_cases() {
+    let record = r#"{"name":"Hello, PHP# world!","id":42,"tags":["a","b"],"ratio":0.5,"ok":true}"#;
+    for (size, text) in [("short", record.to_owned()), ("long", format!("[{}]", vec![record; 100].join(",")))] {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        answered!("json_encode", size, |v| v.unwrap().into_bytes(), serde_json::to_string(black_box(&value)));
+        case("json_decode", size, None, || serde_json::from_str::<serde_json::Value>(black_box(&text)));
+    }
+}
+
 fn main() {
+    json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
     let commas = "abcdefgh,".repeat(1000);

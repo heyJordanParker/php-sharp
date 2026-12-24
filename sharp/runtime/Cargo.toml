@@ -40,6 +40,7 @@ itoa = { workspace = true }
 libc = { workspace = true }
 memchr = { workspace = true }
 mimalloc = { workspace = true }
+ryu = { workspace = true }
 sha2 = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
@@ -55,6 +56,7 @@ indexmap = { workspace = true }
 pcre2 = "0.2"
 percent-encoding = "2.3"
 regex = { workspace = true }
+serde_json = { workspace = true }
 subtle = "2.6"
 url = "2.5"
 
