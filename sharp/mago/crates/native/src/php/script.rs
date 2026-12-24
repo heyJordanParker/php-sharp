@@ -111,6 +111,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
         slots: Vec::new(),
         made: HashSet::default(),
         closures: HashMap::default(),
+        named: HashSet::default(),
+        runs_text: false,
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
