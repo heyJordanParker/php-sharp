@@ -2,6 +2,7 @@
 
 use mago_allocator::LocalArena;
 use mago_database::file::FileId;
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::cst::Expression;
@@ -82,6 +83,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
         first: 1,
         slots: Vec::new(),
         made: HashSet::default(),
+        closures: HashMap::default(),
     };
     let mut body = Body::default();
     let mut written = Vec::new();
