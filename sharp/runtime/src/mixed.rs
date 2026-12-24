@@ -630,6 +630,13 @@ impl Array {
         self.0.iter().map(|(key, slot)| (key, Mixed::in_slot(slot)))
     }
 
+    pub(crate) fn listed(&self) -> Option<&[Mixed]> {
+        match self.store() {
+            Store::List(values) => Some(values),
+            Store::Table(_) => None,
+        }
+    }
+
     /// The key `$array[] =` takes next, which a sort keeps.
     pub(crate) fn next_key(&self) -> Option<i64> {
         match self.store() {
