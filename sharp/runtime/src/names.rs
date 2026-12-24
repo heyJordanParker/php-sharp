@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::value::Reference;
 use crate::value::Text;
@@ -101,13 +102,23 @@ struct Declaration {
     read: Read,
 }
 
+/// A method as it was declared, and who may call it.
+struct Method {
+    callable: Callable,
+    visibility: Visibility,
+    /// The class that declares it, as that class is named.
+    declared_by: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Class {
     /// The name as the class declares it.
     name: Vec<u8>,
+    /// The class it extends, or nothing.
+    parent: Vec<u8>,
     fields: Vec<Declaration>,
     make: Option<Callable>,
-    methods: HashMap<Vec<u8>, Callable>,
+    methods: HashMap<Vec<u8>, Method>,
 }
 
 #[derive(Default)]
@@ -134,13 +145,14 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
     names.functions.insert(folded(name), Callable { call, context });
 }
 
-/// Declares a class, whose objects hold `table`, and which `make` makes objects of.
-pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, context: *const c_void) {
+/// Declares a class, whose objects hold `table`, which `make` makes objects of, and which extends `parent`, or nothing.
+pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, context: *const c_void, parent: &[u8]) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
     let held = names.classes.entry(key).or_default();
     held.name = name.to_vec();
+    held.parent = folded(parent);
     held.make = make.map(|call| Callable { call, context });
 }
 
@@ -149,12 +161,14 @@ pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, cont
 /// # Panics
 ///
 /// Panics past four billion declarations.
-pub fn declare_interpreted(name: &[u8]) -> u32 {
+pub fn declare_interpreted(name: &[u8], parent: &[u8]) -> u32 {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
     names.interpreted.push(key.clone());
-    names.classes.entry(key).or_default().name = name.to_vec();
+    let held = names.classes.entry(key).or_default();
+    held.name = name.to_vec();
+    held.parent = folded(parent);
 
     declared
 }
@@ -165,11 +179,19 @@ pub fn declare_maker(class: &[u8], make: Call, context: *const c_void) {
     names.classes.entry(folded(class)).or_default().make = Some(Callable { call: make, context });
 }
 
-/// Declares a method of a class, static or not.
-pub fn declare_method(class: &[u8], method: &[u8], call: Call, context: *const c_void) {
+/// Declares a method of a class, static or not, which `declared_by` declares.
+pub fn declare_method(
+    class: &[u8],
+    method: &[u8],
+    call: Call,
+    context: *const c_void,
+    visibility: Visibility,
+    declared_by: &[u8],
+) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let held = names.classes.entry(folded(class)).or_default();
-    held.methods.insert(folded(method), Callable { call, context });
+    let callable = Callable { call, context };
+    held.methods.insert(folded(method), Method { callable, visibility, declared_by: declared_by.to_vec() });
 }
 
 /// Declares the properties of a declared class, in PHP's order.
@@ -222,6 +244,106 @@ fn run(callable: Callable, arguments: &[Words]) -> Words {
     unsafe { (callable.call)(callable.context, arguments.as_ptr(), arguments.len()) }
 }
 
+/// What a call of a method by name runs.
+enum Found {
+    Method(Callable),
+    /// The class's `__call` or `__callStatic`, which takes the name and the arguments.
+    Magic(Callable),
+    /// Why PHP calls nothing.
+    Refused(String),
+}
+
+impl Names {
+    /// Whether the class is the ancestor or extends it. Both names are folded.
+    fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
+        let mut at = class;
+        while at != ancestor {
+            match self.classes.get(at) {
+                Some(held) if !held.parent.is_empty() => at = &held.parent,
+                _ => return false,
+            }
+        }
+
+        true
+    }
+
+    /// The highest class above `class` that has the method for classes below it, which a protected call is checked
+    /// against.
+    fn first_declaring<'names>(&'names self, class: &'names [u8], method: &[u8]) -> &'names [u8] {
+        let mut at = class;
+        while let Some(parent) = self.classes.get(at).map(|held| held.parent.as_slice()) {
+            let inherited = self.classes.get(parent).and_then(|held| held.methods.get(method));
+            if inherited.is_none_or(|held| held.visibility == Visibility::Private) {
+                break;
+            }
+            at = parent;
+        }
+
+        at
+    }
+
+    /// What a call of `method` on the class of the folded name `key` runs, from code of the class `from`, or of no
+    /// class.
+    fn method(&self, key: &[u8], method: &[u8], from: &[u8], magic: &[u8]) -> Found {
+        let (wanted, from_key) = (folded(method), folded(from));
+        // The calling class's own private method goes before what a class below it declares under the name.
+        let own = self
+            .classes
+            .get(&from_key)
+            .and_then(|held| held.methods.get(&wanted))
+            .filter(|held| held.visibility == Visibility::Private && folded(&held.declared_by) == from_key);
+        if let Some(own) = own
+            && self.descends(key, &from_key)
+        {
+            return Found::Method(own.callable);
+        }
+        let class = self.classes.get(key);
+        let found = class.and_then(|held| held.methods.get(&wanted));
+        if let Some(found) = found {
+            let declaring = folded(&found.declared_by);
+            let reached = match found.visibility {
+                Visibility::Public => true,
+                Visibility::Private => from_key == declaring,
+                Visibility::Protected => {
+                    let first = self.first_declaring(&declaring, &wanted);
+                    !from_key.is_empty() && (self.descends(&from_key, first) || self.descends(first, &from_key))
+                }
+            };
+            if reached {
+                return Found::Method(found.callable);
+            }
+        }
+        if let Some(magic) = class.and_then(|held| held.methods.get(magic)) {
+            return Found::Magic(magic.callable);
+        }
+        let name = class.map_or(key, |held| held.name.as_slice());
+        let called = format!("{}::{}()", String::from_utf8_lossy(name), String::from_utf8_lossy(method));
+        let Some(found) = found else {
+            return Found::Refused(format!("Call to undefined method {called}"));
+        };
+        let visibility = if found.visibility == Visibility::Private { "private" } else { "protected" };
+        let scope = if from.is_empty() {
+            "global scope".to_owned()
+        } else {
+            format!("scope {}", String::from_utf8_lossy(from))
+        };
+
+        Found::Refused(format!("Call to {visibility} method {called} from {scope}"))
+    }
+}
+
+/// The words `__call` takes after the object: the method's name, and the arguments as an array, which holds what the
+/// caller gave.
+fn magic_arguments(method: &[u8], arguments: &[Words]) -> [Words; 2] {
+    let mut held = Array::new();
+    for argument in arguments {
+        // SAFETY: the caller gives one holder of each.
+        held.push(unsafe { argument.take() });
+    }
+
+    [Words::new(Mixed::String(Text::new(method.to_vec()))), Words::new(Mixed::Array(held))]
+}
+
 fn missing(what: &str, name: &[u8]) -> ! {
     panic!("Call to undefined {what} {}()", String::from_utf8_lossy(name))
 }
@@ -237,17 +359,21 @@ pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
     run(found.unwrap_or_else(|| missing("function", name)), arguments)
 }
 
-/// Calls the static method of the class.
+/// Calls the static method of the class from code of the class `from`, or of no class.
 ///
 /// # Panics
 ///
-/// Panics where no class has the name, or it has no such method.
-pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words]) -> Words {
+/// Panics where no class has the name, or it has no such method the caller reaches, nor `__callStatic`.
+pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let found = names.classes.get(&folded(class)).and_then(|class| class.methods.get(&folded(method))).copied();
+    let found = names.method(&folded(class), method, from, b"__callstatic");
     drop(names);
 
-    run(found.unwrap_or_else(|| missing("method", &[class, b"::", method].concat())), arguments)
+    match found {
+        Found::Method(callable) => run(callable, arguments),
+        Found::Magic(callable) => run(callable, &magic_arguments(method, arguments)),
+        Found::Refused(why) => panic!("{why}"),
+    }
 }
 
 /// Makes an object of the class.
@@ -262,31 +388,42 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
     run(found.unwrap_or_else(|| missing("class", class)), arguments)
 }
 
-/// Calls the method of the class of the object, the first argument.
+/// Calls the method of the class of the object, the first argument, from code of the class `from`, or of no class.
 ///
 /// # Panics
 ///
-/// Panics where the first argument is no object of a declared class, or its class has no such method.
-pub fn call_method(method: &[u8], arguments: &[Words]) -> Words {
-    let object = arguments.first().filter(|first| first.tag == crate::mixed::OBJECT);
-    let interpreted = object.and_then(|object| {
-        let slot = [object.word, object.tag];
-        match &*crate::mixed::borrowed(&slot) {
-            Mixed::Object(object) => object.declared(),
-            _ => None,
-        }
-    });
-    let table = object.map(|object| table(object.word as *const c_void));
+/// Panics where the first argument is no object of a declared class, or its class has no such method the caller reaches,
+/// nor `__call`.
+pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
+    let Some((object, rest)) = arguments.split_first().filter(|(first, _)| first.tag == crate::mixed::OBJECT) else {
+        missing("method", method);
+    };
+    let slot = [object.word, object.tag];
+    let interpreted = match &*crate::mixed::borrowed(&slot) {
+        Mixed::Object(object) => object.declared(),
+        _ => None,
+    };
+    let table = table(object.word as *const c_void);
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let class = match interpreted {
         Some(declared) => names.interpreted.get(declared as usize),
-        None => table.and_then(|table| names.tables.get(&table)),
+        None => names.tables.get(&table),
     };
-    let class = class.and_then(|class| names.classes.get(class));
-    let found = class.and_then(|class| class.methods.get(&folded(method))).copied();
+    let Some(class) = class else {
+        missing("method", method);
+    };
+    let found = names.method(class, method, from, b"__call");
     drop(names);
 
-    run(found.unwrap_or_else(|| missing("method", method)), arguments)
+    match found {
+        Found::Method(callable) => run(callable, arguments),
+        Found::Magic(callable) => {
+            let [name, held] = magic_arguments(method, rest);
+
+            run(callable, &[*object, name, held])
+        }
+        Found::Refused(why) => panic!("{why}"),
+    }
 }
 
 /// Calls the function of the name with values the caller gives up, and takes its result.
@@ -308,11 +445,11 @@ pub fn invoke_function(name: &[u8], arguments: Vec<Mixed>) -> Mixed {
 ///
 /// As `call_static`.
 #[must_use]
-pub fn invoke_static(class: &[u8], method: &[u8], arguments: Vec<Mixed>) -> Mixed {
+pub fn invoke_static(class: &[u8], method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed {
     let words: Vec<_> = arguments.into_iter().map(Words::new).collect();
 
     // SAFETY: a declared method gives one holder of its result.
-    unsafe { call_static(class, method, &words).take() }
+    unsafe { call_static(class, method, &words, from).take() }
 }
 
 /// Calls the method of the object, the first of values the caller gives up, and takes its result.
@@ -321,11 +458,11 @@ pub fn invoke_static(class: &[u8], method: &[u8], arguments: Vec<Mixed>) -> Mixe
 ///
 /// As `call_method`.
 #[must_use]
-pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>) -> Mixed {
+pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed {
     let words: Vec<_> = arguments.into_iter().map(Words::new).collect();
 
     // SAFETY: a declared method gives one holder of its result.
-    unsafe { call_method(method, &words).take() }
+    unsafe { call_method(method, &words, from).take() }
 }
 
 /// Makes an object of the class with values the caller gives up.
@@ -371,15 +508,30 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_declare_class(name: Text, table: *const c_void, make: Option<Call>, context: *const c_void) {
-    declare_class(&std::mem::ManuallyDrop::new(name), table, make, context);
+pub extern "C" fn sharp_declare_class(
+    name: Text,
+    table: *const c_void,
+    make: Option<Call>,
+    context: *const c_void,
+    parent: Text,
+) {
+    let (name, parent) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(parent));
+
+    declare_class(&name, table, make, context, &parent);
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_declare_method(class: Text, method: Text, call: Call, context: *const c_void) {
+pub extern "C" fn sharp_declare_method(
+    class: Text,
+    method: Text,
+    call: Call,
+    context: *const c_void,
+    visibility: Visibility,
+    declared_by: Text,
+) {
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
 
-    declare_method(&class, &method, call, context);
+    declare_method(&class, &method, call, context, visibility, &std::mem::ManuallyDrop::new(declared_by));
 }
 
 /// # Safety
@@ -409,20 +561,29 @@ pub unsafe extern "C" fn sharp_call_function(name: Text, arguments: *const Words
 ///
 /// `arguments` points at `count` values, the object first.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_call_method(name: Text, arguments: *const Words, count: usize) -> Words {
+pub unsafe extern "C" fn sharp_call_method(name: Text, arguments: *const Words, count: usize, from: Text) -> Words {
+    let (name, from) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(from));
+
     // SAFETY: the caller's contract above.
-    call_method(&std::mem::ManuallyDrop::new(name), unsafe { given(arguments, count) })
+    call_method(&name, unsafe { given(arguments, count) }, &from)
 }
 
 /// # Safety
 ///
 /// `arguments` points at `count` values.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_call_static(class: Text, method: Text, arguments: *const Words, count: usize) -> Words {
+pub unsafe extern "C" fn sharp_call_static(
+    class: Text,
+    method: Text,
+    arguments: *const Words,
+    count: usize,
+    from: Text,
+) -> Words {
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
+    let from = std::mem::ManuallyDrop::new(from);
 
     // SAFETY: the caller's contract above.
-    call_static(&class, &method, unsafe { given(arguments, count) })
+    call_static(&class, &method, unsafe { given(arguments, count) }, &from)
 }
 
 /// # Safety

@@ -63,6 +63,7 @@ mod closures;
 mod scope;
 mod script;
 
+pub use script::Declaring;
 pub use script::Script;
 pub use script::lower_file;
 pub use script::lower_script;
@@ -551,7 +552,19 @@ impl<'program> Front<'program> {
                     let cases = vec![starts.clone()];
                     let properties = Vec::new();
                     let (exception, cyclic, inherited) = (None, false, Vec::new());
-                    return mir::Class { name, fields, methods, cases, exception, cyclic, properties, inherited };
+                    let (parent, restricted) = (Vec::new(), Vec::new());
+                    return mir::Class {
+                        name,
+                        fields,
+                        methods,
+                        cases,
+                        exception,
+                        cyclic,
+                        properties,
+                        inherited,
+                        parent,
+                        restricted,
+                    };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
                 let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
@@ -572,11 +585,44 @@ impl<'program> Front<'program> {
 
                 let inherited = used.inherited.clone();
 
-                mir::Class { name, fields, methods, cases, exception, cyclic, properties, inherited }
+                let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
+                let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
+                let restricted = self.restricted(used.declared);
+
+                mir::Class {
+                    name,
+                    fields,
+                    methods,
+                    cases,
+                    exception,
+                    cyclic,
+                    properties,
+                    inherited,
+                    parent,
+                    restricted,
+                }
             })
             .collect();
 
         Ok((classes, functions))
+    }
+
+    /// Each method function written for the class or one above it that not every code may call.
+    fn restricted(&self, declared: usize) -> Vec<(mir::FunctionId, u8)> {
+        let classes = self.closure(declared);
+        let written = self.called.iter().enumerate().filter(|(_, (class, _))| classes.contains(class));
+        written
+            .filter_map(|(place, (class, name))| {
+                let modifiers = &self.find_method(*class, name)?.modifiers;
+                let visibility = modifiers.iter().find_map(|modifier| match modifier {
+                    Modifier::Private(_) => Some(2),
+                    Modifier::Protected(_) => Some(1),
+                    _ => None,
+                })?;
+
+                Some((mir::FunctionId(self.first + place), visibility))
+            })
+            .collect()
     }
 
     /// Has every method a call by name can reach written, of each class that is used.
