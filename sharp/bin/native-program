@@ -88,7 +88,7 @@ echo "The native program of the standard library ran as expected."
 
 # A native of `Internal` is sharp/runtime's function. Only the standard library names `Internal`, so a project of its
 # package name calls it, and reads the count from the error an index of that count throws.
-"$sharp" new console ../natives
+(cd .. && "$sharp" new console natives)
 /usr/bin/sed 's|^name = .*|name = "heyjordanparker/php-sharp-composer"|' ../natives/sharp.toml > natives.toml
 mv natives.toml ../natives/sharp.toml
 cat > ../natives/app/Commands.sharp <<'SHARP'
