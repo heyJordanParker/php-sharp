@@ -590,12 +590,50 @@ impl Array {
         }
     }
 
+    /// The array of entries whose keys all differ, made at its whole size.
+    pub(crate) fn distinct(entries: Vec<(Key, Mixed)>) -> Self {
+        if entries.iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
+            return Self::from(entries.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
+        }
+        let mut table = Keyed::of_mixed();
+        table.fill(entries.into_iter().map(|(key, value)| (key, value.into_slot())));
+
+        Self(Reference::new(Store::Table(table)))
+    }
+
+    /// The entries of a list of at most 64 values whose bit of `picked` is set, under their own keys.
+    pub(crate) fn picked(values: &[Mixed], mut picked: u64) -> Self {
+        let count = picked.count_ones() as usize;
+        // The first `count` of them are a list still.
+        if picked.checked_shr(count as u32).unwrap_or(0) == 0 {
+            return Self::from(values[..count].to_vec());
+        }
+        let mut table = Keyed::of_mixed();
+        table.fill(std::iter::repeat_n((), count).map(|()| {
+            let at = picked.trailing_zeros() as usize;
+            picked &= picked - 1;
+
+            (Key::Word(at as i64), values[at].clone().into_slot())
+        }));
+
+        Self(Reference::new(Store::Table(table)))
+    }
+
     /// Whether an entry is under `key`, which reads no value.
     pub(crate) fn holds(&self, key: &Key) -> bool {
         match (self.store(), key) {
             (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
             (Store::List(_), Key::Text(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some(),
+        }
+    }
+
+    /// [`Array::get`], for a key read out of one array after another, whose place `place` keeps.
+    #[inline]
+    pub(crate) fn get_near(&self, key: &Key, place: &mut usize) -> Option<Mixed> {
+        match self.store() {
+            Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
+            Store::List(_) => self.get(key),
         }
     }
 
