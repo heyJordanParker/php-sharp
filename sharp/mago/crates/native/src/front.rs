@@ -435,7 +435,7 @@ pub struct Declared {
     is_interface: bool,
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
-    cases: Vec<(Vec<u8>, Option<i64>)>,
+    cases: Vec<(Vec<u8>, Option<mir::CaseValue>)>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
     constants: Vec<(Vec<u8>, f64)>,
 }
@@ -739,7 +739,7 @@ impl Tables {
             let cases = if made {
                 Vec::new()
             } else {
-                template.cases.iter().map(|(_, value)| value.iter().copied().collect()).collect()
+                template.cases.iter().map(|(_, value)| value.iter().cloned().collect()).collect()
             };
             let mut layout = mir::Class {
                 name: template.name.clone(),
@@ -782,7 +782,7 @@ impl Tables {
                     let taken = signature(method, arguments, function).ok_or_else(|| unknown(&method.name))?;
                     if method.name == CONSTRUCTOR {
                         constructor = Some(function);
-                        if let (true, [(_, Some(tag))]) = (made, template.cases.as_slice()) {
+                        if let (true, [(_, Some(mir::CaseValue::Int(tag)))]) = (made, template.cases.as_slice()) {
                             equality_functions.push((function, carry(id, &template.name, *tag, &taken.parameters)));
                         }
                     }
@@ -2567,7 +2567,8 @@ impl<'program> Front<'program, '_> {
         match class.backing {
             Some(_) if backed_struct => {}
             Some(Hint::Integer(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Int))),
-            Some(hint) => return self.refuse(hint, "An enum backed by other than `int`"),
+            Some(Hint::String(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Text))),
+            Some(hint) => return self.refuse(hint, "An enum backed by other than `int` or `string`"),
             None => {}
         }
         let union = carries_data(class);
@@ -2718,7 +2719,7 @@ impl<'program> Front<'program, '_> {
             let mut cases = Vec::new();
             let name = match &case.item {
                 EnumCaseItem::Unit(item) => {
-                    cases.push((item.name.value.to_vec(), Some(tag)));
+                    cases.push((item.name.value.to_vec(), Some(mir::CaseValue::Int(tag))));
                     item.name.value
                 }
                 EnumCaseItem::Data(item) => {
@@ -2728,7 +2729,7 @@ impl<'program> Front<'program, '_> {
                         fields.push((variable_name(parameter.variable.name), written.clone()));
                         parameters.push(written);
                     }
-                    cases.push((item.name.value.to_vec(), Some(tag)));
+                    cases.push((item.name.value.to_vec(), Some(mir::CaseValue::Int(tag))));
                     methods.push(DeclaredMethod {
                         name: CONSTRUCTOR.to_vec(),
                         type_parameters: Vec::new(),
@@ -2774,7 +2775,7 @@ impl<'program> Front<'program, '_> {
         Ok(declared)
     }
 
-    fn case_declared(&self, case: &EnumCase<'_>) -> Result<(Vec<u8>, Option<i64>), Unsupported> {
+    fn case_declared(&self, case: &EnumCase<'_>) -> Result<(Vec<u8>, Option<mir::CaseValue>), Unsupported> {
         if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
             return self.refuse(case, "A case of a machine");
         }
@@ -2787,6 +2788,11 @@ impl<'program> Front<'program, '_> {
                     }
                     value => (false, value),
                 };
+                if let Expression::Literal(Literal::String(text)) = value
+                    && let Some(text) = text.value
+                {
+                    return Ok((item.name.value.to_vec(), Some(mir::CaseValue::Text(text.to_vec()))));
+                }
                 let value = match value {
                     Expression::Literal(Literal::Integer(integer)) => {
                         integer.value.and_then(|value| i64::try_from(value).ok())
@@ -2794,8 +2800,12 @@ impl<'program> Front<'program, '_> {
                     _ => None,
                 };
                 match value {
-                    Some(value) => Ok((item.name.value.to_vec(), Some(if negated { -value } else { value }))),
-                    None => self.refuse(case, "A case whose value is no `int` literal"),
+                    Some(value) => {
+                        let value = if negated { -value } else { value };
+
+                        Ok((item.name.value.to_vec(), Some(mir::CaseValue::Int(value))))
+                    }
+                    None => self.refuse(case, "A case whose value is no `int` or `string` literal"),
                 }
             }
             EnumCaseItem::Data(_) => self.refuse(case, "A case that carries data"),
@@ -5094,7 +5104,7 @@ impl<'program> Front<'program, '_> {
                 let Some((template, class)) = case else {
                     return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
                 };
-                let Some((_, Some(tag))) = template.cases.first() else {
+                let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
                     return self.refuse(subject, "A pattern of a whole enum");
                 };
                 let mut test = is_case(held, class.id, *tag);
@@ -5195,9 +5205,11 @@ impl<'program> Front<'program, '_> {
         }
         let class = self.checked.names().get(&name.name).to_ascii_lowercase();
         let (class, template) = self.data_case(body, subject, &class, case.value)?;
-        let (_, tag) = template.cases.first()?;
+        let Some((_, Some(mir::CaseValue::Int(tag)))) = template.cases.first() else {
+            return None;
+        };
 
-        Some((class.id, (*tag)?))
+        Some((class.id, *tag))
     }
 
     /// A new `Map` or `Set` of the literal's entries.
