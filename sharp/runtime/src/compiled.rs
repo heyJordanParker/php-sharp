@@ -349,6 +349,21 @@ pub extern "C" fn sharp_mixed_operator(
     *out = self::operator(operator, &one, &two).into_slot();
 }
 
+/// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
+#[must_use]
+pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
+    let zero = match operator {
+        3 => float(&number(two)) == 0.0,
+        4 => match number(two) {
+            Number::Int(value) => value == 0,
+            Number::Float(value) => value as i64 == 0,
+        },
+        _ => false,
+    };
+
+    zero.then_some(operator == 4)
+}
+
 /// PHP's operator on two values, which `operator` numbers as compiled code does.
 #[must_use]
 pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
