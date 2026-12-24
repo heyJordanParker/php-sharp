@@ -632,7 +632,7 @@ public class Rule
     let built = analyze_with_cache(root, tempfile::tempdir().unwrap().path());
 
     assert!(!built.status.success(), "{}", printed(&built));
-    assert!(printed(&built).contains("app/Audience.sharp:8:"), "{}", printed(&built));
+    assert!(printed(&built).contains("Invalid return type for method `Audience.wrong`"), "{}", printed(&built));
     let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
     assert_eq!(log, "yes no no no\n", "{}", printed(&built));
 }
