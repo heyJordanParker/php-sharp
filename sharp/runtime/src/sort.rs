@@ -115,7 +115,7 @@ fn renumber(array: &mut Array, compare: impl FnMut(&Mixed, &Mixed) -> Ordering) 
         Some(values) => sorted(values.iter().cloned(), compare).into_iter().map(|(_, value)| value).collect(),
         None => sorted(array.iter().map(|(_, value)| value), compare).into_iter().map(|(_, value)| value).collect(),
     };
-    *array = if values.is_empty() { Array::emptied() } else { Array::from(values) };
+    drop(std::mem::replace(array, if values.is_empty() { Array::emptied() } else { Array::from(values) }));
 }
 
 /// Sorts the entries under their own keys.
@@ -128,7 +128,7 @@ fn reorder(array: &mut Array, compare: impl FnMut(&Entry, &Entry) -> Ordering) {
     if let Some(next) = next {
         reordered.keep_next_key(next);
     }
-    *array = reordered;
+    drop(std::mem::replace(array, reordered));
 }
 
 /// How two values compare under `flags`.
