@@ -357,6 +357,12 @@ pub fn is_finite(value: f64) -> bool {
     value.is_finite()
 }
 
+/// PHP's `is_infinite`.
+#[must_use]
+pub fn is_infinite(value: f64) -> bool {
+    value.is_infinite()
+}
+
 /// PHP's `max` of an array of ints.
 ///
 /// # Errors

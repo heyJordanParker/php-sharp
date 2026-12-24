@@ -37,6 +37,7 @@ crc-fast = "1"
 foldhash = { workspace = true }
 itoa = { workspace = true }
 libc = { workspace = true }
+md-5 = { workspace = true }
 memchr = { workspace = true }
 mimalloc = { workspace = true }
 ryu = { workspace = true }
