@@ -2696,12 +2696,11 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
-                    if !is_static_property(property) {
-                        fields.push(field);
-                    } else if type_parameters.is_empty() {
+                    // Each set of type arguments has a class of its own, and so statics of its own.
+                    if is_static_property(property) {
                         statics.push(field);
                     } else {
-                        return self.refuse(property, "A static field of a generic class");
+                        fields.push(field);
                     }
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
