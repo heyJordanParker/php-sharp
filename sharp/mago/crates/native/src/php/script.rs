@@ -49,15 +49,12 @@ pub struct Script {
 }
 
 /// The words PHP reads as tokens of their own, which its `ParseError` calls no identifier.
-const RESERVED: [&str; 72] = [
-    "abstract", "and", "array", "as", "break", "callable", "case", "catch", "class", "clone", "const", "continue",
-    "declare", "default", "die", "do", "echo", "else", "elseif", "empty", "enddeclare", "endfor", "endforeach",
-    "endif", "endswitch", "endwhile", "eval", "exit", "extends", "final", "finally", "fn", "for", "foreach",
-    "function", "global", "goto", "if", "implements", "include", "include_once", "instanceof", "insteadof",
-    "interface", "isset", "list", "match", "namespace", "new", "or", "print", "private", "protected", "public",
-    "readonly", "require", "require_once", "return", "static", "switch", "throw", "trait", "try", "unset", "use",
-    "var", "while", "xor", "yield", "__halt_compiler", "__class__", "__dir__",
-];
+const RESERVED: &str = "abstract and array as break callable case catch class clone const continue declare default die do \
+    echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile eval exit extends \
+    final finally fn for foreach function global goto if implements include include_once instanceof \
+    insteadof interface isset list match namespace new or print private protected public readonly \
+    require require_once return static switch throw trait try unset use var while xor yield \
+    __halt_compiler __class__ __dir__";
 
 /// The message of PHP's `ParseError` for a source that does not parse, as far as the token it did not expect. PHP also
 /// says for some tokens which ones it expected.
@@ -76,7 +73,9 @@ pub fn parse_error(file: &str, source: &[u8]) -> Option<String> {
         '0'..='9' => format!("integer \"{token}\""),
         '\'' => format!("single-quoted string \"{}\"", token.trim_matches('\'')),
         '"' => format!("double-quoted string \"{}\"", token.trim_matches('"')),
-        _ if (first.is_alphabetic() || first == '_') && !RESERVED.contains(&token.to_ascii_lowercase().as_str()) => {
+        _ if (first.is_alphabetic() || first == '_')
+            && !RESERVED.split_whitespace().any(|word| token.eq_ignore_ascii_case(word)) =>
+        {
             format!("identifier \"{token}\"")
         }
         _ => format!("token \"{token}\""),
