@@ -1498,6 +1498,10 @@ function native_entry(array $file, array $claims): ?array
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
         static function (array $m) use ($claims): string {
             $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            // PHP# code names none of these classes of the engine's, so Throwable catches them.
+            if (in_array($class, ['Error', 'ArithmeticError', 'TypeError', 'ArgumentCountError'], true)) {
+                $class = 'Throwable';
+            }
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
