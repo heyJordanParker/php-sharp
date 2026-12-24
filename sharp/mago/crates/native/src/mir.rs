@@ -342,6 +342,8 @@ pub enum Expression {
     Call(FunctionId, Vec<Expression>),
     /// Calls sharp/runtime's function of the symbol, which gives a value of the type.
     Runtime(&'static str, Type, Vec<Expression>),
+    /// As `Runtime`, for a function that takes the holder of each argument, where `Runtime`'s only reads them.
+    Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.
     Throw(Box<Expression>, Type),
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
