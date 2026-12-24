@@ -3281,6 +3281,14 @@ impl<'program> Front<'program, '_> {
         if held.is_maybe() && !self.may_be_null(body, expression) {
             return mir::Expression::Unwrap(Box::new(written));
         }
+        // An `Any` the checker proved is of one type is read as that type.
+        if held == Type::Mixed
+            && let Some(found @ (Concrete::Value(_) | Concrete::Object(_))) =
+                Self::concrete(self.checked.types().expression_type(expression), body.arguments)
+            && found.kind() != Type::Mixed
+        {
+            return mir::Expression::Unboxed(found.kind(), Box::new(written));
+        }
 
         written
     }
@@ -4238,6 +4246,17 @@ impl<'program> Front<'program, '_> {
                 }
                 _ => return self.refuse(expression, "A `typeof` of other than a class without type arguments"),
             },
+            Expression::Is(test) => {
+                let Some(value) = self.raw(body, test.value)? else {
+                    return self.refuse(expression, "An `is` of other than an `Any`");
+                };
+                let held = body.temporary(Type::Mixed);
+                let tested = self.pattern(body, held, test.value, test.pattern)?;
+                let assigned = mir::Expression::Assign(held, Box::new(value));
+
+                mir::Expression::Then(Box::new(assigned), Box::new(tested))
+            }
+            Expression::As(converted) => self.converted(body, converted.value, converted.hint)?,
             Expression::Literal(Literal::String(text)) => match text.value {
                 Some(value) => mir::Expression::Text(value.to_vec()),
                 None => return self.refuse(expression, "A string with no value"),
@@ -4617,11 +4636,15 @@ impl<'program> Front<'program, '_> {
         found: &'arm PatternMatch<'arm>,
     ) -> Result<(mir::Local, mir::Expression, Vec<(Tested<'arm>, &'arm PatternMatchArmBody<'arm>)>, bool), Unsupported>
     {
-        if self.may_be_null(body, found.expression) {
-            return self.refuse(found.expression, "A `match` on a value that may be null");
-        }
-        let value = self.expression(body, found.expression)?;
-        let held = body.temporary(self.type_of(body, found.expression)?);
+        // An `Any` may hold null, which its arms take as any other value.
+        let (value, kind) = match self.raw(body, found.expression)? {
+            Some(value) => (value, Type::Mixed),
+            None if self.may_be_null(body, found.expression) => {
+                return self.refuse(found.expression, "A `match` on a value that may be null");
+            }
+            None => (self.expression(body, found.expression)?, self.type_of(body, found.expression)?),
+        };
+        let held = body.temporary(kind);
         let mut arms = Vec::new();
         let mut default = None;
         for arm in &found.arms {
@@ -4673,6 +4696,9 @@ impl<'program> Front<'program, '_> {
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let kind = body.locals[held.0];
+        if kind == Type::Mixed && !matches!(pattern, Pattern::Parenthesized(_) | Pattern::Not(_) | Pattern::Binary(_)) {
+            return self.any_pattern(body, held, subject, pattern);
+        }
         Ok(match pattern {
             Pattern::Parenthesized(inner) => self.pattern(body, held, subject, inner.pattern)?,
             Pattern::Not(not) => {
