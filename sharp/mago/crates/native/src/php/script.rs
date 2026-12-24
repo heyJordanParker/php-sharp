@@ -6,6 +6,8 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassConstantAccess;
+use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -94,6 +96,8 @@ pub struct Declaring {
     pub function: mir::FunctionId,
     /// Who may call it, as `sharp/runtime`'s visibility numbers it.
     pub visibility: u8,
+    /// Whether it takes its object first.
+    pub instance: bool,
     /// The class that declares it, by its full name.
     pub declared_by: Vec<u8>,
 }
@@ -257,6 +261,7 @@ impl Front<'_> {
                     name: name.to_vec(),
                     function: self.function_of(holder, name),
                     visibility: visibility.unwrap_or(0),
+                    instance: !held.modifiers.iter().any(Modifier::is_static),
                     declared_by: self.classes[holder].full.to_vec(),
                 });
             }
@@ -272,6 +277,12 @@ impl Front<'_> {
         body: &mut Body,
         new: &Instantiation<'_>,
     ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
+        if let Some(word) = self.scope_word(new.class) {
+            let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+            let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+
+            return self.named_call(body, "sharp_new", &[word], &arguments).map(Some);
+        }
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
         };
@@ -393,6 +404,32 @@ impl Front<'_> {
         Ok(Some((mir::Expression::Call(id, passed), mir::Type::Mixed)))
     }
 
+    /// The word a script's own statements name the class of the code that runs them by.
+    fn scope_word(&self, class: &Expression<'_>) -> Option<&'static [u8]> {
+        if !self.script || !self.classes[self.class].name.is_empty() {
+            return None;
+        }
+        match class {
+            Expression::Self_(_) => Some(b"self"),
+            Expression::Static(_) => Some(b"static"),
+            Expression::Parent(_) => Some(b"parent"),
+            _ => None,
+        }
+    }
+
+    /// A script's `self::class` and the like, which name a class only while it runs.
+    pub(super) fn scope_class(&self, access: &ClassConstantAccess<'_>) -> Option<mir::Expression> {
+        let word = self.scope_word(access.class)?;
+        let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
+            return None;
+        };
+        let word = mir::Expression::Text(word.to_vec());
+
+        name.value
+            .eq_ignore_ascii_case(b"class")
+            .then(|| mir::Expression::Runtime("sharp_class_name", mir::Type::Mixed, vec![word]))
+    }
+
     /// A script's call of a static method on a class it does not declare.
     pub(super) fn foreign_static(
         &mut self,
@@ -402,6 +439,15 @@ impl Front<'_> {
         let Expression::Call(Call::StaticMethod(call)) = expression else {
             return Ok(None);
         };
+        if let (Some(word), ClassLikeMemberSelector::Identifier(method)) = (self.scope_word(call.class), &call.method) {
+            let mut passed = vec![mir::Expression::Text(word.to_vec()), mir::Expression::Text(method.value.to_vec())];
+            for argument in call.argument_list.arguments.iter() {
+                passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
+            }
+            let called = mir::Expression::Runtime("sharp_call_scoped", mir::Type::Mixed, passed);
+
+            return Ok(Some((called, Some((mir::Type::Mixed, None)))));
+        }
         let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
         else {
             return Ok(None);
