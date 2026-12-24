@@ -3,6 +3,7 @@
 //! `sharp test` builds the project and runs its tests.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -442,11 +443,31 @@ const TEST_RUNNER: &str = include_str!("tests.php");
 /// folder pairs.
 const TEST_FOLDERS: &str = "SHARP_TEST_FOLDERS";
 
-/// The environment variable that hands the runner the path of the file naming the tests to leave out, as a JSON list
-/// of `Class::method`. A large project's list is longer than the system lets one variable be.
+/// The environment variable that hands the runner the path of the file naming what to leave out, as a `LeftOut` in
+/// JSON. A large project's list is longer than the system lets one variable be.
 const TEST_SKIPPED: &str = "SHARP_TEST_SKIPPED";
 
-/// The file of one run's left-out tests, removed when the run ends.
+/// What the runner leaves out: each test as `Class::method`, and each class whose every test is one of them, which it
+/// doesn't load.
+#[derive(serde::Serialize)]
+struct LeftOut<'run> {
+    tests: Vec<&'run str>,
+    classes: BTreeSet<&'run str>,
+}
+
+impl<'run> LeftOut<'run> {
+    fn new(tests: &'run [TestHash], skipped: &'run BTreeMap<String, usize>) -> Self {
+        let class_of = |name: &'run str| name.split_once("::").map_or(name, |(class, _)| class);
+        let mut classes: BTreeSet<&str> = skipped.keys().map(|name| class_of(name)).collect();
+        for test in tests.iter().filter(|test| !skipped.contains_key(&test.name)) {
+            classes.remove(class_of(&test.name));
+        }
+
+        Self { tests: skipped.keys().map(String::as_str).collect(), classes }
+    }
+}
+
+/// The file of one run's `LeftOut`, removed when the run ends.
 struct SkippedFile(PathBuf);
 
 impl Drop for SkippedFile {
@@ -485,7 +506,8 @@ impl TestRun<'_> {
 
             return ExitCode::SUCCESS;
         }
-        let left_out = serde_json::to_string(&skipped.keys().collect::<Vec<_>>()).unwrap_or_else(|_| "[]".to_owned());
+        let left_out = serde_json::to_string(&LeftOut::new(tests, skipped))
+            .unwrap_or_else(|_| r#"{"tests":[],"classes":[]}"#.to_owned());
         let runner = root.join(".sharp/tests.php");
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
             && let Err(error) = std::fs::write(&runner, TEST_RUNNER)

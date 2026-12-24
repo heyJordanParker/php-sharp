@@ -37,9 +37,16 @@ function test_classes(string $root): array
 function test_cases(string $root, string $filter): array
 {
     $cases = [];
-    // The command that starts the runner names, in a file, the tests no edit since they passed can reach.
-    $skipped = array_flip(json_decode(file_get_contents(getenv('SHARP_TEST_SKIPPED')), true));
+    // The command that starts the runner names, in a file, the tests no edit since they passed can reach, and the
+    // classes that hold no other.
+    $leftOut = json_decode(file_get_contents(getenv('SHARP_TEST_SKIPPED')), true);
+    $skipped = array_flip($leftOut['tests']);
+    $unloaded = array_flip($leftOut['classes']);
     foreach (test_classes($root) as $names) {
+        // Loading a class costs far more than finding it, so a run of few tests loads few.
+        if (array_any($names, fn (string $name): bool => isset($unloaded[$name]))) {
+            continue;
+        }
         $reflection = null;
         foreach ($names as $name) {
             try {

@@ -10,6 +10,7 @@ use std::hash::Hasher;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
+use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
 use mago_codex::reference::SymbolReferenceParts;
@@ -30,6 +31,8 @@ use mago_word::WordMap;
 use mago_word::WordSet;
 use mago_word::empty_word;
 use mago_word::word;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::ParallelIterator;
 
 use crate::code::IssueCode;
 use crate::statement::module::Bound;
@@ -104,36 +107,46 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
         return Walked::default();
     }
     let graph = ReferenceGraph::new(codebase, parts);
-    let mut walked = Walked::default();
-    for class in classes {
-        for (method, declaring) in &class.declaring_method_ids {
-            let Some(metadata) = codebase.get_method(declaring.get_class_name(), declaring.get_method_name()) else {
-                continue;
-            };
-            let marked = metadata
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
-            if !marked {
-                continue;
-            }
+    let tests: Vec<(&ClassLikeMetadata, Word, &FunctionLikeMetadata)> = classes
+        .into_iter()
+        .flat_map(|class| {
+            class.declaring_method_ids.iter().filter_map(move |(method, declaring)| {
+                let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
+                let marked = metadata
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
+
+                marked.then_some((class, *method, metadata))
+            })
+        })
+        .collect();
+    // Each test is walked on its own, and every build walks them all, so the walks share the threads.
+    let each: Vec<(TestHash, Vec<Issue>)> = tests
+        .into_par_iter()
+        .map(|(class, method, metadata)| {
             let declared = metadata.original_name;
-            let reach = graph.reach(codebase.class_key(class.name), *method);
+            let reach = graph.reach(codebase.class_key(class.name), method);
             let real = reach
                 .created
                 .iter()
                 .filter_map(|created| codebase.get_class_like(*created))
                 .any(|created| real_effect(codebase, created).is_some())
                 || reach.symbols.iter().any(|(class, member)| may_have_any_effect(codebase, *class, *member));
-            if let Some(at) = metadata.name_span {
+            let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
                 let test = format!("{}.{declared}", short_name(class.original_name));
-                walked.refusals.extend(reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)));
-            }
-            walked.tests.push(TestHash {
-                name: format!("{}::{declared}", class.original_name),
-                hash: (!real).then(|| graph.fingerprint(&reach)),
+
+                reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
             });
-        }
+            let hash = (!real).then(|| graph.fingerprint(&reach));
+
+            (TestHash { name: format!("{}::{declared}", class.original_name), hash }, refusals)
+        })
+        .collect();
+    let mut walked = Walked::default();
+    for (test, refusals) in each {
+        walked.tests.push(test);
+        walked.refusals.extend(refusals);
     }
     walked.tests.sort_by(|left, right| left.name.cmp(&right.name));
     walked.refusals.sort_by(|left, right| left.message.cmp(&right.message));
