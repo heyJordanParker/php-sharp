@@ -2019,7 +2019,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
-            Expression::Checked(mask, value) => self.checked(*mask, value)?,
+            Expression::Checked(mask, value) => self.type_checked(*mask, value)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2580,7 +2580,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
 
-    fn checked(&mut self, mask: u64, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+    fn type_checked(&mut self, mask: u64, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
         let mask = self.context.i64_type().const_int(mask, false);
