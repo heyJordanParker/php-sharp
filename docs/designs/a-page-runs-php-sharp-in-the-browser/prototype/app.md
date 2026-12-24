@@ -134,6 +134,7 @@ public class Web
             .group("/", this.staff.required, (Routes signedIn) => signedIn
                 .get(OrderPaths.orders, (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
                 .get(OrderPaths.order, (HttpContext c, OrderRoute route) => HttpResponse.html(new OrderPage(id: route.id)))
+                .get(new RoutePath<PackRoute>("/pack"), (HttpContext c, PackRoute route) => HttpResponse.html(new PackPage()))
                 .get(new RoutePath<HelpRoute>("/help"), (HttpContext c, HelpRoute route) => HttpResponse.html(new HelpPage()))
                 .remote(this.desk));
     }
@@ -325,6 +326,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
   <header class="flex justify-between">
     <Button variant="link" href="/">Orders</Button>
     <Button variant="link" href="/help"><CircleHelp class="size-4" /> Help</Button>
+    <Button variant="link" href="/pack">Pack</Button>
     <Badge>@this.picked.ids.count() picked</Badge>
   </header>
   @this.content
@@ -476,9 +478,28 @@ A link from the list opens it with no reload. The layout stays, with its count.
 }
 ```
 
+## A page with a layout of its own
+
+The packing area has no header. A link to it still opens with no reload, so the tab's `Picked` is there with the orders.
+
+```sharphtml
+@* app/Orders/PackPage.sharphtml *@
+@import App.PackLayout;
+
+<PackLayout>
+  @for (int id in this.picked.ids) {
+    <p @key=@id>Order @id <button @onclick=@(() => this.picked.toggle(id))>Packed</button></p>
+  }
+</PackLayout>
+
+@code {
+    [Inject] private Picked picked { get; }
+}
+```
+
 ## A page with nothing to click
 
-It opens without a reload too, because its layout runs in the browser. The count in the header stays, and only the text comes from the server.
+It opens without a reload too, as every page of this app does. The count in the header stays, and only the text comes from the server.
 
 ```sharphtml
 @* app/HelpPage.sharphtml *@
@@ -545,6 +566,10 @@ public class OrdersPageTests
         await page.link("Help").click();
         Expect.that(await page.text("1 picked").isVisible());
 
+        await page.link("Pack").click();
+        Expect.that(await page.text("Order 1").isVisible());
+
+        await page.back();
         await page.link("Orders").click();
         await page.link("Ada").click();
         Expect.that(await page.text("1200 cents, paid").isVisible());
