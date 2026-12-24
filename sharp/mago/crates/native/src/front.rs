@@ -461,6 +461,8 @@ struct DeclaredMethod {
     /// Whether it is compiled only for a program that calls it: a member of an `extension` block, or of the library's
     /// classes of `string`'s and `List`'s members, which declare more than any one program uses.
     when_used: bool,
+    /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
+    receives: bool,
 }
 
 /// Every class of the program, with the ids of its class and of its functions.
@@ -2087,6 +2089,7 @@ impl<'program> Front<'program, '_> {
                         optional: Vec::new(),
                         takes_console: false,
                         when_used: false,
+                        receives: false,
                     });
                 }
                 ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
@@ -2165,6 +2168,7 @@ impl<'program> Front<'program, '_> {
             optional: Vec::new(),
             takes_console: false,
             when_used: false,
+            receives: false,
         })
     }
 
@@ -2202,6 +2206,7 @@ impl<'program> Front<'program, '_> {
             optional: self.optional(method)?,
             takes_console: false,
             when_used: false,
+            receives: false,
         })
     }
 
@@ -2231,6 +2236,7 @@ impl<'program> Front<'program, '_> {
             }
             declared.parameters.insert(0, self.parameter(receiver, &scope)?);
             declared.is_static = true;
+            declared.receives = true;
         }
 
         Ok(declared)
@@ -2262,6 +2268,7 @@ impl<'program> Front<'program, '_> {
             optional: Vec::new(),
             takes_console: false,
             when_used: false,
+            receives: false,
         })
     }
 
@@ -2622,6 +2629,7 @@ impl<'program> Front<'program, '_> {
             optional: Vec::new(),
             takes_console: false,
             when_used: false,
+            receives: false,
         };
         let mut constructs = false;
         for member in class.members {
@@ -2775,6 +2783,7 @@ impl<'program> Front<'program, '_> {
                         optional: Vec::new(),
                         takes_console: false,
                         when_used: false,
+                        receives: false,
                     });
                     item.name.value
                 }
@@ -5990,10 +5999,8 @@ impl<'program> Front<'program, '_> {
         let mut values = Vec::new();
         // An extension's method takes the value it is called on as its first argument.
         let extends = object.is_some_and(|object| !names_a_class(object))
-            && target.is_some_and(|class| {
-                self.codebase
-                    .get_method(word(&class), word(name.value))
-                    .is_some_and(|method| method.flags.is_extension_method())
+            && target.and_then(|class| tables.templates.get(&class)).is_some_and(|template| {
+                template.methods.iter().any(|method| method.name == name.value && method.receives)
             });
         match object {
             Some(object) if extends => values.push(match receiver {
