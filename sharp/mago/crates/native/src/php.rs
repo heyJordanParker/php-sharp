@@ -1235,6 +1235,11 @@ impl<'program> Front<'program> {
     }
 
     /// The local of the variable, which a value of the type is written to.
+    /// Whether the body being written is a script's own, not a method's of a class it declares.
+    fn dynamic(&self) -> bool {
+        self.script && self.classes[self.class].name.is_empty()
+    }
+
     fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
         body.set.insert(name.to_vec());
         if let Some(local) = body.names.get(name) {
@@ -1626,7 +1631,7 @@ impl<'program> Front<'program> {
         match array {
             Expression::Variable(Variable::Direct(variable)) => {
                 // A script's variable holds a value of any type, and a write makes one that is not there.
-                let found = if self.script {
+                let found = if self.dynamic() {
                     Some(self.store(body, array, variable.name, (Type::Mixed, None))?)
                 } else {
                     let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
@@ -1770,7 +1775,7 @@ impl<'program> Front<'program> {
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
                 let held = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
-                let any = held || self.script;
+                let any = held || self.dynamic();
                 let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
                 let local = self.store(body, target, variable.name, kind)?;
 
@@ -1987,7 +1992,7 @@ impl<'program> Front<'program> {
                 if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
-                let set = self.script || body.set.contains(variable.name);
+                let set = self.dynamic() || body.set.contains(variable.name);
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
