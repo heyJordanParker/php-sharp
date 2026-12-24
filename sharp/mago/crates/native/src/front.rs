@@ -113,6 +113,9 @@ const TAG: usize = 0;
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
 
+/// The interfaces a declaration names, each with the type arguments it writes.
+type Heritage = Vec<(Vec<u8>, Vec<Written>)>;
+
 /// What a function value takes and gives.
 type FunctionType = (Vec<Type>, Option<Type>);
 
@@ -288,7 +291,8 @@ pub struct Declared {
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
-    implements: Vec<Vec<u8>>,
+    /// The interfaces the declaration names after `:`, with the type arguments it writes.
+    implements: Heritage,
     /// The exception type of `Sharp` the class extends.
     exception: Option<mir::Exception>,
     is_interface: bool,
@@ -321,8 +325,8 @@ pub struct Tables {
     /// What each function takes and gives, by its class, its method's name and its method's type arguments.
     signatures: Signatures,
     interfaces: HashMap<Vec<u8>, Declared>,
-    /// The interface methods, by interface and name, each with its slot in every class's table.
-    slots: HashMap<(Vec<u8>, Vec<u8>), Slot>,
+    /// The interface methods, by interface with its type arguments and name, each with its slot in every class's table.
+    slots: HashMap<(Instance, Vec<u8>), Slot>,
     /// The function that is each struct's `==`, for a struct whose fields all have one.
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
@@ -372,7 +376,7 @@ const STARTED: usize = 0;
 const FAILURE: usize = 1;
 
 /// An interface method: its place in a class's table, and what it takes and gives.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Slot {
     index: usize,
     parameters: Vec<Type>,
@@ -453,16 +457,6 @@ impl Tables {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
             declared.into_iter().partition(|class| class.is_interface);
-        let mut interfaces: Vec<Declared> = interfaces;
-        interfaces.sort_by(|left, right| left.key.cmp(&right.key));
-        let mut slots = HashMap::default();
-        for interface in &interfaces {
-            for method in &interface.methods {
-                let taken = signature(method, Vec::new(), mir::FunctionId(0)).ok_or_else(|| unknown(&method.name))?;
-                let slot = Slot { index: slots.len(), parameters: taken.parameters, returns: taken.returns };
-                slots.insert((interface.key.clone(), method.name.clone()), slot);
-            }
-        }
         let interfaces: HashMap<Vec<u8>, Declared> =
             interfaces.into_iter().map(|interface| (interface.key.clone(), interface)).collect();
         let templates: HashMap<Vec<u8>, Declared> =
@@ -473,9 +467,47 @@ impl Tables {
             .map(|template| Instance { class: template.key.clone(), arguments: Vec::new() })
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
-            Use::Class(instance) => Some(instance.clone()),
-            Use::Method(..) => None,
+            Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
+            Use::Class(_) | Use::Method(..) => None,
         }));
+        // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
+        // has a slot for each of its methods.
+        let mut implemented: BTreeSet<Instance> = interfaces
+            .values()
+            .filter(|interface| interface.type_parameters.is_empty())
+            .flat_map(|interface| {
+                with_parents(&interfaces, &Instance { class: interface.key.clone(), arguments: Vec::new() })
+            })
+            .collect();
+        for specialization in used {
+            if let Use::Class(instance) = &specialization.0
+                && interfaces.contains_key(&instance.class)
+            {
+                implemented.extend(with_parents(&interfaces, instance));
+            }
+        }
+        for instance in &instances {
+            if let Some(template) = templates.get(&instance.class)
+                && let Some(arguments) = bound(&template.type_parameters, &instance.arguments)
+            {
+                implemented.extend(closure(&interfaces, &template.implements, &arguments));
+            }
+        }
+        implemented.retain(|instance| interfaces.contains_key(&instance.class));
+        let mut slots = HashMap::default();
+        for instance in &implemented {
+            let Some(interface) = interfaces.get(&instance.class) else {
+                continue;
+            };
+            let arguments =
+                bound(&interface.type_parameters, &instance.arguments).ok_or_else(|| unknown(&interface.name))?;
+            for method in &interface.methods {
+                let taken = signature(method, arguments.clone(), mir::FunctionId(0));
+                let taken = taken.ok_or_else(|| unknown(&method.name))?;
+                let slot = Slot { index: slots.len(), parameters: taken.parameters, returns: taken.returns };
+                slots.insert((instance.clone(), method.name.clone()), slot);
+            }
+        }
 
         let mut classes = HashMap::default();
         let mut layouts = Vec::new();
@@ -488,14 +520,17 @@ impl Tables {
         let count = instances.len();
         let mut statics_layouts = Vec::new();
         // Each body an interface gives is one function, which every class that leaves it in place runs.
-        let mut bodies: Vec<(&Vec<u8>, &Declared)> = interfaces.iter().collect();
-        bodies.sort_by(|left, right| left.0.cmp(right.0));
-        for (key, interface) in bodies {
+        for instance in &implemented {
+            let Some(interface) = interfaces.get(&instance.class) else {
+                continue;
+            };
+            let arguments =
+                bound(&interface.type_parameters, &instance.arguments).ok_or_else(|| unknown(&interface.name))?;
             for name in &interface.defaults {
-                let instance = Instance { class: key.clone(), arguments: Vec::new() };
                 let method = interface.methods.iter().find(|method| method.name == *name);
-                let taken = method.and_then(|method| signature(method, Vec::new(), mir::FunctionId(next)));
-                signatures.insert((instance, name.clone(), Vec::new()), Arc::new(taken.ok_or_else(|| unknown(name))?));
+                let taken = method.and_then(|method| signature(method, arguments.clone(), mir::FunctionId(next)));
+                let taken = taken.ok_or_else(|| unknown(name))?;
+                signatures.insert((instance.clone(), name.clone(), Vec::new()), Arc::new(taken));
                 next += 1;
             }
         }
@@ -525,11 +560,11 @@ impl Tables {
                     return Err(unknown(&held.class));
                 }
             }
-            if let Some(base) = template.implements.iter().find(|base| !interfaces.contains_key(*base)) {
+            if let Some(base) = template.implements.iter().find(|(base, _)| !interfaces.contains_key(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
                     String::from_utf8_lossy(&template.key),
-                    String::from_utf8_lossy(base)
+                    String::from_utf8_lossy(&base.0)
                 ));
             }
             let fields = held.iter().map(Concrete::kind).collect();
@@ -601,9 +636,9 @@ impl Tables {
                     None => start_of(call, returns),
                 });
             }
-            let implemented = closure(&interfaces, &template.implements);
+            let implemented = closure(&interfaces, &template.implements, &arguments);
             for ((interface, name), slot) in &ordered {
-                if !implemented.contains(&interface) {
+                if !implemented.contains(interface) {
                     continue;
                 }
                 let function = if let Some(method) = signatures.get(&(instance.clone(), name.clone(), Vec::new())) {
@@ -614,7 +649,7 @@ impl Tables {
                     equality_functions.push((function, getter(id, &template.name, *field, returns)));
                     function
                 } else {
-                    let body = given_body(&interfaces, &signatures, &template.implements, name);
+                    let body = given_body(&interfaces, &signatures, &implemented, name);
                     let Some(body) = body else {
                         return Err(format!(
                             "`{}` declares no `{}`, and no one interface gives it a body.",
@@ -653,9 +688,10 @@ impl Tables {
         }
         let made = |held: &Instance| {
             let implements = |instance: &Instance| {
-                templates
-                    .get(&instance.class)
-                    .is_some_and(|template| closure(&interfaces, &template.implements).contains(&&held.class))
+                templates.get(&instance.class).is_some_and(|template| {
+                    bound(&template.type_parameters, &instance.arguments)
+                        .is_some_and(|arguments| closure(&interfaces, &template.implements, &arguments).contains(held))
+                })
             };
             classes
                 .keys()
@@ -816,14 +852,32 @@ fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir
     }
 }
 
-/// `direct` and every interface they extend.
-fn closure<'name>(interfaces: &'name HashMap<Vec<u8>, Declared>, direct: &'name [Vec<u8>]) -> Vec<&'name Vec<u8>> {
-    let mut found: Vec<&Vec<u8>> = direct.iter().collect();
+/// The interfaces that a declaration with these type parameters' types names in `direct`, and those they extend.
+fn closure(
+    interfaces: &HashMap<Vec<u8>, Declared>,
+    direct: &[(Vec<u8>, Vec<Written>)],
+    arguments: &[(Vec<u8>, Concrete)],
+) -> Vec<Instance> {
+    let instances = |named: &[(Vec<u8>, Vec<Written>)], arguments: &[(Vec<u8>, Concrete)]| {
+        named
+            .iter()
+            .filter_map(|(class, written)| {
+                let arguments = written.iter().map(|written| written.with(arguments)).collect::<Option<_>>()?;
+
+                Some(Instance { class: class.clone(), arguments })
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut found = instances(direct, arguments);
     let mut index = 0;
-    while let Some(key) = found.get(index).copied() {
-        for parent in interfaces.get(key).iter().flat_map(|interface| &interface.implements) {
-            if !found.contains(&parent) {
-                found.push(parent);
+    while let Some(instance) = found.get(index).cloned() {
+        if let Some(interface) = interfaces.get(&instance.class)
+            && let Some(arguments) = bound(&interface.type_parameters, &instance.arguments)
+        {
+            for parent in instances(&interface.implements, &arguments) {
+                if !found.contains(&parent) {
+                    found.push(parent);
+                }
             }
         }
         index += 1;
@@ -832,27 +886,40 @@ fn closure<'name>(interfaces: &'name HashMap<Vec<u8>, Declared>, direct: &'name 
     found
 }
 
+/// `instance`, an interface, and every interface it extends.
+fn with_parents(interfaces: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Vec<Instance> {
+    let mut found = vec![instance.clone()];
+    if let Some(interface) = interfaces.get(&instance.class)
+        && let Some(arguments) = bound(&interface.type_parameters, &instance.arguments)
+    {
+        found.extend(closure(interfaces, &interface.implements, &arguments));
+    }
+
+    found
+}
+
 /// Each method's signature, by its class, its name and its type arguments.
 type Signatures = HashMap<(Instance, Vec<u8>, Vec<Concrete>), Arc<Signature>>;
 
-/// The body that the most derived of `direct` and the interfaces they extend gives `name`.
+/// The body that the most derived of `implemented` gives `name`.
 fn given_body<'signature>(
     interfaces: &HashMap<Vec<u8>, Declared>,
     signatures: &'signature Signatures,
-    direct: &[Vec<u8>],
+    implemented: &[Instance],
     name: &[u8],
 ) -> Option<&'signature Arc<Signature>> {
-    let given: Vec<&Vec<u8>> = closure(interfaces, direct)
-        .into_iter()
-        .filter(|given| interfaces.get(*given).is_some_and(|given| given.defaults.iter().any(|body| body == name)))
+    let given: Vec<&Instance> = implemented
+        .iter()
+        .filter(|given| {
+            interfaces.get(&given.class).is_some_and(|given| given.defaults.iter().any(|body| body == name))
+        })
         .collect();
     let most = given.iter().find(|most| {
-        let extended = closure(interfaces, std::slice::from_ref(**most));
+        let extended = with_parents(interfaces, most);
         given.iter().all(|other| extended.contains(other))
     })?;
-    let instance = Instance { class: (*most).clone(), arguments: Vec::new() };
 
-    signatures.get(&(instance, name.to_vec(), Vec::new()))
+    signatures.get(&((*most).clone(), name.to_vec(), Vec::new()))
 }
 
 /// The read of a field as the property an interface states.
@@ -982,14 +1049,18 @@ pub fn lower(
         let Some(declared) = tables.interfaces.get(&key) else {
             continue;
         };
-        let instance = Instance { class: key, arguments: Vec::new() };
-        for method in runs_of(&interface.members, interface.name.value) {
-            if !declared.defaults.iter().any(|name| name == method.name) {
-                continue;
-            }
-            let found = tables.signatures.get(&(instance.clone(), method.name.to_vec(), Vec::new()));
-            if let Some(signature) = found {
-                functions.push(front.method(tables, interface.name.value, &instance, signature, method)?);
+        let mut copies: Vec<(&Instance, &Vec<u8>, &Arc<Signature>)> = tables
+            .signatures
+            .iter()
+            .filter(|((instance, _, _), _)| instance.class == key)
+            .map(|((instance, name, _), signature)| (instance, name, signature))
+            .collect();
+        copies.sort_by_key(|(_, _, signature)| signature.id.0);
+        for (instance, name, signature) in copies {
+            let given = runs_of(&interface.members, interface.name.value)
+                .filter(|method| declared.defaults.contains(name) && method.name == name.as_slice());
+            for method in given {
+                functions.push(front.method(tables, interface.name.value, instance, signature, method)?);
             }
         }
     }
@@ -1125,7 +1196,7 @@ impl<'program> Front<'program, '_> {
                         type_parameters: r#struct.type_parameters.as_ref(),
                     });
                 }
-                Statement::Interface(interface) if interface.type_parameters.is_none() => {}
+                Statement::Interface(_) => {}
                 Statement::Use(_) | Statement::Module(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
             }
@@ -1137,10 +1208,11 @@ impl<'program> Front<'program, '_> {
     fn declared_interface(&self, interface: &Interface<'program>) -> Result<Declared, Unsupported> {
         let mut methods = Vec::new();
         let mut defaults = Vec::new();
+        let type_parameters = names_of(interface.type_parameters.as_ref());
         for member in &interface.members {
             match member {
                 ClassLikeMember::Method(method) => {
-                    let declared = self.declared_method(method, &[])?;
+                    let declared = self.declared_method(method, &type_parameters)?;
                     if !matches!(method.body, MethodBody::Abstract(_)) {
                         if declared.is_static {
                             return self.refuse(member, "A static method of an interface");
@@ -1151,7 +1223,7 @@ impl<'program> Front<'program, '_> {
                 }
                 // A property of an interface is what a read of its name runs: `{ get; }` a class gives, or `=> …`.
                 ClassLikeMember::Property(Property::Computed(property)) => {
-                    let declared = self.computed_property(property, &[])?;
+                    let declared = self.computed_property(property, &type_parameters)?;
                     if declared.is_static {
                         return self.refuse(member, "A static property of an interface");
                     }
@@ -1170,7 +1242,7 @@ impl<'program> Front<'program, '_> {
                         name,
                         type_parameters: Vec::new(),
                         parameters: Vec::new(),
-                        returns: Some(self.written(hint, &[])?),
+                        returns: Some(self.written(hint, &type_parameters)?),
                         is_static: false,
                         computed: true,
                         is_async: false,
@@ -1182,18 +1254,13 @@ impl<'program> Front<'program, '_> {
             }
         }
         // An interface names the interfaces it extends after `:`.
-        let implements = interface
-            .inheritance
-            .iter()
-            .flat_map(|inheritance| inheritance.names())
-            .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
-            .collect();
+        let implements = self.heritage(interface.inheritance.as_ref(), &type_parameters)?;
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
             key: self.checked.names().get(&interface.name).to_ascii_lowercase(),
             name: interface.name.value.to_vec(),
-            type_parameters: Vec::new(),
+            type_parameters,
             fields: Vec::new(),
             statics: Vec::new(),
             static_constructor: false,
@@ -1205,6 +1272,33 @@ impl<'program> Front<'program, '_> {
             kind: Kind::Class,
             cases: Vec::new(),
         })
+    }
+
+    fn heritage(
+        &self,
+        inheritance: Option<&Inheritance<'_>>,
+        scope: &[Vec<u8>],
+    ) -> Result<Heritage, Unsupported> {
+        let mut named = Vec::new();
+        for hint in inheritance.into_iter().flat_map(|inheritance| inheritance.types.iter()) {
+            let (name, arguments) = match hint {
+                Hint::Identifier(name) => (self.checked.names().get(name), Vec::new()),
+                Hint::Generic(generic) if !generic.is_iterable() => {
+                    let arguments = generic
+                        .type_arguments
+                        .arguments
+                        .iter()
+                        .map(|argument| self.written(argument, scope))
+                        .collect::<Result<_, _>>()?;
+
+                    (self.checked.names().get(&generic.name), arguments)
+                }
+                _ => continue,
+            };
+            named.push((name.to_ascii_lowercase(), arguments));
+        }
+
+        Ok(named)
     }
 
     fn computed_property(
@@ -1507,13 +1601,9 @@ impl<'program> Front<'program, '_> {
         if !computed {
             // What a class holds in a field is read from it. Anything else an interface states runs through its slot.
             let held = template.is_some_and(|template| template.fields.iter().any(|(field, _)| field == name.value));
-            let direct = match template {
-                Some(template) => template.implements.as_slice(),
-                None => std::slice::from_ref(&instance.class),
-            };
-            let slot = closure(&body.tables.interfaces, direct)
-                .into_iter()
-                .find_map(|interface| body.tables.slots.get(&(interface.clone(), name.value.to_vec())));
+            let slot = Self::implemented_by(body.tables, &instance)
+                .iter()
+                .find_map(|interface| self.slot(body.tables, interface, name.value));
             let Some(slot) = slot.filter(|_| !held && !on_a_class) else {
                 return Ok(None);
             };
@@ -1638,14 +1728,9 @@ impl<'program> Front<'program, '_> {
         }
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
-        let mut implements: Vec<Vec<u8>> = class
-            .inheritance
-            .into_iter()
-            .flat_map(|inheritance| inheritance.names())
-            .map(|name| self.checked.names().get(&name).to_ascii_lowercase())
-            .collect();
-        let exception = implements.iter().find_map(|base| exception_of(base));
-        implements.retain(|base| exception_of(base).is_none());
+        let mut implements = self.heritage(class.inheritance, &type_parameters)?;
+        let exception = implements.iter().find_map(|(base, _)| exception_of(base));
+        implements.retain(|(base, _)| exception_of(base).is_none());
         if exception.is_some() && !type_parameters.is_empty() {
             return self.refuse(class.name, "A generic exception class");
         }
@@ -4007,8 +4092,10 @@ impl<'program> Front<'program, '_> {
         // `super<Interface>.name(…)` runs the body the interface gives, on this object.
         if let Some(Expression::SuperOf(of)) = object {
             let interface = self.checked.names().get(&of.interface).to_ascii_lowercase();
-            let direct = std::slice::from_ref(&interface);
-            let Some(taken) = given_body(&tables.interfaces, &tables.signatures, direct, name.value) else {
+            let implemented = body.this.as_ref().map_or_else(Vec::new, |(_, this)| Self::implemented_by(tables, this));
+            let found = implemented.into_iter().find(|implemented| implemented.class == interface);
+            let direct = found.map_or_else(Vec::new, |found| with_parents(&tables.interfaces, &found));
+            let Some(taken) = given_body(&tables.interfaces, &tables.signatures, &direct, name.value) else {
                 return self.refuse(expression, "A call of a base method");
             };
             let mut values = vec![mir::Expression::Local(mir::Local(0))];
@@ -4135,7 +4222,13 @@ impl<'program> Front<'program, '_> {
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
-        let slot = target.as_ref().and_then(|class| tables.slots.get(&(class.clone(), name.value.to_vec())));
+        let slot = target.as_ref().filter(|class| tables.interfaces.contains_key(*class)).and_then(|class| {
+            let of = self.class_of(body, object?)?;
+            let interface =
+                Self::implemented_by(tables, &of).into_iter().find(|interface| interface.class == *class)?;
+
+            self.slot(tables, &interface, name.value)
+        });
         if let Some(slot) = slot {
             let Some(object) = object else {
                 return self.refuse(expression, "A call of a method with no object");
@@ -4353,6 +4446,34 @@ impl<'program> Front<'program, '_> {
         let allocated = mir::Expression::Allocate(class);
 
         Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
+    }
+
+    /// The interfaces `instance`, a class or an interface, is or implements.
+    fn implemented_by(tables: &Tables, instance: &Instance) -> Vec<Instance> {
+        if tables.interfaces.contains_key(&instance.class) {
+            return with_parents(&tables.interfaces, instance);
+        }
+        let Some(template) = tables.templates.get(&instance.class) else {
+            return Vec::new();
+        };
+
+        bound(&template.type_parameters, &instance.arguments)
+            .map_or_else(Vec::new, |arguments| closure(&tables.interfaces, &template.implements, &arguments))
+    }
+
+    /// The slot of the interface's method. One the program has no slot for yet is noted as [`Self::info`] notes a
+    /// class, and the program is lowered again with it.
+    fn slot(&self, tables: &Tables, interface: &Instance, name: &[u8]) -> Option<Slot> {
+        if let Some(slot) = tables.slots.get(&(interface.clone(), name.to_vec())) {
+            return Some(slot.clone());
+        }
+        let declared = tables.interfaces.get(&interface.class)?;
+        let arguments = bound(&declared.type_parameters, &interface.arguments)?;
+        let method = declared.methods.iter().find(|method| method.name == name)?;
+        let taken = signature(method, arguments, mir::FunctionId(0))?;
+        self.used.borrow_mut().insert(Specialization(Use::Class(interface.clone())));
+
+        Some(Slot { index: 0, parameters: taken.parameters, returns: taken.returns })
     }
 
     fn arguments(
