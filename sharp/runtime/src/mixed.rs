@@ -21,6 +21,7 @@ use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Tables;
 use crate::value::Text;
+use crate::value::give_up;
 
 /// PHP's `mixed`.
 #[derive(Debug, Clone)]
@@ -70,6 +71,15 @@ where
     T::clone(&value)
 }
 
+/// The value a slot holds, without another holder of it, so it is never dropped.
+pub(crate) fn borrowed(&[value, tag]: &Slot) -> ManuallyDrop<Mixed> {
+    ManuallyDrop::new(match tag {
+        // SAFETY: the tag says what `into_slot` wrote, and the slot holds it for as long as the caller reads it.
+        STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
+        _ => return ManuallyDrop::new(Mixed::of_slot(&[value, tag])),
+    })
+}
+
 impl Mixed {
     #[must_use]
     pub fn text(bytes: &[u8]) -> Self {
@@ -77,7 +87,7 @@ impl Mixed {
     }
 
     /// The slot that holds this value, and becomes its holder.
-    fn into_slot(self) -> Slot {
+    pub(crate) fn into_slot(self) -> Slot {
         match self {
             Mixed::Null => [0, NULL],
             Mixed::Bool(value) => [u64::from(value), BOOL],
@@ -91,7 +101,7 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
-    fn of_slot(&[value, tag]: &Slot) -> Self {
+    pub(crate) fn of_slot(&[value, tag]: &Slot) -> Self {
         match tag {
             NULL => Mixed::Null,
             BOOL => Mixed::Bool(value != 0),
@@ -318,13 +328,13 @@ fn compare_arrays(one: &Array, two: &Array) -> Ordering {
     })
 }
 
-enum Number {
+pub(crate) enum Number {
     Int(i64),
     Float(f64),
 }
 
 /// The number a string holds, when it is one whole, with whitespace before or after it.
-fn number_of(text: &[u8]) -> Option<Number> {
+pub(crate) fn number_of(text: &[u8]) -> Option<Number> {
     if !number::is_numeric(text) {
         return None;
     }
@@ -337,7 +347,7 @@ fn number_of(text: &[u8]) -> Option<Number> {
 }
 
 /// zendi_smart_strcmp of two strings that are both numbers.
-fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
+pub(crate) fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
     let (first, second) = (number_of(one)?, number_of(two)?);
     let overflowed = |text: &[u8], number: &Number| {
         matches!(number, Number::Float(_)) && number::numeric_prefix(text).is_some_and(|(_, float)| !float)
@@ -360,6 +370,7 @@ fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
 }
 
 /// PHP's `array`: an ordered hash table whose keys are ints and strings.
+#[repr(transparent)]
 #[derive(Debug, Clone)]
 pub struct Array(Reference);
 
@@ -463,6 +474,13 @@ impl Array {
         unsafe { self.0.own() }
     }
 
+    /// Says that the array took an array or an object, when `cyclic`.
+    fn colour(&self, cyclic: bool) {
+        if cyclic {
+            self.0.colour_as(&ARRAYS);
+        }
+    }
+
     /// What `value` is written into: an array that takes an array or an object can be in a cycle from then on.
     fn taking(&mut self, value: &Mixed) -> &mut Store {
         // The copy of a shared array comes first, so it is the copy that is colored.
@@ -546,50 +564,16 @@ impl Array {
         }
     }
 
-    /// The array of entries whose keys all differ, made at its whole size.
-    pub(crate) fn distinct(entries: Vec<(Key, Mixed)>) -> Self {
-        if entries.iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
-            return Self::from(entries.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
-        }
-        let mut table = Keyed::of_mixed();
-        table.fill(entries.into_iter().map(|(key, value)| (key, value.into_slot())));
-
-        Self(Reference::new(Store::Table(table)))
-    }
-
-    /// The entries of a list of at most 64 values whose bit of `picked` is set, under their own keys.
-    pub(crate) fn picked(values: &[Mixed], mut picked: u64) -> Self {
-        let count = picked.count_ones() as usize;
-        // The first `count` of them are a list still.
-        if picked.checked_shr(count as u32).unwrap_or(0) == 0 {
-            return Self::copy_of(&values[..count]);
-        }
-        let mut table = Keyed::of_mixed();
-        table.fill(std::iter::repeat_n((), count).map(|()| {
-            let at = picked.trailing_zeros() as usize;
-            picked &= picked - 1;
-
-            (Key::Word(at as i64), values[at].clone().into_slot())
-        }));
-
-        Self(Reference::new(Store::Table(table)))
-    }
-
-    /// Whether an entry is under `key`, which reads no value.
-    pub(crate) fn holds(&self, key: &Key) -> bool {
+    /// PHP's `isset($array[$key])`: whether the array has the key, with a value that is not null.
+    #[must_use]
+    pub fn is_set(&self, key: &Key) -> bool {
         match (self.store(), key) {
-            (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
+            (Store::List(values), Key::Word(word)) => usize::try_from(*word)
+                .ok()
+                .and_then(|at| values.get(at))
+                .is_some_and(|value| !matches!(value, Mixed::Null)),
             (Store::List(_), Key::Text(_)) => false,
-            (Store::Table(table), _) => table.find(key).is_some(),
-        }
-    }
-
-    /// [`Array::get`], for a key read out of one array after another, whose place `place` keeps.
-    #[inline(always)]
-    pub(crate) fn get_near(&self, key: &Key, place: &mut usize) -> Option<Mixed> {
-        match self.store() {
-            Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
-            Store::List(_) => self.get(key),
+            (Store::Table(table), _) => table.find(key).is_some_and(|slot| slot[1] != NULL),
         }
     }
 
@@ -621,6 +605,94 @@ impl Array {
             return;
         }
         self.table().put(key, value.into_slot());
+    }
+
+    /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
+    pub(crate) fn update(&mut self, key: &Key, change: impl FnOnce(Option<Mixed>) -> Mixed) {
+        let table = match self.own() {
+            Store::Table(table) => table,
+            Store::List(values) => {
+                if let Key::Word(word) = key
+                    && let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at))
+                {
+                    let changed = change(Some(held.clone()));
+                    let cyclic = can_cycle(&changed);
+                    drop(std::mem::replace(held, changed));
+                    self.colour(cyclic);
+                    return;
+                }
+                self.table()
+            }
+        };
+        let cyclic = if let Some(slot) = table.find_mut(key) {
+            let changed = change(Some(Mixed::of_slot(slot)));
+            let cyclic = can_cycle(&changed);
+            give_up(std::mem::replace(slot, changed.into_slot()));
+            cyclic
+        } else {
+            let changed = change(None);
+            let cyclic = can_cycle(&changed);
+            table.put(key.clone(), changed.into_slot());
+            cyclic
+        };
+        self.colour(cyclic);
+    }
+
+    /// Writes what `change` makes of the key's value when it is set, and says whether it was.
+    pub(crate) fn change(&mut self, key: &Key, change: impl FnOnce(&Mixed) -> Mixed) -> bool {
+        let slot = match self.own() {
+            Store::Table(table) => table.find_mut(key),
+            Store::List(values) => {
+                let Key::Word(word) = key else {
+                    return false;
+                };
+                let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at)) else {
+                    return false;
+                };
+                if matches!(held, Mixed::Null) {
+                    return false;
+                }
+                let changed = change(held);
+                let cyclic = can_cycle(&changed);
+                drop(std::mem::replace(held, changed));
+                self.colour(cyclic);
+                return true;
+            }
+        };
+        let Some(slot) = slot.filter(|slot| slot[1] != NULL) else {
+            return false;
+        };
+        let changed = change(&borrowed(slot));
+        let cyclic = can_cycle(&changed);
+        give_up(std::mem::replace(slot, changed.into_slot()));
+        self.colour(cyclic);
+
+        true
+    }
+
+    /// The first entry at or after `position`, and the position after it.
+    #[must_use]
+    pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
+        match self.store() {
+            Store::List(values) => {
+                values.get(position).map(|value| (position + 1, Key::Word(position as i64), value.clone()))
+            }
+            Store::Table(table) => {
+                let (found, key, slot) = table.entry_from(position)?;
+
+                Some((found + 1, key.clone(), Mixed::of_slot(slot)))
+            }
+        }
+    }
+
+    /// The value of the first entry at or after `position`, and the position after it.
+    #[must_use]
+    #[inline]
+    pub fn value_from(&self, position: usize) -> Option<(usize, Mixed)> {
+        match self.store() {
+            Store::List(values) => values.get(position).map(|value| (position + 1, value.clone())),
+            Store::Table(table) => table.entry_from(position).map(|(found, _, slot)| (found + 1, Mixed::of_slot(slot))),
+        }
     }
 
     /// PHP's `$array[] = $value`.
@@ -757,7 +829,7 @@ pub fn key_of(text: &Text) -> Key {
 }
 
 /// The int a string is the decimal form of.
-fn number_key(text: &[u8]) -> Option<i64> {
+pub(crate) fn number_key(text: &[u8]) -> Option<i64> {
     let (negative, digits) = match text {
         [b'-', digits @ ..] => (true, digits),
         digits => (false, digits),
