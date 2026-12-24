@@ -2160,15 +2160,35 @@ public class Commands
         cart[1] = "honey";
         cart[0] += "!";
         this.console.writeLine(`${first} ${cart[0]} ${cart[1]}`);
-        Cart shelf = new Shelf();
+        const real = new Shelf();
+        Cart shelf = real;
         this.console.writeLine(`${shelf[0]} ${shelf[1]}`);
+        shelf[1] = "x";
+        shelf[0] += "!";
+        this.console.writeLine(real.written());
+        cart[this.next()] += "?";
+        this.console.writeLine(cart[0]);
+        const rows = new Rows();
+        this.console.writeLine(rows[1] ?? "none");
+        this.console.writeLine(rows[5] ?? "none");
+        Slots slots = cart;
+        slots[1] = "mint";
+        slots[1] += "!";
+        this.console.writeLine(`${slots[1]} ${cart[1]}`);
+    }
+
+    private int next()
+    {
+        this.console.writeLine("next");
+
+        return 0;
     }
 }
 SHARP
 cat > app/Cart.sharp <<'SHARP'
 namespace App;
 
-internal class Cart
+internal class Cart : Slots
 {
     private List<string> lines = ["tea", "jam"];
 
@@ -2184,13 +2204,34 @@ namespace App;
 
 internal class Shelf : Cart
 {
+    private string writes = "";
+
+    public string written() => this.writes;
+
     public override string this[int index]
     {
         get => `row ${index}`;
-        set => this.missing(value);
+        set => this.writes += `${index}=${value};`;
     }
+}
+SHARP
+cat > app/Slots.sharp <<'SHARP'
+namespace App;
 
-    private void missing(string value) {}
+internal interface Slots
+{
+    string this[int index] { get; set; }
+}
+SHARP
+cat > app/Rows.sharp <<'SHARP'
+namespace App;
+
+internal class Rows
+{
+    public string? this[int index]
+    {
+        get => index < 2 ? `row ${index}` : null;
+    }
 }
 SHARP
 "$sharp" debug native "$project/indexed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -2198,6 +2239,12 @@ SHARP
 diff - indexed.out <<'OUTPUT'
 tea tea! honey
 row 0 row 1
+1=x;0=row 0!;
+next
+tea!?
+row 1
+none
+mint! mint!
 OUTPUT
 echo "The native program's indexers ran as expected."
 
