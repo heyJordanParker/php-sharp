@@ -22,6 +22,7 @@ use sharp_runtime::names::Words;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
+use crate::front::Unsupported;
 use crate::interpret::Prepared;
 use crate::mir::FunctionId;
 use crate::mir::Program;
@@ -313,7 +314,15 @@ fn included_in(
 
 /// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives.
 fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
-    returned.unwrap_or_else(|error| if throw::throwing() { Words::default() } else { panic!("{error}") })
+    returned.unwrap_or_else(|error| {
+        let parse = error.downcast_ref::<Unsupported>();
+        let unparsed = parse.is_some_and(|refused| refused.construct == "A file that does not parse");
+        if throw::throwing() || (unparsed && names::raise(b"ParseError", "syntax error")) {
+            Words::default()
+        } else {
+            panic!("{error}")
+        }
+    })
 }
 
 /// Runs with the array the caller's scope holds, and puts back what it holds afterwards.
