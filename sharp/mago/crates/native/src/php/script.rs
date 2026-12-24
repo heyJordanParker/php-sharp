@@ -38,6 +38,8 @@ pub struct Script {
     pub made: Vec<(mir::ClassId, Option<mir::FunctionId>)>,
     /// The methods of those classes, by name, their parents' among them.
     pub methods: Vec<(mir::ClassId, Vec<u8>, mir::FunctionId)>,
+    /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
+    pub variables: Vec<(Vec<u8>, mir::Local)>,
 }
 
 /// The classes and functions of `text`, as `eval` takes it: with no opening tag. The first function runs the top-level
@@ -127,8 +129,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     front.top_level(&mut body, statements, &mut written)?;
-    // The statements are written first, since a function they call takes its place after theirs.
-    let script = scripted(name.as_bytes(), 0, body, written, end);
+    let variables = body.names.iter();
+    let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
+    // The statements are written first, since a function they call takes its place after theirs. Each of their
+    // variables starts as the code that runs them holds it, or null.
+    let parameters = body.locals.len();
+    let mut script = scripted(name.as_bytes(), parameters, body, written, end);
+    script.parameters = 0;
     let declared = front.functions.clone().into_iter();
     let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
@@ -139,7 +146,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
     let (classes, mut functions) = front.program(Vec::new())?;
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods })
+    Ok(Script { classes, functions, declared, made, methods, variables })
 }
 
 impl Front<'_> {
