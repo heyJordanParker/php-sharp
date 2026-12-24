@@ -1476,6 +1476,42 @@ impl<'program> Front<'program> {
     }
 
     /// The arguments of a call, then the default of each parameter the call leaves out.
+    fn passed(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        arguments: &[Argument<'_>],
+        parameters: &[Kind],
+        method: Option<(usize, &Method<'_>)>,
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let arguments = self.arguments(arguments)?;
+        if arguments.len() > parameters.len() {
+            return self.refuse(node, "A call with more arguments than parameters");
+        }
+        let given = arguments.len();
+        let mut values = arguments
+            .into_iter()
+            .zip(parameters)
+            .map(|(argument, kind)| self.value_as(body, argument, *kind))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (position, kind) in parameters.iter().enumerate().skip(given) {
+            let found = method.and_then(|(class, method)| {
+                let parameter = method.parameter_list.parameters.iter().nth(position)?;
+                Some((class, parameter.default_value.as_ref()?.value))
+            });
+            let Some((class, default)) = found else {
+                return self.refuse(node, "A call with fewer arguments than parameters");
+            };
+            // The default reads the names of the method's own class.
+            let outer = std::mem::replace(&mut self.class, class);
+            let value = self.value_as(&mut Body::default(), default, *kind);
+            self.class = outer;
+            values.push(value?);
+        }
+
+        Ok(values)
+    }
+
     fn instantiation(
         &mut self,
         body: &mut Body,
