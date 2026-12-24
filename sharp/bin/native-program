@@ -146,6 +146,7 @@ public class Commands
         this.absent();
         this.lookups("basic", "pro", "team", "new");
         this.operators();
+        this.statics();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -261,6 +262,25 @@ public class Commands
         this.console.writeLine(`${three.cents} ${back.cents} ${(three - one).cents} ${one == two} ${one != two}`);
         this.console.writeLine(`${one < two} ${one >= two} ${two > one} ${one <= one} ${one <=> two}`);
         this.console.writeLine(`${Money.SCALE} ${Money.UNIT} ${Money.EXACT}`);
+    }
+
+    private void statics()
+    {
+        Ledger.book("EUR", 5);
+        Ledger.book("GBP", 2);
+        this.console.writeLine(`${Ledger.home} ${Ledger.of("EUR")} ${Ledger.of("GBP")} ${Ledger.of("USD")}`);
+        this.console.writeLine(Ledger.booked());
+        this.poll();
+        this.poll();
+    }
+
+    private void poll()
+    {
+        try {
+            this.console.writeLine(`${Feed.count()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
     }
 
     private void lookups(string basic, string pro, string team, string fresh)
@@ -413,6 +433,49 @@ internal class Pair
         internal int left { get; },
         internal int right { get; },
     ) {}
+}
+SHARP
+cat > app/Ledger.sharp <<'SHARP'
+namespace App;
+
+internal static class Ledger
+{
+    private static Map<string, int> byCurrency = ["EUR": 92];
+    private static List<int> sizes = [10, 25];
+    private static int entries = 0;
+    public static string home { get; } = "";
+
+    static Ledger()
+    {
+        Ledger.home = "USD";
+        Ledger.byCurrency[Ledger.home] = 100;
+    }
+
+    public static void book(string currency, int amount)
+    {
+        Ledger.byCurrency[currency] = amount;
+        Ledger.sizes.add(amount);
+        Ledger.entries += 1;
+    }
+
+    public static int of(string currency) => Ledger.byCurrency[currency] ?? 0;
+
+    public static string booked() => `${Ledger.entries} ${Ledger.sizes.count}`;
+}
+SHARP
+cat > app/Feed.sharp <<'SHARP'
+namespace App;
+
+internal static class Feed
+{
+    private static int polls = 0;
+
+    static Feed()
+    {
+        throw new IOException("offline");
+    }
+
+    public static int count() => Feed.polls;
 }
 SHARP
 cat > app/Tally.sharp <<'SHARP'
@@ -605,6 +668,10 @@ true 3000
 350 -350 250 false true
 true false true true -1
 100 cents true
+USD 5 2 100
+2 4
+offline
+The static constructor of App.Feed threw Sharp.IOException: offline
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
