@@ -8,6 +8,7 @@ use crate::math;
 use crate::number;
 use crate::string;
 use crate::url;
+use crate::value::List;
 use crate::value::Text;
 
 /// The functions of one float that give one.
@@ -135,4 +136,16 @@ pub extern "C" fn sharp_processor_count() -> i64 {
     let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
 
     i64::from(online).max(1)
+}
+
+/// PHP's `max` of the standard library's lists of ints, which each hold a value.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
+    math::max(&values).unwrap_or_default()
+}
+
+/// PHP's `min`, as `sharp_max` is its `max`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {
+    math::min(&values).unwrap_or_default()
 }

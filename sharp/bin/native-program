@@ -73,14 +73,14 @@ public class Commands
     public void main()
     {
         this.console.writeLine(
-            `root ${(int) Math.sqrt(1764.0)}, power ${(int) Math.pow(2.0, 10.0)}, angle ${(int) (Math.atan2(1.0, 1.0) * 1000.0)}`,
+            `root ${(int) Math.sqrt(1764.0)}, power ${(int) Math.pow(2.0, 10.0)}, angle ${(int) (Math.atan2(1.0, 1.0) * 1000.0)}, max ${Math.max(3, 9, 4)}, min ${Math.min(3, 9, 4)}`,
         );
     }
 }
 SHARP
 "$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/program")"
-if [[ $output != "root 42, power 1024, angle 785" ]]; then
+if [[ $output != "root 42, power 1024, angle 785, max 9, min 3" ]]; then
   echo "The native program of the standard library printed: $output" >&2
   exit 1
 fi
