@@ -49,6 +49,7 @@ pub fn is_nan(value: f64) -> bool {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for a base of 0 or less.
+#[expect(clippy::float_arithmetic, clippy::suboptimal_flops, reason = "PHP divides the two logarithms")]
 pub fn log(value: f64, base: Option<f64>) -> Result<f64, ValueError> {
     let Some(base) = base else {
         return Ok(value.ln());
@@ -117,6 +118,7 @@ pub enum RoundingMode {
 
 /// PHP's `round` of a float.
 #[must_use]
+#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
 pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
     if !value.is_finite() || value == 0.0 || (places == 0 && value.to_bits() == value.trunc().to_bits()) {
         return value;
@@ -151,11 +153,20 @@ pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
     text.parse::<f64>().ok().filter(|parsed| parsed.is_finite()).unwrap_or(value)
 }
 
+/// The powers of ten a float holds exactly.
+const POWERS_OF_TEN: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
+    1e21, 1e22,
+];
+
 fn power_of_ten(power: u32) -> f64 {
-    10f64.powi(i32::try_from(power).unwrap_or(i32::MAX))
+    let exact = usize::try_from(power).ok().and_then(|power| POWERS_OF_TEN.get(power));
+
+    exact.copied().unwrap_or_else(|| 10f64.powi(i32::try_from(power).unwrap_or(i32::MAX)))
 }
 
 /// `integral`, or the integer one further from it, as `mode` picks.
+#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
 fn step(integral: f64, value: f64, restored: impl Fn(f64) -> f64, mode: RoundingMode) -> f64 {
     let size = value.abs();
     let away = integral + 1.0f64.copysign(integral);
@@ -197,42 +208,50 @@ impl BaseError {
 }
 
 /// The int `text` writes in `base`, or the float it writes past the largest int, skipping every other character.
+#[inline]
 fn read_base(text: &[u8], base: u32, warn: &mut Warn<'_>) -> Scalar<'static> {
     let start = text.iter().position(|&byte| !is_space(byte)).unwrap_or(text.len());
     let end = text.iter().rposition(|&byte| !is_space(byte)).map_or(start, |last| last + 1);
     let mut digits = &text[start..end];
-    let prefix = match base {
-        16 => Some(b'x'),
-        8 => Some(b'o'),
-        2 => Some(b'b'),
-        _ => None,
-    };
     if let [b'0', letter, rest @ ..] = digits
-        && prefix == Some(letter.to_ascii_lowercase())
+        && matches!((base, letter), (16, b'x' | b'X') | (8, b'o' | b'O') | (2, b'b' | b'B'))
     {
         digits = rest;
     }
+    let (wide, cutoff) = (i64::from(base), i64::MAX / i64::from(base));
+    let last = i64::MAX.wrapping_rem(wide);
     let mut int: i64 = 0;
-    let mut float: Option<f64> = None;
     let mut skipped = false;
-    for &byte in digits {
-        let Some(digit) = char::from(byte).to_digit(base) else {
+    let mut digits = digits.iter().map(|&byte| char::from(byte).to_digit(36).filter(|&digit| digit < base));
+    let past = loop {
+        let Some(digit) = digits.next() else {
+            break None;
+        };
+        let Some(digit) = digit else {
             skipped = true;
             continue;
         };
-        match float {
-            Some(value) => float = Some(value * f64::from(base) + f64::from(digit)),
-            None => match int.checked_mul(i64::from(base)).and_then(|int| int.checked_add(i64::from(digit))) {
-                Some(next) => int = next,
-                None => float = Some(int as f64 * f64::from(base) + f64::from(digit)),
-            },
+        if int > cutoff || (int == cutoff && i64::from(digit) > last) {
+            break Some(digit);
         }
-    }
+        int = int.wrapping_mul(wide).wrapping_add(i64::from(digit));
+    };
+    let value =
+        past.map_or(Scalar::Int(int), |digit| Scalar::Float(read_float(int, digit, base, digits, &mut skipped)));
     if skipped {
         warn("Invalid characters passed for attempted conversion, these have been ignored");
     }
 
-    float.map_or(Scalar::Int(int), Scalar::Float)
+    value
+}
+
+#[expect(clippy::float_arithmetic, clippy::cast_precision_loss, reason = "PHP goes on in a float")]
+fn read_float(int: i64, digit: u32, base: u32, digits: impl Iterator<Item = Option<u32>>, skipped: &mut bool) -> f64 {
+    let next = |value: f64, digit: u32| value * f64::from(base) + f64::from(digit);
+    digits.fold(next(int as f64, digit), |value, digit| {
+        *skipped |= digit.is_none();
+        digit.map_or(value, |digit| next(value, digit))
+    })
 }
 
 /// PHP's `hexdec`.
@@ -241,13 +260,21 @@ pub fn hexdec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
     read_base(text, 16, warn)
 }
 
+const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
 /// PHP's `dechex`: a negative int as its two's complement.
 #[must_use]
 pub fn dechex(value: i64) -> Vec<u8> {
-    format!("{value:x}").into_bytes()
-}
+    let mut left = value.cast_unsigned();
+    let digits = 64u32.saturating_sub(left.leading_zeros()).div_ceil(4).max(1);
+    let mut written = vec![0; usize::try_from(digits).unwrap_or(1)];
+    for byte in written.iter_mut().rev() {
+        *byte = DIGITS[usize::from(left.to_le_bytes()[0] & 15)];
+        left >>= 4;
+    }
 
-const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    written
+}
 
 /// PHP's `base_convert`.
 ///
@@ -258,109 +285,43 @@ pub fn base_convert(number: &[u8], from: i64, to: i64, warn: &mut Warn<'_>) -> R
     let base = |base: i64| u32::try_from(base).ok().filter(|base| (2..=36).contains(base));
     let from = base(from).ok_or(BaseError::From)?;
     let to = base(to).ok_or(BaseError::To)?;
-    let mut written = Vec::new();
     match read_base(number, from, warn) {
-        Scalar::Float(mut value) => {
-            if value.is_infinite() {
-                return Err(BaseError::Infinite(to));
-            }
-            loop {
-                written.push(DIGITS[value.rem_euclid(f64::from(to)) as usize]);
-                value /= f64::from(to);
-                if value.abs() < 1.0 {
-                    break;
-                }
-            }
-        }
-        value => {
-            let mut value = match value {
-                Scalar::Int(value) => value.unsigned_abs(),
-                _ => 0,
-            };
-            loop {
-                written.push(DIGITS[(value % u64::from(to)) as usize]);
-                value /= u64::from(to);
-                if value == 0 {
-                    break;
-                }
-            }
+        Scalar::Float(value) if value.is_infinite() => Err(BaseError::Infinite(to)),
+        Scalar::Float(value) => Ok(write_float(value, to)),
+        Scalar::Int(value) => Ok(write_int(value.unsigned_abs(), to)),
+        _ => Ok(write_int(0, to)),
+    }
+}
+
+fn write_int(mut value: u64, base: u32) -> Vec<u8> {
+    let base = u64::from(base);
+    let mut written = [0; 64];
+    let mut at = written.len();
+    loop {
+        at -= 1;
+        written[at] = DIGITS[usize::try_from(value % base).unwrap_or_default()];
+        value /= base;
+        if value == 0 || at == 0 {
+            return written[at..].to_vec();
         }
     }
-    written.reverse();
-
-    Ok(written)
 }
 
-/// PHP's `abs` of an int. The smallest int's is a float.
-#[must_use]
-#[inline]
-pub fn abs_int(value: i64) -> Scalar<'static> {
-    value.checked_abs().map_or(Scalar::Float(i64::MIN.unsigned_abs() as f64), Scalar::Int)
-}
-
-/// PHP's `abs` of a float.
-#[must_use]
-#[inline]
-pub fn abs_float(value: f64) -> f64 {
-    value.abs()
-}
-
-/// PHP's `floor`.
-#[must_use]
-pub fn floor(value: f64) -> f64 {
-    value.floor()
-}
-
-/// PHP's `is_finite`.
-#[must_use]
-pub fn is_finite(value: f64) -> bool {
-    value.is_finite()
-}
-
-/// PHP's `max` of an array of ints.
-///
-/// # Errors
-///
-/// Returns PHP's `ValueError` for an empty array.
-#[inline]
-pub fn max(values: &[i64]) -> Result<i64, ValueError> {
-    let empty = ValueError("max(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().max().ok_or(empty);
-    }
-
-    furthest(values, i64::max).ok_or(empty)
-}
-
-/// PHP's `min` of an array of ints.
-///
-/// # Errors
-///
-/// Returns PHP's `ValueError` for an empty array.
-#[inline]
-pub fn min(values: &[i64]) -> Result<i64, ValueError> {
-    let empty = ValueError("min(): Argument #1 ($value) must contain at least one element");
-    // A few values go one by one, which the groups of eight only delay.
-    if values.len() < 16 {
-        return values.iter().copied().min().ok_or(empty);
-    }
-
-    furthest(values, i64::min).ok_or(empty)
-}
-
-/// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
-/// on the one before it.
-#[inline(never)]
-fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
-    let (rows, rest) = values.as_chunks::<8>();
-    let (first, rows) = rows.split_first()?;
-    let mut kept = *first;
-    for row in rows {
-        for (kept, &value) in kept.iter_mut().zip(row) {
-            *kept = pick(*kept, value);
+#[expect(
+    clippy::float_arithmetic,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "PHP divides the float and truncates each remainder to a digit"
+)]
+fn write_float(mut value: f64, base: u32) -> Vec<u8> {
+    let base = f64::from(base);
+    let mut written = Vec::new();
+    loop {
+        written.push(DIGITS[value.rem_euclid(base) as usize]);
+        value /= base;
+        if value.abs() < 1.0 {
+            written.reverse();
+            return written;
         }
     }
-
-    kept.into_iter().chain(rest.iter().copied()).reduce(pick)
 }
