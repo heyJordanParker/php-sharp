@@ -3680,6 +3680,8 @@ impl<'program> Front<'program, '_> {
                             mir::Part::Value(mir::Expression::Conditional(held, written(b"true"), written(b"false")))
                         }
                         Type::Float
+                        | Type::Array
+                        | Type::Mixed
                         | Type::Object
                         | Type::Async
                         | Type::List(_)
@@ -4626,7 +4628,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => false,
+            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Array | Type::Mixed => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }

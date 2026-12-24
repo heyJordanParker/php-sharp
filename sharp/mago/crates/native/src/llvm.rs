@@ -2080,7 +2080,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
+                    Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Array | Type::Mixed => {
                         return Err(Failure::new("an operator on collections, functions or an `Async`"));
                     }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
