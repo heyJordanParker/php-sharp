@@ -114,6 +114,14 @@ thread_local! {
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the file early.
 pub fn include(path: &Path, once: bool, output: &mut impl Write) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
+    included(path, once, |prepared| prepared.evaluate(output))
+}
+
+fn included(
+    path: &Path,
+    once: bool,
+    run: impl FnOnce(&Prepared) -> Result<Mixed, String>,
+) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
     let (Ok(full), Ok(changed)) = (path.canonicalize(), path.metadata().and_then(|file| file.modified())) else {
         return Ok(None);
     };
@@ -133,7 +141,7 @@ pub fn include(path: &Path, once: bool, output: &mut impl Write) -> Result<Optio
         }
     };
 
-    Ok(Some(prepared.evaluate(output)?))
+    Ok(Some(run(&prepared)?))
 }
 
 /// A function a text declares, as the table of names runs it.
@@ -207,40 +215,103 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
 
 /// What an `eval` in compiled PHP calls. What the text prints goes where the program's own output goes.
 ///
+/// `scope` holds an array of the caller's variables by name, which the text reads and sets. `this` is the caller's
+/// object, or null. `class` is the class the calling code is written in and `called` the one `static` names there, each
+/// empty outside a class.
+///
+/// # Safety
+///
+/// `scope` points at a value that holds an array.
+///
 /// # Panics
 ///
 /// Panics where the text is not interpreted yet, or ends early.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_eval(text: Text) -> Words {
-    Words::new(run(&text, &mut Console).unwrap_or_else(|error| panic!("{error}")))
+pub unsafe extern "C" fn sharp_eval(text: Text, scope: *mut Words, this: Words, class: Text, called: Text) -> Words {
+    // A text does not read its caller's class yet.
+    drop((class, called));
+    // SAFETY: the caller gives one holder of it.
+    let this = unsafe { this.take() };
+    let returned = run_with(scope, |scope| run_in(&text, scope, this, &mut Console));
+
+    Words::new(returned.unwrap_or_else(|error| panic!("{error}")))
 }
 
-/// What an `include` in compiled PHP calls, which gives `false` for a file that is not there.
+/// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`
+/// takes after the path and `once`.
+///
+/// # Safety
+///
+/// As `sharp_eval`.
 ///
 /// # Panics
 ///
 /// Panics where the file is not interpreted yet, or ends early.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_include(path: Text, once: bool) -> Words {
-    Words::new(included(&path, once).unwrap_or(Mixed::Bool(false)))
+pub unsafe extern "C" fn sharp_include(
+    path: Text,
+    once: bool,
+    scope: *mut Words,
+    this: Words,
+    class: Text,
+    called: Text,
+) -> Words {
+    drop((class, called));
+    // SAFETY: the caller gives one holder of it.
+    let this = unsafe { this.take() };
+
+    Words::new(included_in(&path, once, scope, this).unwrap_or(Mixed::Bool(false)))
 }
 
 /// What a `require` in compiled PHP calls.
+///
+/// # Safety
+///
+/// As `sharp_eval`.
 ///
 /// # Panics
 ///
 /// Panics for a file that is not there, and where `sharp_include` does.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_require(path: Text, once: bool) -> Words {
-    Words::new(
-        included(&path, once).unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))),
-    )
+pub unsafe extern "C" fn sharp_require(
+    path: Text,
+    once: bool,
+    scope: *mut Words,
+    this: Words,
+    class: Text,
+    called: Text,
+) -> Words {
+    drop((class, called));
+    // SAFETY: the caller gives one holder of it.
+    let this = unsafe { this.take() };
+    let returned = included_in(&path, once, scope, this);
+
+    Words::new(returned.unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))))
 }
 
-fn included(path: &[u8], once: bool) -> Option<Mixed> {
+fn included_in(path: &[u8], once: bool, scope: *mut Words, this: Mixed) -> Option<Mixed> {
     let path = Path::new(OsStr::from_bytes(path));
+    let returned = run_with(scope, |scope| {
+        included(path, once, |prepared| prepared.evaluate_in(scope, this, &mut Console))
+    });
 
-    include(path, once, &mut Console).unwrap_or_else(|error| panic!("{error}"))
+    returned.unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Runs with the array the caller's scope holds, and puts back what it holds afterwards.
+fn run_with<T>(scope: *mut Words, run: impl FnOnce(&mut Array) -> T) -> T {
+    // SAFETY: the caller gives a value, and gets one back below.
+    let words = unsafe { scope.read() };
+    // SAFETY: the slot has one holder of its array.
+    let mut array = match unsafe { words.take() } {
+        Mixed::Array(array) => array,
+        _ => Array::new(),
+    };
+    let ran = run(&mut array);
+    // SAFETY: the slot is the caller's, whose holder was taken above.
+    unsafe { scope.write(Words::new(Mixed::Array(array))) };
+
+    ran
 }
 
 /// Standard output, or the innermost output buffer the program has started.
