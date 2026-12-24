@@ -14,6 +14,7 @@ mod hash;
 mod html;
 mod ini;
 mod json;
+mod html;
 mod math;
 mod mbstring;
 mod memory;
