@@ -499,7 +499,7 @@ pub extern "C" fn sharp_php_mb_strlen(subject: Text) -> i64 {
 ///
 /// Panics where PHP throws a `ValueError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_mb_strtolower(subject: Text) -> Text {
+pub extern "C" fn sharp_php_mb_strtolower(subject: Text) -> Text {
     Text::new(mbstring::mb_strtolower(&subject, None, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0)))
 }
 
