@@ -33,6 +33,7 @@ use crate::common::compiling::analyze;
 #[cfg(unix)]
 use crate::common::compiling::cache_with_runner;
 use crate::common::compiling::command;
+use crate::common::compiling::command_with;
 use crate::common::compiling::compile;
 use crate::common::compiling::compile_lines;
 use crate::common::compiling::compile_succeeds;
@@ -2869,6 +2870,25 @@ fn a_watch_builds_on_a_change_to_anything_the_build_reads_and_not_on_a_log() {
     assert!(finished(&watch, 4), "{}", watch.log());
     assert!(watch.log().contains("app/Added.sharp changed."), "{}", watch.log());
     assert!(!watch.log().contains("app.log"), "{}", watch.log());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watch_leaves_out_the_standard_library_beside_sharp() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let install = copied_install();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let mut command = command_with(&install, root);
+    command.env("MAGO_LOG", "debug").arg("--watch").stdout(reports.reopen().unwrap());
+    let watch = Watch::start(&mut command, WATCH_DEADLINE);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    let log = watch.log();
+    let named: Vec<&str> = log.lines().filter(|line| line.contains("The build read outside the project")).collect();
+    let library = install.library.canonicalize().unwrap();
+    assert!(!named.is_empty(), "{log}");
+    assert!(named.iter().all(|line| !line.contains(library.to_str().unwrap())), "{}", named.join("\n"));
 }
 
 #[test]
