@@ -10,6 +10,7 @@ pub mod array;
 pub mod base64;
 pub mod bcmath;
 pub mod clock;
+pub mod compiled;
 pub mod console;
 mod ctype;
 mod email;

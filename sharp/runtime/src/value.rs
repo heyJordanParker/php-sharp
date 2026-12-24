@@ -631,6 +631,16 @@ impl Keyed {
         entry.map(|entry| (&entry.key, &entry.value))
     }
 
+    /// The first entry at or after `position`, and where it is.
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+        let listed = self.entries().listed.get(position..)?;
+
+        listed
+            .iter()
+            .enumerate()
+            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
+    }
+
     fn entries(&self) -> &Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
