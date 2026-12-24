@@ -673,7 +673,7 @@ impl Array {
     }
 
     /// [`Array::get`], for a key read out of one array after another, whose place `place` keeps.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get_near(&self, key: &Key, place: &mut usize) -> Option<Mixed> {
         match self.store() {
             Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
