@@ -8,6 +8,7 @@ mod format;
 mod hash;
 mod html;
 mod math;
+mod mbstring;
 mod number;
 mod pack;
 mod pcre;

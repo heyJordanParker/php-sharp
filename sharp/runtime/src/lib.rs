@@ -20,6 +20,7 @@ pub mod format;
 pub mod hash;
 pub mod html;
 pub mod math;
+pub mod mbstring;
 pub mod mixed;
 pub mod network;
 pub mod number;
