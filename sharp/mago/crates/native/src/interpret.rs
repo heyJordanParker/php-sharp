@@ -424,13 +424,14 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                 };
             }
             macro_rules! jump_unless {
-                ($holds:expr, $to:expr) => {
+                ($holds:expr, $to:expr) => {{
                     // A branch the processor predicts, so the next instruction waits for no comparison.
-                    if !$holds {
+                    let holds: bool = $holds;
+                    if !holds {
                         std::hint::cold_path();
                         at = $to as usize;
                     }
-                };
+                }};
             }
             match *instruction {
                 Instruction::Constant { to, word } => word!(to) = word,

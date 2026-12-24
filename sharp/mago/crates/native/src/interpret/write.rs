@@ -605,10 +605,10 @@ impl Writer<'_> {
                 let right = self.operand(right)?;
                 self.instructions.push(Instruction::Operator { operator, to, left, right });
             }
-            Expression::Checked(mask, value) => {
-                let mask = u16::try_from(*mask).map_err(|_| "A check of more types than PHP has")?;
+            Expression::Checked(types, value) => {
+                let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;
                 let from = self.operand(value)?;
-                self.instructions.push(Instruction::Check { mask, to, from });
+                self.instructions.push(Instruction::Check { mask: types, to, from });
             }
             Expression::ArrayOf(values) => {
                 // The array is built apart, since a value may read the local it goes to.
