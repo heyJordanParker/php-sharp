@@ -118,7 +118,6 @@ use crate::statement::function_like::report_union_for_a_class_bound;
 use crate::statement::function_like::written_type;
 use crate::statement::module::check_filled_services;
 use crate::statement::module::check_program_services;
-use crate::statement::module::check_real_effects_of_test_class;
 use crate::statement::refuses_standard_library_namespace;
 use crate::utils::missing_type_hints;
 use crate::utils::names::and_list;
@@ -747,7 +746,6 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Class<'arena> {
         // Spec section 32: `sharp test` creates a test class, and the container fills its services.
         if context.dialect.is_sharp() {
             check_filled_services(context, class_like_metadata);
-            check_real_effects_of_test_class(context, class_like_metadata);
         }
 
         let should_check_unused = 'check_unused: {

@@ -43,7 +43,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::code::IssueCode;
-use mago_analyzer::reach::test_hashes;
+use mago_analyzer::reach::walk_tests;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::reference::SymbolReferences;
 use mago_database::Database;
@@ -466,6 +466,9 @@ impl AnalyzeCommand {
             None => Vec::new(),
         };
         issues.extend(refused);
+        // A test refused for what it reaches is found by walking every test, which also hashes each.
+        let walked = walk_tests(server.codebase(), server.symbol_references());
+        issues.extend(walked.refusals);
         let service_run_duration = service_run_start.map(|s| s.elapsed());
         let database = server.database_mut();
 
@@ -505,7 +508,7 @@ impl AnalyzeCommand {
                 compiled.is_some().then(|| server.database().files().filter(|file| file.path.is_some()).collect());
         }
         if self.hashes_tests && exit_code == ExitCode::SUCCESS {
-            outcome.carries.tests = Some(test_hashes(server.codebase(), server.symbol_references()));
+            outcome.carries.tests = Some(walked.tests);
         }
         server.leak();
         let drop_server_duration = drop_server_start.map(|s| s.elapsed());

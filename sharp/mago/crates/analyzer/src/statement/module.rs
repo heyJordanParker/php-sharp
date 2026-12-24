@@ -511,12 +511,23 @@ struct Built<'ctx> {
 
 /// What the container builds to fill a class's main constructor, for the walk of what a test reaches.
 pub(crate) enum Dependency {
-    /// A class a binding builds, by its name.
-    Class(Word),
-    /// A binding's expression, by the name of the lambda it is scanned as.
-    Expression(Word),
+    /// A class a binding builds, with the module that binds it.
+    Class(Word, Bound),
+    /// A binding's expression, by the name of the lambda it is scanned as, with the module that binds it.
+    Expression(Word, Bound),
     /// The file of a module whose binding serves one of them.
     Module(FileId),
+}
+
+/// Where the container got what it builds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bound {
+    /// The namespace of the module whose binding serves it, as the module keeps it.
+    pub module: Word,
+    /// Whether that module is the test's own.
+    pub by_test: bool,
+    /// The class that takes it, or `None` when the class the container started from takes it.
+    pub holder: Option<Word>,
 }
 
 /// The services the tests of one file get: its test module's, or else the base modules'.
@@ -540,29 +551,30 @@ impl<'ctx> TestServices<'ctx> {
             return Vec::new();
         };
         let namespace = namespace_of(class.name);
-        let mut pending: Vec<Node<'ctx>> = constructor
+        let mut pending: Vec<(Node<'ctx>, Option<Word>)> = constructor
             .parameters
             .iter()
             .filter_map(parameter_service)
             .filter_map(|service| {
                 let id = service_id(service, services.codebase);
 
-                services.binding_for(&namespace, id, Some(class.original_name))
+                services.binding_for(&namespace, id, Some(class.original_name)).map(|node| (node, None))
             })
             .collect();
         let mut seen: HashSet<*const BindingMetadata> = HashSet::default();
         let mut found = Vec::new();
-        while let Some(node) = pending.pop() {
+        while let Some((node, holder)) = pending.pop() {
             if !seen.insert(std::ptr::from_ref(node.1)) {
                 continue;
             }
             found.push(Dependency::Module(node.0.span.file_id));
+            let bound = Bound { module: node.0.namespace, by_test: node.0.kind == ModuleKind::Test, holder };
             if let BindingValueMetadata::Expression(lambda) = &node.1.value {
-                found.push(Dependency::Expression(*lambda));
+                found.push(Dependency::Expression(*lambda, bound));
             }
             for built in services.built_by(node).iter() {
-                found.extend(built.class.map(|class| Dependency::Class(class.name)));
-                pending.extend(&built.served);
+                found.extend(built.class.map(|class| Dependency::Class(class.name, bound)));
+                pending.extend(built.served.iter().map(|node| (*node, built.class.map(|class| class.original_name))));
             }
         }
 
@@ -1399,12 +1411,28 @@ pub(crate) fn real_effect<'ctx>(
         })
 }
 
-/// The fake a test binds in place of the real effect `real`: `FakeHttp` for `SystemHttp`.
-fn fake_of(context: &Context<'_, '_>, real: &ClassLikeMetadata) -> String {
-    let name = display_class_like_name(context, real.original_name);
-    let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
-    let short = name.rsplit(['.', '\\']).next().unwrap_or(&name);
-    format!("Fake{}", short.strip_prefix("System").unwrap_or(short))
+/// The fake a test binds in place of the real effect `real`: the library's own, as `FakeHttp` for `SystemHttp` and
+/// `FakePostgresDatabase` for `SystemPostgresDatabase`, or else one of the effect it extends, as `FakeDatabase` for
+/// `SystemSqliteDatabase`.
+pub(crate) fn fake_of(codebase: &CodebaseMetadata, real: &ClassLikeMetadata) -> String {
+    let short = |name: Word| {
+        let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+
+        name.rsplit('\\').next().unwrap_or(&name).to_owned()
+    };
+    let own = short(real.original_name);
+    let own = format!("Fake{}", own.strip_prefix("System").unwrap_or(&own));
+    let library = format!("sharp\\testing\\{own}").to_ascii_lowercase();
+    if codebase.class_likes.keys().any(|class| class.as_bytes().eq_ignore_ascii_case(library.as_bytes())) {
+        return own;
+    }
+    let effect = real
+        .all_parent_classes
+        .iter()
+        .filter_map(|parent| codebase.get_class_like(*parent))
+        .find(|parent| parent.flags.is_abstract_effect());
+
+    effect.map_or(own, |effect| format!("Fake{}", short(effect.original_name)))
 }
 
 /// Reports a `new` of a real effect in a test file outside a module binding, since only a module creates an effect, and
@@ -1424,63 +1452,13 @@ pub(crate) fn check_real_effect_in_test(
     let Some(real) = real_effect(context.codebase, class) else {
         return;
     };
-    let fake = fake_of(context, real);
+    let fake = fake_of(context.codebase, real);
     context.collector.report_with_code(
         IssueCode::RealEffectInTest,
         Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
             .with_annotation(Annotation::primary(span).with_message("A real effect."))
             .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
     );
-}
-
-/// Reports each effect a `[Test]` class takes in its main constructor that its file's test module, or else the base
-/// modules, bind to a real implementation, since a test runs on fakes.
-pub(crate) fn check_real_effects_of_test_class(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
-    let codebase = context.codebase;
-    if !is_buildable(class) || !codebase.is_test_class(class.name) {
-        return;
-    }
-    let Some(constructor) = codebase.get_declaring_method(class.name, word("__construct")) else {
-        return;
-    };
-    let overrides = codebase
-        .modules
-        .iter()
-        .filter(|module| module.kind == ModuleKind::Test && module.span.file_id == class.span.file_id)
-        .collect();
-    let services = Services::reading(codebase, overrides);
-    let namespace = namespace_of(class.name);
-    for parameter in &constructor.parameters {
-        let Some(service) = parameter_service(parameter) else {
-            continue;
-        };
-        if !single_class(codebase, service).is_some_and(|served| served.flags.is_abstract_effect()) {
-            continue;
-        }
-        let Some((module, binding)) = services.binding_for(&namespace, service_id(service, codebase), Some(class.name))
-        else {
-            continue;
-        };
-        if module.kind == ModuleKind::Test {
-            continue;
-        }
-        let BindingValueMetadata::Class(bound, _) = binding.value else {
-            continue;
-        };
-        let Some(real) = codebase.get_class_like(bound).and_then(|bound| real_effect(codebase, bound)) else {
-            continue;
-        };
-        let fake = fake_of(context, real);
-        let name = display_class_like_name(context, real.original_name);
-        context.collector.report_with_code(
-            IssueCode::RealEffectInTest,
-            Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
-                .with_annotation(
-                    Annotation::primary(parameter.span).with_message("The test module or the base module binds it."),
-                )
-                .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
-        );
-    }
 }
 
 /// Reports a test module binding that replaces a service that is no effect, as spec section 32 lets a test replace only
