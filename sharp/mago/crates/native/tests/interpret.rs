@@ -372,3 +372,14 @@ Report::of((new Counter('sum'))->add(5));
 
     Ok(())
 }
+
+#[test]
+fn a_text_calls_a_function_another_text_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    mago_native::eval::run(b"function thrice(int $n): int { return $n * 3; }", &mut output)?;
+    let returned = mago_native::eval::run(b"return thrice(14);", &mut output)?;
+
+    assert!(matches!(returned, sharp_runtime::mixed::Mixed::Int(42)));
+
+    Ok(())
+}
