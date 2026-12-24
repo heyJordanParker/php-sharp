@@ -340,8 +340,8 @@ class Words
 
     let output = run(&Program { classes, functions, main: FunctionId(0) })?;
 
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 003.1|FOX|4 11 2 --- 9 012\n");
-    assert!(output.status.success());
 
     Ok(())
 }
