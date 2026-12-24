@@ -30,6 +30,25 @@ impl Text {
     }
 }
 
+/// How many exception types `Sharp` has, whose tags come before those of the program's own classes.
+const SHARP_TYPES: i64 = 7;
+
+/// The name of the exception's class, as PHP# writes it.
+///
+/// # Safety
+///
+/// `exception` points at an exception object whose name points at its bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_exception_class(exception: *const Exception) -> value::Text {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &*exception };
+    // SAFETY: the caller's contract above.
+    let name = unsafe { exception.name.read() };
+    let namespace = if exception.kind < SHARP_TYPES { "Sharp." } else { "" };
+
+    value::Text::new(format!("{namespace}{name}").into_bytes())
+}
+
 /// Reports `exception` as the one that left `main`, and ends the process.
 ///
 /// # Safety
