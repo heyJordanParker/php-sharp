@@ -95,14 +95,21 @@ cat > ../natives/app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Internal;
+import Sharp.IO.Console;
 
 extern Internal.processorCount uses none;
+extern Internal.text uses none;
 
 public class Commands
 {
+    public Commands(
+        private Console console,
+    ) {}
+
     public void main()
     {
         List<int> one = [0];
+        this.console.writeLine(Internal.text(`text ${one.count()}`));
         int past = one[Internal.processorCount()];
     }
 }
@@ -110,7 +117,7 @@ SHARP
 (cd ../natives && "$sharp" debug native "$project/natives.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 processors="$(getconf _NPROCESSORS_ONLN)"
 output="$("$project/natives.out" 2>&1 || true)"
-if [[ $output != *"Undefined array key $processors"$'\n'* ]]; then
+if [[ $output != *"text 1"*"Undefined array key $processors"$'\n'* ]]; then
   echo "The native program of a native printed: $output" >&2
   exit 1
 fi
