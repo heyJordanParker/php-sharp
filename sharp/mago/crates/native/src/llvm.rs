@@ -981,9 +981,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(value)?;
             }
             Statement::Append(place, value) => self.append(place, value)?,
-            Statement::ArraySet(local, key, value) => self.array_set(*local, key, value)?,
-            Statement::ArrayPush(local, value) => self.array_push(*local, value)?,
-            Statement::ArrayIncrement(local, key) => self.array_increment(*local, key)?,
+            Statement::ArraySet(local, key, value) => self.array_set(local, key, value)?,
+            Statement::ArrayPush(local, value) => self.array_push(local, value)?,
+            Statement::ArrayIncrement(local, key) => self.array_increment(local, key)?,
             Statement::ForEach { array, key, value, body } => self.for_each(*array, *key, *value, body)?,
             Statement::Clear(place) => {
                 let (object, slot) = self.place(place)?;
@@ -2425,34 +2425,61 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(found)
     }
 
-    fn array_set(&mut self, local: Local, key: &'body Expression, value: &'body Expression) -> Result<(), Failure> {
-        let key = self.value(key)?;
+    fn array_set(
+        &mut self,
+        place: &'body Place,
+        key: &'body Expression,
+        value: &'body Expression,
+    ) -> Result<(), Failure> {
+        let (object, slot) = self.place(place)?;
         let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
+        let key = self.value(key)?;
         self.keep(key);
         let value = self.value(value)?;
         self.kept.truncate(mark);
         let [word, tag] = self.words(key)?;
         let [value_word, value_tag] = self.words(value)?;
-        let arguments = [self.locals[local.0].into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
+        let arguments = [slot.into(), word.into(), tag.into(), value_word.into(), value_tag.into()];
         self.builder.build_call(self.runtime.arrays.set, &arguments, "")?;
-        self.release(key)
+        self.release(key)?;
+
+        self.released(object)
     }
 
-    fn array_push(&mut self, local: Local, value: &'body Expression) -> Result<(), Failure> {
+    fn array_push(&mut self, place: &'body Place, value: &'body Expression) -> Result<(), Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
         let value = self.value(value)?;
+        self.kept.truncate(mark);
         let [word, tag] = self.words(value)?;
-        let arguments = [self.locals[local.0].into(), word.into(), tag.into()];
-        self.builder.build_call(self.runtime.arrays.push, &arguments, "")?;
+        self.builder.build_call(self.runtime.arrays.push, &[slot.into(), word.into(), tag.into()], "")?;
 
-        Ok(())
+        self.released(object)
     }
 
-    fn array_increment(&mut self, local: Local, key: &'body Expression) -> Result<(), Failure> {
+    fn array_increment(&mut self, place: &'body Place, key: &'body Expression) -> Result<(), Failure> {
+        let (object, slot) = self.place(place)?;
+        let mark = self.kept.len();
+        if let Some(object) = object {
+            self.keep(object);
+        }
         let key = self.value(key)?;
+        self.kept.truncate(mark);
         let [word, tag] = self.words(key)?;
-        let arguments = [self.locals[local.0].into(), word.into(), tag.into()];
-        self.builder.build_call(self.runtime.arrays.increment, &arguments, "")?;
-        self.release(key)
+        self.builder.build_call(self.runtime.arrays.increment, &[slot.into(), word.into(), tag.into()], "")?;
+        self.release(key)?;
+
+        self.released(object)
+    }
+
+    fn released(&self, object: Option<BasicValueEnum<'context>>) -> Result<(), Failure> {
+        object.map_or(Ok(()), |object| self.release(object))
     }
 
     /// A value of the type as one of any type, which takes its holder.
