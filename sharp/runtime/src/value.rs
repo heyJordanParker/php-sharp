@@ -209,6 +209,7 @@ impl Text {
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
+    #[inline]
     fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
         let hash = kept.load(Ordering::Relaxed);
@@ -561,6 +562,7 @@ struct Entries {
 }
 
 impl Entries {
+    #[inline]
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
@@ -808,6 +810,7 @@ impl Keyed {
     }
 
     /// The first entry at or after `position`, and where it is.
+    #[inline]
     pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
         let listed = self.entries().listed.get(position..)?;
 
@@ -830,6 +833,7 @@ impl Keyed {
 
     /// The value of the key, or none.
     #[must_use]
+    #[inline]
     pub fn find(&self, key: &Key) -> Option<&Slot> {
         let entries = self.entries();
         let place = entries.place(Entries::hash(key), key)?;
@@ -845,7 +849,7 @@ impl Keyed {
     /// The value of the key, when the table has it. A table with other holders becomes a copy first.
     pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
         let entries = self.own();
-        let place = entries.place(entries.hash(key), key)?;
+        let place = entries.place(Entries::hash(key), key)?;
 
         entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
