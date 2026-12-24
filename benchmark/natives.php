@@ -174,3 +174,7 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
     run('json_encode', $size, 'json_encode($value)', $given, $same);
     run('json_decode', $size, 'json_decode($text, true)', $given, static fn (array $value): string => json_encode($value));
 }
+
+foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {
+    run('gmdate', $size, 'gmdate($format, 1798113600)', ['format' => $format], $same);
+}

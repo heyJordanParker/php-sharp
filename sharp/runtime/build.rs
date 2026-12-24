@@ -52,7 +52,57 @@ const SETTINGS: [(&str, &str); 15] = [
     ("PCRE2_EXPORT", ""),
 ];
 
+/// The groups PHP lists a timezone of `DateTimeZone::ALL` under.
+const GROUPS: [&str; 11] = [
+    "Africa/",
+    "America/",
+    "Antarctica/",
+    "Arctic/",
+    "Asia/",
+    "Atlantic/",
+    "Australia/",
+    "Europe/",
+    "Indian/",
+    "Pacific/",
+    "UTC",
+];
+
+/// Writes the names `timezone_identifiers_list` answers, from the database ext/date compiles in.
+fn timezones() {
+    let database = "../../ext/date/lib/timezonedb.h";
+    println!("cargo::rerun-if-changed={database}");
+    let Ok(header) = std::fs::read_to_string(database) else {
+        panic!("{database} is not readable");
+    };
+    // The header holds the database twice, slim and fat, with one index and one header for each zone.
+    let block = |start: &str| header.split(start).nth(1).and_then(|rest| rest.split("};").next()).unwrap_or_default();
+    let data: Vec<u8> = block("timelib_timezone_db_data_builtin[")
+        .split(',')
+        .filter_map(|byte| byte.split("0x").nth(1))
+        .filter_map(|digits| u8::from_str_radix(digits.trim(), 16).ok())
+        .collect();
+    let (mut all, mut old) = (Vec::new(), Vec::new());
+    for line in block("timezonedb_idx_builtin[").lines() {
+        let mut parts = line.split('"');
+        let (Some(name), Some(position)) = (parts.nth(1), parts.next().and_then(|rest| rest.split("0x").nth(1))) else {
+            continue;
+        };
+        let Ok(position) = usize::from_str_radix(position.trim_end_matches([' ', '}', ',']), 16) else {
+            continue;
+        };
+        old.push(name);
+        if data.get(position + 4) == Some(&1) && GROUPS.iter().any(|group| name.starts_with(group)) {
+            all.push(name);
+        }
+    }
+    let written =
+        format!("static ALL: [&str; {}] = {all:?};\nstatic ALL_WITH_BC: [&str; {}] = {old:?};\n", all.len(), old.len());
+    let out = std::env::var("OUT_DIR").unwrap_or_default();
+    assert!(std::fs::write(format!("{out}/timezones.rs"), written).is_ok(), "the build writes its output folder");
+}
+
 fn main() {
+    timezones();
     let folder = "../../ext/pcre/pcre2lib";
     println!("cargo::rerun-if-changed={folder}");
     let mut build = cc::Build::new();
