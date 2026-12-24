@@ -20,12 +20,14 @@ use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
 use crate::cycles::sharp_cycle_root;
+use crate::mixed::ARRAYS;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
 pub struct Header {
     pub(crate) holders: Cell<i64>,
-    pub(crate) table: &'static Table,
+    /// An object of [`Tables`] stands on the table that says how the collector sees it now.
+    pub(crate) table: Cell<&'static Table>,
 }
 
 /// The first entries of an object's table, which free it and visit what it holds. A class's methods follow.
@@ -43,9 +45,58 @@ impl Table {
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
 
+/// The tables of an object that can be in a cycle only once it holds an array or an object, as PHP's array is. It
+/// stands on one of them, so compiled code asks nothing more of an object the collector need not record.
+pub(crate) struct Tables {
+    /// It never held one, so no collection looks at it.
+    green: Table,
+    /// It can be in a cycle.
+    colored: Table,
+    /// The collector holds it already, so losing another holder costs nothing.
+    buffered: Table,
+}
+
+impl Tables {
+    pub(crate) const fn of<T>(visit: Visit) -> Self
+    where
+        T: Body,
+    {
+        Self {
+            green: Table { free: Object::<T>::drop_box, visit: None },
+            colored: Table { free: Object::<T>::free, visit: Some(visit) },
+            buffered: Table { free: Object::<T>::free, visit: None },
+        }
+    }
+
+    /// The table a colored object of these stands on while the collector holds it.
+    pub(crate) fn buffer(&'static self, table: &Table) -> Option<&'static Table> {
+        std::ptr::eq(table, &raw const self.colored).then_some(&self.buffered)
+    }
+
+    /// The table it stands on again once the collector looks at it.
+    pub(crate) fn take_back(&'static self, table: &Table) -> Option<&'static Table> {
+        std::ptr::eq(table, &raw const self.buffered).then_some(&self.colored)
+    }
+}
+
+/// A `Map` of any PHP value, which holds the entries of PHP's array.
+static ENTRIES: Tables = Tables::of::<Entries>(visit_entries);
+
+/// The table an object stands on once the collector holds it, for one that has such a table.
+pub(crate) fn recorded(table: &Table) -> Option<&'static Table> {
+    ENTRIES.buffer(table).or_else(|| ARRAYS.buffer(table))
+}
+
+/// The table it stands on again once the collector looks at it.
+pub(crate) fn unrecorded(table: &Table) -> Option<&'static Table> {
+    ENTRIES.take_back(table).or_else(|| ARRAYS.take_back(table))
+}
+
 /// What an object holds after its header.
 pub(crate) trait Body: 'static {
     const VISIT: Option<Visit> = None;
+    /// In place of `VISIT`, for a body that starts green.
+    const TABLES: Option<&'static Tables> = None;
 }
 
 /// An object Rust makes: the header, then what it holds.
@@ -59,12 +110,27 @@ impl<T: Body> Object<T> {
     const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
-        if T::VISIT.is_some() {
+        if T::VISIT.is_some() || T::TABLES.is_some() {
             sharp_cycle_forget(object);
         }
+        // SAFETY: the caller's contract, which is this function's.
+        unsafe { Self::drop_box(object) };
+    }
+
+    unsafe extern "C" fn drop_box(object: NonNull<Header>) {
         // SAFETY: only `Reference::new` gives an object this table, and its last holder is gone.
         drop(unsafe { Box::from_raw(object.cast::<Self>().as_ptr()) });
     }
+}
+
+/// The body of the object at `object`, for the collector to visit.
+///
+/// # Safety
+///
+/// `object` is a live object whose body is a `T`, and nothing else reads or writes it now.
+pub(crate) unsafe fn body_of<'object, T>(object: NonNull<Header>) -> &'object mut T {
+    // SAFETY: the caller's contract above.
+    unsafe { &mut object.cast::<Object<T>>().as_mut().body }
 }
 
 /// One holder of a counted object.
@@ -77,7 +143,8 @@ impl Reference {
     where
         T: Body,
     {
-        let header = Header { holders: Cell::new(1), table: Object::<T>::TABLE };
+        let table = T::TABLES.map_or(Object::<T>::TABLE, |tables| &tables.green);
+        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
     }
@@ -119,10 +186,21 @@ impl Reference {
     {
         if self.holders() > 1 {
             // SAFETY: the caller's contract above.
-            *self = Self::new(unsafe { self.body::<T>() }.clone());
+            let mut copy = Self::new(unsafe { self.body::<T>() }.clone());
+            let table = self.header().table.get();
+            copy.header().table.set(unrecorded(table).unwrap_or(table));
+            // The old holder goes once the copy stands in its place, so the collector reads no freed one.
+            drop(std::mem::replace(self, copy));
         }
         // SAFETY: the caller's contract above, and no other holder reads the object.
         unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
+    }
+
+    /// Says that the object holds an array or an object from now on.
+    pub(crate) fn colour_as(&self, tables: &'static Tables) {
+        if std::ptr::eq(self.header().table.get(), &raw const tables.green) {
+            self.header().table.set(&tables.colored);
+        }
     }
 
     /// Whether both are holders of one object.
@@ -145,8 +223,8 @@ impl Drop for Reference {
         self.header().holders.set(holders);
         if holders == 0 {
             // SAFETY: the object's own table frees it, and no holder is left to read it.
-            unsafe { (self.header().table.free)(self.0) };
-        } else if self.header().table.visit.is_some() {
+            unsafe { (self.header().table.get().free)(self.0) };
+        } else if self.header().table.get().visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
         }
@@ -418,7 +496,7 @@ impl<T: 'static> List<T> {
         T: Clone,
     {
         if self.holders() > 1 {
-            *self = Self::new(self.to_vec());
+            drop(std::mem::replace(self, Self::new(self.to_vec())));
         }
         // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, which no other holder reads.
         unsafe { &mut self.0.0.cast::<Object<Elements<T>>>().as_mut().body }
@@ -827,6 +905,7 @@ impl Keyed {
     pub(crate) fn of_mixed() -> Self {
         let mut table = Self::new(false);
         table.own().mixed = true;
+        table.0.header().table.set(&ENTRIES.green);
 
         table
     }
@@ -889,6 +968,10 @@ impl Keyed {
 
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
+        // Past the tag of a `string` come an array and an object.
+        if self.own().mixed && value[1] > COUNTED_TAG {
+            self.0.colour_as(&ENTRIES);
+        }
         self.own().put(key, value)
     }
 
@@ -898,7 +981,8 @@ impl Keyed {
     }
 
     pub fn clear(&mut self) {
-        *self = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
+        let empty = if self.entries().mixed { Self::of_mixed() } else { Self::new(self.entries().counted) };
+        drop(std::mem::replace(self, empty));
     }
 }
 
