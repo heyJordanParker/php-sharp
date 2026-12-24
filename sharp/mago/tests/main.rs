@@ -18,6 +18,7 @@ mod scoped_check;
 mod server_engine;
 mod sharp;
 mod sharp_command;
+mod show;
 mod stdin_input;
 mod task;
 
