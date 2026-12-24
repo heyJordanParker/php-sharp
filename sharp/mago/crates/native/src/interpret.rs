@@ -207,10 +207,10 @@ impl<'program> Writer<'program> {
 
     fn statement(&mut self, statement: &'program Statement) -> Result<(), String> {
         match statement {
-            Statement::Set(local, value) => self.into_register(value, register(local.0)?)?,
+            Statement::Set(local, value) => self.write_to(value, register(local.0)?)?,
             Statement::Evaluate(value) => {
                 let to = self.take();
-                self.into_register(value, to)?;
+                self.write_to(value, to)?;
             }
             Statement::WriteLine(parts) => {
                 // Each value is worked out before the line starts, so a throw writes no half line.
@@ -320,7 +320,7 @@ impl<'program> Writer<'program> {
             return register(local.0);
         }
         let to = self.take();
-        self.into_register(expression, to)?;
+        self.write_to(expression, to)?;
 
         Ok(to)
     }
@@ -331,12 +331,12 @@ impl<'program> Writer<'program> {
             return self.operand(left);
         }
         let to = self.take();
-        self.into_register(left, to)?;
+        self.write_to(left, to)?;
 
         Ok(to)
     }
 
-    fn into_register(&mut self, expression: &'program Expression, to: Register) -> Result<(), String> {
+    fn write_to(&mut self, expression: &'program Expression, to: Register) -> Result<(), String> {
         let mark = self.next;
         match expression {
             Expression::Int(value) => self.instructions.push(Instruction::Set { to, word: value.cast_unsigned() }),
@@ -347,20 +347,20 @@ impl<'program> Writer<'program> {
             }
             Expression::Assign(local, value) => {
                 let local = register(local.0)?;
-                self.into_register(value, local)?;
+                self.write_to(value, local)?;
                 self.instructions.push(Instruction::Copy { to, from: local });
             }
             Expression::Replace(local, value) => {
                 let local = register(local.0)?;
                 let new = self.take();
-                self.into_register(value, new)?;
+                self.write_to(value, new)?;
                 self.instructions.push(Instruction::Copy { to, from: local });
                 self.instructions.push(Instruction::Copy { to: local, from: new });
             }
             Expression::Then(first, second) => {
                 let unused = self.take();
-                self.into_register(first, unused)?;
-                self.into_register(second, to)?;
+                self.write_to(first, unused)?;
+                self.write_to(second, to)?;
             }
             Expression::Unary(operator, value) => {
                 let from = self.operand(value)?;
@@ -401,10 +401,10 @@ impl<'program> Writer<'program> {
             Expression::Conditional(condition, then, otherwise) => {
                 let mut no = Vec::new();
                 self.unless(condition, &mut no)?;
-                self.into_register(then, to)?;
+                self.write_to(then, to)?;
                 let after = self.jump(Instruction::Jump { to: 0 });
                 self.land(&no, self.here());
-                self.into_register(otherwise, to)?;
+                self.write_to(otherwise, to)?;
                 self.land(&[after], self.here());
             }
             Expression::Call(function, arguments) => {
@@ -414,11 +414,11 @@ impl<'program> Writer<'program> {
                     self.take();
                 }
                 for (register, argument) in (first..).zip(arguments) {
-                    self.into_register(argument, register)?;
+                    self.write_to(argument, register)?;
                 }
                 self.instructions.push(Instruction::Call { function: function.0, first, to });
             }
-            Expression::At(_, value) => self.into_register(value, to)?,
+            Expression::At(_, value) => self.write_to(value, to)?,
             _ => return Err("This expression is not interpreted yet".to_owned()),
         }
         self.next = mark;
