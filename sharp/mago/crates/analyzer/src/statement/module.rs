@@ -1238,7 +1238,10 @@ pub(crate) fn report_bound_from_plain_php(
         CallTarget::FunctionLike { callee, .. } | CallTarget::MagicMethod { callee, .. } => {
             codebase.get_function_like(callee).is_some_and(|function| !function.flags.is_sharp())
         }
-        CallTarget::Property { .. } | CallTarget::Element { .. } => false,
+        CallTarget::Property { .. }
+        | CallTarget::Element { .. }
+        | CallTarget::Member { .. }
+        | CallTarget::Unknown { .. } => false,
     });
     if !context.dialect.is_sharp() || !is_plain_php {
         return;
