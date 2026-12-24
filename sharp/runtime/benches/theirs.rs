@@ -753,4 +753,24 @@ fn main() {
         words.iter().filter(|word| strings.contains_key(black_box(word.as_str()))).count()
     });
     case("table_foreach", "string", None, || strings.iter().for_each(|entry| _ = black_box(entry)));
+    for (size, count) in [("short", 3i64), ("long", 1000)] {
+        let ints: Vec<i64> = (0..count).map(|n| (n * 7919) % 10_007).collect();
+        let strings: Vec<String> = ints.iter().map(|n| format!("key{n}")).collect();
+        case("sort_ints", size, None, || {
+            let mut copy = black_box(&ints).clone();
+            copy.sort();
+            copy
+        });
+        case("sort_strings", size, None, || {
+            let mut copy: Vec<&str> = black_box(&strings).iter().map(String::as_str).collect();
+            copy.sort();
+            copy
+        });
+        case("ksort", size, None, || black_box(&ints).iter().copied().enumerate().collect::<IndexMap<_, _>>());
+        case("usort", size, None, || {
+            let mut copy = black_box(&ints).clone();
+            copy.sort_by(|one, two| black_box(one.cmp(two)));
+            copy
+        });
+    }
 }

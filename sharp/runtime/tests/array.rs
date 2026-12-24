@@ -30,6 +30,13 @@ use sharp_runtime::array::in_array;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
+use sharp_runtime::sort::SORT_NATURAL;
+use sharp_runtime::sort::SORT_REGULAR;
+use sharp_runtime::sort::SORT_STRING;
+use sharp_runtime::sort::ksort;
+use sharp_runtime::sort::rsort;
+use sharp_runtime::sort::sort;
+use sharp_runtime::sort::usort;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Text;
 
@@ -202,4 +209,24 @@ fn a_table_keeps_each_key_through_removals_and_regrowth() {
     let copy = array.clone();
     array.remove(&Key::Word(64));
     assert_eq!(copy.len(), kept.len());
+}
+
+#[test]
+fn a_sort_orders_values_as_php_compares_them() {
+    let mut warn = |_: &str| {};
+    let texts = [b"10".as_slice(), b"9", b"a10", b"a9"].map(Mixed::text);
+    let mut array = Array::list(texts);
+    sort(&mut array, SORT_REGULAR, &mut warn);
+    assert_eq!(shown(&array), "0=9 1=10 2=a10 3=a9");
+    sort(&mut array, SORT_NATURAL, &mut warn);
+    assert_eq!(shown(&array), "0=9 1=10 2=a9 3=a10");
+    rsort(&mut array, SORT_STRING, &mut warn);
+    assert_eq!(shown(&array), "0=a9 1=a10 2=9 3=10");
+    let mut keyed = mixed_keys();
+    ksort(&mut keyed, SORT_STRING, &mut warn);
+    assert_eq!(shown(&keyed), "10=a 11=1 n=2");
+    let mut called = Array::list((0..40i64).map(|number| Mixed::Int((number * 17).rem_euclid(40))));
+    usort(&mut called, &mut |args| Mixed::Int(int(&args[1]) - int(&args[0])));
+    assert_eq!(called.first().map(|first| int(&first.1)), Some(39));
+    assert_eq!(called.last().map(|last| int(&last.1)), Some(0));
 }
