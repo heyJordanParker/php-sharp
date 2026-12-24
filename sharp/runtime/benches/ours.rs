@@ -404,6 +404,53 @@ fn main() {
             array::array_combine(black_box(&array), &other, &mut |_| {})
         );
         answered!("array_implode", size, |v| v, array::implode(b",", black_box(&array), &mut |_| {}));
+        let changed = |edit: &dyn Fn(&mut Array)| {
+            let mut copy = array.clone();
+            edit(&mut copy);
+            copy.len() as i64
+        };
+        answered!("array_pop", size, |v| text(v), changed(&|copy| _ = copy.pop()));
+        answered!("array_shift", size, |v| text(v), changed(&|copy| _ = array::array_shift(copy)));
+        answered!(
+            "array_unshift",
+            size,
+            |v| text(v),
+            changed(&|copy| array::array_unshift(copy, std::slice::from_ref(&last)))
+        );
+        answered!(
+            "array_splice",
+            size,
+            |v| text(v),
+            changed(&|copy| _ = array::array_splice(copy, 1, Some(1), &other))
+        );
+        let others = [other.clone()];
+        answered!("array_diff", size, |v| text(v.len() as i64), array::array_diff(&array, &others, &mut |_| {}));
+        answered!("array_diff_key", size, |v| text(v.len() as i64), array::array_diff_key(&array, &others));
+        answered!("array_unique", size, |v| text(v.len() as i64), array::array_unique(&array, &mut |_| {}));
+        answered!("array_pad", size, |v| text(v.unwrap().len() as i64), array::array_pad(&array, count + 2, &last));
+        answered!("array_replace", size, |v| text(v.len() as i64), array::array_replace(&array, &others));
+        answered!("array_replace_recursive", size, |v| text(v.len() as i64), {
+            array::array_replace_recursive(&array, &others)
+        });
+        answered!("array_merge_recursive", size, |v| text(v.len() as i64), array::array_merge_recursive(&others));
+        answered!("array_is_list", size, |v| flag(v).to_vec(), array::array_is_list(black_box(&array)));
+        answered!("array_count_values", size, |v| text(v.len() as i64), {
+            array::array_count_values(&array, &mut |_| {})
+        });
+        answered!("array_fill", size, |v| text(v.unwrap().len() as i64), array::array_fill(0, count, &last));
+        answered!("array_chunk", size, |v| text(v.unwrap().len() as i64), array::array_chunk(&array, 10, false));
+        answered!("array_map", size, |v| text(v.len() as i64), {
+            array::array_map(&mut |args| args[0].clone(), &array)
+        });
+        answered!("array_filter", size, |v| text(v.len() as i64), {
+            array::array_filter(&array, None, array::Given::Value)
+        });
+        answered!("array_reduce", size, |v| text(v.to_bool().into()), {
+            array::array_reduce(&array, &mut |args| args[1].clone(), Mixed::Null)
+        });
+        answered!("array_find", size, |v| flag(v.is_some()).to_vec(), {
+            array::array_find(&array, &mut |args| Mixed::Bool(args[0].identical(&last)), true)
+        });
     }
 }
 
