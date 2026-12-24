@@ -24,7 +24,7 @@ fn json_decode_answers_what_php_does() {
         ("1e2", "100.0"),
         ("1E+2", "100.0"),
         ("9223372036854775807", "9223372036854775807"),
-        ("9223372036854775808", "9.2233720368548e+18"),
+        ("9223372036854775808", "9.223372036854776e+18"),
         (r#""a\n\u00e9\ud83d\ude00\/""#, r#""a\n\u00e9\ud83d\ude00\/""#),
         ("[1,[2,{}],[]]", "[1,[2,[]],[]]"),
         (r#"{"a":1,"5":2,"05":3,"a":4}"#, r#"{"a":4,"5":2,"05":3}"#),
@@ -32,7 +32,6 @@ fn json_decode_answers_what_php_does() {
         (r#""\u0000""#, r#""\u0000""#),
     ];
     for (text, expected) in decoded {
-        let expected = if expected.ends_with("e+18") { "9.2233720368548e+18" } else { expected };
         assert_eq!(again(text.as_bytes()).as_deref(), Ok(expected), "{text}");
     }
 }
