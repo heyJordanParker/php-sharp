@@ -94,15 +94,18 @@ impl Prepared {
             .map(|(name, register)| {
                 let value = if name == b"this" { Some(this.clone()) } else { scope.get(&key(name)) };
 
-                (*register, value.unwrap_or(Mixed::Null))
+                (*register, value.unwrap_or_else(unset))
             })
             .collect();
         let returned = execute(&self.written, self.main, Vec::new(), &mut held, class, output).map_err(Fault::message);
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
-            let key = key(name);
-            // A variable the text only read is not set by reading it.
-            if name != b"this" && (scope.get(&key).is_some() || !matches!(value, Mixed::Null)) {
-                scope.insert(key, value);
+            if name == b"this" {
+                continue;
+            }
+            if is_unset(&value) {
+                scope.remove(&key(name));
+            } else {
+                scope.insert(key(name), value);
             }
         }
 
@@ -434,6 +437,15 @@ enum Instruction {
         by: By,
         first: Register,
         count: Register,
+    },
+    /// Makes a variable of a text unset.
+    Unset {
+        to: Register,
+    },
+    /// Reads a variable of a text, which is null where it is unset.
+    Defined {
+        to: Register,
+        from: Register,
     },
     IsNull {
         to: Register,
@@ -781,6 +793,10 @@ fn run_frames(
                     }
                     value!(to) = returned;
                 }
+                Instruction::Unset { to } => value!(to) = unset(),
+                Instruction::Defined { to, from } => {
+                    value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
+                }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
                 Instruction::Return { value } => {
                     let value = word!(value);
@@ -941,14 +957,25 @@ fn array_of(value: &Mixed) -> Result<&Array, Fault> {
 
 #[inline]
 fn array_mut(value: &mut Mixed) -> Result<&mut Array, Fault> {
-    // PHP makes an array of a null variable that is written into.
-    if matches!(value, Mixed::Null) {
+    // PHP makes an array of a null or unset variable that is written into.
+    if matches!(value, Mixed::Null) || is_unset(value) {
         *value = Mixed::Array(Array::new());
     }
     match value {
         Mixed::Array(array) => Ok(array),
         _ => Err(Fault::Form),
     }
+}
+
+/// The class of the object a variable of a text holds while it is unset, which no class of a program has.
+const UNSET: u32 = u32::MAX;
+
+fn unset() -> Mixed {
+    Mixed::Object(Reference::instance(UNSET, UNSET, 0))
+}
+
+fn is_unset(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(object) if object.class() == Some(UNSET))
 }
 
 #[inline]
