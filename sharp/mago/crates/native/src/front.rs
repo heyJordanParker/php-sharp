@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
@@ -11,8 +13,10 @@ use mago_codex::metadata::module::ModuleKind;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::array::key::ArrayKey;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::union::TUnion;
 use mago_hash::HashMap;
+use mago_hash::HashSet;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
@@ -52,6 +56,7 @@ use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::NamedValue;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Operator;
 use mago_syntax::cst::Pattern;
 use mago_syntax::cst::PatternMatch;
@@ -103,6 +108,30 @@ const TAG: usize = 0;
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
 
+/// What a function value takes and gives.
+type FunctionType = (Vec<Type>, Option<Type>);
+
+/// Each function type the compiler has met, whose place here is the number [`Type::Function`] holds.
+static FUNCTION_TYPES: Mutex<Vec<FunctionType>> = Mutex::new(Vec::new());
+
+fn function_type(taken: FunctionType) -> Type {
+    let mut types = FUNCTION_TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = types.iter().position(|held| *held == taken).unwrap_or_else(|| {
+        types.push(taken);
+        types.len() - 1
+    });
+
+    Type::Function(u32::try_from(found).unwrap_or(u32::MAX))
+}
+
+fn function_of(kind: Type) -> Option<FunctionType> {
+    let Type::Function(number) = kind else {
+        return None;
+    };
+
+    FUNCTION_TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(number as usize).cloned()
+}
+
 /// The type a declaration writes: a value, a class by its full name in lowercase with its type arguments, or a type
 /// parameter by its name.
 #[derive(Debug, Clone)]
@@ -112,6 +141,8 @@ enum Written {
     List(Box<Written>),
     Map(Box<Written>, Box<Written>),
     Set(Box<Written>),
+    /// A `Function<…>`, with what it gives, or none for `void`, and what it takes.
+    Function(Option<Box<Written>>, Vec<Written>),
     Nullable(Box<Written>),
     Parameter(Vec<u8>),
 }
@@ -131,6 +162,15 @@ impl Written {
                 Some(Concrete::Map(Box::new(key.with(arguments)?), Box::new(value.with(arguments)?)))
             }
             Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
+            Written::Function(returns, parameters) => {
+                let returns = match returns {
+                    Some(returns) => Some(Box::new(returns.with(arguments)?)),
+                    None => None,
+                };
+                let parameters = parameters.iter().map(|parameter| parameter.with(arguments)).collect::<Option<_>>()?;
+
+                Some(Concrete::Function(returns, parameters))
+            }
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
@@ -147,6 +187,7 @@ enum Concrete {
     List(Box<Concrete>),
     Map(Box<Concrete>, Box<Concrete>),
     Set(Box<Concrete>),
+    Function(Option<Box<Concrete>>, Vec<Concrete>),
     Nullable(Box<Concrete>),
 }
 
@@ -160,6 +201,11 @@ impl Concrete {
                 Type::Table { text: key.kind() == Type::Text, counted: value.kind().is_counted() }
             }
             Concrete::Set(element) => Type::Table { text: element.kind() == Type::Text, counted: false },
+            Concrete::Function(returns, parameters) => {
+                let parameters = parameters.iter().map(Concrete::kind).collect();
+
+                function_type((parameters, returns.as_ref().map(|returns| returns.kind())))
+            }
             Concrete::Nullable(held) => held.kind().maybe(),
         }
     }
@@ -269,8 +315,19 @@ pub struct Tables {
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    /// The classes and functions that lowering adds, numbered after those above.
+    added: Mutex<Added>,
+    first_added_function: usize,
     /// The lowercase name of the class whose `value` calls record what an example claims, for `sharp/bin/spec`.
     records: Option<Vec<u8>>,
+}
+
+/// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
+/// function for each lambda.
+#[derive(Debug, Default)]
+struct Added {
+    classes: Vec<mir::Class>,
+    functions: Vec<Option<mir::Function>>,
 }
 
 #[derive(Debug)]
@@ -590,7 +647,7 @@ impl Tables {
                     .map(|field| match field {
                         Concrete::Value(kind) => Some((*kind, None)),
                         // A collection's `==` compares its elements, which is not compiled yet.
-                        Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) => None,
+                        Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Function(..) => None,
                         Concrete::Nullable(held) => match held.as_ref() {
                             Concrete::Value(kind) => Some((kind.maybe(), None)),
                             Concrete::Object(held)
@@ -639,6 +696,8 @@ impl Tables {
             equalities,
             equality_functions,
             start,
+            added: Mutex::default(),
+            first_added_function: next,
             records,
         })
     }
@@ -647,12 +706,49 @@ impl Tables {
     #[must_use]
     pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
         functions.extend(self.equality_functions.iter().cloned());
+        let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let lambdas = added.functions.iter().enumerate().filter_map(|(index, function)| {
+            Some((mir::FunctionId(self.first_added_function + index), function.clone()?))
+        });
+        functions.extend(lambdas);
         functions.sort_by_key(|(id, _)| id.0);
         let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
         let main = mir::FunctionId(functions.len());
         functions.push(self.start.clone());
 
-        mir::Program { classes: self.layouts.clone(), functions, main }
+        let classes = self.layouts.iter().chain(&added.classes).cloned().collect();
+
+        mir::Program { classes, functions, main }
+    }
+
+    /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
+    fn add_class(&self, name: &[u8], fields: Vec<Type>, function: Option<mir::FunctionId>) -> mir::ClassId {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = added.classes.iter().position(|class| {
+            function.is_none() && class.name == name && class.fields == fields && class.methods.is_empty()
+        });
+        let index = found.unwrap_or_else(|| {
+            let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
+            added.classes.push(mir::Class { name: name.to_vec(), fields, methods, cases: Vec::new(), exception: None });
+            added.classes.len() - 1
+        });
+
+        mir::ClassId(self.layouts.len() + index)
+    }
+
+    /// Numbers a lambda's function, which [`Self::write_function`] then gives.
+    fn number_function(&self) -> mir::FunctionId {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        added.functions.push(None);
+
+        mir::FunctionId(self.first_added_function + added.functions.len() - 1)
+    }
+
+    fn write_function(&self, number: mir::FunctionId, function: mir::Function) {
+        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(place) = added.functions.get_mut(number.0 - self.first_added_function) {
+            *place = Some(function);
+        }
     }
 }
 
@@ -766,7 +862,7 @@ fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::Funct
 ///
 /// Returns the first declaration that is not compiled yet.
 pub fn declare(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Declared>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default() };
+    let front = Front { checked, codebase, used: RefCell::default(), changing: HashSet::default() };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -801,7 +897,8 @@ pub fn lower(
     codebase: &CodebaseMetadata,
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default() };
+    let changing = changing_captures(checked);
+    let front = Front { checked, codebase, used: RefCell::default(), changing };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -855,6 +952,30 @@ struct Front<'program, 'check> {
     checked: &'check CheckedProgram<'program>,
     codebase: &'check CodebaseMetadata,
     used: RefCell<BTreeSet<Specialization>>,
+    /// The declaration offsets of the locals a lambda captures and code changes, each held in an object of its own, so
+    /// the lambda and the code around it share the variable.
+    changing: HashSet<u32>,
+}
+
+fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
+    let names = checked.names();
+    let lambdas = Node::Program(checked.program()).filter_map(|node| match node {
+        Node::ArrowFunction(lambda) => Some(lambda.span()),
+        Node::Closure(lambda) => Some(lambda.span()),
+        _ => None,
+    });
+
+    lambdas
+        .iter()
+        .flat_map(|lambda| names.captures(lambda))
+        .filter(|(_, local)| names.is_written(local))
+        .map(|(_, local)| local.declaration.start.offset)
+        .collect()
+}
+
+/// The object that holds a changing local, with the value `value` gives.
+fn cell_of(class: mir::ClassId, value: mir::Expression) -> mir::Expression {
+    mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, vec![(0, value)])
 }
 
 /// Where an assignment writes.
@@ -874,6 +995,8 @@ struct Body<'tables> {
     arguments: &'tables [(Vec<u8>, Concrete)],
     locals: Vec<Type>,
     scopes: Vec<HashMap<Vec<u8>, mir::Local>>,
+    /// The locals that hold the object of a changing local, with its class and the type of its value.
+    cells: HashMap<mir::Local, (mir::ClassId, Type)>,
     returns: Option<Type>,
 }
 
@@ -895,6 +1018,17 @@ impl Body<'_> {
 
     fn local(&self, name: &[u8]) -> Option<mir::Local> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+    }
+
+    /// What reads the value the name holds, and its type.
+    fn read(&self, name: &[u8]) -> Option<(mir::Expression, Type)> {
+        let local = self.local(name)?;
+        let held = mir::Expression::Local(local);
+
+        Some(match self.cells.get(&local) {
+            Some((class, kind)) => (mir::Expression::Field(Box::new(held), *class, 0), *kind),
+            None => (held, self.locals[local.0]),
+        })
     }
 }
 
@@ -1112,6 +1246,17 @@ impl<'program> Front<'program, '_> {
         }
         if found.is_string() {
             return Some(Concrete::Value(Type::Text));
+        }
+        if let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() {
+            let returns = signature.get_return_type()?;
+            let returns = if returns.is_void() { None } else { Some(Box::new(Self::concrete(returns, arguments)?)) };
+            let parameters = signature
+                .get_parameters()
+                .iter()
+                .map(|parameter| Self::concrete(parameter.get_type_signature()?, arguments))
+                .collect::<Option<_>>()?;
+
+            return Some(Concrete::Function(returns, parameters));
         }
         if let [TAtomic::Array(TArray::List(list))] = found.types.as_ref() {
             if list.tuple_names.is_some() {
@@ -1606,6 +1751,19 @@ impl<'program> Front<'program, '_> {
             Hint::Bool(_) => Written::Value(Type::Bool),
             Hint::String(_) => Written::Value(Type::Text),
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
+            Hint::Function(function) => {
+                let returns = match function.return_type {
+                    Hint::Void(_) => None,
+                    returns => Some(Box::new(self.written(returns, scope)?)),
+                };
+                let parameters = function
+                    .parameters
+                    .iter()
+                    .map(|parameter| self.written(parameter, scope))
+                    .collect::<Result<_, _>>()?;
+
+                Written::Function(returns, parameters)
+            }
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
@@ -1690,6 +1848,7 @@ impl<'program> Front<'program, '_> {
         let mut body = Self::start(tables, instance, signature);
         let mut kinds = signature.parameters.iter();
         let mut promoted = Vec::new();
+        let mut declared_locals = Vec::new();
         for parameter in parameters.into_iter().flatten() {
             if self.is_console(parameter) {
                 continue;
@@ -1699,12 +1858,13 @@ impl<'program> Front<'program, '_> {
             };
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, *kind);
+            declared_locals.push((name.clone(), parameter.variable.span.start.offset, local));
             if !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
                 promoted.push((parameter, name, local));
             }
         }
         let parameter_count = body.locals.len();
-        let mut statements = Vec::new();
+        let mut statements = self.shared_parameters(&mut body, &declared_locals);
         for member in class.members {
             if let ClassLikeMember::Property(property) = member
                 && !matches!(property, Property::Computed(_))
@@ -1776,6 +1936,7 @@ impl<'program> Front<'program, '_> {
             arguments: &info.arguments,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            cells: HashMap::default(),
             returns: Some(Type::Object),
         };
         let object = || Box::new(mir::Expression::Statics(statics.class));
@@ -1839,6 +2000,7 @@ impl<'program> Front<'program, '_> {
                 arguments: &info.arguments,
                 locals: Vec::new(),
                 scopes: vec![HashMap::default()],
+                cells: HashMap::default(),
                 returns: None,
             };
             let MethodBody::Concrete(block) = &method.body else {
@@ -1908,6 +2070,7 @@ impl<'program> Front<'program, '_> {
             arguments: &signature.arguments,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            cells: HashMap::default(),
             returns: signature.returns,
         };
         if !signature.is_static {
@@ -1927,25 +2090,25 @@ impl<'program> Front<'program, '_> {
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Self::start(tables, instance, signature);
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
+        let mut declared = Vec::new();
         for (parameter, kind) in written.zip(&signature.parameters) {
-            body.declare(&variable_name(parameter.variable.name), *kind);
+            let name = variable_name(parameter.variable.name);
+            let local = body.declare(&name, *kind);
+            declared.push((name, parameter.variable.span.start.offset, local));
         }
         let parameters = body.locals.len();
+        let mut shared = self.shared_parameters(&mut body, &declared);
         let code = match method.body {
             Code::Body(code) => code,
             Code::Value(value) => {
                 let value = self.expression_as(&mut body, value, signature.returns)?;
                 let name = [owner, b"::", method.name].concat();
 
+                shared.push(mir::Statement::Return(Some(value)));
+
                 return Ok((
                     signature.id,
-                    mir::Function {
-                        name,
-                        parameters,
-                        locals: body.locals,
-                        returns: signature.returns,
-                        body: vec![mir::Statement::Return(Some(value))],
-                    },
+                    mir::Function { name, parameters, locals: body.locals, returns: signature.returns, body: shared },
                 ));
             }
         };
@@ -1959,10 +2122,11 @@ impl<'program> Front<'program, '_> {
             MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
         };
         let name = [owner, b"::", method.name].concat();
+        shared.extend(statements);
 
         Ok((
             signature.id,
-            mir::Function { name, parameters, locals: body.locals, returns: signature.returns, body: statements },
+            mir::Function { name, parameters, locals: body.locals, returns: signature.returns, body: shared },
         ))
     }
 
@@ -2266,6 +2430,11 @@ impl<'program> Front<'program, '_> {
                 }
                 body.scopes.push(HashMap::default());
                 if let Some(declaration) = &r#for.declaration {
+                    if let LocalTarget::Name(name) = &declaration.target
+                        && self.changing.contains(&name.span.start.offset)
+                    {
+                        return self.refuse(statement, "A `for` counter a lambda captures");
+                    }
                     written.push(self.declaration(body, declaration)?);
                 }
                 for initialization in r#for.initializations.iter() {
@@ -2354,10 +2523,12 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(each.expression, "A loop variable of another type than the elements");
             }
             let held = body.temporary(Type::List(element.element()));
-            let item = body.declare(target.name.value, element);
+            let value = mir::Expression::Index(read(held), read(index), element);
+            // Each pass has a variable of its own, so a lambda keeps the one of its pass.
+            let item = self.declare(body, target.name.value, target.name.span.start.offset, element, value);
             before.push(mir::Statement::Set(held, list));
             count.get_or_insert_with(|| mir::Expression::Count(read(held)));
-            turn.push(mir::Statement::Set(item, mir::Expression::Index(read(held), read(index), element)));
+            turn.push(item);
         }
         let Some(count) = count else {
             return self.refuse(each.expression, "A loop over nothing");
@@ -2428,7 +2599,10 @@ impl<'program> Front<'program, '_> {
     fn place(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         Ok(match expression.unparenthesized() {
             Expression::ConstantAccess(held) => match body.local(held.name.value()) {
-                Some(local) => mir::Place::Local(local),
+                Some(local) => match body.cells.get(&local) {
+                    Some((class, _)) => mir::Place::Field(mir::Expression::Local(local), *class, 0),
+                    None => mir::Place::Local(local),
+                },
                 None => return self.refuse(expression, "A write of other than a local or a field"),
             },
             Expression::Access(Access::Property(access)) => {
@@ -2474,9 +2648,38 @@ impl<'program> Front<'program, '_> {
             None => self.type_of(body, declaration.value)?,
         };
         let value = self.expression_as(body, declaration.value, Some(kind))?;
-        let local = body.declare(name.value, kind);
 
-        Ok(mir::Statement::Set(local, value))
+        Ok(self.declare(body, name.value, name.span.start.offset, kind, value))
+    }
+
+    /// Declares the local whose name starts at `offset`, with the value.
+    fn declare(
+        &self,
+        body: &mut Body<'_>,
+        name: &[u8],
+        offset: u32,
+        kind: Type,
+        value: mir::Expression,
+    ) -> mir::Statement {
+        if !self.changing.contains(&offset) {
+            return mir::Statement::Set(body.declare(name, kind), value);
+        }
+        let class = body.tables.add_class(b"cell", vec![kind], None);
+        let local = body.declare(name, Type::Object);
+        body.cells.insert(local, (class, kind));
+
+        mir::Statement::Set(local, cell_of(class, value))
+    }
+
+    /// Moves each parameter a lambda captures and code changes into an object of its own, before the body runs.
+    fn shared_parameters(&self, body: &mut Body<'_>, parameters: &[(Vec<u8>, u32, mir::Local)]) -> Vec<mir::Statement> {
+        parameters
+            .iter()
+            .filter(|(_, offset, _)| self.changing.contains(offset))
+            .map(|(name, offset, local)| {
+                self.declare(body, name, *offset, body.locals[local.0], mir::Expression::Local(*local))
+            })
+            .collect()
     }
 
     /// A statement that runs `expression` for what it does.
@@ -2757,6 +2960,7 @@ impl<'program> Front<'program, '_> {
                         | Type::Object
                         | Type::List(_)
                         | Type::Table { .. }
+                        | Type::Function(_)
                         | Type::MaybeInt
                         | Type::MaybeFloat
                         | Type::MaybeBool => {
@@ -2800,6 +3004,17 @@ impl<'program> Front<'program, '_> {
         expression: &Expression<'_>,
         kind: Option<Type>,
     ) -> Result<mir::Expression, Unsupported> {
+        // A lambda takes and gives what the place it lands in states.
+        if let Some(kind @ Type::Function(_)) = kind {
+            if matches!(expression.unparenthesized(), Expression::ArrowFunction(_) | Expression::Closure(_)) {
+                return self.lambda(body, expression.unparenthesized(), Some(kind));
+            }
+            if let Expression::ConstantAccess(name) = expression.unparenthesized()
+                && body.read(name.name.value()).is_some_and(|(_, held)| held != kind)
+            {
+                return self.refuse(expression, "A function value where one of another type is read");
+            }
+        }
         // An empty literal holds what the place it lands in holds.
         if let Some(Type::Table { text, counted }) = kind
             && let Expression::Array(array) = expression.unparenthesized()
@@ -2857,6 +3072,21 @@ impl<'program> Front<'program, '_> {
     fn unsited(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
         Ok(match expression {
             Expression::Parenthesized(parenthesized) => self.expression(body, parenthesized.expression)?,
+            Expression::ArrowFunction(_) | Expression::Closure(_) => self.lambda(body, expression, None)?,
+            Expression::Call(Call::Function(call)) => {
+                // A local is called by its bare name.
+                let held = match call.function.unparenthesized() {
+                    Expression::Identifier(name) => body.read(name.value()),
+                    Expression::ConstantAccess(name) => body.read(name.name.value()),
+                    _ => None,
+                };
+                let (callee, kind) = match held {
+                    Some(held) => held,
+                    None => (self.expression(body, call.function)?, self.type_of(body, call.function)?),
+                };
+
+                self.called_value(body, expression, callee, kind, &call.argument_list)?
+            }
             Expression::Literal(Literal::String(text)) => match text.value {
                 Some(value) => mir::Expression::Text(value.to_vec()),
                 None => return self.refuse(expression, "A string with no value"),
@@ -2872,8 +3102,8 @@ impl<'program> Front<'program, '_> {
             }
             Expression::Literal(Literal::Float(float)) => mir::Expression::Float(float.value.into_inner()),
             Expression::ConstantAccess(name) => match self.checked.names().binding(&name.name) {
-                Some(Binding::Local(_)) => match body.local(name.name.value()) {
-                    Some(local) => self.narrowed(body, expression, body.locals[local.0], mir::Expression::Local(local)),
+                Some(Binding::Local(_)) => match body.read(name.name.value()) {
+                    Some((read, kind)) => self.narrowed(body, expression, kind, read),
                     None => return self.refuse(expression, "A name that is no local"),
                 },
                 Some(Binding::This) => match &body.this {
@@ -3527,7 +3757,15 @@ impl<'program> Front<'program, '_> {
     ) -> Result<(Target, Type, mir::Expression), Unsupported> {
         match target.unparenthesized() {
             Expression::ConstantAccess(name) => match body.local(name.name.value()) {
-                Some(local) => Ok((Target::Local(local), body.locals[local.0], mir::Expression::Local(local))),
+                Some(local) => Ok(match body.cells.get(&local).copied() {
+                    Some((class, kind)) => {
+                        let object = mir::Expression::Local(local);
+                        let read = mir::Expression::Field(Box::new(object.clone()), class, 0);
+
+                        (Target::Field(object, class, 0), kind, read)
+                    }
+                    None => (Target::Local(local), body.locals[local.0], mir::Expression::Local(local)),
+                }),
                 None => self.refuse(target, "A write of other than a local or a field"),
             },
             Expression::Access(Access::Property(access)) => {
@@ -3626,7 +3864,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } => false,
+            Type::List(_) | Type::Table { .. } | Type::Function(_) => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
@@ -3795,6 +4033,20 @@ impl<'program> Front<'program, '_> {
 
             return Ok(mir::Expression::ExceptionMessage(Box::new(exception)));
         }
+        // A field that holds a function is called as a method is.
+        if let Some(object) = object
+            && let Some(instance) = self.class_of(body, object)
+            && let Some(info) = self.info(tables, &instance)
+            && let Some((index, kind @ Type::Function(_))) = info.fields.get(name.value).copied()
+        {
+            let held = match receiver {
+                Some(receiver) => receiver,
+                None => self.expression(body, object)?,
+            };
+            let callee = mir::Expression::Field(Box::new(held), info.id, index);
+
+            return self.called_value(body, expression, callee, kind, arguments);
+        }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
         let slot = target.as_ref().and_then(|class| tables.slots.get(&(class.clone(), name.value.to_vec())));
@@ -3879,6 +4131,137 @@ impl<'program> Front<'program, '_> {
         })
     }
 
+    /// Calls the function value `callee` of the function type `kind`.
+    fn called_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        callee: mir::Expression,
+        kind: Type,
+        arguments: &ArgumentList<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some((parameters, returns)) = function_of(kind) else {
+            return self.refuse(expression, "A call of a value that is no function");
+        };
+        let mut values = vec![callee];
+        values.append(&mut self.arguments(body, expression, arguments, &parameters)?);
+
+        Ok(mir::Expression::Invoke(0, returns, values))
+    }
+
+    /// A lambda: a function of its own, and an object that holds what it captures, whose one slot runs it.
+    fn lambda(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        expected: Option<Type>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let (parameter_list, code, is_async) = match expression {
+            Expression::ArrowFunction(lambda) => {
+                (&lambda.parameter_list, Ok(lambda.expression), lambda.r#async.is_some())
+            }
+            Expression::Closure(lambda) => (&lambda.parameter_list, Err(&lambda.body), lambda.r#async.is_some()),
+            _ => return self.refuse(expression, "This lambda"),
+        };
+        if is_async {
+            return self.refuse(expression, "An `async` lambda");
+        }
+        let kind = match expected {
+            Some(kind) => kind,
+            None => self.type_of(body, expression)?,
+        };
+        let Some((taken, returns)) = function_of(kind) else {
+            return self.refuse(expression, "A lambda of a type that is no function");
+        };
+        if parameter_list.parameters.len() != taken.len() {
+            return self.refuse(expression, "A lambda that leaves parameters out");
+        }
+
+        let mut captured = Vec::new();
+        for (name, local) in self.checked.names().captures(&expression.span()) {
+            let name = variable_name(name);
+            let Some(held) = body.local(&name) else {
+                return self.refuse(expression, "A lambda that captures this local");
+            };
+            let cell = body.cells.get(&held).copied();
+            if self.checked.names().is_written(local) && cell.is_none() {
+                return self.refuse(expression, "A lambda that captures this changing local");
+            }
+            captured.push((name, held, body.locals[held.0], cell));
+        }
+        let uses_this = !Node::Expression(expression)
+            .filter_map(|node| match node {
+                Node::ConstantAccess(name)
+                    if matches!(self.checked.names().binding(&name.name), Some(Binding::This)) =>
+                {
+                    Some(())
+                }
+                Node::SuperOf(_) => Some(()),
+                _ => None,
+            })
+            .is_empty();
+        let this = body.this.clone().filter(|_| uses_this);
+
+        let mut fields: Vec<Type> = captured.iter().map(|(_, _, kind, _)| *kind).collect();
+        fields.extend(this.as_ref().map(|_| Type::Object));
+        let number = body.tables.number_function();
+        let class = body.tables.add_class(b"lambda", fields, Some(number));
+
+        let mut inner = Body {
+            tables: body.tables,
+            this: None,
+            arguments: body.arguments,
+            locals: Vec::new(),
+            scopes: vec![HashMap::default()],
+            cells: HashMap::default(),
+            returns,
+        };
+        let object = inner.temporary(Type::Object);
+        let mut declared = Vec::new();
+        for (parameter, kind) in parameter_list.parameters.iter().zip(&taken) {
+            let name = variable_name(parameter.variable.name);
+            let local = inner.declare(&name, *kind);
+            declared.push((name, parameter.variable.span.start.offset, local));
+        }
+        let parameters = inner.locals.len();
+        let read = |index| mir::Expression::Field(Box::new(mir::Expression::Local(object)), class, index);
+        let mut statements = Vec::new();
+        for (index, (name, _, kind, cell)) in captured.iter().enumerate() {
+            let local = inner.declare(name, *kind);
+            if let Some(cell) = cell {
+                inner.cells.insert(local, *cell);
+            }
+            statements.push(mir::Statement::Set(local, read(index)));
+        }
+        if let Some((_, instance)) = &this {
+            let local = inner.temporary(Type::Object);
+            statements.push(mir::Statement::Set(local, read(captured.len())));
+            inner.this = Some((local, instance.clone()));
+        }
+        statements.append(&mut self.shared_parameters(&mut inner, &declared));
+        match code {
+            Ok(value) if returns.is_some() => {
+                let value = self.expression_as(&mut inner, value, returns)?;
+                statements.push(mir::Statement::Return(Some(value)));
+            }
+            Ok(value) => statements.push(self.effect(&mut inner, value)?),
+            Err(block) => statements.append(&mut self.statements(&mut inner, block.statements.as_slice())?),
+        }
+        body.tables.write_function(
+            number,
+            mir::Function { name: b"lambda".to_vec(), parameters, locals: inner.locals, returns, body: statements },
+        );
+
+        let mut values: Vec<(usize, mir::Expression)> =
+            captured.iter().enumerate().map(|(index, (_, held, ..))| (index, mir::Expression::Local(*held))).collect();
+        values.extend(
+            body.this.as_ref().filter(|_| uses_this).map(|(local, _)| (captured.len(), mir::Expression::Local(*local))),
+        );
+        let allocated = mir::Expression::Allocate(class);
+
+        Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
+    }
+
     fn arguments(
         &self,
         body: &mut Body<'_>,
@@ -3930,7 +4313,7 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
         Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
-        Concrete::Value(_) | Concrete::Object(_) => return None,
+        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) => return None,
         Concrete::List(element) => (b'L', element),
         Concrete::Set(element) => (b'S', element),
         Concrete::Map(key, value) => {
