@@ -10,11 +10,11 @@ The language owner, 12-24:
 
 > like how would I use react if I were to import it? how would I make components?
 
-- A React component is a tag in a view. The developer's own components are PHP# views.
+- A React component is a tag. The developer's own components are PHP# views.
 
 > I also want to be able to write in Svelte and React and use shadcn in php#
 
-- A folder of the developer's own React, Svelte or Vue files is a dependency too, and shadcn's command writes into it as in any React project.
+- A folder of their own React, Svelte or Vue files is a dependency too, and shadcn's command works in it.
 
 > Also how would non-element packages work? Zod? a helper library? we want broad support
 > (might not be perfect)
@@ -23,11 +23,15 @@ The language owner, 12-24:
 
 > I'm not sold on running everything server rendered. Or having zero support for actual javascript packages
 
-- Every package works as its author wrote it.
+- Every package runs as its author wrote it.
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
-- The build checks what goes in against the package's TypeScript types. PHP# checks each value that comes out, and the page talks only to servers the developer lists.
+- The build checks what goes in against the TypeScript types, PHP# checks what comes out, and the page talks only to listed servers.
+
+> why the fuck WOULDN'T they? we'd implement a second package system??
+
+- npm is one more registry.
 
 > Okay so Bun isn't particularly useful. And imports work. The big picture makes sense.
 
@@ -175,6 +179,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
  - A PHP# developer can have a project's laws proven.
+ - A PHP# developer can see the smallest value tried that breaks a law. (not built)
  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
  - A PHP# developer can write checks of their own, which run in every build.
@@ -245,6 +250,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- `name = { npm = "^9" }` in `[dependencies]`.
 +- `charts = { path = "frontend" }` takes a folder with a `package.json`, for React, Svelte or Vue files the developer writes. Each export is a tag or a function, as from npm. shadcn's command runs in that folder and its files work there. A save in it shows in the open page.
 +- `sharp add package <name> --npm`
++- Every other package command and setting takes an npm package as it takes any other, the hold on new releases and the check for vulnerabilities too.
 +- `import ReactDayPicker.DayPicker;` names an export. `react-day-picker` is `ReactDayPicker`, and `@stripe/react-stripe-js` is `Stripe.ReactStripeJs`. A default export is `default`.
 ```
 
@@ -275,7 +281,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 
 ### Depends on
 
-- What it uses today, and Bun, which `sharp restore` downloads once a project lists an npm package.
+- What it uses today, and Bun, which `sharp restore` downloads for a project with an npm package.
 
 ## Related work
 
@@ -290,7 +296,7 @@ Designs:
 
 ## Overlaps
 
-- `sharp.lock` holds each package's version. Bun's own lock is kept inside it, as Cargo's is.
+- npm is one more registry of PHP#'s one package system. Bun's own lock is kept inside `sharp.lock`, as Cargo's is.
 
 ## Plan
 
@@ -315,9 +321,5 @@ The release turns it on once all three hold.
 
 ## Revisions
 
-- 6: one list of servers for the app.
-- 5: a request stays in one program.
-- 4: a program for each core.
-- 3: days and styles.
-- 2: Bun's weight.
-- 1: the first.
+- 7: every package command takes an npm package.
+- 1 to 6: the first, Bun's weight, days, one program a core, one list of servers.
