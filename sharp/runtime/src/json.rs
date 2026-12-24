@@ -144,7 +144,7 @@ impl Encoder {
             }
             self.line();
             if !list {
-                match key {
+                match &*key {
                     Key::Word(word) => {
                         self.out.push(b'"');
                         self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
