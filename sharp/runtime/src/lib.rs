@@ -28,6 +28,7 @@ pub mod pack;
 pub mod pcre;
 pub mod random;
 pub mod record;
+pub mod sort;
 pub mod string;
 pub mod throw;
 pub mod url;
