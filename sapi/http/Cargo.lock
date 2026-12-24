@@ -1004,6 +1004,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sharp",
+ "sharp-server",
  "socket2",
  "tokio",
  "tokio-rustls",
@@ -1383,6 +1384,24 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "sharp-server"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "h2",
+ "http",
+ "httparse",
+ "itoa",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
