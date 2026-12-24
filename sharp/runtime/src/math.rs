@@ -36,10 +36,13 @@ pub fn is_finite(value: f64) -> bool {
 /// Returns PHP's `ValueError` for an empty array.
 #[inline]
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
+    let empty = ValueError("max(): Argument #1 ($value) must contain at least one element");
     // A few values go one by one, which the groups of eight only delay.
-    let kept = if values.len() < 16 { values.iter().copied().max() } else { furthest(values, i64::max) };
+    if values.len() < 16 {
+        return values.iter().copied().max().ok_or(empty);
+    }
 
-    kept.ok_or(ValueError("max(): Argument #1 ($value) must contain at least one element"))
+    furthest(values, i64::max).ok_or(empty)
 }
 
 /// PHP's `min` of an array of ints.
@@ -49,10 +52,13 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 /// Returns PHP's `ValueError` for an empty array.
 #[inline]
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
+    let empty = ValueError("min(): Argument #1 ($value) must contain at least one element");
     // A few values go one by one, which the groups of eight only delay.
-    let kept = if values.len() < 16 { values.iter().copied().min() } else { furthest(values, i64::min) };
+    if values.len() < 16 {
+        return values.iter().copied().min().ok_or(empty);
+    }
 
-    kept.ok_or(ValueError("min(): Argument #1 ($value) must contain at least one element"))
+    furthest(values, i64::min).ok_or(empty)
 }
 
 /// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
