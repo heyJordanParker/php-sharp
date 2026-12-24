@@ -1115,7 +1115,7 @@ impl Keyed {
 
     /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
     /// a query gives are, hold a key in the same place, and no hash is looked up there.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
         let entries = self.entries();
         if let Some(Some(entry)) = entries.listed.get(*place)
