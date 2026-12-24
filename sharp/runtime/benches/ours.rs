@@ -462,6 +462,7 @@ fn main() {
     sorts();
     web();
     multibyte();
+    stored();
     classes();
 }
 
@@ -608,4 +609,18 @@ fn classes() {
         let digits = Mixed::text(&b"7".repeat(count));
         case("ctype_digit", size, None, || sharp_runtime::ctype::ctype_digit(black_box(&digits)));
     }
+}
+
+fn stored() {
+    for (size, count) in [("short", 8i64), ("long", 1000)] {
+        let numbers = Array::list((0..count).map(Mixed::Int));
+        let words = Mixed::Array(Array::list((0..count).map(|at| Mixed::text(format!("it's {at}").as_bytes()))));
+        let text = b"abcdefgh".repeat(count as usize);
+        case("array_sum", size, None, || array::array_sum(black_box(&numbers), &mut |_| {}));
+        case("md5", size, None, || hash::md5(black_box(&text), false));
+        case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
+        case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));
+    }
+    case("mt_rand", "short", None, || sharp_runtime::mt::mt_rand_between(1, black_box(1000)));
+    case("getrusage", "short", None, || clock::getrusage(black_box(0)));
 }

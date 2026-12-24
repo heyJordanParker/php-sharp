@@ -454,23 +454,35 @@ pub fn array_key_first(array: &Array) -> Mixed {
 /// Panics for an object, whose number its class gives.
 #[must_use]
 pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
-    let mut sum = Mixed::Int(0);
-    for (_, value) in array.iter() {
-        let added = match value {
-            Mixed::Null => Mixed::Int(0),
-            Mixed::Bool(value) => Mixed::Int(i64::from(value)),
-            number @ (Mixed::Int(_) | Mixed::Float(_)) => number,
-            Mixed::String(text) => summed_text(&text, warn),
-            Mixed::Array(_) => {
-                warn("array_sum(): Addition is not supported on type array");
-                continue;
-            }
-            Mixed::Object(_) => panic!("an object's number needs its class"),
-        };
-        sum = add(&sum, &added);
+    if let Some(values) = array.listed() {
+        let mut whole = 0i64;
+        let ints = values.iter().take_while(|value| match value {
+            Mixed::Int(value) => whole.checked_add(*value).map(|sum| whole = sum).is_some(),
+            _ => false,
+        });
+        let counted = ints.count();
+
+        return values[counted..].iter().fold(Mixed::Int(whole), |sum, value| summed(sum, value, warn));
     }
 
-    sum
+    array.iter().fold(Mixed::Int(0), |sum, (_, value)| summed(sum, &value, warn))
+}
+
+fn summed(sum: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
+    let added = match value {
+        Mixed::Null => Mixed::Int(0),
+        Mixed::Bool(value) => Mixed::Int(i64::from(*value)),
+        Mixed::Int(value) => Mixed::Int(*value),
+        Mixed::Float(value) => Mixed::Float(*value),
+        Mixed::String(text) => summed_text(text, warn),
+        Mixed::Array(_) => {
+            warn("array_sum(): Addition is not supported on type array");
+            return sum;
+        }
+        Mixed::Object(_) => panic!("an object's number needs its class"),
+    };
+
+    add(&sum, &added)
 }
 
 /// The number `+` reads in a `string`, with PHP's warnings for one that is none.
