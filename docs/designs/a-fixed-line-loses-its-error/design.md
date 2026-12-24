@@ -19,7 +19,7 @@ It was found while trying 0.24.170 in a small shop, and 0.24.154 does the same. 
 
 ### Cause
 
-A build keeps the errors of its checks for the next build. `after_round` in `sharp/mago/crates/orchestrator/src/service/incremental_analysis.rs` adds the new errors to the kept ones. It drops a kept error only when an after-analysis hook got the error's file again, or when the same error is reported again word for word. A before-analysis hook reads the whole program and reports everything again in every build, so none of its earlier errors should be kept at all.
+A build keeps the errors of its checks for the next build. `after_round` in `sharp/mago/crates/orchestrator/src/service/incremental_analysis.rs` adds the new errors to the kept ones. It drops a kept error only when an after-analysis hook got the error's file again, or when the same error is reported again word for word. A before-analysis hook reads the whole program and reports everything again each time it runs, so its earlier errors should go whenever it runs again.
 
 With it taken away: `after_round` kept nothing from earlier builds. The error was gone in the build after the fix.
 
@@ -39,7 +39,7 @@ An error of a before-analysis hook stays until `.sharp/` is deleted.
 
 ## Solution
 
-The errors of the before-analysis hooks are kept apart from the other hooks' errors, and each build replaces them all.
+The errors of the before-analysis hooks are kept in a list of their own. A build that runs the hooks replaces the whole list. A build that runs none, because nothing they read changed, prints the list again.
 
 ## User's perspective
 
@@ -58,25 +58,26 @@ IncrementalAnalysisService
 ├── run_analyzer_selective
 │   ├── before-analysis hooks, over the whole program   <- returned apart from the others
 │   └── after-analysis hooks and worker reducers, over this build's files
-├── codebase_issues      replaced whole in every build  <- takes the before-analysis errors
-└── lifecycle_issues     merged by after_round          <- holds only the others
+├── before_issues        replaced whole when the hooks run   <- new, the before-analysis errors
+└── lifecycle_issues     merged by after_round               <- holds only the others
 ```
 
-`codebase_issues` already holds the errors on the whole program that belong to no file. Each build empties it and fills it again, and `.sharp/` already stores it. So the errors of the before-analysis hooks go there, after the ones that go there today, and the order of the output stays. The first build does the same as a build after an edit.
+`before_issues` is stored in `.sharp/` beside `lifecycle_issues`. A build where nothing the hooks read has changed starts no extension host, so the list has to outlive that build. The first build does the same as a build after an edit. A changed host starts a new analysis, as `hosts_key` does today.
 
 The after-analysis hooks still get the before-analysis errors in their project result.
 
 1. **One Precedent?** Roslyn, as `Precedent.md` names it: an analyzer that reads the whole compilation runs again for each new compilation, and its new diagnostics replace its old ones.
 2. **For the whole Module?** Yes.
-3. **What does the work need?** Which errors a build reports again in full. That is all errors of a before-analysis hook, and no others.
-4. **Does today's Architecture support it?** Yes. The state that is replaced whole in every build is there, and these errors were put in the merged one.
+3. **What does the work need?** The errors the before-analysis hooks gave the last time they ran. They are stored once, in `before_issues`.
+4. **Does today's Architecture support it?** Yes. Each kind of error already has its own list in the stored state, and these were put in the list of another kind.
 5. **One simple call?** Yes. No call changes.
 
-It adds no work to a build: the hooks run in every build today.
+It adds no work to a build: the hooks run when they run today.
 
 Refused:
 
 - `after_round` keeping nothing: an after-analysis hook gets only the files a build analyzed, so its errors on the other files would vanish.
+- `codebase_issues`, which every build empties: a build that starts no host would lose an error that still holds.
 - A mark on each error that names its kind of hook: the merge would then filter what the build already returns apart.
 
 ## sharp, `sharp/mago`
@@ -194,13 +195,13 @@ None.
 ## Plan
 
 1. The test of check 1, red.
-2. `run_analyzer_selective` returns the before-analysis errors apart, and its three callers put them into `codebase_issues`.
+2. `run_analyzer_selective` returns the before-analysis errors apart, and its three callers replace `before_issues` with them when the hooks ran.
 
 ## Verification
 
 1. A test builds a project whose before-analysis hook reports one class, fixes the class, and builds again. The second build prints what a build from an empty `.sharp/` prints, with none of the hook's errors. Today it prints the old one.
 2. The same test makes the hook report something else on the same class. The build prints the new error once and the old one not at all.
-3. The same test builds again with no edit while an error stands. The build still prints it once.
+3. The same test builds twice more with no edit while an error stands. Each build still prints it once.
 4. `external_analyzer_lifecycle_is_exact_across_workers_and_incremental_runs` passes unchanged, so the errors of the other hooks are kept as today.
 
 ## Done when
@@ -211,4 +212,5 @@ None.
 
 ## Revisions
 
-1. First version.
+- Revision 2: the errors get a list of their own. In `codebase_issues`, as revision 1 had it, an error that still holds was gone after a build that starts no host.
+- Revision 1: first version.
