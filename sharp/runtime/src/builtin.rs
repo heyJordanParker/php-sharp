@@ -135,7 +135,7 @@ pub extern "C" fn sharp_processor_count() -> i64 {
     // SAFETY: the call reads only the name it is given.
     let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
 
-    i64::from(online).max(1)
+    online.max(1)
 }
 
 /// PHP's `max` of the standard library's lists of ints, which each hold a value.
