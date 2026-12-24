@@ -6,7 +6,7 @@ The language owner, 12-24:
 
 > I want an initial assessment & a proposal for how we can take the safety & correctness ideas from here & apply it inside php# natively
 
-This design takes tear's main idea, a test that drives an app through many runs of calls, and tear's `env.restart`, which stops a host.
+This design takes tear's main idea, a test that drives an app through many runs of calls.
 
 > Organize those in their proper SEPARATE threads.
 
@@ -14,20 +14,25 @@ The four other ideas have a thread each. This design holds only this one.
 
 > And make sure the research was sufficient & deep enough. (& that we're not just loooking for easy wins)
 
-The four other ideas would have found none of the 17 constructor bugs under Problem.
+This one finds 10 of the 15 call-order bugs under Problem, and the four other ideas find none of them.
 
 ## Related requests
 
+- The language owner, 12-24, on a law that also runs as a test: "This leaks test logic into production". So these calls and rules stand in `tests/`, as a test on many values does.
+- The language owner, 12-24: "there's ONE correct way to do shit & agents don't have to use nuance to pick." `## Overlaps` gives each kind of mistake its one place.
+- The language owner, 12-24, on tests over values: "just make sure it's fast, of course".
 - The language owner, 11-11: "The precedent is OTHER LANGUAGES." The Precedent below is a library, since no language has this. It is named as one.
-- The language owner, 12-23: "THE GOAL IS RAW FUCKING SPEED". An app without a step pays nothing, and one class has a fixed limit of runs.
 
 ## Problem
 
 A developer tests each feature alone, and users run them after each other. A shop refunds an order, then cancels it, and has a lamp too many.
 
-Of the 461 fixes constructor made in 60 days, read by title, and 54 of them by text, 15 were a call that broke on what an earlier call left behind. Two were an app that stopped halfway: a page stayed at "Capturing" for good, and another was never tagged.
+Of the 461 fixes one web app made in 60 days, 15 were a call that broke on what an earlier call left behind. I read the text of each fix:
 
-The build, the laws and three tests of the lamp shop all pass on 0.24.170. No law can hold the rule, because it reads a database. A developer can't write the stop by hand either: a test may not create a database that fails, since only a module creates an effect.
+- 10 need only calls, and none needs more than five. A swipe is captured, tagged and captured again, and then it can't be tagged by hand. A cut that is stored, corrected and opened again has lost lines.
+- 5 need new code between two calls, such as a stored result that an older version of the app made. No run of calls inside one test reaches those, and this design doesn't claim them.
+
+The build, the laws and three tests of the lamp shop all pass on 0.24.170. No law can hold the rule, because it reads a database.
 
 ## Why
 
@@ -43,7 +48,7 @@ A developer writes a loop of random calls by hand. The one I wrote for the lamp 
 
 ## Solution
 
-A test class says how the app starts, which calls a user can make, and what must stay true. `sharp test` makes every run of those calls, the shortest first, and checks the rule after each call. It also stops the app at each `await` of a run's last call, starts it again, and checks the rule.
+A test class says how the app starts, which calls a user can make, and what must stay true. `sharp test` makes every run of those calls, the shortest first, and checks the rule after each call.
 
 The first failure is a shortest one, because shorter runs came first. So nothing is random, no seed is printed, and no search has to shorten it.
 
@@ -78,20 +83,23 @@ everyLampIsSoldOrInStock failed after:
   cancel(1)
 ```
 
-```text title="sharp test, on a buy with two writes and no transaction"
-everyLampIsSoldOrInStock failed after:
-  buy(1), stopped at its await on app/Shop/Lamps.sharp:27
-```
-
 ```text title="sharp test, when the rule holds"
-LampsRules passed: every run of up to 3 calls, 1,000 runs.
+LampsRules passed: every run of up to 3 calls, 819 runs.
 ```
 
-New UX, which the language owner has not seen: the three attributes and these three outputs.
+A step can use what an earlier step returned. When `buy` returns an `Order`, a step that takes an `Order` runs with each order the run has so far:
+
+```csharp title="a step that takes an earlier result"
+    [Step] public async Order buy(int id) when 1 <= id && id <= 3 => await this.lamps.buy(id);
+
+    [Step] public async void cancel(Order order) => await this.lamps.cancel(order.id);
+```
+
+New UX, which the language owner has not seen: the three attributes and these two outputs.
 
 ```diff title="sharp/mago/UX.md, a new section"
 + ## Test a rule after every short run of calls
-+ Sees: `sharp test` prints the class, how many calls its longest full set of runs has, and how many runs it made. A run that breaks a rule prints the rule, each call on its own line, and the `await` the app stopped at, and exits 1.
++ Sees: `sharp test` prints the class, how many calls its longest full set of runs has, and how many runs it made. A run that breaks a rule prints the rule and each call on its own line, and exits 1.
 + Goes to: the code of the last call.
 ```
 
@@ -106,14 +114,12 @@ New UX, which the language owner has not seen: the three attributes and these th
 +   makes the runs of a [Step] class, the shortest first
 +     1. new services, then [Initialize]
 +     2. each call, then every [Invariant]
-+     3. the last call again, stopped at each of its awaits,
-+        new services over what the test module binds, then every [Invariant]
 ```
 
-- **The values of a step** come from its parameters: both of a `bool`, each case of an enum with no data, and each number between the two ends its `when` states. Any other parameter is the compile error `step-has-no-end`, which names `when`. It refuses only new code.
-- **The limit** is 1,000 runs a class, stops included. A run counts once it starts from new services.
-- **A stop** drops the call's chain with no `finally` of the app, as a killed process does. An open transaction rolls back, as a closed connection's does. What the test module binds stays, such as its database and files. Every other service is made again.
-- **A stop breaks only a rule the developer wrote,** so a second mail after a restart fails nothing unless a rule forbids it.
+- **The values of a step** come from its parameters: both of a `bool`, each case of an enum with no data, each number between the two ends its `when` states, and each result an earlier step of the run returned with that type. Any other parameter is the compile error `step-has-no-end`, which names `when`. It refuses only new code.
+- **`when` on a step** is read before the call. A run whose next call doesn't meet it isn't made, so runs that can't happen cost nothing.
+- **The limit is 2,000 runs a class.** I wrote the old re-tag code of that web app as a model with its five calls: capture, finish, tag, discard and tag again. The 168th run found the bug, with five calls. Every run of up to six calls is 1,715 runs. So 2,000 reaches the longest of the 10 bugs with one call to spare.
+- **More calls make shorter runs.** A class with 15 calls reaches only two or three of them after each other. So a class holds the calls of one rule and no others, and its output says how far it got.
 
 The five questions:
 1. One Precedent, Hypothesis, with the deviations below.
@@ -122,7 +128,7 @@ The five questions:
 4. The runner makes new services for each test today, so a run is one more use of that.
 5. One action, `sharp test`, with no flag.
 
-**Speed.** On the lamp shop with 9 possible calls, all 819 runs of up to three took 0.39 s, and all 7,380 of up to four took 6.2 s. Those runs emptied one database instead of making new services, so the build measures that part. A class with 1,000 runs takes at most 1 s on the test host, or it does not ship. A class whose code did not change is skipped, as each test is.
+**Speed.** A test with new services and a SQLite database of its own takes 0.16 ms for each start on 0.24.170, measured over 1,000 starts under a load of 40. So 2,000 runs take about 0.35 s. A class whose code did not change is skipped, as each test is.
 
 Decision, new: **A test makes every short run, and no random ones.** Hypothesis and tear pick runs at random and then shorten what fails. PHP# makes them all, the shortest first, so two machines give the same answer and the first failure is a shortest one. A bug that needs more calls than the limit reaches stays unseen, and the output says how far it got.
 
@@ -175,6 +181,7 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
   - A PHP# developer can state what a method or a constructor takes.
   - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
   - A PHP# developer can have a project's laws proven.
+  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
   - A PHP# developer can compile a project.
   - A PHP# developer can write checks of their own, which run in every build.
   - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
@@ -208,8 +215,10 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
   - A PHP# developer can run any installed package's program in a task, test-only packages included.
   - A PHP# developer can skip a task when nothing it reads or writes changed.
   - A PHP# developer can list the project's tasks with their descriptions.
+  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
+  - A PHP# developer can make an outside service fail in a test. (not built)
+  - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
 + - A PHP# developer can have a rule tested after every short run of calls.
-+ - A PHP# developer can have a rule tested after the app stops halfway through a call.
 
   ## Data
   - A PHP# developer can add an empty migration.
@@ -229,7 +238,7 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
 
 ### Precedent
 
-Hypothesis's stateful tests, whole: `@initialize`, `@rule`, `@precondition` as `when`, `@invariant`. Three deviations: `@rule` is `[Step]`, since a rule reads as the thing that must hold. The runs are all short ones, as the Decision says. A step can stop halfway, which is tear's `env.restart`.
+Hypothesis's stateful tests, whole: `@initialize`, `@rule`, `@precondition` as `when`, `@invariant`, and bundles, which hand a step's result to a later one. Three deviations. `@rule` is `[Step]`, since a rule reads as the thing that must hold. A bundle is the result's own type, since PHP# has types where Python names each bundle. The runs are all short ones, as the Decision says.
 
 ### API
 
@@ -268,32 +277,42 @@ Unchanged.
 
 ## Related work
 
-Decisions: none about tests.
-Designs: none.
+Decisions:
+
+- `108-a-tried-rule-is-a-test.md`: a rule that is tried stands in `tests/`.
+
+Designs:
+
+- `a-test-runs-on-many-values/design.md`: one call on many values. This is many calls on few values.
+- `tests-an-edit-reaches/design.md`: which tests an edit runs.
 
 ## Overlaps
 
-- A `machine` says which step may follow which inside one value. This tests calls that share a database.
-- A test of two calls at once runs their orders. This runs calls one after another.
+Each mistake has one place, by what the rule is about:
+
+- **One value, and what it may do next:** a `machine`, and the build proves it. An order that is refunded can't be cancelled, when its state is that value.
+- **Several rows or tables after several calls:** a class with a `[Step]`. The number of lamps is a count over orders and stock, so no one value holds it and no `machine` can.
+- **One call on any value:** a law when the build can prove it, else a test with a parameter.
+- **Two calls at the same moment:** the test of two calls at once. Here one call ends before the next one starts.
 
 ## Plan
 
-1. The attributes, `step-has-no-end`, and the runs.
-2. The stops.
-3. The three outputs. All of it ships in one release.
+1. The attributes, `step-has-no-end`, and the runs, with results handed on.
+2. The two outputs. All of it ships in one release.
+
+It starts when `sharp test` runs in the native build.
 
 ## Verification
 
 - The lamp shop fails with `buy(1)`, `refund(1)`, `cancel(1)`, and passes once `close` changes only a paid order.
-- `buy` with two writes fails at the stop between them, and passes inside `transaction`.
-- constructor's old re-tag code, written as a step class, fails.
+- The old re-tag code, written as a step class in PHP#, fails after five calls, and passes with its fix.
 
 ## Done when
 
 - `sharp test` in the lamp shop prints the first failure above and exits 1, and exits 0 on the fixed shop.
-- `sharp test` prints the stop for the two writes and exits 1.
-- `benchmark/speed.php` has a class with 1,000 runs, at most 1 s, and its other lines do not rise.
+- `benchmark/speed.php` has a class with 2,000 runs on a SQLite database, at most 0.5 s, and its other lines do not rise.
 
 ## Revisions
 
+- 2: no stops, results handed on, a limit taken from real bugs, and one place for each mistake.
 - 1: the first.
