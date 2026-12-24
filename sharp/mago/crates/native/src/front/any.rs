@@ -1,6 +1,8 @@
 //! `Any`, a value of any type: what holds one as it is, and what goes in as one.
 
 use mago_names::binding::Binding;
+use mago_syntax::cst::Array;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Literal;
@@ -18,6 +20,44 @@ use crate::mir;
 use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
+    /// The literal where `kind` holds values of any type, or none when `kind` holds another.
+    pub(super) fn any_literal(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        array: &Array<'program>,
+        kind: Type,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let any = Some(Type::Mixed);
+        match kind {
+            Type::List(mir::Element::Mixed) => {
+                let mut values = Vec::new();
+                for element in array.elements.iter() {
+                    let ArrayElement::Value(element) = element else {
+                        return self.refuse(expression, "A literal that spreads");
+                    };
+                    values.push(self.expression_as(body, element.value, any)?);
+                }
+
+                Ok(Some(mir::Expression::List(mir::Element::Mixed, values)))
+            }
+            Type::Table { text, values: mir::Element::Mixed } => {
+                let key = if text { Type::Text } else { Type::Int };
+                let mut entries = Vec::new();
+                for element in array.elements.iter() {
+                    let ArrayElement::KeyValue(element) = element else {
+                        return self.refuse(expression, "A literal that spreads");
+                    };
+                    let held = self.expression_as(body, element.key, Some(key))?;
+                    entries.push((held, Some(self.expression_as(body, element.value, any)?)));
+                }
+
+                Ok(Some(mir::Expression::Table { key, values: mir::Element::Mixed, entries }))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// `expression` as a value of any type.
     pub(super) fn boxed(
         &self,
@@ -163,6 +203,7 @@ impl<'program> Front<'program, '_> {
 fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     let (mut shape, held) = match kind {
         Concrete::Object(_) => return Some(b"o".to_vec()),
+        Concrete::Value(Type::Mixed) => return Some(b"a".to_vec()),
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();
