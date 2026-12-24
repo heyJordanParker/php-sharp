@@ -25,6 +25,7 @@ use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
+use mago_syntax::cst::FunctionCall;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Instantiation;
@@ -235,6 +236,66 @@ fn checked(mask: Option<u64>, value: mir::Expression) -> mir::Expression {
 /// A value of the type as one of any type.
 fn boxed(kind: Type, value: mir::Expression) -> mir::Expression {
     if kind == Type::Mixed { value } else { mir::Expression::Boxed(kind, Box::new(value)) }
+}
+
+/// The bits of `sharp_is_type` for PHP's `is_*` function of the name.
+fn type_test(name: &[u8]) -> Option<i64> {
+    Some(match name {
+        b"is_null" => 1,
+        b"is_bool" => 2,
+        b"is_int" | b"is_integer" | b"is_long" => 4,
+        b"is_float" | b"is_double" => 8,
+        b"is_string" => 16,
+        b"is_array" => 32,
+        b"is_object" => 64,
+        b"is_scalar" => 2 | 4 | 8 | 16,
+        _ => return None,
+    })
+}
+
+/// The function of sharp/runtime that PHP's function of the name is, when called with `count` arguments.
+fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], Type)> {
+    use Type::Array;
+    use Type::Bool;
+    use Type::Int;
+    use Type::Mixed;
+    use Type::Text;
+
+    let found: (&'static str, &'static [Type], Type) = match (name, count) {
+        (b"is_numeric", 1) => ("sharp_is_numeric", &[Mixed], Bool),
+        (b"strtolower", 1) => ("sharp_strtolower", &[Text], Text),
+        (b"strtoupper", 1) => ("sharp_strtoupper", &[Text], Text),
+        (b"ucfirst", 1) => ("sharp_ucfirst", &[Text], Text),
+        (b"trim", 1) => ("sharp_trim", &[Text], Text),
+        (b"ltrim", 1) => ("sharp_ltrim", &[Text], Text),
+        (b"rtrim", 1) => ("sharp_rtrim", &[Text], Text),
+        (b"trim", 2) => ("sharp_trim_of", &[Text, Text], Text),
+        (b"ltrim", 2) => ("sharp_ltrim_of", &[Text, Text], Text),
+        (b"rtrim", 2) => ("sharp_rtrim_of", &[Text, Text], Text),
+        (b"str_contains", 2) => ("sharp_str_contains", &[Text, Text], Bool),
+        (b"str_starts_with", 2) => ("sharp_str_starts_with", &[Text, Text], Bool),
+        (b"str_ends_with", 2) => ("sharp_str_ends_with", &[Text, Text], Bool),
+        (b"str_repeat", 2) => ("sharp_str_repeat", &[Text, Int], Text),
+        (b"substr", 2) => ("sharp_substr", &[Text, Int], Text),
+        (b"substr", 3) => ("sharp_substr_of", &[Text, Int, Int], Text),
+        (b"strpos", 2) => ("sharp_strpos", &[Text, Text], Mixed),
+        (b"strrpos", 2) => ("sharp_strrpos", &[Text, Text], Mixed),
+        (b"str_replace", 3) => ("sharp_str_replace", &[Mixed, Mixed, Text], Text),
+        (b"implode" | b"join", 2) => ("sharp_implode", &[Text, Array], Text),
+        (b"explode", 2) => ("sharp_explode", &[Text, Text], Array),
+        (b"in_array", 2) => ("sharp_in_array", &[Mixed, Array], Bool),
+        (b"in_array", 3) => ("sharp_in_array", &[Mixed, Array, Bool], Bool),
+        (b"array_key_exists", 2) => ("sharp_array_key_exists", &[Mixed, Array], Bool),
+        (b"array_keys", 1) => ("sharp_array_keys", &[Array], Array),
+        (b"array_values", 1) => ("sharp_array_values", &[Array], Array),
+        (b"array_flip", 1) => ("sharp_array_flip", &[Array], Array),
+        (b"array_reverse", 1) => ("sharp_array_reverse", &[Array], Array),
+        (b"array_slice", 2) => ("sharp_array_slice", &[Array, Int], Array),
+        (b"array_slice", 3) => ("sharp_array_slice_of", &[Array, Int, Int], Array),
+        _ => return None,
+    };
+
+    Some(found)
 }
 
 fn is_this(expression: &Expression<'_>) -> bool {
@@ -781,6 +842,9 @@ impl<'program> Front<'program> {
     fn effect(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
         // None writes the value itself, and `Some(None)` is `.=`.
         let (target, operator, value) = match expression {
+            Expression::Call(Call::Function(call)) => {
+                return Ok(mir::Statement::Evaluate(self.function_call(body, expression, call)?.0));
+            }
             Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => {
                 let (call, _) = self.call(body, expression)?;
                 return Ok(mir::Statement::Evaluate(call));
@@ -903,8 +967,9 @@ impl<'program> Front<'program> {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
-            (value, Type::Mixed) if mask != 0 => {
-                Ok(mir::Expression::Cast(kind, Box::new(mir::Expression::Checked(mask | strict, Box::new(value)))))
+            (value, found) if mask != 0 && found != Type::Object => {
+                let checked = mir::Expression::Checked(mask | strict, Box::new(boxed(found, value)));
+                Ok(mir::Expression::Cast(kind, Box::new(checked)))
             }
             _ => self.refuse(expression, "A value of another type than its place"),
         }
@@ -1068,33 +1133,7 @@ impl<'program> Front<'program> {
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::Binary(binary) => self.binary(body, binary),
-            Expression::Call(Call::Function(call)) => {
-                let Expression::Identifier(name) = call.function else {
-                    return self.refuse(expression, "A call of a computed function");
-                };
-                let name = name.value().strip_prefix(b"\\").unwrap_or(name.value());
-                let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
-                match (name.to_ascii_lowercase().as_slice(), arguments.as_slice()) {
-                    (b"sqrt", [argument]) => {
-                        let value = self.value_of(body, argument, Type::Float)?;
-                        Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float))
-                    }
-                    (b"intdiv", [lhs, rhs]) => {
-                        let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
-                        let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
-                        Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int))
-                    }
-                    (b"strlen", [text]) => {
-                        let text = Box::new(self.value_of(body, text, Type::Text)?);
-                        Ok((mir::Expression::TextLength(text), Type::Int))
-                    }
-                    (b"count", [array]) => {
-                        let array = Box::new(self.value_of(body, array, Type::Array)?);
-                        Ok((mir::Expression::ArrayCount(array), Type::Int))
-                    }
-                    _ => self.refuse(expression, "A call of this function"),
-                }
-            }
+            Expression::Call(Call::Function(call)) => self.function_call(body, expression, call),
             Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => match self.call(body, expression)? {
                 (call, Some(kind)) => Ok((call, kind.0)),
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
@@ -1207,6 +1246,86 @@ impl<'program> Front<'program> {
         let constructor = self.function_of(class, CONSTRUCTOR);
 
         Ok((mir::Expression::New(id, constructor, arguments), Type::Object))
+    }
+
+    /// A call of one of PHP's functions.
+    fn function_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        call: &FunctionCall<'_>,
+    ) -> Result<Value, Unsupported> {
+        let Expression::Identifier(name) = call.function else {
+            return self.refuse(expression, "A call of a computed function");
+        };
+        let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
+        let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        match (name.as_slice(), arguments.as_slice()) {
+            (b"sqrt", [argument]) => {
+                let value = self.value_of(body, argument, Type::Float)?;
+                return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));
+            }
+            (b"intdiv", [lhs, rhs]) => {
+                let lhs = Box::new(self.value_of(body, lhs, Type::Int)?);
+                let rhs = Box::new(self.value_of(body, rhs, Type::Int)?);
+                return Ok((mir::Expression::Binary(mir::Binary::Divide, Type::Int, lhs, rhs), Type::Int));
+            }
+            (b"strlen", [text]) => {
+                let text = Box::new(self.value_of(body, text, Type::Text)?);
+                return Ok((mir::Expression::TextLength(text), Type::Int));
+            }
+            (b"count", [array]) => {
+                let array = Box::new(self.value_of(body, array, Type::Array)?);
+                return Ok((mir::Expression::ArrayCount(array), Type::Int));
+            }
+            _ => {}
+        }
+        if let ([value], Some(mask)) = (arguments.as_slice(), type_test(&name)) {
+            let value = self.value_of(body, value, Type::Mixed)?;
+            let arguments = vec![value, mir::Expression::Int(mask)];
+            return Ok((mir::Expression::Runtime("sharp_is_type", Type::Bool, arguments), Type::Bool));
+        }
+        if name == b"assert" && matches!(arguments.len(), 1 | 2) {
+            let holds = self.truth(body, arguments[0])?;
+            return Ok((mir::Expression::Runtime("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
+        }
+        // The functions that take any count of values get them as one array.
+        let spread = match name.as_slice() {
+            b"max" => Some(("sharp_max", Type::Mixed, 0)),
+            b"min" => Some(("sharp_min", Type::Mixed, 0)),
+            b"array_merge" => Some(("sharp_array_merge", Type::Array, 0)),
+            b"sprintf" => Some(("sharp_sprintf", Type::Text, 1)),
+            _ => None,
+        };
+        if let Some((symbol, returns, first)) = spread {
+            if arguments.len() < first {
+                return self.refuse(expression, "A call with fewer arguments than parameters");
+            }
+            let mut passed = Vec::new();
+            for argument in &arguments[..first] {
+                passed.push(self.value_of(body, argument, Type::Text)?);
+            }
+            let rest = arguments[first..]
+                .iter()
+                .map(|argument| self.value_of(body, argument, Type::Mixed))
+                .collect::<Result<_, _>>()?;
+            passed.push(mir::Expression::ArrayOf(rest));
+            return Ok((mir::Expression::Runtime(symbol, returns, passed), returns));
+        }
+        let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
+            return self.refuse(expression, "A call of this function");
+        };
+        let mut passed = arguments
+            .iter()
+            .zip(parameters)
+            .map(|(argument, kind)| self.value_of(body, argument, *kind))
+            .collect::<Result<Vec<_>, _>>()?;
+        // `in_array` compares with `==` unless it is told otherwise.
+        if name == b"in_array" && passed.len() == 2 {
+            passed.push(mir::Expression::Bool(false));
+        }
+
+        Ok((mir::Expression::Runtime(symbol, returns, passed), returns))
     }
 
     fn array_of<'argument>(
