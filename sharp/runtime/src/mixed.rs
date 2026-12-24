@@ -294,6 +294,30 @@ impl Array {
         self.0.remove(key)
     }
 
+    /// The first entry.
+    #[must_use]
+    pub fn first(&self) -> Option<(Key, Mixed)> {
+        self.0.end(false).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))
+    }
+
+    /// The last entry.
+    #[must_use]
+    pub fn last(&self) -> Option<(Key, Mixed)> {
+        self.0.end(true).map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))
+    }
+
+    /// PHP's `array_pop`, which gives an int key it takes back to the next `$array[] =`.
+    pub fn pop(&mut self) -> Option<Mixed> {
+        let (key, value) = self.last()?;
+        let next = self.0.next_key();
+        self.0.remove(&key);
+        if key == Key::Word(next.wrapping_sub(1)) {
+            self.0.set_next_key(next - 1);
+        }
+
+        Some(value)
+    }
+
     /// The key of the first value that is `needle`, by `===` or `==`.
     pub(crate) fn position(&self, needle: &Mixed, strict: bool) -> Option<Key> {
         // An int is found by its slot alone, which no value is read out of.
