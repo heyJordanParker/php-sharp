@@ -2,14 +2,22 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::context::Context;
+use inkwell::module::Linkage;
+use inkwell::module::Module;
+use inkwell::types::BasicType;
+use inkwell::types::BasicTypeEnum;
+use inkwell::values::PointerValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
 
 use super::COUNTED_TAG;
 use super::Failure;
+use super::Layout;
 use super::Writer;
 use super::value_type;
 use crate::mir::ClassId;
+use crate::mir;
 use crate::mir::Expression;
 use crate::mir::Type;
 
@@ -113,4 +121,70 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             _ => return Err(Failure::new("a value of any type is not read as this type")),
         })
     }
+}
+
+/// The constant sharp/runtime's `Json.encode` reads an object of the class by, as `json::Described` lays it out.
+pub(super) fn described<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    layout: &Layout<'context>,
+    json: &mir::Json<(usize, Vec<u8>)>,
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let integer = context.i64_type();
+    let words = |bytes: &[u8]| {
+        let held = context.const_string(bytes, false);
+        let global = module.add_global(held.get_type(), None, "json");
+        global.set_initializer(&held);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+
+        [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
+    };
+    let field = |key: &[u8], (slot, shape): &(usize, Vec<u8>), omits_null: bool| -> Result<_, Failure> {
+        let index = u32::try_from(*slot).map_err(|_| Failure::new("a class has too many fields"))? + layout.header;
+        let indices = [integer.const_zero(), context.i32_type().const_int(u64::from(index), false)];
+        // SAFETY: the address is of a slot the object has, counted from no object, so it is the slot's offset.
+        let offset = unsafe { pointer.const_null().const_gep(layout.object, &indices) }.const_to_int(integer);
+        let [key, key_length]: [BasicValueEnum<'context>; 2] = words(key);
+        let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
+        let omits_null = integer.const_int(u64::from(omits_null), false);
+
+        Ok(context.const_struct(&[key, key_length, shape, shape_length, offset.into(), omits_null.into()], false))
+    };
+    let (value, tag, fields) = match json {
+        mir::Json::Value(held) => (1, None, vec![field(b"", held, false)?]),
+        mir::Json::Object { tag, fields } => (
+            0,
+            tag.as_ref(),
+            fields
+                .iter()
+                .map(|(key, held, omits_null)| field(key, held, *omits_null))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    };
+    let empty: (&[u8], &[u8]) = (b"", b"");
+    let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
+    let kinds: [BasicTypeEnum<'context>; 6] =
+        [pointer.into(), integer.into(), pointer.into(), integer.into(), integer.into(), integer.into()];
+    let each = context.struct_type(&kinds, false);
+    let held = each.const_array(&fields);
+    let list = module.add_global(held.get_type(), None, "json");
+    list.set_initializer(&held);
+    list.set_constant(true);
+    list.set_linkage(Linkage::Private);
+    let [tag_key, tag_key_length] = words(tag_key);
+    let [tag, tag_length] = words(tag);
+    let value = integer.const_int(value, false);
+    let count = integer.const_int(fields.len() as u64, false);
+    let described = context.const_struct(
+        &[value.into(), tag_key, tag_key_length, tag, tag_length, count.into(), list.as_pointer_value().into()],
+        false,
+    );
+    let global = module.add_global(described.get_type(), None, "json");
+    global.set_initializer(&described);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+
+    Ok(global.as_pointer_value())
 }
