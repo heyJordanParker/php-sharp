@@ -1,20 +1,21 @@
-//! A collection a compiled program puts into a value of any type, which becomes the PHP array PHP reads it as.
+//! A collection a compiled program puts into a value of any type: a `List` as a PHP array, a `Map` and a `Set` as
+//! themselves.
 
 use std::mem::ManuallyDrop;
 
-use crate::compiled::key;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::record::elements;
 use crate::record::read;
 use crate::value::Key;
 use crate::value::Keyed;
+use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 
 /// Writes the value of any type the value of the shape is, which takes no holder of it.
 ///
-/// A shape is `i`, `f`, `b` or `s`, `L` then the elements' shape, `S` then the elements' shape, `M` then the keys' shape
+/// A shape is `i`, `f`, `b` or `s`, `o` for an object, `L` then the elements' shape, `S` then the elements' shape, `M` then the keys' shape
 /// and the values', or `?` then the shape of the `T`.
 ///
 /// # Safety
@@ -65,6 +66,8 @@ pub unsafe fn boxed(value: *const u8, shape: &[u8]) -> Mixed {
         [b'b', ..] => Mixed::Bool(unsafe { read::<u8>(value) } != 0),
         // SAFETY: a `string` is a `Text`.
         [b's', ..] => Mixed::String(Text::clone(&*unsafe { read::<ManuallyDrop<Text>>(value) })),
+        // SAFETY: an object is a `Reference`.
+        [b'o', ..] => Mixed::Object(Reference::clone(&*unsafe { read::<ManuallyDrop<Reference>>(value) })),
         [b'L', element @ ..] => {
             // SAFETY: a `List` holds each element as its shape says.
             let (start, count, size) = unsafe { elements(value, element) };
@@ -73,31 +76,33 @@ pub unsafe fn boxed(value: *const u8, shape: &[u8]) -> Mixed {
             // SAFETY: each element has the shape.
             Mixed::Array(Array::list(places.map(|at| unsafe { boxed(at, element) })))
         }
-        // PHP reads a `Set` as the list of its elements.
         [b'S', element @ ..] => {
             // SAFETY: a `Set` is a `Keyed`.
             let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
-            // SAFETY: a key is held as the element's shape says.
-            Mixed::Array(Array::list(table.iter().map(|(entry, _)| unsafe { boxed_key(entry, element) })))
-        }
-        [b'M', key_shape, held @ ..] => {
-            // SAFETY: a `Map` is a `Keyed`.
-            let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
-            let mut array = Array::new();
-            for (entry, slot) in table.iter() {
-                // SAFETY: a key is held as its shape says.
-                let name = unsafe { boxed_key(entry, std::slice::from_ref(key_shape)) };
-                // SAFETY: a slot holds a value of the shape.
-                array.insert(key(&name), unsafe { boxed(slot.as_ptr().cast(), held) });
+            let mut held = Keyed::of_mixed();
+            for (entry, _) in table.iter() {
+                // SAFETY: a key is held as the element's shape says.
+                held.put(entry.clone(), unsafe { boxed_key(entry, element) }.into_slot());
             }
 
-            Mixed::Array(array)
+            Mixed::Set(held)
+        }
+        [b'M', _, shape @ ..] => {
+            // SAFETY: a `Map` is a `Keyed`.
+            let table = unsafe { read::<ManuallyDrop<Keyed>>(value) };
+            let mut held = Keyed::of_mixed();
+            for (entry, slot) in table.iter() {
+                // SAFETY: a slot holds a value of the shape.
+                held.put(entry.clone(), unsafe { boxed(slot.as_ptr().cast(), shape) }.into_slot());
+            }
+
+            Mixed::Map(held)
         }
         _ => Mixed::Null,
     }
 }
 
-/// A key of a `Map`, or an element of a `Set`, of the shape.
+/// An element of a `Set`, of the shape, which is its key.
 ///
 /// # Safety
 ///
