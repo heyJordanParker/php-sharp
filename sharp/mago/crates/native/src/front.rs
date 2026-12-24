@@ -2200,6 +2200,13 @@ impl<'program> Front<'program, '_> {
                         receives: false,
                     });
                 }
+                ClassLikeMember::Indexer(indexer) => {
+                    let accessors = [indexer.get(), indexer.set()].into_iter().flatten();
+                    if accessors.into_iter().any(|accessor| !matches!(accessor.body, MethodBody::Abstract(_))) {
+                        return self.refuse(member, "An interface's indexer with a body");
+                    }
+                    methods.extend(self.declared_indexer(indexer, &type_parameters)?);
+                }
                 ClassLikeMember::Law(_) | ClassLikeMember::Constant(_) => {}
                 _ => return self.refuse(member, "An interface member that is not a method or a property to read"),
             }
@@ -2391,14 +2398,22 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The accessor `name` of the indexer of the objects of `instance`, as a call, and what it takes and gives.
-    fn accessor(&self, tables: &Tables, instance: &Instance, name: &[u8]) -> Option<(Accessor, Arc<Signature>)> {
+    fn accessor(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        name: &[u8],
+    ) -> Option<(Accessor, Vec<Type>, Option<Type>)> {
+        if let Some(slot) = self.slot(tables, instance, name) {
+            return Some((Accessor::Slot(slot.index, slot.returns), slot.parameters.clone(), slot.returns));
+        }
         let signature = self.method_of(tables, instance, name, Vec::new())?;
         let called = match inheritance::virtual_slot(tables, &instance.class, name) {
             Some(slot) => Accessor::Slot(slot.index, slot.returns),
             None => Accessor::Method(signature.id),
         };
 
-        Some((called, signature))
+        Some((called, signature.parameters.clone(), signature.returns))
     }
 
     /// The read `access` of an indexer of the object of `instance`.
@@ -2409,14 +2424,14 @@ impl<'program> Front<'program, '_> {
         access: &ArrayAccess<'_>,
         instance: &Instance,
     ) -> Result<mir::Expression, Unsupported> {
-        let Some((get, signature)) = self.accessor(body.tables, instance, GET) else {
+        let Some((get, parameters, returns)) = self.accessor(body.tables, instance, GET) else {
             return self.refuse(expression, "A read of this index");
         };
         let object = self.expression(body, access.array)?;
-        let index = self.expression_as(body, access.index, signature.parameters.first().copied())?;
+        let index = self.expression_as(body, access.index, parameters.first().copied())?;
         let called = get.call(vec![object, index]);
 
-        Ok(match signature.returns {
+        Ok(match returns {
             Some(returns) => self.narrowed(body, expression, returns, called),
             None => called,
         })
@@ -5764,13 +5779,13 @@ impl<'program> Front<'program, '_> {
                 Ok((Target::Field(object, class, index), kind, read))
             }
             Expression::ArrayAccess(access) if self.class_of(body, access.array).is_some() => {
-                let Some((instance, (set, signature))) = self
+                let Some((instance, (set, parameters, _))) = self
                     .class_of(body, access.array)
                     .and_then(|instance| Some((instance.clone(), self.accessor(body.tables, &instance, SET)?)))
                 else {
                     return self.refuse(target, "A write of an indexer with no `set`");
                 };
-                let [index_type, kind] = signature.parameters[..] else {
+                let [index_type, kind] = parameters[..] else {
                     return self.refuse(target, "An indexer of other than one parameter");
                 };
                 // The object and the index are worked out once, for the read and for the write.
@@ -5779,7 +5794,7 @@ impl<'program> Front<'program, '_> {
                 let index = self.expression_as(body, access.index, Some(index_type))?;
                 let kept = vec![mir::Expression::Local(object_kept), mir::Expression::Local(index_kept)];
                 let read = match self.accessor(body.tables, &instance, GET) {
-                    Some((get, _)) => get.call(kept),
+                    Some((get, ..)) => get.call(kept),
                     None => mir::Expression::Local(index_kept),
                 };
                 let values = vec![
