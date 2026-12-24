@@ -88,7 +88,11 @@ fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result
     writer.instructions.push(Instruction::Constant { to: nothing, word: 0 });
     writer.instructions.push(Instruction::Return { value: nothing });
 
-    Ok(Code { instructions: writer.instructions, values: usize::from(writer.most[File::Value as usize]) })
+    let parameters = writer.locals.iter().copied().zip(function.locals.iter().copied()).take(function.parameters);
+    let parameters = parameters.collect();
+    let values = usize::from(writer.most[File::Value as usize]);
+
+    Ok(Code { instructions: writer.instructions, parameters, returns: function.returns, values })
 }
 
 /// Whether working the expression out writes a local.
@@ -159,6 +163,7 @@ impl Writer<'_> {
             | Expression::Boxed(..)
             | Expression::Mixed(..)
             | Expression::Checked(..)
+            | Expression::Runtime("sharp_call_function" | "sharp_call_static", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -646,6 +651,23 @@ impl Writer<'_> {
                 // The object is the first argument, so the callee's first value.
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
+            }
+            Expression::Runtime(symbol @ ("sharp_call_function" | "sharp_call_static"), _, passed) => {
+                let method = *symbol == "sharp_call_static";
+                let (named, arguments) = passed.split_at_checked(1 + usize::from(method)).ok_or("A call of no name")?;
+                let name = self.texts.len() as u32;
+                for part in named {
+                    let Expression::Text(text) = part else {
+                        return Err("A call of a computed name".to_owned());
+                    };
+                    self.text(text);
+                }
+                let first = self.reserve(File::Value, arguments.len())?;
+                for (at, argument) in (first..).zip(arguments) {
+                    self.write_to(argument, Slot { file: File::Value, at })?;
+                }
+                let count = advance(0, arguments.len())?;
+                self.instructions.push(Instruction::CallNamed { to, name, method, first, count });
             }
             Expression::Allocate(class) => self.allocate(*class, to)?,
             Expression::New(class, constructor, arguments) => {
