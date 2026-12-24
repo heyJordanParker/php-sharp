@@ -2203,8 +2203,7 @@ impl IncrementalAnalysisService {
             .external_codebase_scan_plan()
             .map_err(mago_analyzer::error::AnalysisError::from)?
             .map(Arc::new);
-        // Without extension hosts there is nothing to send, so a recheck that finds no changed file does no work.
-        self.codebase_scan_unsent = self.codebase_scan_plan.is_some();
+        self.codebase_scan_unsent = true;
         self.initialized = true;
         tracing::debug!(
             "Restored the analysis of {} files, {} the analysis with the extension hosts.",
@@ -2519,6 +2518,13 @@ impl IncrementalAnalysisService {
             &self.external_symbol_references,
             &self.late_symbol_references,
         )
+    }
+
+    /// Makes the recheck after a [`Self::restore`] that finds no changed file do no work, without extension hosts,
+    /// which have nothing to be sent. Only a caller that reads the restored analysis as it is may ask for it: a test's
+    /// hash needs the references the recheck builds again.
+    pub fn keep_restored_analysis(&mut self) {
+        self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
     }
 
     /// What each PHP# call of the file `file_id` runs, by the call's range in order, as its last analysis resolved it.
