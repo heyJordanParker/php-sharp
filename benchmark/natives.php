@@ -203,3 +203,19 @@ foreach (['short' => 1, 'long' => 100] as $size => $count) {
     run('fgets', $size, '$lines($text)', ['lines' => $lines, 'text' => $text], static fn (): string => $text);
 }
 run('proc_open', 'short', 'proc_close(proc_open(["true"], [["pipe", "r"], ["pipe", "w"]], $pipes))');
+
+foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
+    foreach (['sqrt', 'sin', 'log'] as $name) {
+        run($name, $size, "$name(\$value)", ['value' => $value]);
+    }
+    run('round', $size, 'round($value, 2)', ['value' => $value], static fn (float $answer): string => sprintf('%.6f', $answer));
+    run('random_int', $size, 'random_int(1, 1000000)');
+}
+foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
+    run('intdiv', $size, 'intdiv($value, 7)', ['value' => $value], $same);
+    run('dechex', $size, 'dechex($value)', ['value' => $value], $same);
+}
+foreach (['short' => 'ff', 'long' => '7fffffffffffff'] as $size => $value) {
+    run('hexdec', $size, 'hexdec($value)', ['value' => $value], $same);
+    run('base_convert', $size, 'base_convert($value, 16, 36)', ['value' => $value], $same);
+}
