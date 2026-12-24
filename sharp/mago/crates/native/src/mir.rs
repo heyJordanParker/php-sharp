@@ -93,8 +93,6 @@ pub enum Type {
     MaybeBool,
     /// PHP's array, whose values and keys are of any type.
     Array,
-    /// A PHP value of any type: its word, then what the word is.
-    Mixed,
 }
 
 /// How a `List` holds each element.
@@ -443,8 +441,6 @@ pub enum Expression {
     ArrayIsset(Box<Expression>, Box<Expression>),
     ArrayCount(Box<Expression>),
     TextLength(Box<Expression>),
-    /// A value of the type as a value of any type.
-    Boxed(Type, Box<Expression>),
     /// PHP's cast of a value of any type to a type: the value `Checked` gave is the type's already.
     Cast(Type, Box<Expression>),
     /// An operator on two values of any type, which gives one.
