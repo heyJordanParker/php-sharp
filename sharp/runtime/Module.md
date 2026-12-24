@@ -3,7 +3,7 @@
 The library every native PHP# executable links. No released sharp links one yet.
 
 ## Public API
-- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `sort`, `ctype`, `version` and `array`.
+- PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `sort`, `ctype`, `mbstring`, `version` and `array`.
 - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
 - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object.
 - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other. `builtin` holds PHP's functions as compiled code calls them.
@@ -13,3 +13,4 @@ The library every native PHP# executable links. No released sharp links one yet.
 ## Depends on
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.
 - tokio, h2 and rustls, which the server runs on.
+- libmbfl and php_unicode.c, the copies PHP's engine compiles in ext/mbstring.
