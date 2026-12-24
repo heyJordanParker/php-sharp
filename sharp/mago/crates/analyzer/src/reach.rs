@@ -92,6 +92,10 @@ pub struct TestHash {
     pub name: String,
     /// The hash of what the test can reach, or `None` for one that reaches a real effect, which always runs.
     pub hash: Option<u64>,
+    /// The file that declares the class, which `sharp test` runs it from only when it is one of a test folder.
+    pub file: FileId,
+    /// Whether its `[Test]` takes arguments, so it has a case for each.
+    pub takes_arguments: bool,
 }
 
 /// Walks every test of `codebase`.
@@ -119,12 +123,12 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
                 .iter()
                 .filter_map(|(method, declaring)| {
                     let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
-                    let marked = metadata
+                    let test = metadata
                         .attributes
                         .iter()
-                        .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
+                        .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
 
-                    marked.then(|| test_of(graph, &services, class, *method, metadata))
+                    Some(test_of(graph, &services, class, *method, metadata, !test.arguments.is_empty()))
                 })
                 .collect::<Vec<_>>()
         })
@@ -147,6 +151,7 @@ fn test_of<'codebase>(
     class: &ClassLikeMetadata,
     method: Word,
     metadata: &FunctionLikeMetadata,
+    takes_arguments: bool,
 ) -> (TestHash, Vec<Issue>) {
     let codebase = graph.codebase;
     let declared = metadata.original_name;
@@ -164,7 +169,9 @@ fn test_of<'codebase>(
     });
     let hash = (!real).then(|| graph.fingerprint(&reach));
 
-    (TestHash { name: format!("{}::{declared}", class.original_name), hash }, refusals)
+    let name = format!("{}::{declared}", class.original_name);
+
+    (TestHash { name, hash, file: class.span.file_id, takes_arguments }, refusals)
 }
 
 /// The error that refuses `test`, declared at `at`, for reaching `unbound`.

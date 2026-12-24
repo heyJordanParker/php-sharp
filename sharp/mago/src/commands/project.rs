@@ -3,12 +3,9 @@
 //! `sharp test` builds the project and runs its tests.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -391,7 +388,6 @@ impl TestCommand {
         // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
         let tests = std::mem::take(&mut configuration.test_paths);
         configuration.source.paths.extend(tests);
-        let test_folders = serde_json::to_string(&configuration.test_namespaces).unwrap_or_else(|_| "[]".to_owned());
         if self.no_run {
             return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
         }
@@ -417,7 +413,7 @@ impl TestCommand {
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
-        let run = TestRun { install: &install, root: &root, test_folders: &test_folders, threads };
+        let run = TestRun { install: &install, root: &root, threads };
 
         let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed);
         if let Err(error) = passed.write(&root) {
@@ -428,49 +424,76 @@ impl TestCommand {
     }
 }
 
-/// What a worker process reports of one case: its position in the listing, and the line and message of its failure.
+/// What a process reports, one line each: the cases it was dealt, before it runs the first, then how each ran.
 #[derive(serde::Deserialize)]
-struct Reported {
+#[serde(untagged)]
+enum Reported {
+    Named { cases: Vec<Case> },
+    Ran { at: usize, failure: Option<String> },
+}
+
+/// One case of a test: its position among all of them, what it is called, and its test as `Class::method`.
+#[derive(serde::Deserialize)]
+struct Case {
     at: usize,
-    failure: Option<String>,
+    label: String,
+    test: String,
 }
 
-/// The script that lists and runs the project's `[Test]` methods, written to the project's compiled folder, from where
-/// the engine finds the project's extensions.
-const TEST_RUNNER: &str = include_str!("tests.php");
-
-/// The environment variable that hands the runner the project's test folders, as a JSON list of namespace prefix and
-/// folder pairs.
-const TEST_FOLDERS: &str = "SHARP_TEST_FOLDERS";
-
-/// The environment variable that hands the runner the path of the file naming what to leave out, as a `LeftOut` in
-/// JSON. A large project's list is longer than the system lets one variable be.
-const TEST_SKIPPED: &str = "SHARP_TEST_SKIPPED";
-
-/// What the runner leaves out: each test as `Class::method`, and each class whose every test is one of them, which it
-/// doesn't load.
-#[derive(serde::Serialize)]
-struct LeftOut<'run> {
-    tests: Vec<&'run str>,
-    classes: BTreeSet<&'run str>,
+/// What one process of a run left behind.
+#[derive(Default)]
+struct Share {
+    /// The cases it was dealt, or `None` when it ended before it named them.
+    cases: Option<Vec<Case>>,
+    /// The line and message of each case it ran that failed, and `None` of each that passed.
+    failures: BTreeMap<usize, Option<String>>,
+    /// Every other line it printed, and what it wrote to stderr.
+    printed: String,
+    errors: String,
 }
 
-impl<'run> LeftOut<'run> {
-    fn new(tests: &'run [TestHash], skipped: &'run BTreeMap<String, usize>) -> Self {
-        let class_of = |name: &'run str| name.split_once("::").map_or(name, |(class, _)| class);
-        let mut classes: BTreeSet<&str> = skipped.keys().map(|name| class_of(name)).collect();
-        for test in tests.iter().filter(|test| !skipped.contains_key(&test.name)) {
-            classes.remove(class_of(&test.name));
+impl Share {
+    fn of(output: std::io::Result<std::process::Output>) -> Self {
+        let mut share = Self::default();
+        let output = match output {
+            Ok(output) => output,
+            Err(error) => {
+                share.errors = format!("the engine host could not run: {error}");
+
+                return share;
+            }
+        };
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            match serde_json::from_str::<Reported>(line) {
+                Ok(Reported::Named { cases }) => share.cases = Some(cases),
+                Ok(Reported::Ran { at, failure }) => {
+                    share.failures.insert(at, failure);
+                }
+                Err(_) if line.is_empty() => {}
+                Err(_) => {
+                    share.printed.push_str(line);
+                    share.printed.push('\n');
+                }
+            }
         }
+        share.errors = String::from_utf8_lossy(&output.stderr).trim_end().to_owned();
 
-        Self { tests: skipped.keys().map(String::as_str).collect(), classes }
+        share
     }
 }
 
-/// The file of one run's `LeftOut`, removed when the run ends.
-struct SkippedFile(PathBuf);
+/// The script that runs the listed `[Test]` methods, written to the project's compiled folder, from where the engine
+/// finds the project's extensions.
+const TEST_RUNNER: &str = include_str!("tests.php");
 
-impl Drop for SkippedFile {
+/// The environment variable that hands the runner the path of the file listing the tests to run, each as
+/// `Class::method`, in JSON. A large project's list is longer than the system lets one variable be.
+const TEST_LIST: &str = "SHARP_TEST_LIST";
+
+/// The file of one run's list, removed when the run ends.
+struct ListFile(PathBuf);
+
+impl Drop for ListFile {
     fn drop(&mut self) {
         // A file that stays behind is one the next build removes.
         let _ = std::fs::remove_file(&self.0);
@@ -481,14 +504,12 @@ impl Drop for SkippedFile {
 struct TestRun<'run> {
     install: &'run Install,
     root: &'run Path,
-    test_folders: &'run str,
     threads: usize,
 }
 
 impl TestRun<'_> {
-    /// Runs each `[Test]` method of the project's test folders that `skipped` does not name, on a fresh object for each
-    /// case, in at most `threads` processes of the install's engine host, each running its share of the cases in turn.
-    /// It prints what failed and how the run ended, records in `passed` what each test of `tests` did, and succeeds when
+    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
+    /// processes of the install's engine host, each running its share of the cases in turn. It prints what failed and how the run ended, records in `passed` what each test of `tests` did, and succeeds when
     /// every case did.
     fn methods(
         &self,
@@ -497,7 +518,7 @@ impl TestRun<'_> {
         skipped: &BTreeMap<String, usize>,
         passed: &mut Passed,
     ) -> ExitCode {
-        let Self { install, root, test_folders, threads } = *self;
+        let Self { install, root, threads } = *self;
         let cases: usize = skipped.values().sum();
         let unreached = format!("Skipped {} this edit can't reach.", count_of(cases, "test"));
         // With every test skipped, no engine process starts.
@@ -506,8 +527,13 @@ impl TestRun<'_> {
 
             return ExitCode::SUCCESS;
         }
-        let left_out = serde_json::to_string(&LeftOut::new(tests, skipped))
-            .unwrap_or_else(|_| r#"{"tests":[],"classes":[]}"#.to_owned());
+        let listed: Vec<&TestHash> = tests
+            .iter()
+            .filter(|test| !skipped.contains_key(&test.name))
+            .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
+            .collect();
+        // Only a test with arguments has more than one case.
+        let workers = if listed.iter().any(|test| test.takes_arguments) { threads } else { threads.min(listed.len()) };
         let runner = root.join(".sharp/tests.php");
         if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
             && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
@@ -517,99 +543,64 @@ impl TestRun<'_> {
             return ExitCode::FAILURE;
         }
         // Each run has its own file, so two runs of one project don't read each other's.
-        let skipped_file = SkippedFile(root.join(format!(".sharp/skipped-{}.json", std::process::id())));
-        if let Err(error) = std::fs::write(&skipped_file.0, &left_out) {
-            eprintln!("error: sharp can't write {}: {error}.", skipped_file.0.display());
+        let list = ListFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
+        let names: Vec<&str> = listed.iter().map(|test| test.name.as_str()).collect();
+        if let Err(error) = std::fs::write(&list.0, serde_json::Value::from(names).to_string()) {
+            eprintln!("error: sharp can't write {}: {error}.", list.0.display());
 
             return ExitCode::FAILURE;
         }
         let started = std::time::Instant::now();
-        let mut listing = install.program();
-        listing
-            .current_dir(root)
-            .env(TEST_FOLDERS, test_folders)
-            .env(TEST_SKIPPED, &skipped_file.0)
-            .arg(&runner)
-            .arg("list");
-        if let Some(filter) = filter {
-            listing.arg(filter);
-        }
-        let listed = match process::output(&mut listing) {
-            Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).into_owned(),
-            Ok(output) => {
-                eprintln!("error: the tests could not be listed:\n{}", String::from_utf8_lossy(&output.stdout));
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        let shares: Vec<Share> = std::thread::scope(|scope| {
+            let running: Vec<_> = (0..workers)
+                .map(|share| {
+                    let (runner, list) = (&runner, &list.0);
+                    scope.spawn(move || {
+                        let mut command = install.program();
+                        command.current_dir(root).env(TEST_LIST, list).arg(runner).args([
+                            "run",
+                            &share.to_string(),
+                            &workers.to_string(),
+                        ]);
 
-                return ExitCode::FAILURE;
-            }
-            Err(error) => {
-                eprintln!("error: sharp can't run the tests: {error}.");
+                        Share::of(process::output(&mut command))
+                    })
+                })
+                .collect();
 
-                return ExitCode::FAILURE;
-            }
-        };
-        // Each case is its test's `Class::method`, a tab and its label.
-        let (names, labels): (Vec<&str>, Vec<&str>) = listed.lines().filter_map(|line| line.split_once('\t')).unzip();
-        let workers = threads.min(labels.len());
-        let failures: Mutex<Vec<Option<Option<String>>>> = Mutex::new(vec![None; labels.len()]);
-        let ended: Mutex<Vec<String>> = Mutex::new(vec![String::new(); workers]);
-        std::thread::scope(|scope| {
-            for share in 0..workers {
-                let (failures, ended, runner, skipped_file) = (&failures, &ended, &runner, &skipped_file.0);
-                scope.spawn(move || {
-                    let mut command = install.program();
-                    command
-                        .current_dir(root)
-                        .env(TEST_FOLDERS, test_folders)
-                        .env(TEST_SKIPPED, skipped_file)
-                        .arg(runner)
-                        .args(["run", &share.to_string(), &workers.to_string()]);
-                    if let Some(filter) = filter {
-                        command.arg(filter);
-                    }
-                    match process::output(&mut command) {
-                        Ok(output) => {
-                            let mut failures = failures.lock().unwrap_or_else(PoisonError::into_inner);
-                            for reported in String::from_utf8_lossy(&output.stdout)
-                                .lines()
-                                .filter_map(|line| serde_json::from_str::<Reported>(line).ok())
-                            {
-                                if let Some(slot) = failures.get_mut(reported.at) {
-                                    *slot = Some(reported.failure);
-                                }
-                            }
-                            ended.lock().unwrap_or_else(PoisonError::into_inner)[share] =
-                                String::from_utf8_lossy(&output.stderr).trim_end().to_owned();
-                        }
-                        Err(error) => {
-                            ended.lock().unwrap_or_else(PoisonError::into_inner)[share] =
-                                format!("the engine host could not run: {error}");
-                        }
-                    }
-                });
-            }
+            running
+                .into_iter()
+                .map(|share| share.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
         });
 
-        let failures = failures.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let ended = ended.into_inner().unwrap_or_else(PoisonError::into_inner);
+        // Each case by its place among all of them, with the process it was dealt to.
+        let mut dealt: BTreeMap<usize, (&Share, &Case)> = BTreeMap::new();
+        for share in &shares {
+            dealt.extend(share.cases.iter().flatten().map(|case| (case.at, (share, case))));
+        }
         let mut issues = 0;
         let mut ran: BTreeMap<String, Option<usize>> = BTreeMap::new();
-        for (at, (label, failure)) in labels.iter().zip(&failures).enumerate() {
-            let failure = match failure {
+        for (at, (share, case)) in &dealt {
+            let failure = match share.failures.get(at) {
                 Some(failure) => failure.clone(),
-                None => Some(format!("{}: its process ended before it ran. {}", root.display(), ended[at % workers])),
+                None => Some(format!("{}: its process ended before it ran. {}", root.display(), share.errors)),
             };
-            if let Some(name) = names.get(at) {
-                let of_test = ran.entry((*name).to_owned()).or_insert(Some(0));
-                *of_test = if failure.is_none() { of_test.map(|cases| cases + 1) } else { None };
-            }
+            let of_test = ran.entry(case.test.clone()).or_insert(Some(0));
+            *of_test = if failure.is_none() { of_test.map(|cases| cases + 1) } else { None };
             if let Some(failure) = failure {
                 issues += 1;
-                println!("✘ Test {label} recorded an issue at {failure}");
+                println!("✘ Test {} recorded an issue at {failure}", case.label);
             }
         }
+        for share in shares.iter().filter(|share| share.cases.is_none()) {
+            issues += 1;
+            println!("✘ A test process ended before it named its tests. {}{}", share.printed, share.errors);
+            // Which tests it held is unknown, so no test is known to have passed every one of its cases.
+            ran = listed.iter().map(|test| (test.name.clone(), None)).collect();
+        }
         passed.record(tests, &ran);
-        let count = count_of(labels.len(), "test");
+        let count = count_of(dealt.len(), "test");
         let unreached = if cases == 0 { String::new() } else { format!(" {unreached}") };
         let seconds = started.elapsed().as_secs_f64();
         if issues == 0 {
