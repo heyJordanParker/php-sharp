@@ -904,7 +904,8 @@ done
 OUTPUT
 echo "The native program's async methods ran as expected."
 
-# Objects that only hold each other, a million times: through a field, a List, a Map and a lambda. One ring stays held.
+# Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
+# never runs. One ring stays held.
 cd "$project"
 "$sharp" new console cycles-app
 cd cycles-app
@@ -928,7 +929,7 @@ public class Commands
             made += 1;
         }
         this.console.writeLine(`${made} ${kept.name} ${kept.after().name} ${kept.after().after().name}`);
-        this.console.writeLine(`${kept.listed()} ${kept.mapped()}`);
+        this.console.writeLine(`${kept.listed()} ${kept.mapped()} ${kept.started()}`);
     }
 
     private Node ring(string name)
@@ -939,6 +940,7 @@ public class Commands
         second.link(first);
         first.keep(first);
         second.answer(() => first.name);
+        first.start();
 
         return first;
     }
@@ -953,6 +955,7 @@ internal class Node
     private List<Node> children = [];
     private Map<string, Node> named = [:];
     private Function<string() uses none> call;
+    private Pending? pending = null;
 
     public string name { get; }
 
@@ -983,6 +986,28 @@ internal class Node
     public int listed() => this.children.count();
 
     public int mapped() => this.named.count();
+
+    public void start()
+    {
+        this.hold(this.work());
+    }
+
+    private void hold(Async<string> task)
+    {
+        this.pending = new Pending(task);
+    }
+
+    public bool started() => this.pending != null;
+
+    private async string work() => this.name;
+}
+SHARP
+cat > app/Pending.sharp <<'SHARP'
+namespace App;
+
+internal class Pending
+{
+    public Pending(public Async<string> task { get; }) {}
 }
 SHARP
 "$sharp" debug native "$project/cycles" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -996,7 +1021,7 @@ echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 10
 ' "$project/cycles")"
 diff - cycles.out <<'OUTPUT'
 1000000 kept kept too kept
-1 1
+1 1 true
 OUTPUT
 if ((memory > 32)); then
   echo "The native program's 1,000,000 cycles held $memory MB." >&2
