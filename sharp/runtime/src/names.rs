@@ -388,6 +388,58 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
     run(found.unwrap_or_else(|| missing("class", class)), arguments)
 }
 
+/// Whether the table has what makes objects of the class.
+#[must_use]
+pub fn makes(class: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&folded(class)).is_some_and(|held| held.make.is_some())
+}
+
+impl Names {
+    /// Whether the object is one of a compiled class that PHP throws.
+    fn throws(&self, object: &Reference) -> bool {
+        let class = object.declared().is_none().then(|| self.tables.get(&table(object.object()))).flatten();
+
+        class.is_some_and(|class| self.descends(class, b"exception") || self.descends(class, b"error"))
+    }
+}
+
+/// Sends the value to the compiled code that runs this as the exception it throws, or gives false where it is no object
+/// PHP throws.
+#[must_use]
+pub fn throw(value: Mixed) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if !matches!(&value, Mixed::Object(object) if names.throws(object)) {
+        return false;
+    }
+    drop(names);
+    crate::throw::sharp_raise(Words::new(value).word as *const c_void);
+
+    true
+}
+
+/// The object of a `?Throwable` argument a call by name passes, with its holder, or null.
+///
+/// # Panics
+///
+/// Panics for any other value.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
+    // SAFETY: the caller gives one holder of the value.
+    let value = unsafe { value.take() };
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let throwable = match &value {
+        Mixed::Null => true,
+        Mixed::Object(object) => names.throws(object),
+        _ => false,
+    };
+    drop(names);
+    assert!(throwable, "a value that is no Throwable is passed as one");
+
+    Words::new(value).word as *const c_void
+}
+
 /// Calls the method of the class of the object, the first argument, from code of the class `from`, or of no class.
 ///
 /// # Panics
