@@ -16,7 +16,7 @@ impl Front<'_, '_> {
         expression: &Expression<'_>,
         operand: &Expression<'_>,
     ) -> Result<mir::Expression, Unsupported> {
-        let found = Self::concrete(self.checked.types().expression_type(operand), body.arguments);
+        let found = self.concrete(self.checked.types().expression_type(operand), body.arguments);
         let Some(Concrete::Async(gives)) = found else {
             return self.refuse(expression, "An `await` of other than an `Async`");
         };
