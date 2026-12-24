@@ -866,3 +866,22 @@ mod ffi {
         pub fn pcre2_get_error_message_8(error: c_int, buffer: *mut u8, length: usize) -> c_int;
     }
 }
+
+/// PHP's `preg_quote`: a backslash before each byte a pattern reads as more than itself, and before `delimiter`'s
+/// first byte.
+#[must_use]
+pub fn preg_quote(text: &[u8], delimiter: Option<&[u8]>) -> Vec<u8> {
+    let delimiter = delimiter.map(|delimiter| delimiter.first().copied().unwrap_or(0));
+    let mut quoted = Vec::with_capacity(text.len());
+    for &byte in text {
+        match byte {
+            b'.' | b'\\' | b'+' | b'*' | b'?' | b'[' | b'^' | b']' | b'$' | b'(' | b')' | b'{' | b'}' | b'=' | b'!'
+            | b'>' | b'<' | b'|' | b':' | b'-' | b'#' => quoted.extend_from_slice(&[b'\\', byte]),
+            0 => quoted.extend_from_slice(b"\\000"),
+            _ if delimiter == Some(byte) => quoted.extend_from_slice(&[b'\\', byte]),
+            _ => quoted.push(byte),
+        }
+    }
+
+    quoted
+}
