@@ -167,6 +167,17 @@ impl Type {
     }
 }
 
+/// What one element of a PHP array literal adds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// A value at the next key.
+    Next(Expression),
+    /// A value at a key, the key first.
+    At(Expression, Expression),
+    /// `...$values`: each value under an `int` key at the next key, and each under a `string` key at its own.
+    Spread(Expression),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     Set(Local, Expression),
@@ -437,7 +448,7 @@ pub enum Expression {
     At(Site, Box<Expression>),
     IntToFloat(Box<Expression>),
     /// A PHP array of the values, each of any type.
-    ArrayOf(Vec<Expression>),
+    ArrayOf(Vec<Item>),
     /// The value of the key, or null.
     ArrayGet(Box<Expression>, Box<Expression>),
     ArrayIsset(Box<Expression>, Box<Expression>),
