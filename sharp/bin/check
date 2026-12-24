@@ -2542,7 +2542,7 @@ fuzz_lock_versions() {
 # cargo writes each Cargo.lock as it likes, and --locked only compares the resolve, so a lock whose text cargo would write
 # differently passes every --locked command and is rewritten by the first command that isn't, as MAGO_CHECKS's cargo deny
 # and cargo hakari do: the tree of staging run 48827770022 named the third-party crates' package by another hash than
-# its clean copy (#2392). An unlocked cargo metadata in each of the four workspaces writes each lock as cargo would, in
+# its clean copy (#2392). An unlocked cargo metadata in each of the five workspaces writes each lock as cargo would, in
 # the sharp/docker image staging builds in, and unchanged_by names each lock it changed.
 cargo_lock_files() {
   sharp/docker/run sh -c '
@@ -2550,7 +2550,7 @@ cargo_lock_files() {
     shift
     for folder; do
       (cd "$folder" && rustup run "$rust" cargo metadata --format-version 1 > /dev/null) || exit 1
-    done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz ext/sharp sapi/http
+    done' sh "$rust" sharp/mago sharp/mago/crates/syntax/fuzz sharp/runtime/web ext/sharp sapi/http
 }
 # The generated files that read no build output, which gate_pre_land runs as sharp/bin/land does before it pushes.
 generated_without_build_output() {
