@@ -2246,6 +2246,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
+            Expression::Named(name, arguments) => self.named(name, arguments)?,
             Expression::Given(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
@@ -2401,6 +2402,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// Room for one value of any type that the runtime writes.
     fn out(&self) -> Result<PointerValue<'context>, Failure> {
+        self.room(value_type(self.context, Type::Mixed))
+    }
+
+    /// Room on the stack for one value of the type, taken once however often the code around it runs.
+    fn room(&self, kind: BasicTypeEnum<'context>) -> Result<PointerValue<'context>, Failure> {
         let entry = self.function.get_first_basic_block().ok_or(Failure::new("a function has no entry"))?;
         let builder = self.context.create_builder();
         match entry.get_first_instruction() {
@@ -2408,7 +2414,42 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             None => builder.position_at_end(entry),
         }
 
-        Ok(builder.build_alloca(value_type(self.context, Type::Mixed), "out")?)
+        Ok(builder.build_alloca(kind, "room")?)
+    }
+
+    /// A call of the method of a name, with the object and the arguments as one run of values of any type.
+    fn named(
+        &mut self,
+        name: &'body Expression,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let name = self.value(name)?;
+        self.keep(name);
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+
+        let value = value_type(self.context, Type::Mixed);
+        let count = u32::try_from(values.len()).map_err(|_| Failure::new("a call has too many arguments"))?;
+        let run = value.array_type(count);
+        let held = self.room(run.into())?;
+        let integer = self.context.i64_type();
+        for (place, argument) in (0..).zip(values) {
+            let index = [integer.const_zero(), integer.const_int(place, false)];
+            // SAFETY: `place` is below the array's length.
+            let slot = unsafe { self.builder.build_in_bounds_gep(run, held, &index, "") }?;
+            self.builder.build_store(slot, argument)?;
+        }
+        let function = self.module.get_function("sharp_call_method").unwrap_or_else(|| {
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let signature = value.fn_type(&[pointer.into(), pointer.into(), integer.into()], false);
+            self.module.add_function("sharp_call_method", signature, None)
+        });
+        let passed = [name.into(), held.into(), integer.const_int(u64::from(count), false).into()];
+        let result = self.called(function, &passed)?;
+        self.release(name)?;
+
+        Ok(result)
     }
 
     fn array_of(&mut self, values: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
