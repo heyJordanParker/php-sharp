@@ -32,6 +32,7 @@ use sharp_runtime::pack;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
 use sharp_runtime::stream;
+use sharp_runtime::sort;
 use sharp_runtime::string;
 use sharp_runtime::url;
 use sharp_runtime::value::Key;
@@ -456,6 +457,7 @@ fn main() {
         });
     }
     tables();
+    sorts();
 }
 
 /// Building, reading, `isset` and `foreach` of 1,000 entries, keyed by ints that are no list and by `string`s.
@@ -491,5 +493,33 @@ fn scalar(value: Scalar) -> Vec<u8> {
         Scalar::Int(value) => value.to_string().into_bytes(),
         Scalar::Float(value) => value.to_string().into_bytes(),
         _ => Vec::new(),
+    }
+}
+
+/// Sorting a copy of a list of ints and of `string`s, in no order.
+fn sorts() {
+    for (size, count) in [("short", 3), ("long", 1000)] {
+        let ints = Array::list((0..count).map(|n| Mixed::Int((n * 7919) % 10_007)));
+        let strings = Array::list((0..count).map(|n| Mixed::text(format!("key{}", (n * 7919) % 10_007).as_bytes())));
+        for (name, array) in [("sort_ints", &ints), ("sort_strings", &strings)] {
+            case(name, size, None, || {
+                let mut copy = array.clone();
+                sort::sort(&mut copy, sort::SORT_REGULAR, &mut |_| {});
+                copy
+            });
+        }
+        case("ksort", size, None, || {
+            let mut copy = ints.clone();
+            sort::ksort(&mut copy, sort::SORT_REGULAR, &mut |_| {});
+            copy
+        });
+        case("usort", size, None, || {
+            let mut copy = ints.clone();
+            sort::usort(&mut copy, &mut |args| match args {
+                [one, two] => Mixed::Int(one.compare(two) as i64),
+                _ => Mixed::Null,
+            });
+            copy
+        });
     }
 }

@@ -154,6 +154,46 @@ impl Mixed {
         }
     }
 
+    /// PHP's `<=>`, which answers [`Ordering::Greater`] for two values that have no order.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an object against any value but itself, a `bool` and null, which compare by its class.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> Ordering {
+        // `ZEND_THREEWAY_COMPARE`, where a `NAN` is greater than what it meets.
+        let floats = |one: f64, two: f64| one.partial_cmp(&two).unwrap_or(Ordering::Greater);
+        match (self, other) {
+            (Mixed::Int(one), Mixed::Int(two)) => one.cmp(two),
+            (Mixed::Float(one), Mixed::Int(two)) => floats(*one, *two as f64),
+            (Mixed::Int(one), Mixed::Float(two)) => floats(*one as f64, *two),
+            (Mixed::Float(one), Mixed::Float(two)) => floats(*one, *two),
+            (Mixed::Array(one), Mixed::Array(two)) => compare_arrays(one, two),
+            (Mixed::Null, Mixed::Null) => Ordering::Equal,
+            (Mixed::String(one), Mixed::String(two)) => numeric_order(one, two).unwrap_or_else(|| (**one).cmp(&**two)),
+            (Mixed::Null, Mixed::String(text)) => 0.cmp(&text.len()),
+            (Mixed::String(text), Mixed::Null) => text.len().cmp(&0),
+            (Mixed::Int(int), Mixed::String(text)) => int_to_text(*int, text),
+            (Mixed::String(text), Mixed::Int(int)) => int_to_text(*int, text).reverse(),
+            (Mixed::Float(float), Mixed::String(_)) if float.is_nan() => Ordering::Greater,
+            (Mixed::String(_), Mixed::Float(float)) if float.is_nan() => Ordering::Greater,
+            (Mixed::Float(float), Mixed::String(text)) => float_to_text(*float, text),
+            (Mixed::String(text), Mixed::Float(float)) => float_to_text(*float, text).reverse(),
+            (Mixed::Object(_), Mixed::Null) => Ordering::Greater,
+            (Mixed::Null, Mixed::Object(_)) => Ordering::Less,
+            (Mixed::Null | Mixed::Bool(_), _) | (_, Mixed::Null | Mixed::Bool(_)) => {
+                self.to_bool().cmp(&other.to_bool())
+            }
+            (Mixed::Object(_), _) | (_, Mixed::Object(_)) => {
+                assert!(self.identical(other), "comparing an object needs its class");
+
+                Ordering::Equal
+            }
+            (Mixed::Array(_), _) => Ordering::Greater,
+            (_, Mixed::Array(_)) => Ordering::Less,
+        }
+    }
+
     /// PHP's `==`.
     ///
     /// # Panics
@@ -196,6 +236,41 @@ impl Mixed {
             _ => false,
         }
     }
+}
+
+/// compare_long_to_string: by number when the string is one, else by bytes.
+fn int_to_text(int: i64, text: &[u8]) -> Ordering {
+    match number_of(text) {
+        Some(Number::Int(value)) => int.cmp(&value),
+        Some(Number::Float(value)) => (int as f64).partial_cmp(&value).unwrap_or(Ordering::Greater),
+        None => itoa::Buffer::new().format(int).as_bytes().cmp(text),
+    }
+}
+
+/// compare_double_to_string, of a float that is no `NAN`.
+fn float_to_text(float: f64, text: &[u8]) -> Ordering {
+    match number_of(text) {
+        Some(Number::Int(value)) => float.partial_cmp(&(value as f64)).unwrap_or(Ordering::Greater),
+        Some(Number::Float(value)) => float.partial_cmp(&value).unwrap_or(Ordering::Greater),
+        None => number::float_text(float, Some(14)).as_slice().cmp(text),
+    }
+}
+
+/// zend_compare_symbol_tables: the shorter is less, then each key's values in the first array's order, and an array
+/// whose key the other lacks is greater.
+fn compare_arrays(one: &Array, two: &Array) -> Ordering {
+    if one.same(two) {
+        return Ordering::Equal;
+    }
+    one.len().cmp(&two.len()).then_with(|| {
+        let unequal = one.iter().find_map(|(key, value)| {
+            let order = two.get(&key).map_or(Ordering::Greater, |other| value.compare(&other));
+
+            (order != Ordering::Equal).then_some(order)
+        });
+
+        unequal.unwrap_or(Ordering::Equal)
+    })
 }
 
 enum Number {
@@ -438,6 +513,21 @@ impl Array {
     /// The entries, in the order they were added, each read in place.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&Key, ManuallyDrop<Mixed>)> {
         self.0.iter().map(|(key, slot)| (key, Mixed::in_slot(slot)))
+    }
+
+    /// The key `$array[] =` takes next, which a sort keeps.
+    pub(crate) fn next_key(&self) -> Option<i64> {
+        match self.store() {
+            Store::List(_) => None,
+            Store::Table(table) => Some(table.next_key()),
+        }
+    }
+
+    /// Numbers the next `$array[] =` as the array these entries came from did.
+    pub(crate) fn keep_next_key(&mut self, next: i64) {
+        if let Store::Table(table) = self.own() {
+            table.set_next_key(next);
+        }
     }
 
     /// The entries, in the order they were added.
