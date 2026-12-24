@@ -366,6 +366,7 @@ impl Text {
     }
 
     /// The hash of the bytes as a key, worked out once for each text.
+    #[inline]
     fn key_hash(&self) -> u64 {
         let kept = &self.bytes().hash;
         let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
@@ -751,6 +752,7 @@ pub const KEYED: Layout = Layout {
 };
 
 impl Entries {
+    #[inline]
     fn hash(key: &Key) -> u64 {
         match key {
             Key::Word(word) => word.cast_unsigned(),
@@ -915,6 +917,13 @@ impl Drop for Entries {
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
 
+/// Releases the holder a slot of a value of any type is.
+pub(crate) fn give_up(value: Slot) {
+    if counts(false, true, value) {
+        release(value);
+    }
+}
+
 fn counts(counted: bool, mixed: bool, value: Slot) -> bool {
     counted || (mixed && value[1] >= COUNTED_TAG)
 }
@@ -991,6 +1000,17 @@ impl Keyed {
         entry.map(|entry| (&entry.key, &entry.value))
     }
 
+    /// The first entry at or after `position`, and where it is.
+    #[inline]
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+        let listed = self.entries().listed.get(position..)?;
+
+        listed
+            .iter()
+            .enumerate()
+            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
+    }
+
     fn entries(&self) -> &Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
@@ -1004,6 +1024,7 @@ impl Keyed {
 
     /// The value of the key, or none.
     #[must_use]
+    #[inline]
     pub fn find(&self, key: &Key) -> Option<&Slot> {
         let entries = self.entries();
         let place = entries.place(Entries::hash(key), key)?;
@@ -1014,6 +1035,14 @@ impl Keyed {
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// The value of the key, when the table has it. A table with other holders becomes a copy first.
+    pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
+        let entries = self.own();
+        let place = entries.place(Entries::hash(key), key)?;
+
+        entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.
