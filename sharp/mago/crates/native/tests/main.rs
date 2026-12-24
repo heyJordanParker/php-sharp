@@ -564,6 +564,51 @@ class Guard
     Ok(())
 }
 
+#[test]
+fn a_package_s_constants_and_static_properties_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Counter
+{
+    public const STEP = 3;
+    protected const LABEL = 'turns ' . self::STEP;
+
+    private static int $count = 0;
+    private static int $limit = 40;
+    private static ?string $last = null;
+
+    public static function add(): int
+    {
+        self::$count += self::STEP;
+        self::$last = self::LABEL . PHP_EOL;
+
+        return self::$count;
+    }
+
+    public static function run(int $turns): string
+    {
+        for ($i = 0; $i < $turns; $i++) {
+            static::add();
+        }
+
+        return (string) self::$count . ' ' . (string) self::$limit . ' ' . (string) self::$last . Counter::class;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Counter.php", &source[..])], b"Counter", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "3000 40 turns 3\nCounter\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
