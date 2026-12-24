@@ -1194,7 +1194,7 @@ impl<'program> Front<'program> {
         };
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
         if self.scoped {
-            self.scope(&mut body, Node::Method(method), &mut statements);
+            scope::open(&mut body, Node::Method(method), &mut statements);
         }
         for statement in block.statements.iter() {
             let before = statements.len();
@@ -2397,6 +2397,9 @@ impl<'program> Front<'program> {
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        if let Some(scope) = body.scope.filter(|_| name == b"extract") {
+            return self.extract(body, expression, &arguments, scope);
+        }
         if let Some(over) = closures::Over::named(&name) {
             return self.over(body, expression, &arguments, over);
         }
@@ -2487,10 +2490,7 @@ impl<'program> Front<'program> {
         if self.script {
             return Ok(mir::Expression::Given(symbol, Type::Mixed, arguments));
         }
-        match self.in_scope(body, symbol, arguments) {
-            Some(call) => Ok(call),
-            None => self.refuse(node, "Code that runs text outside a method"),
-        }
+        self.in_scope(body, node, symbol, arguments)
     }
 
     fn included(
