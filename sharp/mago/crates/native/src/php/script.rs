@@ -6,16 +6,21 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Statement;
 use mago_syntax::parser::parse_file_content;
 
 use super::BUILT_IN;
 use super::Body;
+use super::CONSTRUCTOR;
 use super::Declared;
 use super::Front;
 use super::Kind;
+use super::NEW;
 use super::THROWABLE;
 use super::Unit;
 use super::find;
@@ -29,6 +34,10 @@ pub struct Script {
     pub functions: Vec<mir::Function>,
     /// The functions it declares, by name.
     pub declared: Vec<(Vec<u8>, mir::FunctionId)>,
+    /// The classes it declares, and what runs each one's constructor where it has objects.
+    pub made: Vec<(mir::ClassId, Option<mir::FunctionId>)>,
+    /// The methods of those classes, by name, their parents' among them.
+    pub methods: Vec<(mir::ClassId, Vec<u8>, mir::FunctionId)>,
 }
 
 /// The classes and functions of `text`, as `eval` takes it: with no opening tag. The first function runs the top-level
@@ -122,13 +131,83 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
     let script = scripted(name.as_bytes(), 0, body, written, end);
     let declared = front.functions.clone().into_iter();
     let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
+    let (mut made, mut methods) = (Vec::new(), Vec::new());
+    for class in 0..top {
+        front.declare_class(class, &mut made, &mut methods)?;
+    }
     let (classes, mut functions) = front.program(Vec::new())?;
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared })
+    Ok(Script { classes, functions, declared, made, methods })
 }
 
 impl Front<'_> {
+    /// Writes what each method of a class the text declares runs.
+    fn declare_class(
+        &mut self,
+        class: usize,
+        made: &mut Vec<(mir::ClassId, Option<mir::FunctionId>)>,
+        methods: &mut Vec<(mir::ClassId, Vec<u8>, mir::FunctionId)>,
+    ) -> Result<(), Unsupported> {
+        let declared = &self.classes[class];
+        if declared.unit != 0 || (declared.class.is_none() && declared.enumeration.is_none()) {
+            return Ok(());
+        }
+        let has_objects = declared.class.is_some_and(|node| !node.modifiers.iter().any(Modifier::is_abstract));
+        let id = self.use_class(class)?;
+        let constructor = has_objects.then(|| {
+            self.made.insert(class);
+            self.function_of(class, NEW)
+        });
+        made.push((id, constructor));
+        let mut seen = HashSet::default();
+        let mut at = Some(class);
+        while let Some(held) = at {
+            for (_, member) in self.members_of(held) {
+                let ClassLikeMember::Method(method) = member else {
+                    continue;
+                };
+                let name = method.name.value;
+                if method.is_abstract() || name.eq_ignore_ascii_case(CONSTRUCTOR) {
+                    continue;
+                }
+                if !seen.insert(name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let Some((holder, _)) = self.method_of(class, name) else {
+                    continue;
+                };
+                methods.push((id, name.to_vec(), self.function_of(holder, name)));
+            }
+            at = self.parent_of(held)?;
+        }
+
+        Ok(())
+    }
+
+    /// A script's `new` of a class it does not declare, which the program finds by its name while it runs.
+    pub(super) fn foreign_new(
+        &mut self,
+        body: &mut Body,
+        new: &Instantiation<'_>,
+    ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
+        let Expression::Identifier(class) = new.class else {
+            return Ok(None);
+        };
+        if !self.script || self.class_at(class).is_some() {
+            return Ok(None);
+        }
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return Ok(None);
+        };
+        let class = full_name(unit, class);
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+
+        self.named_call(body, "sharp_new", &[class], &arguments).map(Some)
+    }
+
     /// Writes the statements at a file's top, those in its namespaces among them.
     fn top_level(
         &mut self,
