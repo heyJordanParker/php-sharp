@@ -96,7 +96,17 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Array | Type::Mixed)
+        matches!(
+            self,
+            Type::Object
+                | Type::Text
+                | Type::List(_)
+                | Type::Table { .. }
+                | Type::Function(_)
+                | Type::Async
+                | Type::Array
+                | Type::Mixed
+        )
     }
 
     /// The type of a `T?` of the type.
@@ -122,9 +132,14 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Array | Type::Mixed => {
-                Element::Counted
-            }
+            Type::Object
+            | Type::Text
+            | Type::List(_)
+            | Type::Table { .. }
+            | Type::Function(_)
+            | Type::Async
+            | Type::Array
+            | Type::Mixed => Element::Counted,
         }
     }
 }
