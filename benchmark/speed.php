@@ -48,7 +48,12 @@ declare(strict_types=1);
  * `sharp build` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
  *
- * With --project, --scenarios names, comma-separated, which of `no-change`, `edit` and `feedback` the run measures, so a
+ * Between them, `method` and `constructor` change the code of that file, as `edited_code` says, five times each, and
+ * after each change run `sharp build` on every thread under the instruction counter. Each prints the medians of the wall
+ * seconds, the instructions and the peak memory, which --write writes under its name.
+ *
+ * With --project, --scenarios names, comma-separated, which of the scenarios, `no-change`, `edit`, `method`, `constructor` and `feedback`, the run
+ * measures, so a
  * round whose criterion names one count never spends its minutes on the others: the reset, the library's compile and
  * the cold compile always run, since every scenario needs the warm cache they leave, and the cold compile's heartbeats
  * print as ever. Without it every scenario runs, as the SPEED job's baseline holds every count, so --scenarios with
@@ -78,7 +83,7 @@ const STANDARD_LIBRARY = 'heyjordanparker/php-sharp-composer';
 /** The package that held the compiler before a release shipped it as `bin/sharp`, which a release's project does not require. */
 const OLD_COMPILER = 'heyjordanparker/mago-sharp';
 /** What --project measures after its cold compile, in the order it measures them, and what --scenarios chooses from. */
-const SCENARIOS = ['no-change', 'edit', 'feedback'];
+const SCENARIOS = ['no-change', 'edit', 'method', 'constructor', 'feedback'];
 
 $arguments = array_slice($argv, 1);
 $mago = array_shift($arguments);
@@ -296,6 +301,11 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
         $measured['peak_mib'] = $edit['peak_mib'];
         $measured['peak_rss_bytes'] = $edit['peak_rss_bytes'];
     }
+    foreach (['method', 'constructor'] as $kind) {
+        if (in_array($kind, $scenarios, true)) {
+            $measured[$kind] = code_edit($mago, $kind, $sharp, $project, $environment);
+        }
+    }
     if (in_array('feedback', $scenarios, true)) {
         $measured['wall_s'] = feedback($mago, $sharp, $project, $environment);
     }
@@ -307,6 +317,78 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
         'corpus_heartbeats' => $heartbeats,
         'instructions' => $instructions,
     ] + $measured;
+}
+
+/**
+ * Changes the code of the file `$sharp` five times, and after each runs `sharp build` as a user does, on every thread,
+ * under the platform's instruction counter. Prints and gives the medians of the wall seconds, the instructions and the
+ * peak memory in MiB, which on Linux is the peak resident set and under cachegrind holds seconds no user waits.
+ *
+ * @return array{wall_s: float, instructions: int, peak_mib: float}
+ */
+function code_edit(string $mago, string $kind, string $sharp, string $project, array $environment): array
+{
+    $stats = PHP_OS_FAMILY === 'Linux' ? HEAP_STATS : [];
+    $rounds = ['wall_s' => [], 'instructions' => [], 'peak_mib' => []];
+    for ($round = 1; $round <= 5; $round++) {
+        $code = edited_code(file_get_contents($sharp), $kind, $round);
+        if ($code === null) {
+            fwrite(STDERR, "The file --edit names has no {$kind} for the {$kind} edit.\n");
+            exit(1);
+        }
+        file_put_contents($sharp, $code);
+        $started = microtime(true);
+        $run = counted($mago, ['build'], $project, "{$kind}-{$round}", $stats + $environment);
+        $rounds['wall_s'][] = microtime(true) - $started;
+        $rounds['instructions'][] = $run['instructions'];
+        $rounds['peak_mib'][] = $run['peak_mib'] ?? round(($run['peak_rss_bytes'] ?? 0) / 1048576, 1);
+    }
+    $median = array_map(static function (array $values): int|float {
+        sort($values);
+
+        return $values[2];
+    }, $rounds);
+    [, $load] = output(['uptime'], $project, (array) getenv());
+    printf("%s edit: %.2f s, %s instructions, %s MiB peak, the medians of 5 compiles, at %s\n", $kind, $median['wall_s'],
+        number_format($median['instructions']), $median['peak_mib'], trim($load));
+
+    return ['wall_s' => round($median['wall_s'], 2)] + $median;
+}
+
+/**
+ * `$code` with the edit `$kind` made once more, its `$round`th time, or null when it has no place for it: `method` adds
+ * a statement at the start of the first method body, and `constructor` adds a parameter with a default at the end of
+ * the constructor's parameters, so no caller changes.
+ */
+function edited_code(string $code, string $kind, int $round): ?string
+{
+    if (preg_match('/^[^\n\/*]*\bclass\s+(\w+)/m', $code, $class) !== 1) {
+        return null;
+    }
+    preg_match_all('/^[ \t]*(?:public|protected|internal|private)\b[^\n;=(]*?\b(\w+)\s*\(/m', $code, $members, PREG_OFFSET_CAPTURE);
+    foreach ($members[0] as $index => [$head, $at]) {
+        if (($members[1][$index][0] === $class[1]) !== ($kind === 'constructor')) {
+            continue;
+        }
+        $close = $at + strlen($head);
+        for ($depth = 1; $close < strlen($code); $close++) {
+            $depth += ['(' => 1, ')' => -1][$code[$close]] ?? 0;
+            if ($depth === 0) {
+                break;
+            }
+        }
+        if ($kind === 'constructor') {
+            $before = rtrim(substr($code, 0, $close));
+            $comma = str_ends_with($before, '(') || str_ends_with($before, ',') ? '' : ',';
+
+            return "{$before}{$comma} int speedProbe{$round} = {$round}" . substr($code, $close);
+        }
+        if (preg_match('/\G\)\s*\{/', $code, $body, 0, $close) === 1) {
+            return substr_replace($code, "\n        const speedProbe{$round} = {$round};", $close + strlen($body[0]), 0);
+        }
+    }
+
+    return null;
 }
 
 /**
