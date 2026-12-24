@@ -799,7 +799,7 @@ class Made
 
     public static function start(string $title): int
     {
-        return strlen((new Made())->render(array_combine(['title'], [$title])));
+        return strlen((new Made())->render(['title' => $title]));
     }
 }
 ";
@@ -959,6 +959,47 @@ class Made extends Middle
 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, "3\n");
+
+    Ok(())
+}
+
+/// PHP prints 2 then the messages: the text throws PHP's own exceptions, which the method's `catch` takes.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_catches_what_a_text_throws() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public function run(): string
+    {
+        $x = 1;
+        $said = '';
+        try {
+            eval('$x = 2; throw new Exception(\\'no\\');');
+        } catch (Exception $caught) {
+            $said = $caught->getMessage();
+        }
+        try {
+            eval('$inner = new RangeException(\\'deep\\'); throw new InvalidArgumentException(\\'bad\\', 3, $inner);');
+        } catch (LogicException $caught) {
+            $said = $said . ' ' . $caught->getMessage() . ' ' . $caught->getPrevious()->getMessage();
+        }
+        return (string) $x . ' ' . $said;
+    }
+
+    public static function start(int $n): int
+    {
+        return (new Made())->run() === '2 no bad deep' ? 1 : 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "1\n");
 
     Ok(())
 }
