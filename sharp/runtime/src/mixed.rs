@@ -2,17 +2,24 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::cycles::Each;
+use crate::cycles::Visit;
 use crate::number;
+use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
+use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::Reference;
 use crate::value::Slot;
+use crate::value::Tables;
 use crate::value::Text;
 
 /// PHP's `mixed`.
@@ -341,7 +348,37 @@ enum Store {
     Table(Keyed),
 }
 
-impl Body for Store {}
+impl Body for Store {
+    const TABLES: Option<&'static Tables> = Some(&ARRAYS);
+}
+
+pub(crate) static ARRAYS: Tables = Tables::of::<Store>(visit_store);
+
+/// Whether a value is one a cycle can run through.
+fn can_cycle(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_) | Mixed::Object(_))
+}
+
+/// Visits each array and object a list holds, or the table that holds the entries.
+unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    let slot = |held: &mut Reference| std::ptr::from_mut(held).cast::<*mut Header>();
+    // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
+    match unsafe { value::body_of::<Store>(object) } {
+        Store::List(values) => {
+            for value in values {
+                let held = match value {
+                    Mixed::Array(array) => slot(&mut array.0),
+                    Mixed::Object(object) => slot(object),
+                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) => continue,
+                };
+                // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
+                unsafe { each(held, context) };
+            }
+        }
+        // SAFETY: as above, with the table's one pointer.
+        Store::Table(table) => unsafe { each(std::ptr::from_mut(table).cast(), context) },
+    }
+}
 
 impl Default for Array {
     fn default() -> Self {
@@ -352,7 +389,13 @@ impl Default for Array {
 impl From<Vec<Mixed>> for Array {
     /// The list of `values`, keyed from 0.
     fn from(values: Vec<Mixed>) -> Self {
-        Self(Reference::new(Store::List(values)))
+        let cyclic = values.iter().any(can_cycle);
+        let mut array = Reference::new(Store::List(values));
+        if cyclic {
+            array.colour_as(&ARRAYS);
+        }
+
+        Self(array)
     }
 }
 
@@ -385,6 +428,16 @@ impl Array {
     fn own(&mut self) -> &mut Store {
         // SAFETY: an `Array` refers to an object whose body is `Store`.
         unsafe { self.0.own() }
+    }
+
+    /// What `value` is written into: an array that takes an array or an object can be in a cycle from then on.
+    fn taking(&mut self, value: &Mixed) -> &mut Store {
+        // The copy of a shared array comes first, so it is the copy that is colored.
+        self.own();
+        if can_cycle(value) {
+            self.0.colour_as(&ARRAYS);
+        }
+        self.own()
     }
 
     /// The values, when the keys count from 0 as they were added.
@@ -439,12 +492,12 @@ impl Array {
     }
 
     pub fn insert(&mut self, key: Key, value: Mixed) {
-        if let (Store::List(values), Key::Word(word)) = (self.own(), &key)
+        if let (Store::List(values), Key::Word(word)) = (self.taking(&value), &key)
             && let Ok(at) = usize::try_from(*word)
             && at <= values.len()
         {
             match values.get_mut(at) {
-                Some(held) => *held = value,
+                Some(held) => drop(std::mem::replace(held, value)),
                 None => values.push(value),
             }
             return;
@@ -454,7 +507,7 @@ impl Array {
 
     /// PHP's `$array[] = $value`.
     pub fn push(&mut self, value: Mixed) {
-        match self.own() {
+        match self.taking(&value) {
             Store::List(values) => values.push(value),
             Store::Table(table) => {
                 table.put(Key::Word(table.next_key()), value.into_slot());
