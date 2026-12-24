@@ -37,7 +37,6 @@ use std::time::SystemTime;
 
 use clap::ColorChoice;
 use clap::Parser;
-use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use serde::Deserialize;
@@ -50,10 +49,6 @@ use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
 use mago_analyzer::plugin::PluginError;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::reference::ReferenceOrigin;
-use mago_codex::reference::SymbolReferenceKind;
-use mago_codex::scanner::scan_program;
-use mago_codex::scanner::var_tag_class_likes;
 use mago_composer::autoload::MAPS;
 use mago_composer::autoload::vendor_folder;
 use mago_database::Database;
@@ -107,7 +102,6 @@ use mago_orchestrator::service::incremental_analysis::compile::ExternAttributes;
 use mago_orchestrator::service::incremental_analysis::compile::ExternEffects;
 use mago_orchestrator::service::incremental_analysis::compile::Family;
 use mago_orchestrator::service::incremental_analysis::compile::Folder;
-use mago_orchestrator::service::incremental_analysis::compile::INTERNAL_COMPILER_ERROR;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
@@ -133,7 +127,6 @@ use mago_span::Span;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_word::Word;
-use mago_word::ascii_lowercase_word;
 
 use crate::commands::analyze::analyze_the_whole_workspace_without_paths;
 use crate::commands::analyze::decode_prelude;
@@ -695,19 +688,10 @@ impl HostsCompile {
         let mut verdicts = Verdicts::new();
         let Locked { lock, held, exclusive, stale, record, recorded } =
             self.lock(file, &mut listing, &mut sources, &orchestrator, &stamps, &mut verdicts)?;
-        let (configuration, root, folder) = (&self.configuration, &self.root, &self.folder);
+        let (configuration, root) = (&self.configuration, &self.root);
         let (compiled, recorded) = if stale {
-            let (compiled, written) = compile_into(
-                configuration,
-                root,
-                folder,
-                &orchestrator,
-                &listing,
-                &sources,
-                record,
-                &stamps,
-                &verdicts,
-            )?;
+            let (compiled, written) =
+                compile_into(configuration, root, self, &orchestrator, &listing, &sources, record, &stamps, &verdicts)?;
             (Some(compiled), written)
         } else {
             (None, recorded)
@@ -818,7 +802,7 @@ impl HostsCompile {
 fn compile_into(
     configuration: &Configuration,
     root: &Path,
-    folder: &Path,
+    hosts: &HostsCompile,
     orchestrator: &Orchestrator<'_>,
     listing: &Listing,
     sources: &BTreeMap<String, Found>,
@@ -826,7 +810,6 @@ fn compile_into(
     stamps: &unit::Stamps,
     verdicts: &Verdicts,
 ) -> Result<(bool, Option<[u8; 16]>), Error> {
-    let record_path = folder.join(INPUTS);
     // A record that holds in all but the source files, written with the `.sharp` folder's marker, names the analysis the
     // compile of both folders left, which this compile restores and rechecks the changed files from, as the project's
     // own compile does.
@@ -836,24 +819,6 @@ fn compile_into(
         .filter(|record| every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps))
         .and_then(|_| Some((stored_analysis(&compiled_folder)?, stored_marker(&compiled_folder)?)));
     let analysis = restored.map(|(tree, marker)| (tree, analysis_key(configuration, marker)));
-    // The last compile's outputs, which this one deletes when it no longer writes them.
-    let outputs = last_record.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
-    // A record the compile can't delete is in a folder it then fails to write its compiled files to.
-    let _ = std::fs::remove_file(&record_path);
-    // The record keeps the marker of the analysis it restores, so the next compile restores that analysis again.
-    let record = Record::start(
-        configuration,
-        root,
-        sources,
-        listing.folders().clone(),
-        folder,
-        orchestrator.autoloader().as_deref(),
-        stamps,
-    )
-    .map(|record| match restored {
-        Some((_, marker)) => record.with_marker(marker),
-        None => record,
-    });
     let step = Phase::start("hosts load");
     let (database, _) =
         with_packages(orchestrator.load_listed(&configuration.source.workspace, listing)?.into_static());
@@ -872,92 +837,22 @@ fn compile_into(
     end_hosts_step(step);
     stamps.load(server.database().files());
     let step = Phase::start("hosts write");
-    let compiled = write_hosts_folder(
+    let (_, changed, recorded) = write_hosts_folder(
         configuration,
         root,
-        folder,
-        &mut server,
-        orchestrator.autoloader().as_deref(),
+        hosts,
+        last_record,
+        restored.map(|(_, marker)| marker),
+        listing.folders(),
         sources,
+        &mut server,
         &library,
-        &outputs,
-        record,
+        orchestrator.autoloader().as_deref(),
         stamps,
     )?;
     end_hosts_step(step);
 
-    Ok(compiled)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_hosts_folder(
-    configuration: &Configuration,
-    root: &Path,
-    folder: &Path,
-    server: &mut Server,
-    autoloader: Option<&Autoloader>,
-    sources: &BTreeMap<String, Found>,
-    library: &unit::Library,
-    outputs: &Outputs,
-    record: Option<Record>,
-    stamps: &unit::Stamps,
-) -> Result<(bool, Option<[u8; 16]>), Error> {
-    let held_files = held_compiled_files(folder);
-    let last_compiled =
-        CompiledFiles::decode(held_files.as_deref().unwrap_or_default(), BUILD_ID, configuration_hash(configuration));
-    let printing = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
-    let stamped = Mutex::new(Vec::new());
-    let remembered = |path: &[u8]| stamps.stamp(path);
-    let generation = stamps.generation();
-    let objects = Objects::at(folder.join(sharp::OBJECTS));
-    let hosts = Generation::start(&objects, folder)?;
-    let compilations = {
-        // `last_compiled` is the record the generation `hosts` starts from holds, read under the folder's lock this
-        // compile still holds, so the generation holds every compiled file it records, and a file the compile keeps
-        // needs no look into it.
-        let (compiled, mut intact, write) = (
-            host_compiled(&hosts, &generation, root, sources),
-            |_: &File| true,
-            host_writes(&hosts, &generation, root, sources),
-        );
-        server.compile(
-            Folder { last: last_compiled, compiled: &compiled, intact: &mut intact, write: &write },
-            None,
-            |path| {
-                let input = remembered(path)?;
-                stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
-
-                Ok(input)
-            },
-            |_, _, _| Ok(Default::default()),
-            library,
-            |_| IssueCollection::default(),
-        )
-    };
-    std::panic::set_hook(printing);
-    let compilations = compilations?.0;
-    let inputs = listener_inputs(server.database(), remembered)?;
-    let mut hashes = FolderHashes::default();
-    let changed = write_hosts(
-        configuration,
-        root,
-        folder,
-        sources,
-        server,
-        library,
-        autoloader,
-        compilations,
-        hosts,
-        &mut hashes,
-        outputs,
-        in_path_order(stamped),
-        &inputs,
-        record,
-        stamps,
-    )?;
-
-    Ok((changed, hashes.record))
+    Ok((changed, recorded))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1103,28 +998,11 @@ fn host_writes<'a, 'objects: 'a>(
 ) -> impl Fn(&File, Vec<u8>) -> Result<Written, DatabaseError> + Sync + 'a {
     move |file: &File, bytes: Vec<u8>| {
         let bytes = with_code(file, bytes, root)?;
-        let wrote = match in_hosts_generation(generation, &hosts.current, root, sources, file)? {
-            Some(compiled) => hosts.write(&compiled, &bytes)?,
-            None => false,
-        };
+        if let Some(compiled) = in_hosts_generation(generation, &hosts.current, root, sources, file)? {
+            hosts.write(&compiled, &bytes)?;
+        }
 
-        Ok(Written { hash: unit::source_hash(&bytes), wrote })
-    }
-}
-
-/// Whether the newest generation of the hosts' generation `hosts` holds the compiled file of a file of the project at
-/// `root`, whose source files are `sources`, which the compile then keeps while its key holds.
-fn host_holds<'a, 'objects: 'a>(
-    hosts: &'a Generation<'objects>,
-    generation: &'a Path,
-    root: &'a Path,
-    sources: &'a BTreeMap<String, Found>,
-) -> impl FnMut(&File) -> bool + 'a {
-    move |file: &File| {
-        in_hosts_generation(generation, &hosts.current, root, sources, file)
-            .ok()
-            .flatten()
-            .is_some_and(|compiled| hosts.holds(&compiled))
+        Ok(Written { hash: unit::source_hash(&bytes) })
     }
 }
 
@@ -1142,16 +1020,12 @@ fn in_hosts_generation(
         .and_then(|compiled| compiled.strip_prefix(generation).ok().map(|relative| hosts.join(relative))))
 }
 
-/// What the extension hosts of the project at `root` load as their workers start, before the compile reads what they
-/// register, as [`hosts_reach`] finds it: files of the project's database, and the folder of each enabled host by its
-/// name, from the project's root and ending in `/`. With them, each of those files [`write_hosts_reach`] compiled and
-/// wrote into the hosts' folder, which the compile of the whole project lowers again: that compile ran without the
-/// hosts, so it keyed each file without what the hosts read.
+/// What the extension hosts of the project at `root` load as their workers start, as [`hosts_reach`] finds it: files of
+/// the project's database, and the folder of each enabled host by its name, from the project's root and ending in `/`.
 struct HostsReach {
     root: PathBuf,
     files: HashSet<FileId>,
     folders: BTreeMap<String, String>,
-    written: Vec<FileId>,
 }
 
 impl HostsReach {
@@ -1185,139 +1059,29 @@ impl HostsReach {
         PluginError::External(Arc::new(ExternalAnalyzerError::Worker(WorkerError::Load {
             host: host.clone(),
             message: format!(
-                "`{class}` isn't in extension host `{host}`'s folder `{folder}` or named from it, so it isn't compiled \
-                 before the host starts. Move it under `{folder}` or name it from the host's code."
+                "`{class}` isn't in extension host `{host}`'s folder `{folder}` or a package it names, so it isn't \
+                 compiled for the check. A check reads the app and never runs it."
             ),
             thrown: Some(thrown.clone()),
         })))
     }
 }
 
-/// The analysis a compile restored, with the last compile's record of the source files it analyzed.
-struct Restored<'a> {
-    server: &'a Server,
-    record: &'a Record,
-    root: &'a Path,
-    sources: &'a BTreeMap<String, Found>,
-    verdicts: &'a Verdicts,
-    names: OnceLock<RestoredNames>,
-    /// The files whose `extern` lines or `extern namespace` lines the restored analysis holds.
-    extern_files: OnceLock<HashSet<FileId>>,
-}
-
-/// The names the restored analysis holds each file naming: the targets of its class-likes' references, by the file, and
-/// of its top-level code's, by the file's name.
-struct RestoredNames {
-    by_class_like_file: HashMap<FileId, Vec<Word>>,
-    by_file_name: HashMap<Word, Vec<Word>>,
-}
-
-impl Restored<'_> {
-    /// Whether `file` states an `extern` line or an `extern namespace` line, from the restored analysis, when the last
-    /// compile recorded the file as it is now.
-    fn declares_extern(&self, file: &File) -> Option<bool> {
-        let name = String::from_utf8_lossy(&file.name);
-        let found = self.sources.get(name.as_ref())?;
-        if !the_source_is_current(self.record, self.root, &name, found, self.verdicts) {
-            return None;
-        }
-        let extern_files = self.extern_files.get_or_init(|| {
-            let codebase = self.server.codebase();
-
-            codebase
-                .externs
-                .values()
-                .flatten()
-                .map(|line| line.span.file_id)
-                .chain(codebase.extern_namespaces.iter().map(|line| line.span.file_id))
-                .collect()
-        });
-
-        Some(extern_files.contains(&file.id))
-    }
-
-    /// The names `file` names, from the restored analysis, when the last compile recorded the file as it is now and the
-    /// analysis holds it: every target of each body and signature reference its class-likes make, their attributes'
-    /// included, and of each reference its top-level code makes.
-    fn names(&self, file: &File) -> Option<Vec<Word>> {
-        let name = String::from_utf8_lossy(&file.name);
-        let found = self.sources.get(name.as_ref())?;
-        if !the_source_is_current(self.record, self.root, &name, found, self.verdicts) {
-            return None;
-        }
-        let names = self.names.get_or_init(|| self.read_names());
-        let of_class_likes = names.by_class_like_file.get(&file.id);
-        let of_file = names.by_file_name.get(&mago_word::word(&file.name[..]));
-        if of_class_likes.is_none() && of_file.is_none() {
-            return None;
-        }
-
-        Some(of_class_likes.into_iter().chain(of_file).flatten().copied().collect())
-    }
-
-    fn read_names(&self) -> RestoredNames {
-        let mut by_symbol: HashMap<Word, Vec<Word>> = HashMap::default();
-        let mut by_file_name: HashMap<Word, Vec<Word>> = HashMap::default();
-        self.server.symbol_references().for_each_reference(|origin, (target, _), kind| {
-            if !matches!(kind, SymbolReferenceKind::Body | SymbolReferenceKind::Signature) {
-                return;
-            }
-            match origin {
-                ReferenceOrigin::Symbol((symbol, _)) => {
-                    by_symbol.entry(symbol.to_ascii_lowercase()).or_default().push(target);
-                }
-                ReferenceOrigin::File(file) => by_file_name.entry(file).or_default().push(target),
-            }
-        });
-        let mut by_class_like_file: HashMap<FileId, Vec<Word>> = HashMap::default();
-        for class_like in self.server.codebase().class_like_rows().values() {
-            let names = by_class_like_file.entry(class_like.file_id).or_default();
-            names.extend(by_symbol.get(&class_like.name.to_ascii_lowercase()).into_iter().flatten());
-        }
-
-        RestoredNames { by_class_like_file, by_file_name }
-    }
-}
-
 /// What the extension hosts of `hosts` load as their workers start among the files of the project's `database` at
-/// `root`: each enabled host's file and every PHP# file under the folder that holds it, as a package is its folder, every
-/// PHP# file that states an `extern` line or an `extern namespace` line, whose declarations apply to every file as an
-/// analysis of the whole project applies them, by the `restored` analysis for a file it holds unchanged and by a parse
-/// of each other file whose text [`declares_extern`], every file of the project those files name, and every file those name in turn. A file's names are those
-/// its scan names, every name its code resolves and each class-like a `@var` tag of its bodies names, as an analysis's
-/// scan finds the class-likes a file reaches, and a file the `restored` analysis holds unchanged takes its names from
-/// that analysis's references in place of a parse. A name reaches the file its namespace's folder holds under its last part,
-/// as a type of PHP# and a class Composer loads by PSR-4 each live in one, so the walk parses only the files it reaches.
-/// The standard library is none of them: the hosts load it from the `.sharp` folder of its package, where PHP# compiled
-/// it.
+/// `root`: each PHP# file of the folder that holds an enabled host's file, and of each package of the project's own that
+/// those files name, whole, with the packages its `composer.json` requires. A check reads the app and never runs it, so
+/// no other file of the project is one of them, and nothing walks from file to file. The standard library is none of
+/// them: the hosts load it from the `.sharp` folder of its package, where PHP# compiled it.
 fn hosts_reach(
     configuration: &Configuration,
     root: &Path,
     hosts: &HostsCompile,
     database: &Database<'_>,
-    restored: Option<&Restored<'_>>,
 ) -> HostsReach {
     let parser = configuration.parser.to_settings();
-    let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type == FileType::Host).collect();
-    let declared = |file: &File| match &file.folder_namespace {
-        Some(FolderNamespace::Namespace(namespace)) => {
-            let name = String::from_utf8_lossy(&file.name);
-            let stem = Path::new(name.as_ref()).file_stem()?.to_string_lossy().into_owned();
-
-            Some(format!("{}\\{stem}", namespace.replace('.', "\\")))
-        }
-        _ => None,
-    };
-    let classes = NamespaceClasses::new(
-        files.iter().filter(|file| Dialect::of(file).is_sharp()).filter_map(|file| Some((declared(file)?, true))),
-    );
-    let mut declaring: HashMap<Word, usize> = HashMap::default();
-    for (index, file) in files.iter().enumerate() {
-        if let Some(name) = declared(file) {
-            declaring.insert(ascii_lowercase_word(name.as_bytes()), index);
-        }
-    }
-    let parse = |file: &File| {
+    let files: Vec<Arc<File>> = database.files().filter(|file| is_lowered(file)).collect();
+    let classes = NamespaceClasses::new(std::iter::empty::<(String, bool)>());
+    let names = |file: &File| {
         let arena = LocalArena::new();
         let program = parse_file_with_settings(&arena, file, parser);
         let names = NameResolver::new(&arena).resolve_in(
@@ -1326,40 +1090,13 @@ fn hosts_reach(
             &ChangingMembers::default(),
             &ExternNamespaces::default(),
         );
-        let metadata = scan_program(&arena, file, program, &names, configuration.php_version);
-        let mut reached: Vec<Word> = metadata.named_class_likes().into_iter().collect();
-        reached.extend(names.iter().map(|(_, _, name, _)| mago_word::word(name)));
-        reached.extend(var_tag_class_likes(&arena, program));
 
-        (!metadata.externs.is_empty() || !metadata.extern_namespaces.is_empty(), reached)
+        names.iter().map(|(_, _, name, _)| String::from_utf8_lossy(name).replace('\\', ".")).collect::<Vec<_>>()
     };
-    let scan = |file: &File| restored.and_then(|restored| restored.names(file)).unwrap_or_else(|| parse(file).1);
 
-    let mut taken = vec![false; files.len()];
     let mut reach = HashSet::default();
     let mut folders = BTreeMap::new();
-    let mut wave: Vec<usize> = Vec::new();
-    let mut parsed: Vec<Option<Vec<Word>>> = vec![None; files.len()];
-    let starts: Vec<(usize, bool, Option<Vec<Word>>)> = files
-        .par_iter()
-        .enumerate()
-        .filter(|(_, file)| is_lowered(file))
-        .map(|(index, file)| match restored.and_then(|restored| restored.declares_extern(file)) {
-            Some(states) => (index, states, None),
-            None if !declares_extern(file) => (index, false, None),
-            None => {
-                let (states, names) = parse(file);
-                (index, states, Some(names))
-            }
-        })
-        .collect();
-    for (index, states, names) in starts {
-        parsed[index] = names;
-        if states && !std::mem::replace(&mut taken[index], true) {
-            wave.push(index);
-        }
-    }
-    let mut names: Vec<Word> = Vec::new();
+    let mut named = Vec::new();
     for (name, host) in hosts.extension_hosts.iter().filter(|(_, host)| host.enabled) {
         let path = host.host_file(name).file;
         let path = path.canonicalize().unwrap_or(path);
@@ -1368,40 +1105,61 @@ fn hosts_reach(
             if folder.is_empty() { String::new() } else { format!("{folder}/") }
         });
         if let Some(folder) = folder {
-            for (index, file) in files.iter().enumerate() {
-                if is_lowered(file)
-                    && file.name.starts_with(folder.as_bytes())
-                    && !std::mem::replace(&mut taken[index], true)
-                {
-                    wave.push(index);
-                }
+            for file in files.iter().filter(|file| file.name.starts_with(folder.as_bytes())) {
+                reach.insert(file.id);
+                named.extend(names(file));
             }
             folders.insert(name.clone(), folder);
         }
+        // A host's own file may be plain PHP, which names the classes it starts.
         if let Ok(contents) = std::fs::read(&path) {
             let name = Cow::Owned(File::logical_name(root, &path));
-            names.extend(scan(&File::new(name, FileType::Host, Some(path), contents.into())));
+            named.extend(names(&File::new(name, FileType::Host, Some(path), contents.into())));
         }
     }
+
+    // Each package the project installs, with the folders its files are named under: the one it is installed in, and
+    // where a link there leads in the project.
+    let mut manifests = Manifests::default();
+    let installed: Vec<PathBuf> =
+        nearest_manifest(root, &mut manifests).map_or_else(Vec::new, |manifest| manifest.package_folders().collect());
+    let mut packages: Vec<_> = installed
+        .into_iter()
+        .filter_map(|folder| {
+            let manifest =
+                nearest_manifest(&folder, &mut manifests).filter(|manifest| manifest.path().starts_with(&folder))?;
+            let named: Vec<String> = [Some(folder.clone()), folder.canonicalize().ok()]
+                .into_iter()
+                .flatten()
+                .filter_map(|folder| Some(format!("{}/", folder.strip_prefix(root).ok()?.to_string_lossy())))
+                .collect();
+
+            Some((manifest, folder, named))
+        })
+        .collect();
+    let mut required = BTreeSet::new();
     loop {
-        for name in names.drain(..) {
-            if let Some(&index) = declaring.get(&name.to_ascii_lowercase())
-                && !std::mem::replace(&mut taken[index], true)
-            {
-                wave.push(index);
-            }
-        }
-        if wave.is_empty() {
+        let (taken, left): (Vec<_>, Vec<_>) = packages.into_iter().partition(|(manifest, ..)| {
+            manifest.name().is_some_and(|name| required.contains(name))
+                || manifest.namespaces().any(|namespace| {
+                    named.iter().any(|name| {
+                        name.strip_prefix(namespace).is_some_and(|rest| namespace.is_empty() || rest.starts_with('.'))
+                    })
+                })
+        });
+        packages = left;
+        if taken.is_empty() {
             break;
         }
-        reach.extend(wave.iter().map(|&index| files[index].id));
-        let scanned: Vec<Option<Vec<Word>>> = wave.iter().map(|&index| parsed[index].take()).collect();
-        names = wave
-            .par_iter()
-            .zip(scanned)
-            .flat_map_iter(|(&index, scanned)| scanned.unwrap_or_else(|| scan(&files[index])))
-            .collect();
-        wave.clear();
+        for (_, folder, folders) in taken {
+            reach.extend(
+                files
+                    .iter()
+                    .filter(|file| folders.iter().any(|folder| file.name.starts_with(folder.as_bytes())))
+                    .map(|file| file.id),
+            );
+            required.extend(required_packages(&folder));
+        }
     }
     #[cfg(test)]
     HOSTS_REACHES.lock().unwrap_or_else(PoisonError::into_inner).push((
@@ -1413,174 +1171,125 @@ fn hosts_reach(
             .collect(),
     ));
 
-    HostsReach { root: root.to_path_buf(), files: reach, folders, written: Vec::new() }
+    HostsReach { root: root.to_path_buf(), files: reach, folders }
 }
 
-/// Whether `file`'s text holds the word `extern`, as each file with an `extern` line's does, so [`hosts_reach`] parses
-/// only those files to find the ones that state one.
-fn declares_extern(file: &File) -> bool {
-    file.contents().split(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_')).any(|word| word == b"extern")
-}
-
-/// Whether the hosts' `folder` of the project at `root` with `configuration`, whose source files are `sources`, holds for
-/// each PHP# file of `database` among `files` a current compiled file, by `record`, the folder's record of its last
-/// compile, alone, as the project's compile finds its own folder current: the record stands for a compile with this
-/// checker build in all but its source files, its generation the folder's newest and unchanged and each other input's
-/// stamp in the run's `stamps` the one it holds, as the run's `verdicts` find them, the file is one of its sources
-/// unchanged, and the newest generation holds the file's compiled file, or `compiled_files`, what that compile kept of
-/// each file, holds the file refused, which stands while no file among `files` changed, since each file it uses is one of
-/// them. It opens no compiled file. Whether one's tree is intact is the engine's to check as it loads the file.
-#[allow(clippy::too_many_arguments)]
-fn holds_compiled(
-    record: Option<&Record>,
-    compiled_files: Option<&CompiledFiles>,
-    configuration: &Configuration,
-    root: &Path,
-    folder: &Path,
-    sources: &BTreeMap<String, Found>,
-    database: &Database<'_>,
-    files: &HashSet<FileId>,
-    verdicts: &Verdicts,
-    stamps: &unit::Stamps,
-) -> bool {
-    let held = record.is_some_and(|record| {
-        let generation = stamps.generation();
-        let newest = unit::newest_generation(folder);
-        let objects = Objects::at(folder.join(sharp::OBJECTS));
-        let Ok(in_newest) = generation_files(&objects, &newest, read_ref(&newest)) else {
-            return false;
-        };
-        let intact = |file: &File| {
-            in_hosts_generation(&generation, &newest, root, sources, file)
-                .ok()
-                .flatten()
-                .and_then(|compiled| bytes_under(&newest, &compiled).map(|relative| in_newest.contains_key(relative)))
-                .unwrap_or(false)
-        };
-
-        record.outputs.contains_key(&output_name(root, &newest))
-            && every_input_but_the_sources_is_current(record, configuration, root, verdicts, stamps)
-            && the_listings_are_current(record, root, stamps)
-            && database.files().filter(|file| files.contains(&file.id) && is_lowered(file)).all(|file| {
-                let name = String::from_utf8_lossy(&file.name);
-
-                sources
-                    .get(name.as_ref())
-                    .is_some_and(|found| the_source_is_current(record, root, &name, found, verdicts))
-                    && (intact(&file) || compiled_files.is_some_and(|last| last.refuses(&file.name)))
-            })
-    });
-    #[cfg(test)]
-    HOSTS_CHECKS.lock().unwrap_or_else(PoisonError::into_inner).push((folder.to_path_buf(), held));
-
-    held
+/// The name of each package the `composer.json` in `folder` requires.
+fn required_packages(folder: &Path) -> Vec<String> {
+    std::fs::read(folder.join("composer.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|manifest| Some(manifest.get("require")?.as_object()?.keys().cloned().collect()))
+        .unwrap_or_default()
 }
 
 /// Lowers what the extension hosts of `hosts` load as their workers start, [`hosts_reach`], alone into their folder of
-/// the project at `root`, whose source files are `sources`, against `library`, unless the folder holds a current
-/// compiled file or a refusal of each of those files already, as `previous`, the record of the folder's last compile,
-/// and `last`, what it kept of each file, say, [`holds_compiled`]: the compiled file of each of those files of `server`'s database, and the folder's [`REPORT`] of
-/// those it refuses, so a worker that loads one gets the checker's errors, published as the folder's newest generation,
-/// which keeps every other file of the generation before it, so the compile of the whole project that follows writes
-/// the rest of the folder and its record. They are lowered from the analysis `server` holds, the one the compile of the
-/// whole project checks, which takes each lowering in place of lowering its file again, [`Server::compile_ahead`]. The
-/// files the hosts load are found from the analysis too when `restored` is the record it was restored under. Each input
-/// is stamped from the run's `stamps`. Returns that reach, with each file whose compiled file it wrote.
+/// the project at `root`, whose source files are `sources` in the listed `folders`, against `library`, and writes the
+/// folder's record. A file whose key the folder's last compile holds keeps its compiled file. They are lowered from the
+/// analysis `server` holds, the one the compile of the whole project checks, which takes each lowering in place of
+/// lowering its file again, [`Server::compile_ahead`]. No law and no type error refuses a file there, spec section 27.
+/// The outputs `previous`, the record of the folder's last compile, names and this one no longer writes are deleted. A
+/// `marker` names the analysis the compile restored, which the record keeps. Each input is stamped from the run's
+/// `stamps`. Returns that reach, whether a file in the folder changed, and the hash of its record.
 ///
 /// # Errors
 ///
 /// Returns the error of analyzing those files or of writing a compiled file.
-#[allow(clippy::too_many_arguments)]
-fn write_hosts_reach(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn write_hosts_folder(
     configuration: &Configuration,
     root: &Path,
     hosts: &HostsCompile,
-    previous: Option<&Record>,
-    last: Option<&CompiledFiles>,
+    previous: Option<Record>,
+    marker: Option<i64>,
+    folders: &ListedFolders,
     sources: &BTreeMap<String, Found>,
     server: &mut Server,
     library: &unit::Library,
-    verdicts: &Verdicts,
+    autoloader: Option<&Autoloader>,
     stamps: &unit::Stamps,
-    restored: Option<&Record>,
-) -> Result<HostsReach, Error> {
-    let restored = restored.map(|record| Restored {
-        server,
-        record,
-        root,
-        sources,
-        verdicts,
-        names: OnceLock::new(),
-        extern_files: OnceLock::new(),
-    });
-    let database = server.database();
-    let mut reach = hosts_reach(configuration, root, hosts, database, restored.as_ref());
-    drop(restored);
+) -> Result<(HostsReach, bool, Option<[u8; 16]>), Error> {
+    let reach = hosts_reach(configuration, root, hosts, server.database());
     let folder = &hosts.folder;
-    if holds_compiled(previous, last, configuration, root, folder, sources, database, &reach.files, verdicts, stamps) {
-        return Ok(reach);
-    }
-    let held = server.database().read_only();
-    make_hosts_folder(folder, root);
-    let objects = Objects::at(folder.join(sharp::OBJECTS));
-    let generation_of_hosts = Generation::start(&objects, folder)?;
-    generation_of_hosts.keep_all();
-    generation_of_hosts.keep_inputs()?;
-    let generation = stamps.generation();
-    let (compiled, mut intact, write) = (
-        host_compiled(&generation_of_hosts, &generation, root, sources),
-        host_holds(&generation_of_hosts, &generation, root, sources),
-        host_writes(&generation_of_hosts, &generation, root, sources),
-    );
-    // What the folder's last compile kept of each file, so a file whose key it holds keeps its compiled file and only a
-    // changed or new file is lowered again.
     let last = CompiledFiles::decode(
         held_compiled_files(folder).as_deref().unwrap_or_default(),
         BUILD_ID,
         configuration_hash(configuration),
     );
+    make_hosts_folder(folder, root);
+    // The last compile's outputs, which this one deletes when it no longer writes them.
+    let outputs = previous.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
+    // A record the compile can't delete is in a folder it then fails to write its compiled files to.
+    let _ = std::fs::remove_file(folder.join(INPUTS));
+    let record =
+        Record::start(configuration, root, sources, folders.clone(), folder, autoloader, stamps).map(|record| {
+            match marker {
+                Some(marker) => record.with_marker(marker),
+                None => record,
+            }
+        });
+    let objects = Objects::at(folder.join(sharp::OBJECTS));
+    let generation_of_hosts = Generation::start(&objects, folder)?;
+    let generation = stamps.generation();
+    let stamped = Mutex::new(Vec::new());
     // A file whose errors the lowering does not survive is refused, whatever panic message its lowering printed, and the
     // compile of the whole project reports it.
     let printing = std::panic::take_hook();
     std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
-    let compilations = server.compile_ahead(
-        reach.files.clone(),
-        Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
-        |path| stamps.stamp(path),
-        library,
-    );
-    std::panic::set_hook(printing);
-    drop((compiled, intact, write));
-    let (compilations, compiled_files) = compilations?;
-    let mut refused = IssueCollection::default();
-    #[cfg(test)]
-    let mut lowered = BTreeSet::new();
-    for (file_id, compilation) in compilations {
-        match compilation {
-            Compilation::Accepted(written) => {
-                #[cfg(test)]
-                if let Ok(file) = held.get_ref(&file_id) {
-                    lowered.insert(String::from_utf8_lossy(&file.name).into_owned());
-                }
-                if written?.wrote {
-                    reach.written.push(file_id);
-                }
-            }
-            Compilation::Refused(issues) => refused.extend(issues),
-            Compilation::Kept => {}
-        }
-    }
-    #[cfg(test)]
-    HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner).push((root.to_path_buf(), lowered));
-    generation_of_hosts.record_inputs(compiled_files.inputs());
-    let current = generation_of_hosts.current.clone();
-    generation_of_hosts.write(&current.join(REPORT), &refusal_report(held, refused)?)?;
-    // A host worker reads the standard library its compiled files name from the generation, and starts before the
-    // compile of the whole project publishes the folder's other files. The generation lists the inputs every compiled
-    // file reads, `composer.lock` among them, as this compile read them, so the engine finds each file it kept current.
-    generation_of_hosts.publish(compiled_files.every_file_inputs(), folder, BUILD_ID, library)?;
+    let compilations = {
+        // `last` is the record the generation starts from holds, read under the folder's lock this compile holds, so a
+        // file the compile keeps needs no look into it.
+        let (compiled, mut intact, write) = (
+            host_compiled(&generation_of_hosts, &generation, root, sources),
+            |_: &File| true,
+            host_writes(&generation_of_hosts, &generation, root, sources),
+        );
+        server.compile_ahead(
+            reach.files.clone(),
+            Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
+            |path| {
+                let input = stamps.stamp(path)?;
+                stamped.lock().unwrap_or_else(PoisonError::into_inner).push(recorded(path, input.as_ref()));
 
-    Ok(reach)
+                Ok(input)
+            },
+            library,
+        )
+    };
+    std::panic::set_hook(printing);
+    let compilations = compilations?;
+    #[cfg(test)]
+    HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner).push((
+        root.to_path_buf(),
+        compilations
+            .0
+            .iter()
+            .filter(|(_, compilation)| matches!(compilation, Compilation::Accepted(_)))
+            .filter_map(|(file_id, _)| server.database().get_ref(file_id).ok())
+            .map(|file| String::from_utf8_lossy(&file.name).into_owned())
+            .collect(),
+    ));
+    let inputs = listener_inputs(server.database(), |path| stamps.stamp(path))?;
+    let mut hashes = FolderHashes::default();
+    let changed = write_hosts(
+        configuration,
+        root,
+        folder,
+        sources,
+        server,
+        library,
+        autoloader,
+        compilations,
+        generation_of_hosts,
+        &mut hashes,
+        &outputs,
+        in_path_order(stamped),
+        &inputs,
+        record,
+        stamps,
+    )?;
+
+    Ok((reach, changed, hashes.record))
 }
 
 /// The checker's report of `refused`, the issues of each file a compile refused, with the files of `database` they
@@ -1864,8 +1573,6 @@ pub(crate) fn compile_code(path: &Path, tree: &[u8], name: &[u8]) -> Result<Vec<
 struct Written {
     /// The hash of the bytes, as the record keeps it.
     hash: [u8; 16],
-    /// Whether the bytes differed from the file's, so the compile wrote them.
-    wrote: bool,
 }
 
 /// An error at each file of `database` the compile took the hash of from its record and then couldn't read when it
@@ -1925,11 +1632,6 @@ struct EveryFile {
     checker: [u8; 16],
     library: unit::Library,
 }
-
-/// Each check a compile made of the compiled files in a hosts' folder, which reads none: the folder, and whether it held
-/// them, which the tests of what an edit compile reads count.
-#[cfg(test)]
-static HOSTS_CHECKS: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
 
 /// The root of each analysis a compile ran and the names of the files it analyzed, which the tests of what an edit
 /// analyzes compare.
@@ -2057,11 +1759,6 @@ impl<'objects> Generation<'objects> {
         self.record_inputs(inputs);
 
         Ok(Some(EveryFile { inputs: every_file, checker: header.checker, library: header.library }))
-    }
-
-    /// Whether the newest generation holds a compiled file at `path`, under the newest generation.
-    fn holds(&self, path: &Path) -> bool {
-        self.held.contains_key(self.relative(path))
     }
 
     /// Keeps every file of the newest generation in the generation, whatever the compile writes or keeps, as a compile
@@ -3095,7 +2792,7 @@ fn compiled_unless_overtaken(
                     compile_into(
                         configuration,
                         &root,
-                        &hosts.folder,
+                        hosts,
                         &orchestrator,
                         &listing,
                         &sources,
@@ -3189,34 +2886,6 @@ fn compiled_unless_overtaken(
             )
         })
         .flatten();
-    // What the hosts' folder holds: its last compile's record, as the lock read it, whose outputs this one keeps unread
-    // while their status holds and which tells whether the files the hosts load are current, what its last compile kept
-    // of each file, with the hash of those bytes, and the record of what this compile reads and writes there.
-    let hosts = hosts.map(|(hosts, previous)| {
-        let record_path = hosts.folder.join(INPUTS);
-        let compiled_files = held_compiled_files(&hosts.folder);
-        let last = CompiledFiles::decode(
-            compiled_files.as_deref().unwrap_or_default(),
-            BUILD_ID,
-            configuration_hash(configuration),
-        );
-        let hashes = FolderHashes::default();
-        // A record the compile can't delete is in a folder it then fails to write its compiled files to.
-        let _ = std::fs::remove_file(&record_path);
-        let record = Record::start(
-            configuration,
-            &root,
-            &sources,
-            listing.folders().clone(),
-            &hosts.folder,
-            autoloader.as_deref(),
-            &stamps,
-        );
-
-        ((hosts, previous, record, hashes), last)
-    });
-    let (hosts, mut hosts_last) = hosts.unzip();
-
     let database = orchestrator.load_listed(workspace, &listing)?.into_static();
     let loaded_files = (keeping == Keeping::Files).then(|| database.clone());
     let (database, included) = with_packages(database);
@@ -3247,11 +2916,8 @@ fn compiled_unless_overtaken(
         Err(outcome) => {
             let (outcome, database, kept) = finish(record, &record_path, outcome, &database, Vec::new())?;
             drop(writing);
-            // A stale hosts' folder's record is deleted above, so the folder keeps none, and a current one keeps
-            // the record the lock read.
-            let stale = hosts.is_some();
             if let Some((hosts, lock, held, exclusive, recorded)) = held {
-                hosts.hold(lock, held, exclusive, None, recorded.filter(|_| !stale))?;
+                hosts.hold(lock, held, exclusive, None, recorded)?;
             }
 
             return Ok(Some((
@@ -3292,42 +2958,39 @@ fn compiled_unless_overtaken(
     // The analysis runs the node-analysis hooks in every file but the `.sharp` files under `includes`, as a whole `mago
     // analyze` reports them, so the one stored analysis holds what the compile and the analyze both report.
     let mut server = server.scoped_to(move |file: &File| !included.contains(&file.id)).recording_work();
-    // The analysis the last compile left, restored, rechecks only what changed since, and gives the hosts' reach the
-    // names of each file the last compile recorded as it is now. One it can't restore leaves the server to analyze the whole workspace.
-    let restored = match &analysis {
-        Some((tree, key)) => {
-            let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
-            server.restore(&objects(&compiled_folder), *tree, key, hosts, folders)?
-        }
-        None => false,
-    };
+    // The analysis the last compile left, restored, rechecks only what changed since. One it can't restore leaves the
+    // server to analyze the whole workspace.
+    if let Some((tree, key)) = &analysis {
+        let hosts = hosts_key.as_ref().map(<[u8; 16]>::as_slice);
+        server.restore(&objects(&compiled_folder), *tree, key, hosts, folders)?;
+    }
     let issues = server.analyze_changed()?.issues;
     #[cfg(test)]
     record_analysis(&root, &server);
     let mut reach = None;
-    if let Some((hosts, previous, ..)) = &hosts {
+    // Whether the hosts' folder was written, and then the hash of the record it keeps.
+    let mut hosts_written = None;
+    if let Some((hosts, previous)) = hosts {
         let phase = Phase::start("hosts");
-        reach = Some(silenced(|| {
-            write_hosts_reach(
+        let (walked, changed, written) = silenced(|| {
+            write_hosts_folder(
                 configuration,
                 &root,
                 hosts,
-                previous.as_ref(),
-                hosts_last.as_ref(),
+                previous,
+                None,
+                listing.folders(),
                 &sources,
                 &mut server,
                 &library,
-                &verdicts,
+                autoloader.as_deref(),
                 &stamps,
-                last.as_ref().filter(|_| restored),
             )
-        })?);
+        })?;
+        reach = Some(walked);
+        hosts_written = Some((changed, written));
         phase.end();
         started = start();
-    }
-    // Each file the hosts' reach wrote this run is lowered again for the hosts' folder, as the record holds it no more.
-    if let (Some(last), Some(reach)) = (hosts_last.as_mut(), &reach) {
-        last.forget_files(reach.written.iter().copied());
     }
 
     let loading_database = server.database().read_only();
@@ -3364,54 +3027,24 @@ fn compiled_unless_overtaken(
             .map(|_| Generation::start(&objects, &compiled_folder).map(|started| Generation { from, ..started }))
             .transpose()?;
         let keeps_trees = is_standard_library_package(&root);
-        let write = |file: &File, bytes: Vec<u8>| {
+        let write = |file: &File, bytes: Vec<u8>| -> Result<Written, DatabaseError> {
             // The standard library's own compile keeps trees, since the code is of one engine build: `sharp publish`
             // writes it for the build of the engine it runs on. A library file a project compiles itself has its code.
             let bytes = if keeps_trees && file.is_standard_library { bytes } else { with_code(file, bytes, &root)? };
-            let wrote = match (compiled_path_of(&current, &root, &sources, file)?, &generation) {
-                (Some(compiled), Some(generation)) => generation.write(&compiled, &bytes)?,
-                _ => false,
-            };
+            if let (Some(compiled), Some(generation)) =
+                (compiled_path_of(&current, &root, &sources, file)?, &generation)
+            {
+                generation.write(&compiled, &bytes)?;
+            }
 
-            Ok(Written { hash: unit::source_hash(&bytes), wrote })
+            Ok(Written { hash: unit::source_hash(&bytes) })
         };
         let mut intact = |file: &File| match compiled_path_of(&current, &root, &sources, file) {
             Ok(Some(compiled)) => is_unchanged(&compiled, outputs.get(&output_name(&root, &compiled)), &verdicts),
             _ => false,
         };
-        // The generation of the hosts' folder the compile writes, from the newest one, which the reach published.
-        let hosts_objects = hosts.as_ref().map(|(hosts, ..)| {
-            make_hosts_folder(&hosts.folder, &root);
-            Objects::at(hosts.folder.join(sharp::OBJECTS))
-        });
-        let hosts_generation = hosts
-            .as_ref()
-            .zip(hosts_objects.as_ref())
-            .map(|((hosts, ..), objects)| Generation::start(objects, &hosts.folder))
-            .transpose()?;
-        let mut hosts_files = hosts_generation.as_ref().map(|generation| {
-            (
-                host_compiled(generation, &current, &root, &sources),
-                host_holds(generation, &current, &root, &sources),
-                host_writes(generation, &current, &root, &sources),
-            )
-        });
-        let hosts_folder = hosts_last.zip(hosts_files.as_mut()).map(|(last, (compiled, intact, write))| Folder {
-            last,
-            compiled,
-            intact,
-            write,
-        });
-        // A file whose errors the lowering does not survive is refused in the hosts' folder, whatever panic message its
-        // lowering printed.
-        let printing = hosts_folder.is_some().then(|| {
-            let printing = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|panic| tracing::debug!("{panic}")));
-            printing
-        });
         let compilations = server.compile(
             Folder { last, compiled: &compiled, intact: &mut intact, write: &write },
-            hosts_folder,
             recording_stamp(&stamps, &stamped),
             |translations, reach, errored| {
                 lean.check(translations, reach, errored).map(|checked| {
@@ -3422,13 +3055,9 @@ fn compiled_unless_overtaken(
             &library,
             |issues| issues,
         );
-        if let Some(printing) = printing {
-            std::panic::set_hook(printing);
-        }
-        drop(hosts_files);
         #[cfg(test)]
         record_lowerings(&root, &server);
-        let ((compilations, mut compiled_files), hosts_compiled) = compilations?;
+        let (compilations, mut compiled_files) = compilations?;
         if !outcomes_kept {
             compiled_files.forget_law_refusals();
         }
@@ -3442,7 +3071,6 @@ fn compiled_unless_overtaken(
         let plain_classes =
             if configuration.is_sharp_toml_project { plain_classes(database, server.codebase()) } else { Vec::new() };
         let mut stamped = in_path_order(stamped);
-        let hosts_stamped = hosts.as_ref().map(|_| stamped.clone());
         stamped.extend(served_stamps(&stamps, database, autoloader.as_deref())?);
 
         let mut written = BTreeSet::new();
@@ -3654,36 +3282,9 @@ fn compiled_unless_overtaken(
         let unreadable = read_errors(database);
         let failed = !errors.is_empty() || !refusals.is_empty() || !unreadable.is_empty();
         refused.extend(unreadable);
-        let outcome = Outcome::new(refused, database, errors, summary, failed)
-            .with_internal_compiler_errors(hosts_compiled.as_ref().map_or(&[], |(compilations, _)| compilations));
+        let outcome = Outcome::new(refused, database, errors, summary, failed);
         let record = record.filter(|_| outcomes_kept);
         let listed = inputs.iter().map(|input| recorded(&input.path, Some(input)));
-        // A current hosts' folder keeps the record the lock read, and a stale one the record this compile writes there.
-        let mut hosts_recorded = held.as_ref().and_then(|(.., recorded)| *recorded).filter(|_| hosts.is_none());
-        if let (Some((hosts, previous, record, mut hashes)), Some(compiled), Some(stamped), Some(generation)) =
-            (hosts, hosts_compiled, hosts_stamped, hosts_generation)
-        {
-            let folder = &hosts.folder;
-            let no_outputs = Outputs::new();
-            write_hosts(
-                configuration,
-                &root,
-                folder,
-                &sources,
-                &server,
-                &library,
-                autoloader.as_deref(),
-                compiled,
-                generation,
-                &mut hashes,
-                previous.as_ref().map_or(&no_outputs, |record| &record.outputs),
-                stamped,
-                &inputs,
-                record,
-                &stamps,
-            )?;
-            hosts_recorded = hashes.record;
-        }
         // The record is the compile's commit point, written once the analysis it names is stored. A compile the hosts'
         // analysis follows stores that analysis there, after the hosts ran, so the record waits for it.
         let inputs = stamped.into_iter().chain(listed);
@@ -3709,8 +3310,12 @@ fn compiled_unless_overtaken(
         };
         write_phase.end();
         drop(writing);
-        if let Some((hosts, lock, held, exclusive, _)) = held {
-            hosts.hold(lock, held, exclusive, None, hosts_recorded)?;
+        if let Some((hosts, lock, held, exclusive, recorded)) = held {
+            let (changed, recorded) = match hosts_written {
+                Some((changed, written)) => (Some(changed), written),
+                None => (None, recorded),
+            };
+            hosts.hold(lock, held, exclusive, changed, recorded)?;
         }
         let loaded = match loaded_files {
             _ if reports => Loaded::Analysis(Box::new(server), issues),
@@ -4030,24 +3635,6 @@ impl Outcome {
             " The extension hosts reported {reported} in PHP# files: fix {them} and run sharp build again."
         ));
         self.failed = true;
-
-        self
-    }
-
-    /// This outcome with each internal compiler error that refused a file of `hosts`, the hosts' compile's
-    /// compilations, beside its issues, once where it holds the same one, as each internal compiler error is reported.
-    /// Each fails the run. The hosts' other refusals are the project's own, which its issues hold.
-    fn with_internal_compiler_errors<Written>(mut self, hosts: &[(FileId, Compilation<Written>)]) -> Self {
-        let panics = hosts.iter().flat_map(|(_, compilation)| match compilation {
-            Compilation::Refused(issues) => issues.iter().collect(),
-            Compilation::Accepted(_) | Compilation::Kept => Vec::new(),
-        });
-        for issue in panics.filter(|issue| issue.code.as_deref() == Some(INTERNAL_COMPILER_ERROR)) {
-            self.failed = true;
-            if !self.issues.iter().any(|held| held == issue) {
-                self.issues.push(issue.clone());
-            }
-        }
 
         self
     }
@@ -5566,6 +5153,27 @@ mod tests {
         (directory, root, configuration)
     }
 
+    /// The `composer.json` of [`boxed_project`]'s host with a PSR-4 map, as a project and as a library.
+    const HOSTED_PSR4: &str = r#"{"autoload": {"psr-4": {"App\\": "app/"}},
+        "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "app/Checks/host.php"}}}}}"#;
+    const HOSTED_LIBRARY: &str = r#"{"type": "library", "autoload": {"psr-4": {"App\\": "app/"}},
+        "extra": {"sharp": {"extension-hosts": {"boxes": {"file": "app/Checks/host.php"}}}}}"#;
+
+    /// [`boxed_project`] with a PSR-4 map and its host in `app/Checks/`, where a check of PHP# sits.
+    fn checked_project() -> (tempfile::TempDir, PathBuf, Configuration) {
+        let (directory, root, configuration) = boxed_project();
+        write(&root, "composer.json", HOSTED_PSR4);
+        write(&root, "app/Checks/host.php", BOX_HOST);
+        let configuration = reloaded(&configuration);
+
+        (directory, root, configuration)
+    }
+
+    /// `configuration` loaded again, which reads the files the check's folder holds now.
+    fn reloaded(configuration: &Configuration) -> Configuration {
+        Configuration::load(configuration.cli_overrides.clone(), test_environment()).unwrap()
+    }
+
     /// Fails the test unless the PHP SDK's Composer dependencies are installed, which `sharp/bin/build-mago` installs.
     fn require_php_sdk() {
         assert!(
@@ -5786,14 +5394,18 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn an_edit_outside_the_hosts_reach_lowers_nothing_for_them_while_a_file_they_load_stays_refused() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        let (_directory, root, configuration) = checked_project();
         write(
             &root,
-            "tools/host.php",
-            &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\\App\\Unfit::class;\n\n(new Worker"),
+            "app/Checks/Tally.sharp",
+            "namespace App.Checks;\n\npublic class Tally\n{\n    public int count() => 1;\n}\n",
         );
-        write(&root, "app/Unfit.sharp", "namespace App;\n\npublic class Unfit\n{\n    public int count( => 1;\n}\n");
+        write(
+            &root,
+            "app/Checks/Unfit.sharp",
+            "namespace App.Checks;\n\npublic class Unfit\n{\n    public int count( => 1;\n}\n",
+        );
+        let configuration = reloaded(&configuration);
         let lowered = || {
             compile(&configuration, ColorChoice::Never).unwrap();
             let mut compiles = HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5814,8 +5426,8 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         let edit = lowered();
 
-        assert!(cold.contains("app/Order.sharp"), "{cold:?}");
-        assert_eq!(edit, None);
+        assert!(cold.contains("app/Checks/Tally.sharp") && !cold.contains("app/Order.sharp"), "{cold:?}");
+        assert_eq!(edit, Some(BTreeSet::new()), "an edit of the app lowers nothing for the hosts");
     }
 
     /// A source file that leaves the project between two compiles takes its compiled file in the hosts' folder with it,
@@ -5823,22 +5435,24 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn a_compile_deletes_the_hosts_compiled_file_of_a_source_that_left_and_keeps_a_file_it_never_wrote() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
+        let (_directory, root, configuration) = checked_project();
         write(
             &root,
-            "app/Gone/Leaving.sharp",
-            "namespace App;\n\ninternal class Leaving\n{\n    public int count() => 1;\n}\n",
+            "app/Checks/Gone/Leaving.sharp",
+            "namespace App.Checks.Gone;\n\ninternal class Leaving\n{\n    public int count() => 1;\n}\n",
         );
+        let configuration = reloaded(&configuration);
         compile(&configuration, ColorChoice::Never).unwrap();
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
         let leaving = held_files(&hosts)
             .into_keys()
             .find(|path| path.components().any(|part| part.as_os_str() == "Gone"))
-            .expect("the hosts' folder holds the compiled file of app/Gone/Leaving.sharp");
+            .expect("the hosts' folder holds the compiled file of app/Checks/Gone/Leaving.sharp");
         let foreign = hosts.join("notes.txt");
         std::fs::write(&foreign, "kept\n").unwrap();
 
-        std::fs::remove_dir_all(root.join("app/Gone")).unwrap();
+        std::fs::remove_dir_all(root.join("app/Checks/Gone")).unwrap();
+        let configuration = reloaded(&configuration);
         compile(&configuration, ColorChoice::Never).unwrap();
         let held = held_files(&hosts);
 
@@ -5887,12 +5501,13 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn a_hosts_compile_after_two_edits_restores_the_stored_analysis_each_time() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
+        let (_directory, root, configuration) = checked_project();
         write(
             &root,
-            "app/Counted.sharp",
-            "namespace App;\n\npublic class Counted\n{\n    public int count() => 1;\n}\n",
+            "app/Checks/Counted.sharp",
+            "namespace App.Checks;\n\npublic class Counted\n{\n    public int count() => 1;\n}\n",
         );
+        let configuration = reloaded(&configuration);
         compile(&configuration, ColorChoice::Never).unwrap();
         let stored =
             Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
@@ -5900,15 +5515,15 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         write(
             &root,
-            "app/Counted.sharp",
-            "namespace App;\n\npublic class Counted\n{\n    public int count() => 2;\n}\n",
+            "app/Checks/Counted.sharp",
+            "namespace App.Checks;\n\npublic class Counted\n{\n    public int count() => 2;\n}\n",
         );
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
         write(
             &root,
-            "app/Counted.sharp",
-            "namespace App;\n\npublic class Counted\n{\n    public int count() => 3;\n}\n",
+            "app/Checks/Counted.sharp",
+            "namespace App.Checks;\n\npublic class Counted\n{\n    public int count() => 3;\n}\n",
         );
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
@@ -5922,11 +5537,12 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn a_hosts_compile_restores_the_stored_analysis_after_its_folder_is_gone() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
+        let (_directory, root, configuration) = checked_project();
         let counted = |count: u32| {
-            format!("namespace App;\n\npublic class Counted\n{{\n    public int count() => {count};\n}}\n")
+            format!("namespace App.Checks;\n\npublic class Counted\n{{\n    public int count() => {count};\n}}\n")
         };
-        write(&root, "app/Counted.sharp", &counted(1));
+        write(&root, "app/Checks/Counted.sharp", &counted(1));
+        let configuration = reloaded(&configuration);
         compile(&configuration, ColorChoice::Never).unwrap();
         let stored =
             Record::read(&root.join(unit::COMPILED_FOLDER).join(INPUTS)).expect("the compile keeps its record");
@@ -5935,10 +5551,10 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         std::fs::remove_dir_all(&hosts).unwrap();
         compile(&configuration, ColorChoice::Never).unwrap();
 
-        write(&root, "app/Counted.sharp", &counted(2));
+        write(&root, "app/Checks/Counted.sharp", &counted(2));
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
-        write(&root, "app/Counted.sharp", &counted(3));
+        write(&root, "app/Checks/Counted.sharp", &counted(3));
         compile_for_hosts(&configuration).unwrap();
         release_hosts_folders();
         let second = Record::read(&hosts.join(INPUTS)).expect("the hosts' compile keeps its record");
@@ -5974,48 +5590,24 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(written, BTreeSet::new(), "the first configuration's compile after the second's");
     }
 
-    /// An edit compile decides from the hosts' folder's record alone whether the folder holds a current compiled file of
-    /// each file the hosts' code reaches, opening none: an edit of a file no host reaches keeps them, and an edit of one
-    /// a host reaches compiles them again. The host names `App\Order`, which Composer loads from `app/`.
-    #[test]
-    fn an_edit_compile_checks_the_files_the_hosts_reach_by_the_hosts_folder_s_record_alone() {
-        require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
-        write(&root, "tools/host.php", &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\n(new Worker"));
-        let hosts = HostsCompile::new(&configuration).unwrap().folder;
-        compile(&configuration, ColorChoice::Never).unwrap();
-        let checked = |name: &str| {
-            append_newline(&root, name);
-            HOSTS_CHECKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(path, _)| !path.starts_with(&hosts));
-            compile(&configuration, ColorChoice::Never).unwrap();
-
-            HOSTS_CHECKS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .filter(|(path, _)| path.starts_with(&hosts))
-                .cloned()
-                .collect::<Vec<(PathBuf, bool)>>()
-        };
-
-        assert_eq!(checked("app/Paced.sharp"), vec![(hosts.clone(), true)], "an edit of a file no host reaches");
-        assert_eq!(checked("app/Order.sharp"), vec![(hosts.clone(), false)], "an edit of the file the host reaches");
-    }
-
     /// A fresh `mago analyze` after an edit of one file lowers that file alone into the hosts' folder, and keeps the
     /// compiled file of each other file the hosts reach. Both `App\Order` and `App\Paced` are named by the host, which
     /// Composer loads from `app/`.
     #[test]
     fn a_fresh_analyze_after_a_one_file_edit_lowers_only_that_file() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
+        let (_directory, root, configuration) = checked_project();
         write(
             &root,
-            "tools/host.php",
-            &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\\App\\Paced::class;\n\n(new Worker"),
+            "app/Checks/Tally.sharp",
+            "namespace App.Checks;\n\npublic class Tally\n{\n    public int count() => 1;\n}\n",
         );
+        write(
+            &root,
+            "app/Checks/Shelf.sharp",
+            "namespace App.Checks;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n",
+        );
+        let configuration = reloaded(&configuration);
         let lowered = || {
             compile(&configuration, ColorChoice::Never).unwrap();
             let mut compiles = HOSTS_LOWERED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -6026,11 +5618,15 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         };
 
         let cold = lowered().expect("the first compile lowers what the hosts reach");
-        append_newline(&root, "app/Order.sharp");
+        append_newline(&root, "app/Checks/Tally.sharp");
         let edit = lowered();
 
-        assert!(cold.contains("app/Order.sharp") && cold.contains("app/Paced.sharp"), "{cold:?}");
-        assert_eq!(edit, Some(BTreeSet::from(["app/Order.sharp".to_owned()])), "the edit lowers the edited file alone");
+        assert!(cold.contains("app/Checks/Tally.sharp") && cold.contains("app/Checks/Shelf.sharp"), "{cold:?}");
+        assert_eq!(
+            edit,
+            Some(BTreeSet::from(["app/Checks/Tally.sharp".to_owned()])),
+            "the edit lowers the edited file alone"
+        );
     }
 
     /// A compile after an edit of one file analyzes, for the hosts, that file and the files that depend on it, and no
@@ -6080,18 +5676,19 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn a_module_outside_the_hosts_reach_leaves_an_edit_s_recheck_to_the_edited_file() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
-        write(&root, "app/Shelf.sharp", "namespace App;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n");
-        write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
+        let (_directory, root, configuration) = checked_project();
         write(
             &root,
-            "tools/host.php",
-            &BOX_HOST.replace(
-                "(new Worker",
-                "\\App\\Order::class;\n\\App\\Paced::class;\n\\App\\Shelf::class;\n\n(new Worker",
-            ),
+            "app/Checks/Tally.sharp",
+            "namespace App.Checks;\n\npublic class Tally\n{\n    public int count() => 1;\n}\n",
         );
+        write(
+            &root,
+            "app/Checks/Shelf.sharp",
+            "namespace App.Checks;\n\npublic class Shelf\n{\n    public int count() => 1;\n}\n",
+        );
+        write(&root, "app/Module.sharp", "namespace App;\n\nmodule\n{\n    singleton Order = Order;\n}\n");
+        let configuration = reloaded(&configuration);
         let hosts_compile = |compiles: &Mutex<Vec<(PathBuf, BTreeSet<String>)>>| {
             let mut compiles = compiles.lock().unwrap_or_else(PoisonError::into_inner);
             let names = compiles.iter().rev().find(|(compiled, _)| *compiled == root).map(|(_, names)| names.clone());
@@ -6106,40 +5703,101 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         };
 
         let (_, cold) = run();
-        append_newline(&root, "app/Order.sharp");
+        append_newline(&root, "app/Checks/Tally.sharp");
         let (analyzed, lowered) = run();
 
         let cold = cold.expect("the first compile lowers what the hosts reach");
         assert!(
-            ["app/Order.sharp", "app/Paced.sharp", "app/Shelf.sharp"].iter().all(|name| cold.contains(*name)),
+            ["app/Checks/Tally.sharp", "app/Checks/Shelf.sharp"].iter().all(|name| cold.contains(*name)),
             "{cold:?}"
         );
         assert!(!cold.contains("app/Module.sharp"), "{cold:?}");
         assert_eq!(
             analyzed,
-            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            Some(BTreeSet::from(["app/Checks/Tally.sharp".to_owned()])),
             "the edit analyzes the edited file alone"
         );
         assert_eq!(
             lowered,
-            Some(BTreeSet::from(["app/Order.sharp".to_owned()])),
+            Some(BTreeSet::from(["app/Checks/Tally.sharp".to_owned()])),
             "the edit lowers the edited file alone"
+        );
+    }
+
+    /// The hosts' folder holds the check's folder alone, and with a package of the project the check names, that
+    /// package's files too, never a file of the app.
+    #[test]
+    fn the_hosts_folder_holds_the_check_s_folder_and_the_packages_it_names() {
+        require_php_sdk();
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        write(
+            &root,
+            "sharp.toml",
+            "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\nlibrary = true\n\n[dependencies]\n\"acme/money\" = { path = \"packages/money\" }\n\n[extension-hosts.boxes]\nfile = \"app/Checks/host.php\"\n",
+        );
+        write(
+            &root,
+            "sharp.lock",
+            "version: 1\nenvironments:\n  default:\n    packages:\n    - composer: acme/money\npackages:\n- composer: acme/money\n  version: 1.0.0\n  url: packages/money\n",
+        );
+        write(
+            &root,
+            "packages/money/composer.json",
+            "{\"name\": \"acme/money\", \"version\": \"1.0.0\", \"autoload\": {\"psr-4\": {\"Acme\\\\Money\\\\\": \"src/\"}}}\n",
+        );
+        write(
+            &root,
+            "packages/money/src/Money.sharp",
+            "namespace Acme.Money;\n\npublic class Money\n{\n    public static int one() => 1;\n}\n",
+        );
+        std::fs::create_dir_all(root.join("vendor/acme")).unwrap();
+        std::os::unix::fs::symlink("../../packages/money", root.join("vendor/acme/money")).unwrap();
+        write(&root, "app/Order.sharp", "namespace App;\n\npublic class Order\n{\n    public int total() => 1;\n}\n");
+        write(&root, "app/Checks/host.php", BOX_HOST);
+        let reached = |rule: &str| {
+            write(&root, "app/Checks/Rule.sharp", rule);
+            release_hosts_folders();
+            let configuration = Configuration::load(
+                CliOverrides { workspace: Some(root.clone()), no_version_check: true, ..Default::default() },
+                test_environment(),
+            )
+            .unwrap();
+            compile(&configuration, ColorChoice::Never).unwrap();
+            let mut reaches = HOSTS_REACHES.lock().unwrap_or_else(PoisonError::into_inner);
+            let reach = reaches.iter().rev().find(|(walked, _)| *walked == root).map(|(_, reach)| reach.clone());
+            reaches.retain(|(walked, _)| *walked != root);
+
+            reach.expect("the compile finds what the hosts load")
+        };
+
+        let alone = reached(
+            "namespace App.Checks;\n\nimport App.Order;\n\npublic class Rule\n{\n    public string named() => nameof(Order.total);\n}\n",
+        );
+        let shared = reached(
+            "namespace App.Checks;\n\nimport Acme.Money.Money;\n\npublic class Rule\n{\n    public int one() => Money.one();\n}\n",
+        );
+
+        assert_eq!(alone, BTreeSet::from(["app/Checks/Rule.sharp".to_owned()]));
+        assert_eq!(
+            shared,
+            BTreeSet::from(["app/Checks/Rule.sharp".to_owned(), "vendor/acme/money/src/Money.sharp".to_owned()])
         );
     }
 
     #[test]
     fn a_law_broken_in_a_file_a_host_loads_is_refused_on_each_compile() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
-        let money = "namespace App;\n\npublic final class Money\n{\n    public Money(public int amount { get; }) { }\n\n    public static int operator <=>(Money a, Money b) => a.amount <=> b.amount;\n}\n";
-        write(&root, "app/Money.sharp", money);
+        let (_directory, root, configuration) = checked_project();
+        write(&root, "composer.json", HOSTED_LIBRARY);
+        let money = "namespace App.Checks;\n\npublic final class Money\n{\n    public Money(public int amount { get; }) { }\n\n    public static int operator <=>(Money a, Money b) => a.amount <=> b.amount;\n}\n";
+        write(&root, "app/Checks/Money.sharp", money);
         write(
             &root,
-            "app/Till.sharp",
-            "namespace App;\n\npublic final class Till\n{\n    law ordersByAmount(int low, int high) when low < high => new Money(low) < new Money(high);\n}\n",
+            "app/Checks/Till.sharp",
+            "namespace App.Checks;\n\npublic final class Till\n{\n    law ordersByAmount(int low, int high) when low < high => new Money(low) < new Money(high);\n}\n",
         );
-        write(&root, "tools/host.php", &BOX_HOST.replace("(new Worker", "\\App\\Till::class;\n\n(new Worker"));
+        let configuration = reloaded(&configuration);
         let unproven = || {
             compile(&configuration, ColorChoice::Never).unwrap();
             let report = held_files(&root.join(unit::COMPILED_FOLDER)).remove(Path::new(REPORT)).unwrap_or_default();
@@ -6149,13 +5807,14 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
 
         assert!(!unproven(), "the law holds");
         let hosts = HostsCompile::new(&configuration).unwrap().folder;
-        assert!(held_files(&hosts).contains_key(Path::new("app/Till.sharpc")), "a host loads the law's file");
-        let held = held_files(&hosts).remove(Path::new("app/Money.sharpc")).expect("a host loads the rule's file");
-        write(&root, "app/Money.sharp", &money.replace("a.amount <=> b.amount", "b.amount <=> a.amount"));
+        assert!(held_files(&hosts).contains_key(Path::new("app/Checks/Till.sharpc")), "a host loads the law's file");
+        let held =
+            held_files(&hosts).remove(Path::new("app/Checks/Money.sharpc")).expect("a host loads the rule's file");
+        write(&root, "app/Checks/Money.sharp", &money.replace("a.amount <=> b.amount", "b.amount <=> a.amount"));
 
         assert!(unproven(), "the edit breaks the law");
         assert_ne!(
-            held_files(&hosts).remove(Path::new("app/Money.sharpc")),
+            held_files(&hosts).remove(Path::new("app/Checks/Money.sharpc")),
             Some(held),
             "the hosts get the edited rule"
         );
@@ -6165,14 +5824,18 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
     #[test]
     fn after_an_edit_a_compile_with_a_host_analyzes_once_and_lowers_the_edited_file_once() {
         require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "composer.json", "{\"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}}\n");
-        write(&root, "tools/host.php", &BOX_HOST.replace("(new Worker", "\\App\\Order::class;\n\n(new Worker"));
+        let (_directory, root, configuration) = checked_project();
+        write(
+            &root,
+            "app/Checks/Tally.sharp",
+            "namespace App.Checks;\n\npublic class Tally\n{\n    public int count() => 1;\n}\n",
+        );
+        let configuration = reloaded(&configuration);
         compile(&configuration, ColorChoice::Never).unwrap();
         ANALYZED.lock().unwrap_or_else(PoisonError::into_inner).retain(|(compiled, _)| *compiled != root);
         LOWERINGS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(compiled, _)| *compiled != root);
 
-        append_newline(&root, "app/Order.sharp");
+        append_newline(&root, "app/Checks/Tally.sharp");
         compile(&configuration, ColorChoice::Never).unwrap();
 
         let analyses = ANALYZED
@@ -6187,7 +5850,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
             .iter()
             .filter(|(compiled, _)| *compiled == root)
             .flat_map(|(_, names)| names.clone())
-            .filter(|name| name == "app/Order.sharp")
+            .filter(|name| name == "app/Checks/Tally.sharp")
             .count();
         assert_eq!((analyses, lowerings), (1, 1));
     }
@@ -6229,55 +5892,23 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(analyzed, [BTreeSet::from(["app/Order.sharp".to_owned()])]);
     }
 
-    /// The hosts load each file that states an `extern` line or an `extern namespace` line, whose declarations apply to
-    /// every file, and a file whose only `extern` is an extern property no file names stays out, so an edit of another
-    /// file reaches what a compile from scratch reaches.
-    #[test]
-    fn an_edit_reaches_the_host_files_a_cold_compile_reaches() {
-        require_php_sdk();
-        let (_directory, root, configuration) = boxed_project();
-        write(&root, "vendor/acme/globals/helpers.php", "<?php\n\nfunction helper(): int\n{\n    return 1;\n}\n");
-        write(
-            &root,
-            "vendor/acme/model/src/Model.php",
-            "<?php\n\nnamespace Acme;\n\nclass Model\n{\n    public function __get(string $name): mixed\n    {\n        return 1;\n    }\n}\n",
-        );
-        write(&root, "app/Stubs/Rates.sharp", "namespace App.Stubs;\n\nimport Acme.Rate;\n\nextern Rate uses none;\n");
-        write(
-            &root,
-            "app/Stubs/Globals.sharp",
-            "namespace App.Stubs;\n\nimport Acme.Globals;\n\nextern namespace Acme.Globals for helper;\n",
-        );
-        write(
-            &root,
-            "app/Priced.sharp",
-            "namespace App;\n\nimport Acme.Model;\n\npublic class Priced : Model\n{\n    public extern int price { get; }\n}\n",
-        );
-        let reached = || {
-            compile(&configuration, ColorChoice::Never).unwrap();
-            let mut reaches = HOSTS_REACHES.lock().unwrap_or_else(PoisonError::into_inner);
-            let reach = reaches.iter().rev().find(|(walked, _)| *walked == root).map(|(_, reach)| reach.clone());
-            reaches.retain(|(walked, _)| *walked != root);
-
-            reach.expect("the compile walks what the hosts reach")
-        };
-
-        let cold = reached();
-        append_newline(&root, "app/Order.sharp");
-        let edit = reached();
-
-        assert_eq!(edit, cold, "an edit reaches what a compile from scratch reaches");
-        assert!(cold.contains("app/Stubs/Rates.sharp") && cold.contains("app/Stubs/Globals.sharp"), "{cold:?}");
-        assert!(!cold.contains("app/Priced.sharp"), "an extern property no file names starts no walk: {cold:?}");
-    }
-
     /// A `vendor/` file a PHP# file calls is no input of its compiled file, which `composer.lock` stands for, so the
     /// record of the hosts' compile's source files is what sees an edit of it.
     #[test]
     fn the_hosts_compile_runs_again_after_an_edit_of_a_vendor_file() {
-        let (_directory, root, configuration) = project();
+        let (_directory, root, configuration) = checked_project();
+        write(
+            &root,
+            "app/Checks/Priced.sharp",
+            "namespace App.Checks;\n\nimport Acme.Rate;\n\npublic class Priced\n{\n    public int percent() => Rate.percent();\n}\n",
+        );
+        let configuration = reloaded(&configuration);
         let folder = tempfile::tempdir().unwrap();
-        let compile = || HostsCompile::at(&configuration, &root, folder.path()).compile_whole().unwrap();
+        let compile = || {
+            let hosts = HostsCompile::at(&configuration, &root, folder.path());
+
+            HostsCompile { extension_hosts: configuration.extension_hosts.clone(), ..hosts }.compile_whole().unwrap()
+        };
         assert!(compile(), "a fresh folder is written");
         // A compile that runs writes its record anew, though every compiled file it writes is the same.
         let recorded = || std::fs::metadata(folder.path().join(INPUTS)).unwrap().modified().unwrap();
@@ -6286,7 +5917,7 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert_eq!(recorded(), written, "the compile had nothing to do");
 
         write(&root, "vendor/acme/rate/src/Rate.php", &rate("string"));
-        let paced = || held_files(folder.path()).remove(Path::new("app/Paced.sharpc")).unwrap();
+        let paced = || held_files(folder.path()).remove(Path::new("app/Checks/Priced.sharpc")).unwrap();
         let before = paced();
 
         assert!(compile(), "the vendor edit compiles again");
@@ -6533,37 +6164,6 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         assert!(outcome(&["app/Order.sharp", "app/Gone.sharp"]).report_database(&root).unwrap().is_none());
         let read = outcome(&["app/Order.sharp"]).report_database(&root).unwrap().expect("app/Order.sharp is there");
         assert!(read.get_by_name(b"app/Order.sharp").is_ok());
-    }
-
-    /// An internal compiler error the hosts' compile holds, as a panic in its lowering gives one, is among the issues
-    /// the run prints, once when the project's folder holds it too, and fails the run. The hosts' other refusals stay
-    /// out: the project's own refusals print each.
-    #[test]
-    fn an_internal_compiler_error_in_the_hosts_folder_is_printed_and_fails_the_compile() {
-        let panic = Issue::error("Internal compiler error: the lowering of app/Menu.sharp panicked: boom")
-            .with_code(INTERNAL_COMPILER_ERROR);
-        let unread =
-            Issue::error("This statement never runs, because line 9 ends the block.").with_code("unevaluated-code");
-        let hosts: Vec<(FileId, Compilation)> = vec![
-            (FileId::new(b"app/Menu.sharp"), Compilation::Refused(IssueCollection::from(vec![panic.clone()]))),
-            (FileId::new(b"app/Shape.sharp"), Compilation::Refused(IssueCollection::from(vec![unread]))),
-            (FileId::new(b"app/Order.sharp"), Compilation::Kept),
-        ];
-        let printed = |outcome: Outcome| {
-            let failed = outcome.failed;
-            let messages: Vec<String> = outcome.into_parts().0.iter().map(|issue| issue.message.clone()).collect();
-
-            (failed, messages)
-        };
-
-        assert_eq!(
-            printed(Outcome::default().with_internal_compiler_errors(&hosts)),
-            (true, vec![panic.message.clone()])
-        );
-        let refused =
-            Outcome { issues: IssueCollection::from(vec![panic.clone()]), failed: true, ..Outcome::default() };
-        assert_eq!(printed(refused.with_internal_compiler_errors(&hosts)), (true, vec![panic.message.clone()]));
-        assert_eq!(printed(Outcome::default().with_internal_compiler_errors(&hosts[1..])), (false, Vec::new()));
     }
 
     /// The environment whose mago cache is `mago` in `cache`, and that cache's [`HOSTS`] folder.
