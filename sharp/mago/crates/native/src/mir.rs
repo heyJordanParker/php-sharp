@@ -258,6 +258,8 @@ pub enum Expression {
     Local(Local),
     /// Sets the local, and gives the new value.
     Assign(Local, Box<Expression>),
+    /// Works out the first expression and drops its value, then gives the second's.
+    Then(Box<Expression>, Box<Expression>),
     /// Sets the local, and gives the value it held.
     Replace(Local, Box<Expression>),
     Unary(Unary, Box<Expression>),
