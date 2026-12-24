@@ -152,7 +152,11 @@ fn compile_library(database: &mut Database<'_>) {
             let name = file.name.to_ascii_lowercase();
             paths.iter().any(|path| name.ends_with(path))
         })
-        .map(|file| File { file_type: FileType::Host, ..(*file).clone() })
+        .map(|file| {
+            let mut file = (*file).clone();
+            file.file_type = FileType::Host;
+            file
+        })
         .collect();
     for file in library {
         database.add(file);
