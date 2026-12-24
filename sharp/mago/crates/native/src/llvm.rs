@@ -1985,6 +1985,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let value = self.value(value)?.into_struct_value();
                 self.builder.build_extract_value(value, 0, "")?
             }
+            Expression::Collected(shape, value) => self.collected(shape, value)?,
             Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
             Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
