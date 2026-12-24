@@ -1,5 +1,7 @@
 //! Runs the middle form in the interpreter, on the programs a package's PHP gives.
 
+#![allow(clippy::panic_in_result_fn)]
+
 use mago_native::mir::Expression;
 use mago_native::mir::Function;
 use mago_native::mir::FunctionId;
@@ -85,7 +87,7 @@ class Integer
 
 #[test]
 fn a_package_s_function_over_a_php_array_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let package = br"<?php
+    let package = b"<?php
 
 class Distribution
 {
@@ -133,7 +135,7 @@ class Driver
 
 #[test]
 fn a_package_s_function_over_values_of_any_type_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 class Sums
 {
@@ -161,7 +163,7 @@ class Sums
 
 #[test]
 fn a_count_of_values_in_an_array_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 class Tally
 {
