@@ -12,7 +12,9 @@ use sharp_runtime::array;
 use sharp_runtime::base64;
 use sharp_runtime::bcmath;
 use sharp_runtime::clock;
+use sharp_runtime::csv;
 use sharp_runtime::date;
+use sharp_runtime::file;
 use sharp_runtime::file;
 use sharp_runtime::filter;
 use sharp_runtime::format;
@@ -76,7 +78,27 @@ fn date_cases() {
     }
 }
 
+/// A short and a long record and path.
+fn text_cases() {
+    let record = "name,\"Hello, PHP#\",42".to_owned();
+    let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
+    for (size, record, path) in [
+        ("short", record.clone(), "/srv/app/report.tar.gz".to_owned()),
+        ("long", [record.as_str(); 100].join(","), path),
+    ] {
+        answered!(
+            "str_getcsv",
+            size,
+            |v| joined(&v.into_iter().flatten().collect::<Vec<_>>()),
+            csv::str_getcsv(black_box(record.as_bytes()), b',', b'"', None)
+        );
+        answered!("pathinfo", size, |v| v.to_vec(), file::pathinfo_extension(black_box(path.as_bytes())));
+        answered!("is_dir", size, |v| flag(v).to_vec(), file::is_dir(black_box(path.as_bytes())));
+    }
+}
+
 fn main() {
+    text_cases();
     date_cases();
     json_cases();
     let long = measure::long();
