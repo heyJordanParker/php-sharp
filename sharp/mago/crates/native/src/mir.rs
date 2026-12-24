@@ -42,6 +42,8 @@ pub struct Function {
     pub locals: Vec<Type>,
     /// What the function returns, or `None` for a `void` one.
     pub returns: Option<Type>,
+    /// Whether a call runs nothing and gives an `Async` of what the body returns.
+    pub asynchronous: bool,
     pub body: Vec<Statement>,
 }
 
@@ -65,6 +67,8 @@ pub enum Type {
     /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
     /// object whose one slot runs it, on the object itself and then the arguments.
     Function(u32),
+    /// A counted reference to an `Async`, a call that has not run yet or that ran once.
+    Async,
     /// An `int?`, held with whether it is there. A counted `T?` is its own type, and null is no object.
     MaybeInt,
     MaybeFloat,
@@ -86,7 +90,7 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_))
+        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async)
     }
 
     /// The type of a `T?` of the type.
@@ -112,7 +116,9 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) => Element::Counted,
+            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => {
+                Element::Counted
+            }
         }
     }
 }
@@ -291,6 +297,9 @@ pub enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Conditional(Box<Expression>, Box<Expression>, Box<Expression>),
     Call(FunctionId, Vec<Expression>),
+    /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
+    /// `InvalidOperationException` for one that has run.
+    Await(Box<Expression>, Option<Type>),
     /// A new exception of the type, with its message.
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.
