@@ -121,6 +121,7 @@ pub fn lower(
         named: HashSet::default(),
         runs_text: false,
         foreign: HashSet::default(),
+        caught: Vec::new(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -341,6 +342,8 @@ struct Front<'program> {
     runs_text: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
+    /// The classes each `catch` of a script names, which its types count.
+    caught: Vec<Vec<u8>>,
 }
 
 /// The locals of the function being written.
@@ -1578,6 +1581,9 @@ impl<'program> Front<'program> {
     }
 
     fn attempt(&mut self, body: &mut Body, attempt: &Try<'_>) -> Result<mir::Statement, Unsupported> {
+        if self.script {
+            return self.script_attempt(body, attempt);
+        }
         let before = body.set.clone();
         let tried = self.statements(body, attempt.block.statements.as_slice())?;
         // What every way out that goes on has set.
