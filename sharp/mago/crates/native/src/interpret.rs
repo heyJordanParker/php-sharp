@@ -102,7 +102,8 @@ impl Prepared {
                 (*register, value.unwrap_or_else(unset))
             })
             .collect();
-        let returned = execute(&self.written, self.main, Vec::new(), &mut held, class, output).map_err(Fault::message);
+        let returned = execute(&self.written, self.main, Vec::new(), &mut held, (class, &this), output);
+        let returned = returned.map_err(Fault::message);
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             if name == b"this" {
                 continue;
@@ -136,7 +137,7 @@ impl Prepared {
     ///
     /// Returns what ended the program early.
     pub fn call(&self, function: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, String> {
-        execute(&self.written, function, arguments, &mut [], &[], output).map_err(Fault::message)
+        execute(&self.written, function, arguments, &mut [], (&[], &Mixed::Null), output).map_err(Fault::message)
     }
 
     /// Runs the instructions, and gives what the main function returns.
@@ -550,6 +551,10 @@ enum By {
     /// A method of the object, the first value.
     Object,
     New,
+    /// A method `self::`, `static::` or `parent::` names.
+    Scoped,
+    /// The name `self::class` and the like give.
+    ClassName,
 }
 
 struct Code {
@@ -628,7 +633,8 @@ fn execute(
     main: usize,
     arguments: Vec<Mixed>,
     scope: &mut [(Register, Mixed)],
-    class: &[u8],
+    // The class and the object of the code that runs a text.
+    runs: (&[u8], &Mixed),
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let code = written.functions.get(main).ok_or(Fault::Form)?;
@@ -636,7 +642,7 @@ fn execute(
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let returned = run_frames(written, main, arguments, &mut values, class, output);
+    let returned = run_frames(written, main, arguments, &mut values, runs, output);
     for (register, value) in scope {
         *value =
             values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
@@ -650,8 +656,8 @@ fn run_frames(
     main: usize,
     arguments: Vec<Mixed>,
     values: &mut Vec<Mixed>,
-    // The class the first function's code is in, when it is a text a method runs.
-    class: &[u8],
+    // The class the first function's code is in, when it is a text a method runs, and that method's object.
+    (class, this): (&[u8], &Mixed),
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let mut function = main;
@@ -864,11 +870,33 @@ fn run_frames(
                     let given = v[first as usize..][..count as usize].to_vec();
                     let texts = &written.texts[name as usize..];
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
+                    // `self`, `static` and `parent` name a class by the code that runs.
+                    let scoped = |word: &[u8], this: &Mixed| {
+                        let named = match word {
+                            b"self" => from.to_vec(),
+                            b"static" => names::class_of(this, from),
+                            b"parent" => names::parent_of(from),
+                            _ => word.to_vec(),
+                        };
+
+                        (!named.is_empty()).then_some(named)
+                    };
                     let returned = match (by, texts) {
+                        (By::Scoped, [word, held, ..]) => match scoped(word, this) {
+                            Some(class) => names::invoke_scoped(&class, held, this.clone(), given, from),
+                            None => names::no_scope(word),
+                        },
+                        (By::ClassName, [word, ..]) => match scoped(word, this) {
+                            Some(class) => Mixed::String(Text::new(names::written(&class))),
+                            None => names::no_scope(word),
+                        },
+                        (By::New, [class, ..]) => match scoped(class, this) {
+                            Some(class) => names::invoke_new(&class, given),
+                            None => names::no_scope(class),
+                        },
                         (By::Static, [class, held, ..]) => names::invoke_static(class, held, given, from),
                         (By::Function, [held, ..]) => names::invoke_function(held, given),
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
-                        (By::New, [class, ..]) => names::invoke_new(class, given),
                         _ => return Err(Fault::Form),
                     };
                     if throw::throwing() {
