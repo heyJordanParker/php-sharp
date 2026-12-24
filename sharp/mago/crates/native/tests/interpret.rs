@@ -257,15 +257,48 @@ return $last * 2;
     Ok(())
 }
 
-/// Built with LLVM too, a compiled program calls the interpreter, which `SHARP_EVAL_ARCHIVE` names the static library of.
+/// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
-#[test]
-fn compiled_php_runs_the_text_it_evals() -> Result<(), Box<dyn std::error::Error>> {
+fn printing(call: Expression) -> Function {
+    Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        body: vec![Statement::WriteLine(vec![Part::Int(call)]), Statement::Return(Some(Expression::Int(0)))],
+    }
+}
+
+/// Builds the program with the interpreter's library, runs it, and gives what it printed.
+#[cfg(feature = "llvm")]
+fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     use std::path::PathBuf;
     use std::process::Command;
 
     use mago_native::link::System;
 
+    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let folder = tempfile::tempdir()?;
+    let object = folder.path().join("program.o");
+    let executable = folder.path().join("program");
+
+    mago_native::llvm::write_object(program, &object)?;
+    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
+
+    let output = mago_database::process::output(&mut Command::new(&executable))?;
+    if !output.status.success() {
+        return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr)).into());
+    }
+
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// Built with LLVM too, a compiled program calls the interpreter, which `SHARP_EVAL_ARCHIVE` names the static library of.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_text_it_evals() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
 class Made
@@ -285,11 +318,7 @@ class Made
     }
 }
 ";
-    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
-    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
     let folder = tempfile::tempdir()?;
-    let object = folder.path().join("program.o");
-    let executable = folder.path().join("program");
     // Written after the build would be: the program reads it when it runs.
     let view = folder.path().join("view.php");
     std::fs::write(
@@ -298,23 +327,12 @@ class Made
     )?;
     let path = view.as_os_str().as_encoded_bytes().to_vec();
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
-    let main = Function {
-        name: b"App\\Commands::main".to_vec(),
-        parameters: 0,
-        locals: Vec::new(),
-        returns: Some(Type::Int),
-        asynchronous: false,
-        body: vec![Statement::WriteLine(vec![Part::Int(call)]), Statement::Return(Some(Expression::Int(0)))],
-    };
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
-    functions.insert(0, main);
-
-    mago_native::llvm::write_object(&Program { classes, functions, main: FunctionId(0) }, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
-    let output = mago_database::process::output(&mut Command::new(&executable))?;
+    functions.insert(0, printing(call));
 
     let view = "<ul>\n<li>0</li>\n<li>1</li>\n</ul>\n";
-    assert_eq!(String::from_utf8(output.stdout)?, format!("{view}42\n9\n"));
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, format!("{view}42\n9\n"));
 
     Ok(())
 }
@@ -386,6 +404,47 @@ fn a_text_calls_a_function_another_text_declares() -> Result<(), Box<dyn std::er
     let returned = mago_native::eval::run(b"return thrice(14);", &mut output)?;
 
     assert!(matches!(returned, sharp_runtime::mixed::Mixed::Int(42)));
+
+    Ok(())
+}
+
+/// A method called on a value of no known class finds it in the table the compiled program fills.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_calls_a_method_of_a_value_of_any_type() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+namespace App;
+
+class Made
+{
+    public function __construct(private int $n)
+    {
+    }
+
+    public function label(int $by): int
+    {
+        return $this->n * $by;
+    }
+
+    public static function named(mixed $one): int
+    {
+        return (int) $one->label(6);
+    }
+
+    public static function run(int $n): int
+    {
+        (new Made($n))->label(1);
+        return self::named(new Made($n));
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "42\n");
 
     Ok(())
 }
