@@ -113,7 +113,7 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     let graph = ReferenceGraph::new(codebase, parts);
     // Each class is walked on its own, and every build walks them all, so the walks share the threads. A class's
     // tests stand in one file, so they share its services.
-    let each: Vec<(TestHash, Vec<Issue>)> = classes
+    let each: Vec<(Option<TestHash>, Vec<Issue>)> = classes
         .into_par_iter()
         .flat_map_iter(|class| {
             let services = TestServices::new(codebase, Some(class.span.file_id));
@@ -128,14 +128,20 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
                         .iter()
                         .find(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE))?;
 
-                    Some(test_of(graph, &services, class, *method, metadata, !test.arguments.is_empty()))
+                    let (test, refusals) =
+                        test_of(graph, &services, class, *method, metadata, !test.arguments.is_empty());
+                    // The runner calls public methods alone, and a test that reaches what it can't get is refused
+                    // whether it runs or not.
+                    let runs = metadata.method_metadata.as_ref().is_some_and(|method| method.visibility.is_public());
+
+                    Some((runs.then_some(test), refusals))
                 })
                 .collect::<Vec<_>>()
         })
         .collect();
     let mut walked = Walked::default();
     for (test, refusals) in each {
-        walked.tests.push(test);
+        walked.tests.extend(test);
         walked.refusals.extend(refusals);
     }
     walked.tests.sort_by(|left, right| left.name.cmp(&right.name));
