@@ -2248,5 +2248,266 @@ mint! mint!
 OUTPUT
 echo "The native program's indexers ran as expected."
 
+# Methods with `yield`: a loop resumes them, a release runs their `finally` blocks, and a class is an `Iterable`.
+cd "$project"
+"$sharp" new console yield-app
+cd yield-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.partly(1);
+        this.console.writeLine("returned");
+        this.partly(2);
+        this.console.writeLine("returned");
+        this.unread();
+        this.console.writeLine("unread");
+        for (const number of this.numbers()) {
+            break;
+        }
+        this.console.writeLine("left");
+        try {
+            for (const number of this.numbers()) {
+                throw new InvalidOperationException(`stop at ${number}`);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        const failing = this.failing();
+        this.console.writeLine("called");
+        try {
+            for (const word of failing) {
+                this.console.writeLine(word);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        for (const word of this.depths(2)) {
+            this.console.writeLine(word);
+        }
+        const bag = new Bag();
+        for (const word of bag) {
+            this.console.writeLine(word);
+        }
+        for (const square of new Squares()) {
+            this.console.writeLine(`${square}`);
+        }
+        this.join(bag);
+        this.join(["x", "y"]);
+    }
+
+    private Iterable<int> numbers()
+    {
+        try {
+            try {
+                yield 1;
+                yield 2;
+                yield 3;
+            } finally {
+                this.console.writeLine("inner");
+            }
+        } finally {
+            this.console.writeLine("outer");
+        }
+    }
+
+    private void partly(int stop)
+    {
+        const held = this.numbers();
+        this.loop(held, "a", stop);
+        this.loop(held, "b", 0);
+        this.loop(held, "c", 0);
+    }
+
+    private void loop(Iterable<int> held, string name, int stop)
+    {
+        try {
+            for (const number of held) {
+                this.console.writeLine(`${name} ${number}`);
+                if (number == stop) {
+                    break;
+                }
+            }
+            this.console.writeLine(`after ${name}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} refused`);
+        }
+    }
+
+    private void unread()
+    {
+        const held = this.numbers();
+    }
+
+    private Iterable<string> failing()
+    {
+        yield "one";
+        throw new InvalidOperationException("the body failed");
+    }
+
+    private Iterable<string> depths(int depth)
+    {
+        if (depth > 0) {
+            yield ...this.depths(depth - 1);
+        }
+        yield `depth ${depth}`;
+    }
+
+    private void join(Iterable<string> words)
+    {
+        string joined = "";
+        for (const word of words) {
+            joined += word;
+        }
+        this.console.writeLine(joined);
+    }
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal class Bag : Iterable<string>
+{
+    private List<string> words = ["tea", "jam"];
+
+    public Iterable<string> elements() => this.words;
+}
+SHARP
+cat > app/Squares.sharp <<'SHARP'
+namespace App;
+
+internal class Squares : Iterable<int>
+{
+    public Iterable<int> elements()
+    {
+        for (int i = 1; i <= 3; i++) {
+            yield i * i;
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/yielding" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/yielding" > yielding.out
+diff - yielding.out <<'OUTPUT'
+a 1
+after a
+b 1
+b 2
+b 3
+inner
+outer
+after b
+c refused
+returned
+a 1
+a 2
+after a
+b refused
+c refused
+inner
+outer
+returned
+unread
+inner
+outer
+left
+inner
+outer
+stop at 1
+called
+one
+the body failed
+depth 0
+depth 1
+depth 2
+tea
+jam
+1
+4
+9
+teajam
+xy
+OUTPUT
+echo "The native program's yields ran as expected."
+
+# A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.
+cd "$project"
+for count in 200000 600000; do
+  "$sharp" new console "paused-$count"
+  cd "paused-$count"
+  cat > app/Commands.sharp <<SHARP
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        int held = 0;
+        for (int i = 0; i < $count; i++) {
+            const holder = new Holder(i);
+            held += holder.size();
+        }
+        this.console.writeLine(\`\${held} held\`);
+    }
+}
+SHARP
+  cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Iterable<string> rest;
+
+    public Holder(int number)
+    {
+        this.rest = this.lines(number);
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    public int size() => 1;
+
+    private Iterable<string> lines(int number)
+    {
+        const kept = `a line that the paused method keeps, ${number}`;
+        yield kept;
+        yield kept;
+    }
+}
+SHARP
+  "$sharp" debug native "$project/paused" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+  memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "paused.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/paused")"
+  diff - paused.out <<<"$count held"
+  if ((memory > 32)); then
+    echo "The native program's $count paused methods in cycles held $memory MB." >&2
+    exit 1
+  fi
+  echo "The native program's $count paused methods in cycles held $memory MB."
+  cd "$project"
+done
+echo "The native program's paused methods ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

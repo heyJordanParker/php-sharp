@@ -53,6 +53,9 @@ pub struct Function {
     pub returns: Option<Type>,
     /// Whether a call runs nothing and gives an `Async` of what the body returns.
     pub asynchronous: bool,
+    /// The type of the values a method with `yield` gives. A call of one runs nothing, and gives an `Async` of its
+    /// paused body, which [`Statement::Start`] and [`Statement::Resume`] run from one `yield` to the next.
+    pub yields: Option<Type>,
     pub body: Vec<Statement>,
 }
 
@@ -161,6 +164,12 @@ impl Type {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
+    /// Gives the value to the loop that reads this body, and stops the body until the loop asks for the next one.
+    Yield(Expression),
+    /// Brings the paused body the local holds to its first value, and throws where it can't be read from the start.
+    Start(Local),
+    /// Runs the paused body the local holds to its next value, or to its end.
+    Resume(Local),
     Set(Local, Expression),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
@@ -344,6 +353,10 @@ pub enum Expression {
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
+    /// Whether the paused body the local holds stands at a value.
+    Valid(Local),
+    /// The value of the type the paused body the local holds stands at.
+    Current(Local, Type),
     /// A new exception of the type, with its message.
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.

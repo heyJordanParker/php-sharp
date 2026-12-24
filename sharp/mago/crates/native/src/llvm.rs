@@ -27,6 +27,7 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::types::FunctionType;
 use inkwell::types::StructType;
 use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
@@ -271,10 +272,11 @@ fn emit<'context>(
             let name = String::from_utf8_lossy(&function.name);
             let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                 function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let returns = if function.asynchronous { Some(Type::Async) } else { function.returns };
+            let stops = function.asynchronous || function.yields.is_some();
+            let returns = if stops { Some(Type::Async) } else { function.returns };
             let signature = signature(context, returns, &parameters);
             let declared = module.add_function(&name, signature, Some(Linkage::Internal));
-            if function.asynchronous {
+            if stops {
                 coroutine::mark(context, declared);
             }
 
@@ -328,6 +330,7 @@ fn emit<'context>(
             declared: &program.classes,
             objects: Vec::new(),
             locals: Vec::new(),
+            kinds: Vec::new(),
             scopes: Vec::new(),
             kept: Vec::new(),
             site: None,
@@ -708,9 +711,11 @@ struct Writer<'context, 'program, 'body> {
     counting: &'program Counting<'context, 'program>,
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
-    /// The locals that hold an object, which each return releases.
-    objects: Vec<PointerValue<'context>>,
+    /// The locals that hold an object, with the type of each, which each return releases.
+    objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
+    /// The type of the value each local holds.
+    kinds: Vec<BasicTypeEnum<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
@@ -730,9 +735,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
+        // paused.
+        let generator = match function.yields {
+            Some(gives) => Some(self.generator(gives, &function.locals)?),
+            None => None,
+        };
         let mut given = Vec::new();
         for (index, kind) in function.locals.iter().enumerate() {
-            let local = self.builder.build_alloca(value_type(self.context, *kind), "local")?;
+            let local = match generator {
+                Some(frame) => self.kept_local(frame, index)?,
+                None => self.builder.build_alloca(value_type(self.context, *kind), "local")?,
+            };
             let parameter = self.function.get_nth_param(u32::try_from(index).unwrap_or(u32::MAX));
             if let Some(parameter) = parameter {
                 given.push((local, parameter));
@@ -742,9 +756,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let nothing = value_type(self.context, *kind).const_zero();
                     self.builder.build_store(local, nothing)?;
                 }
-                self.objects.push(local);
+                self.objects.push((local, value_type(self.context, *kind)));
             }
             self.locals.push(local);
+            self.kinds.push(value_type(self.context, *kind));
         }
         for (local, parameter) in given {
             self.builder.build_store(local, parameter)?;
@@ -764,6 +779,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let frame = self.coroutine(function.returns, &kinds)?;
             self.coroutine = Some(frame);
             self.wait_to_run(frame, &given)?;
+        }
+        if let Some(frame) = generator {
+            self.coroutine = Some(frame);
+            self.wait_to_be_read(frame)?;
         }
         self.end_if_timed_out()?;
         let goes_on = self.statements(&function.body)?;
@@ -848,6 +867,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
+            Statement::Yield(value) => self.yielded(value)?,
+            Statement::Start(local) => self.start_reading(*local)?,
+            Statement::Resume(local) => self.resume(*local)?,
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;
@@ -2027,6 +2049,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held
             }
             Expression::Await(operand, gives) => return self.awaited(operand, *gives),
+            Expression::Valid(local) => self.valid(*local)?,
+            Expression::Current(local, kind) => self.current_value(*local, *kind)?,
             Expression::Exception(kind, message) => {
                 let message = self.value(message)?.into_pointer_value();
                 self.thrown(*kind, message)?.into()
@@ -2267,12 +2291,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release_locals(&self) -> Result<(), Failure> {
-        for local in &self.objects {
-            let kind: BasicTypeEnum<'context> = local
-                .as_instruction()
-                .and_then(|alloca| alloca.get_allocated_type().ok())
-                .ok_or(Failure::new("a local is no alloca"))?;
-            let held = self.builder.build_load(kind, *local, "")?;
+        let paused = self.coroutine.is_some_and(|frame| frame.generates());
+        for (local, kind) in &self.objects {
+            let held = self.builder.build_load(*kind, *local, "")?;
+            // The collector reads and writes a paused body's locals, so each is read from its slot again, and emptied
+            // before its object is let go.
+            if paused {
+                if let Some(load) = held.as_instruction_value() {
+                    load.set_volatile(true).map_err(|_| Failure::new("a local is read by other than a load"))?;
+                }
+                self.builder.build_store(*local, kind.const_zero())?;
+            }
             self.release(held)?;
         }
 
@@ -2410,13 +2439,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.locals[local];
-        let kind: BasicTypeEnum<'context> = pointer
-            .as_instruction()
-            .and_then(|alloca| alloca.get_allocated_type().ok())
-            .ok_or(Failure::new("a local is no alloca"))?;
-
-        Ok(self.builder.build_load(kind, pointer, "")?)
+        Ok(self.builder.build_load(self.kinds[local], self.locals[local], "")?)
     }
 
     /// `&&` when `and` holds, or else `||`: the right side runs only when the left one doesn't decide.
