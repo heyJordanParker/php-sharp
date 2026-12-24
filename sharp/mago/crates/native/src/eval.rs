@@ -291,9 +291,8 @@ pub unsafe extern "C" fn sharp_require(
 
 fn included_in(path: &[u8], once: bool, scope: *mut Words, this: Mixed) -> Option<Mixed> {
     let path = Path::new(OsStr::from_bytes(path));
-    let returned = run_with(scope, |scope| {
-        included(path, once, |prepared| prepared.evaluate_in(scope, this, &mut Console))
-    });
+    let returned =
+        run_with(scope, |scope| included(path, once, |prepared| prepared.evaluate_in(scope, this, &mut Console)));
 
     returned.unwrap_or_else(|error| panic!("{error}"))
 }
