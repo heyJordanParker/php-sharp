@@ -40,7 +40,9 @@ public class RealEffectTests
     [Test]
     public async void aTestModuleBindsTheRealEffects()
     {
-        const web = await this.projects.create("real-server", ["app/Web.sharp": `namespace App;
+        const web =
+            await this.projects.create("real-server", [
+                "app/Web.sharp": `namespace App;
 
 import Sharp.Net.HttpContext;
 
@@ -51,7 +53,8 @@ public class Web
         context.response.write("answered");
     }
 }
-`]);
+`,
+            ]);
         const url = this.server.url(2);
         const running = web.start(["run", "--urls", url]);
         Expect.that(await this.server.body(`${url}/`, "answered") == "answered");
@@ -62,7 +65,8 @@ public class Web
 
         // The note table is this run's own, since runs may share a database server.
         const table = `notes_${this.process.id()}`;
-        const rows = `await this.real.execute("DROP TABLE IF EXISTS ${table}");
+        const rows =
+            `await this.real.execute("DROP TABLE IF EXISTS ${table}");
         await this.real.execute("CREATE TABLE ${table} (body TEXT)");
         await this.real.execute("INSERT INTO ${table} (body) VALUES (?)", ["kept"]);
         Expect.that(await this.real.scalar("SELECT body FROM ${table}") == "kept");
@@ -73,7 +77,13 @@ public class Web
         // A database server, where the environment names one as `connection|user|password`.
         const postgres = this.environment.variable("SHARP_TEST_POSTGRES");
         if (postgres != null) {
-            await this.databaseTest(hello, "PostgresTests", "SystemPostgresDatabase", RealEffectTests.arguments(postgres), rows);
+            await this.databaseTest(
+                hello,
+                "PostgresTests",
+                "SystemPostgresDatabase",
+                RealEffectTests.arguments(postgres),
+                rows,
+            );
             tests++;
         }
         const mysql = this.environment.variable("SHARP_TEST_MYSQL");
@@ -83,10 +93,26 @@ public class Web
         }
 
         const note = scratch.path("note.txt");
-        await this.realTest(hello, "FilesTests", "Sharp.IO", "SystemFiles", "Files", "SystemFiles", `await this.real.write("${note}", "kept");
-        Expect.that(await this.real.read("${note}") == "kept");`);
-        await this.realTest(hello, "HttpTests", "Sharp.Net", "SystemHttp", "Http", "SystemHttp", `const response = await this.real.get("${url}/");
-        Expect.that(response.body.toText() == "answered");`);
+        await this.realTest(
+            hello,
+            "FilesTests",
+            "Sharp.IO",
+            "SystemFiles",
+            "Files",
+            "SystemFiles",
+            `await this.real.write("${note}", "kept");
+        Expect.that(await this.real.read("${note}") == "kept");`,
+        );
+        await this.realTest(
+            hello,
+            "HttpTests",
+            "Sharp.Net",
+            "SystemHttp",
+            "Http",
+            "SystemHttp",
+            `const response = await this.real.get("${url}/");
+        Expect.that(response.body.toText() == "answered");`,
+        );
 
         const result = await hello.sharp(["test"]);
 
@@ -118,7 +144,9 @@ public class Web
         string bound,
         string body,
     ) {
-        await project.write(`tests/${name}.sharp`, `namespace Tests;
+        await project.write(
+            `tests/${name}.sharp`,
+            `namespace Tests;
 
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
@@ -140,6 +168,7 @@ public class ${name}
         ${body}
     }
 }
-`);
+`,
+        );
     }
 }
