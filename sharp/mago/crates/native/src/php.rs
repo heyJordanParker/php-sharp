@@ -1816,6 +1816,23 @@ impl<'program> Front<'program> {
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::Binary(binary) => self.binary(body, binary),
+            Expression::Conditional(ternary) => {
+                let Some(then) = ternary.then else {
+                    return self.refuse(expression, "A `?:` with no middle");
+                };
+                let condition = self.truth(body, ternary.condition)?;
+                let (mut then, left) = self.value(body, then)?;
+                let (mut otherwise, right) = self.value(body, ternary.r#else)?;
+                // Two branches of different types, or objects of any two classes, give a value of any type.
+                let mut kind = left;
+                if left != right || left == Type::Object {
+                    then = boxed(left, then);
+                    otherwise = boxed(right, otherwise);
+                    kind = Type::Mixed;
+                }
+
+                Ok((mir::Expression::Conditional(Box::new(condition), Box::new(then), Box::new(otherwise)), kind))
+            }
             Expression::Call(Call::Function(call)) => self.function_call(body, expression, call),
             Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => match self.call(body, expression)? {
                 (call, Some(kind)) => Ok((call, kind.0)),
