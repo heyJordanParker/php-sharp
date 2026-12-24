@@ -8,11 +8,20 @@ use std::process::ExitCode;
 use clap::ColorChoice;
 use clap::Parser;
 
+use mago_allocator::LocalArena;
+use mago_database::Database;
+use mago_database::DatabaseReader;
 use mago_database::file::File;
+use mago_database::file::FileType;
+use mago_names::binding::Binding;
+use mago_names::resolver::NameResolver;
 use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Node;
+use mago_syntax::parser::parse_file;
 
 use crate::commands::analyze::decode_prelude;
 use crate::commands::analyze::server_settings;
@@ -44,10 +53,13 @@ pub struct NativeCommand {
 impl NativeCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
-        let database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
+        let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
+        compile_library(&mut database);
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
-        let sources = |file: &File| file.name.starts_with(b"app/");
+        let sources = |file: &File| {
+            file.name.starts_with(b"app/") || file.is_standard_library && file.file_type == FileType::Host
+        };
         let mut declared = Vec::new();
         for file in server.checked_programs(sources, front::declare)? {
             match file {
@@ -101,6 +113,49 @@ impl NativeCommand {
         let linked = written.and_then(|()| mago_native::link::link(&object, &self.runtime, &system, &self.executable));
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
+    }
+}
+
+/// Makes each file of the standard library whose class the app calls a static method of a source file, so it compiles
+/// into the program as the app's own do.
+fn compile_library(database: &mut Database<'_>) {
+    let mut called = BTreeSet::new();
+    for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        let names = NameResolver::new(&arena).resolve(program);
+        let classes = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) => match call.object {
+                Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
+                    Some(names.get(&class.name).to_ascii_lowercase())
+                }
+                _ => None,
+            },
+            _ => None,
+        });
+        called.extend(classes);
+    }
+    // A library class's file sits at its name under the library's folder.
+    let paths: Vec<Vec<u8>> = called
+        .iter()
+        .filter(|class| class.starts_with(b"sharp\\"))
+        .map(|class| {
+            let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
+
+            [b"/".as_slice(), &path, b".sharp"].concat()
+        })
+        .collect();
+    let library: Vec<File> = database
+        .files()
+        .filter(|file| file.is_standard_library)
+        .filter(|file| {
+            let name = file.name.to_ascii_lowercase();
+            paths.iter().any(|path| name.ends_with(path))
+        })
+        .map(|file| File { file_type: FileType::Host, ..(*file).clone() })
+        .collect();
+    for file in library {
+        database.add(file);
     }
 }
 
