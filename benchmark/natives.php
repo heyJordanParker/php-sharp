@@ -178,3 +178,12 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
 foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {
     run('gmdate', $size, 'gmdate($format, 1798113600)', ['format' => $format], $same);
 }
+
+$record = 'name,"Hello, PHP#",42';
+$paths = ['short' => '/srv/app/report.tar.gz', 'long' => '/srv/' . str_repeat('folder/', 100) . 'app/report.tar.gz'];
+foreach (['short' => $record, 'long' => implode(',', array_fill(0, 100, $record))] as $size => $line) {
+    $given = ['line' => $line, 'path' => $paths[$size]];
+    run('str_getcsv', $size, 'str_getcsv($line, ",", "\"", "")', $given, $joined);
+    run('pathinfo', $size, 'pathinfo($path, PATHINFO_EXTENSION)', $given, $same);
+    run('is_dir', $size, 'is_dir($path)', $given, $flag);
+}

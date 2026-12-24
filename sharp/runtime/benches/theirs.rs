@@ -194,7 +194,33 @@ fn date_cases() {
     }
 }
 
+fn text_cases() {
+    let record = "name,\"Hello, PHP#\",42".to_owned();
+    let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
+    for (size, record, path) in [
+        ("short", record.clone(), "/srv/app/report.tar.gz".to_owned()),
+        ("long", [record.as_str(); 100].join(","), path),
+    ] {
+        answered!("str_getcsv", size, |v| v, {
+            let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(black_box(record.as_bytes()));
+            let mut row = csv::ByteRecord::new();
+            let read = reader.read_byte_record(&mut row);
+            read.map(|_| joined(&row.iter().collect::<Vec<_>>())).unwrap_or_default()
+        });
+        answered!(
+            "pathinfo",
+            size,
+            |v| v.to_vec(),
+            std::path::Path::new(black_box(&path))
+                .extension()
+                .map_or(&b""[..], |extension| extension.as_encoded_bytes())
+        );
+        answered!("is_dir", size, |v| flag(v).to_vec(), std::path::Path::new(black_box(&path)).is_dir());
+    }
+}
+
 fn main() {
+    text_cases();
     date_cases();
     json_cases();
     let long = measure::long();
