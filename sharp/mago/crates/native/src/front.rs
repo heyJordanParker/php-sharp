@@ -65,6 +65,7 @@ use mago_syntax::cst::Pattern;
 use mago_syntax::cst::PatternMatch;
 use mago_syntax::cst::PatternMatchArm;
 use mago_syntax::cst::PatternMatchArmBody;
+use mago_syntax::cst::PositionalArgument;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::PropertyHookBody;
@@ -4411,14 +4412,15 @@ impl<'program> Front<'program, '_> {
         node: impl HasSpan,
     ) -> Result<mir::Expression, Unsupported> {
         let mut message = None;
-        for argument in arguments.arguments.iter() {
-            let Argument::Positional(argument) = argument else {
-                return self.refuse(&node, "A named argument of an exception");
+        for (written, argument) in arguments.arguments.iter().enumerate() {
+            let (parameter, value) = match argument {
+                Argument::Positional(argument) => (Some(written), argument.value),
+                Argument::Named(argument) => (self.checked.types().named_parameter(argument), argument.value),
             };
-            if let Some(before) = message.replace(argument.value)
-                && !matches!(before.unparenthesized(), Expression::Literal(_))
-            {
-                return self.refuse(before, "A parameter's name that is no literal");
+            if parameter == Some(arguments.arguments.len() - 1) {
+                message = Some(value);
+            } else if !matches!(value.unparenthesized(), Expression::Literal(_)) {
+                return self.refuse(value, "A parameter's name that is no literal");
             }
         }
         let Some(message) = message else {
@@ -5804,14 +5806,8 @@ impl<'program> Front<'program, '_> {
         if let Some(object) = object
             && let Some((key, value)) = self.table_of(body, object)?
         {
-            let values: Vec<&Argument<'_>> = arguments.arguments.iter().collect();
-            let positional = values.iter().map(|argument| match argument {
-                Argument::Positional(argument) => Some(argument.value),
-                _ => None,
-            });
-            let Some(values) = positional.collect::<Option<Vec<_>>>() else {
-                return self.refuse(expression, "A named argument of a method of a `Map` or a `Set`");
-            };
+            let (values, swapped) = self.in_parameter_order(expression, arguments)?;
+            let values: Vec<_> = values.into_iter().map(|argument| argument.value).collect();
             let member = matches!(
                 name.value,
                 b"count" | b"isEmpty" | b"isNotEmpty" | b"get" | b"set" | b"has" | b"keys" | b"values" | b"remove"
@@ -5833,7 +5829,9 @@ impl<'program> Front<'program, '_> {
                 return Ok(match (name.value, value, values.get(1)) {
                     (b"set", Some(value), Some(written)) => {
                         let written = self.expression_as(body, written, Some(value))?;
-                        mir::Expression::Put(place, held, Some(Box::new(written)), key)
+                        let (held, written) =
+                            if swapped { run_before(body, value, written, *held) } else { (*held, written) };
+                        mir::Expression::Put(place, Box::new(held), Some(Box::new(written)), key)
                     }
                     (b"add", None, None) => mir::Expression::Put(place, held, None, key),
                     (b"getOrPut", Some(value), Some(made)) if !value.is_maybe() => {
@@ -5957,7 +5955,8 @@ impl<'program> Front<'program, '_> {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
             });
-            let mut values = arguments.arguments.iter();
+            let (values, swapped) = self.in_parameter_order(expression, arguments)?;
+            let mut values = values.into_iter();
             let count = mir::Expression::Count;
             let zero = Box::new(mir::Expression::Int(0));
 
@@ -5970,7 +5969,7 @@ impl<'program> Front<'program, '_> {
                 (b"isNotEmpty", None, _) => {
                     mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(count(list)), zero)
                 }
-                (b"getOrNull", Some(Argument::Positional(index)), None) => {
+                (b"getOrNull", Some(index), None) => {
                     let index = Box::new(self.expression(body, index.value)?);
                     mir::Expression::Find(list, index, element)
                 }
@@ -6002,7 +6001,7 @@ impl<'program> Front<'program, '_> {
                     let empty = Box::new(is_empty(*list));
                     mir::Expression::Conditional(empty, Box::new(empty_list(element)), Box::new(removed))
                 }
-                (b"removeAt", Some(Argument::Positional(at)), None) => {
+                (b"removeAt", Some(at), None) => {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let held = body.temporary(Type::Int);
                     let at = self.expression_as(body, at.value, Some(Type::Int))?;
@@ -6021,12 +6020,13 @@ impl<'program> Front<'program, '_> {
                     let empty = Box::new(is_empty(*list));
                     mir::Expression::Conditional(empty, Box::new(empty_list(element)), Box::new(removed))
                 }
-                (b"insert", Some(Argument::Positional(at)), Some(Argument::Positional(value))) => {
+                (b"insert", Some(at), Some(value)) => {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let held = body.temporary(Type::Int);
                     let at = self.expression_as(body, at.value, Some(Type::Int))?;
-                    let past = outside(held, at, *list, mir::Binary::Greater);
                     let value = self.expression_as(body, value.value, Some(element))?;
+                    let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
+                    let past = outside(held, at, *list, mir::Binary::Greater);
                     let symbol = match element.element() {
                         mir::Element::Word => "sharp_list_insert_words",
                         mir::Element::Byte => "sharp_list_insert_bytes",
@@ -6045,7 +6045,7 @@ impl<'program> Front<'program, '_> {
                         Box::new(inserted),
                     )
                 }
-                (b"remove", Some(Argument::Positional(value)), None) => {
+                (b"remove", Some(value), None) => {
                     let symbol = match element {
                         Type::Int => "sharp_list_remove_int",
                         Type::Float => "sharp_list_remove_float",
@@ -6057,12 +6057,13 @@ impl<'program> Front<'program, '_> {
                     let value = self.expression_as(body, value.value, Some(element))?;
                     mir::Expression::Mutate(symbol, place, vec![value], Some(Type::Bool))
                 }
-                (b"set", Some(Argument::Positional(at)), Some(Argument::Positional(value))) => {
+                (b"set", Some(at), Some(value)) => {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let held = body.temporary(Type::Int);
                     let at = self.expression_as(body, at.value, Some(Type::Int))?;
-                    let past = outside(held, at, *list, mir::Binary::GreaterOrEqual);
                     let value = self.expression_as(body, value.value, Some(element))?;
+                    let (at, value) = if swapped { run_before(body, element, value, at) } else { (at, value) };
+                    let past = outside(held, at, *list, mir::Binary::GreaterOrEqual);
                     let symbol = match element.element() {
                         mir::Element::Word => "sharp_list_set_words",
                         mir::Element::Byte => "sharp_list_set_bytes",
@@ -6077,7 +6078,7 @@ impl<'program> Front<'program, '_> {
                         Box::new(replaced),
                     )
                 }
-                (b"removeAll", Some(Argument::Positional(argument)), None) => {
+                (b"removeAll", Some(argument), None) => {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let count = Box::new(mir::Expression::Count(list.clone()));
                     let kept = self.walked(body, expression, b"reject", *list, element, Some(argument.value))?;
@@ -6109,7 +6110,7 @@ impl<'program> Front<'program, '_> {
                     | b"flatMap"
                     | b"sortedWith"
                     | b"groupBy"),
-                    Some(Argument::Positional(argument)),
+                    Some(argument),
                     None,
                 ) => return self.walked(body, expression, walked, *list, element, Some(argument.value)),
                 (b"reversed", None, _) => {
@@ -6121,7 +6122,7 @@ impl<'program> Front<'program, '_> {
                     };
                     mir::Expression::Runtime(symbol, Type::List(element.element()), vec![*list])
                 }
-                (b"contains", Some(Argument::Positional(value)), None) => {
+                (b"contains", Some(value), None) => {
                     let symbol = match element {
                         Type::Int => "sharp_list_has_int",
                         Type::Float => "sharp_list_has_float",
@@ -6747,6 +6748,34 @@ impl<'program> Front<'program, '_> {
         Ok(joined.unwrap_or_else(|| mir::Expression::List(element.element(), Vec::new())))
     }
 
+    /// The arguments of a member of a collection in the order of its parameters, and whether a named one was written
+    /// before the one it follows there.
+    fn in_parameter_order<'arena>(
+        &self,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'arena>,
+    ) -> Result<(Vec<PositionalArgument<'arena>>, bool), Unsupported> {
+        let mut placed = Vec::with_capacity(arguments.arguments.len());
+        for (written, argument) in arguments.arguments.iter().enumerate() {
+            placed.push(match argument {
+                Argument::Positional(argument) => (written, argument.clone()),
+                Argument::Named(argument) => {
+                    let Some(parameter) = self.checked.types().named_parameter(argument) else {
+                        return self.refuse(expression, "A named argument that fills no parameter of its own");
+                    };
+                    (parameter, PositionalArgument { ellipsis: None, value: argument.value })
+                }
+            });
+        }
+        let swapped = !placed.is_sorted_by_key(|(parameter, _)| *parameter);
+        placed.sort_by_key(|(parameter, _)| *parameter);
+        if placed.iter().enumerate().any(|(index, (parameter, _))| index != *parameter) {
+            return self.refuse(expression, "A call that leaves arguments out");
+        }
+
+        Ok((placed.into_iter().map(|(_, argument)| argument).collect(), swapped))
+    }
+
     /// Refuses a project whose modules give `Console` anything but `SystemConsole`.
     fn system_console(&self, offset: u32) -> Result<(), Unsupported> {
         let console = self.codebase.class_key(word(CONSOLE.as_bytes()));
@@ -6800,6 +6829,19 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
     shape.insert(0, prefix);
 
     Some(shape)
+}
+
+/// `first` and `second`, where `second`, a `kind`, was written before `first` and so runs before it.
+fn run_before(
+    body: &mut Body<'_>,
+    kind: Type,
+    second: mir::Expression,
+    first: mir::Expression,
+) -> (mir::Expression, mir::Expression) {
+    let held = body.temporary(kind);
+    let run = mir::Expression::Assign(held, Box::new(second));
+
+    (mir::Expression::Then(Box::new(run), Box::new(first)), mir::Expression::Local(held))
 }
 
 /// A parameter's default value, as the source writes it.
