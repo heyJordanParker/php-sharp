@@ -1,4 +1,6 @@
-//! The front for a package's `.php`: a method, the methods it calls and the classes it uses, in the middle form. It trusts only the types PHP
+//! The front for a package's `.php`.
+//!
+//! It writes a method, the methods it calls and the classes it uses in the middle form, and trusts only the types PHP
 //! enforces, which are the declared ones and those of what is worked out from them.
 
 use std::rc::Rc;
@@ -670,7 +672,7 @@ impl<'program> Front<'program> {
 
     /// What `+=` and its like write: the current value with the operand, or with `.` for none.
     fn combined(
-        &mut self,
+        &self,
         node: &Expression<'_>,
         operator: Option<mir::Binary>,
         current: Value,
