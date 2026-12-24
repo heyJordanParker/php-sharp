@@ -1,8 +1,8 @@
 # The order desk, one app written whole in PHP#
 
-A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has three pages: sign-in, the list, and one order.
+A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has four pages: sign-in, the list, one order, and help.
 
-The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks. The pages in the browser, the components and the test are what the design adds.
+The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks and `isMine`, which only a mark names. The pages in the browser, the components and the test are what the design adds.
 
 ## The server
 
@@ -23,7 +23,7 @@ public class OrderDesk
 {
     public OrderDesk(private Database database, private CurrentStaff staff) {}
 
-    [Query(refreshOn: [typeof(OrdersChanged)])]
+    [Query(refreshOn: [typeof(OrdersChanged)], when: nameof(OrderDesk.isMine))]
     internal async List<Order> matching(string search)
     {
         const rows = await this.database.query(
@@ -34,7 +34,7 @@ public class OrderDesk
         return rows.map(row => Order.parse(row).unwrap());
     }
 
-    [Query(refreshOn: [typeof(OrdersChanged)])]
+    [Query(refreshOn: [typeof(OrdersChanged)], when: nameof(OrderDesk.isMine))]
     internal async Order? find(int id)
     {
         const rows = await this.database.query(
@@ -45,6 +45,9 @@ public class OrderDesk
         return rows.map(row => Order.parse(row).unwrap()).firstOrNull(order => true);
     }
 
+    // Whether a change concerns the visitor of an open page.
+    private async bool isMine(OrdersChanged changed) => changed.staff == await this.staff.name();
+
     [Command]
     internal async void add(NewOrder order)
     {
@@ -52,7 +55,7 @@ public class OrderDesk
             "insert into orders (staff, customer, amount, paid) values (?, ?, ?, 0)",
             [await this.staff.name(), order.customer.value, order.amount.value],
         );
-        await emit new OrdersChanged();
+        await emit new OrdersChanged(await this.staff.name());
     }
 
     [Command]
@@ -62,7 +65,7 @@ public class OrderDesk
             "update orders set paid = 1 where staff = ? and id = ?",
             [await this.staff.name(), id],
         );
-        await emit new OrdersChanged();
+        await emit new OrdersChanged(await this.staff.name());
     }
 }
 ```
@@ -71,7 +74,8 @@ public class OrderDesk
 // app/Orders/OrdersChanged.sharp
 namespace App.Orders;
 
-internal event OrdersChanged();
+// Whose orders changed.
+internal event OrdersChanged(string staff);
 ```
 
 ```csharp
@@ -103,6 +107,8 @@ public class CurrentStaff
 namespace App;
 
 import App.Orders.OrderDesk;
+import App.HelpPage;
+import App.HelpRoute;
 import App.Orders.OrderPage;
 import App.Orders.OrderPaths;
 import App.Orders.OrderRoute;
@@ -128,6 +134,7 @@ public class Web
             .group("/", this.staff.required, (Routes signedIn) => signedIn
                 .get(OrderPaths.orders, (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
                 .get(OrderPaths.order, (HttpContext c, OrderRoute route) => HttpResponse.html(new OrderPage(id: route.id)))
+                .get(new RoutePath<HelpRoute>("/help"), (HttpContext c, HelpRoute route) => HttpResponse.html(new HelpPage()))
                 .remote(this.desk));
     }
 }
@@ -231,7 +238,7 @@ public static class OrderPaths
 }
 ```
 
-`OrdersRoute`, `OrderRoute` and `SignInRoute` are the structs of the three addresses.
+`OrdersRoute`, `OrderRoute`, `HelpRoute` and `SignInRoute` are the structs of the four addresses.
 
 ## A page that stays as it is today
 
@@ -284,7 +291,7 @@ public class SignIn
 }
 ```
 
-## What both pages share
+## What the signed-in pages share
 
 ```csharp
 // app/Orders/Picked.sharp
@@ -309,12 +316,15 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
 @import App.Orders.OrderPaths;
 @import App.Orders.Picked;
 @import App.Components.Badge;
+@import App.Components.Button;
+@import App.Components.Icons.CircleHelp;
 <!doctype html>
 <html lang="en">
 <head><title>@this.title</title></head>
 <body class="mx-auto max-w-3xl p-6">
   <header class="flex justify-between">
-    <a href="/">Orders</a>
+    <Button variant="link" href="/">Orders</Button>
+    <Button variant="link" href="/help"><CircleHelp class="size-4" /> Help</Button>
     <Badge>@this.picked.ids.count() picked</Badge>
   </header>
   @this.content
@@ -466,20 +476,38 @@ A link from the list opens it with no reload. The layout stays, with its count.
 }
 ```
 
+## A page with nothing to click
+
+It opens without a reload too, because its layout runs in the browser. The count in the header stays, and only the text comes from the server.
+
+```sharphtml
+@* app/HelpPage.sharphtml *@
+<Layout title="Help">
+  <p>Pick the orders you pack today. The count stays until you close this tab.</p>
+</Layout>
+```
+
 ## A component the app owns
 
 `sharp add component button` writes this file. The developer changes it like any other.
 
 ```sharphtml
 @* app/Components/Button.sharphtml *@
-<button class=@`${this.look()} ${this.class}` @attributes>@this.content</button>
+@import Sharp.Net.Url;
+@if (this.href is Url link) {
+  <a href=@link class=@`${this.look()} ${this.class}` @attributes>@this.content</a>
+} else {
+  <button class=@`${this.look()} ${this.class}` @attributes>@this.content</button>
+}
 
 @code {
     [Parameter] public string variant { get; init; } = "default";
+    [Parameter] public Url? href { get; init; } = null;
     [Parameter] public string class { get; init; } = "";
     [Parameter] public Html content { get; init; }
 
     private string look() => match (this.variant) {
+        "link" => "h-9 px-4 py-2 text-sm text-primary underline-offset-4 hover:underline",
         "outline" => "h-9 rounded-md border px-4 py-2 text-sm",
         default => "h-9 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground",
     };
@@ -514,8 +542,11 @@ public class OrdersPageTests
         await page.button("Add").click();
         await page.field("Pick order 1").click();
         await page.button("Mark as paid").click();
-        await page.link("Ada").click();
+        await page.link("Help").click();
+        Expect.that(await page.text("1 picked").isVisible());
 
+        await page.link("Orders").click();
+        await page.link("Ada").click();
         Expect.that(await page.text("1200 cents, paid").isVisible());
         Expect.that(await page.text("1 picked").isVisible());
     }
