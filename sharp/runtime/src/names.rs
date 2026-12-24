@@ -119,6 +119,8 @@ struct Class {
     fields: Vec<Declaration>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
+    /// Whether the interpreter runs it, so its objects are no compiled ones.
+    interpreted: bool,
 }
 
 #[derive(Default)]
@@ -169,6 +171,7 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8]) -> u32 {
     let held = names.classes.entry(key).or_default();
     held.name = name.to_vec();
     held.parent = folded(parent);
+    held.interpreted = true;
 
     declared
 }
@@ -464,6 +467,21 @@ pub fn makes(class: &[u8]) -> bool {
 }
 
 impl Names {
+    /// The closest class at or above the one of the folded name that is compiled, where PHP throws it.
+    fn compiled_above(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let mut key = key.to_vec();
+        while let Some(class) = self.classes.get(&key) {
+            if class.make.is_some() && !class.interpreted {
+                let throws = self.descends(&key, b"exception") || self.descends(&key, b"error");
+
+                return throws.then(|| class.name.clone());
+            }
+            key.clone_from(&class.parent);
+        }
+
+        None
+    }
+
     /// Whether the object is one of a compiled class that PHP throws.
     fn throws(&self, object: &Reference) -> bool {
         let class = object.declared().is_none().then(|| self.tables.get(&table(object.object()))).flatten();
@@ -476,14 +494,32 @@ impl Names {
 /// PHP throws.
 #[must_use]
 pub fn throw(value: Mixed) -> bool {
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    if !matches!(&value, Mixed::Object(object) if names.throws(object)) {
+    let Some(thrown) = compiled_throwable(value) else {
         return false;
-    }
-    drop(names);
-    crate::throw::sharp_raise(Words::new(value).word as *const c_void);
+    };
+    crate::throw::sharp_raise(Words::new(thrown).word as *const c_void);
 
     true
+}
+
+/// The object compiled code takes for what a text throws: one of a compiled class as it is, and one of a class the
+/// text declares as a new object of the closest compiled class above it, with its message, code and previous one.
+fn compiled_throwable(value: Mixed) -> Option<Mixed> {
+    let Mixed::Object(object) = &value else {
+        return None;
+    };
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(declared) = object.declared() else {
+        return names.throws(object).then_some(value);
+    };
+    let held = names.interpreted.get(declared as usize)?;
+    let above = names.compiled_above(held)?;
+    drop(names);
+    let read = |method: &[u8]| invoke_method(method, vec![value.clone()], b"");
+    let previous = read(b"getPrevious");
+    let previous = compiled_throwable(previous).unwrap_or(Mixed::Null);
+
+    Some(invoke_new(&above, vec![read(b"getMessage"), read(b"getCode"), previous]))
 }
 
 /// The object of a `?Throwable` argument a call by name passes, with its holder, or null.
