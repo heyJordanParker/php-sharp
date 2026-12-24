@@ -4,6 +4,7 @@ use std::mem::ManuallyDrop;
 
 use crate::console;
 use crate::number::float_text;
+use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
@@ -227,6 +228,11 @@ unsafe fn export_key(key: &Key, shape: &[u8], indent: usize, out: &mut Vec<u8>) 
 /// `value` points at a `List` of elements of the shape.
 pub(crate) unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, usize, usize) {
     match element.first() {
+        Some(b'a') => {
+            // SAFETY: the caller's contract above.
+            let list = unsafe { read::<ManuallyDrop<List<Held>>>(value) };
+            (list.as_ptr().cast(), list.len(), 16)
+        }
         Some(b'b') => {
             // SAFETY: the caller's contract above.
             let list = unsafe { read::<ManuallyDrop<List<bool>>>(value) };
