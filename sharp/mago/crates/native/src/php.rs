@@ -57,6 +57,10 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod script;
+
+pub use script::lower_script;
+
 /// The classes and functions of the static method `method` of the class `class` of the PHP files, each a name and its
 /// source.
 ///
@@ -98,6 +102,7 @@ pub fn lower(
         newlines,
         used: Vec::new(),
         called: Vec::new(),
+        script: false,
         first,
         slots: Vec::new(),
         made: HashSet::default(),
@@ -108,41 +113,7 @@ pub fn lower(
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec()));
-    let mut functions = Vec::new();
-    let tables = loop {
-        while let Some((class, name)) = front.called.get(functions.len()).cloned() {
-            functions.push(front.function(class, &name)?);
-        }
-        // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
-        let tables = front.fill_tables()?;
-        if functions.len() == front.called.len() && tables.len() == front.used.len() {
-            break tables;
-        }
-    };
-    let classes = front
-        .used
-        .iter()
-        .zip(tables)
-        .map(|(used, methods)| {
-            let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
-            let mut name = front.classes[used.declared].name.to_vec();
-            if let Some(starts) = &used.statics {
-                name.extend_from_slice(b"::");
-                let cases = vec![starts.clone()];
-                return mir::Class { name, fields, methods, cases, exception: None, cyclic: false };
-            }
-            // A property that holds an object, or an array of any, may reach the object that has it.
-            let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
-            // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
-            let exception = front.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
-
-            let cases = vec![Vec::new(); front.cases_of(used.declared).len()];
-
-            mir::Class { name, fields, methods, cases, exception, cyclic }
-        })
-        .collect();
-
-    Ok((classes, functions))
+    front.program(Vec::new())
 }
 
 /// A class or an interface of the files.
@@ -321,6 +292,8 @@ struct Front<'program> {
     /// The methods the functions call by the object's class, each with the class or interface that declares it first, in
     /// the order their slots are taken.
     slots: Vec<(usize, Vec<u8>)>,
+    /// Whether the function being written is a script's, whose variables hold values of any type.
+    script: bool,
     /// The classes some function makes an object of.
     made: HashSet<usize>,
 }
@@ -490,6 +463,47 @@ fn is_this(expression: &Expression<'_>) -> bool {
 }
 
 impl<'program> Front<'program> {
+    /// The classes and the functions the functions written so far call, after them.
+    fn program(
+        &mut self,
+        mut functions: Vec<mir::Function>,
+    ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
+        let tables = loop {
+            while let Some((class, name)) = self.called.get(functions.len()).cloned() {
+                functions.push(self.function(class, &name)?);
+            }
+            // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
+            let tables = self.fill_tables()?;
+            if functions.len() == self.called.len() && tables.len() == self.used.len() {
+                break tables;
+            }
+        };
+        let classes = self
+            .used
+            .iter()
+            .zip(tables)
+            .map(|(used, methods)| {
+                let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
+                let mut name = self.classes[used.declared].name.to_vec();
+                if let Some(starts) = &used.statics {
+                    name.extend_from_slice(b"::");
+                    let cases = vec![starts.clone()];
+                    return mir::Class { name, fields, methods, cases, exception: None, cyclic: false };
+                }
+                // A property that holds an object, or an array of any, may reach the object that has it.
+                let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
+                // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
+                let exception = self.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
+
+                let cases = vec![Vec::new(); self.cases_of(used.declared).len()];
+
+                mir::Class { name, fields, methods, cases, exception, cyclic }
+            })
+            .collect();
+
+        Ok((classes, functions))
+    }
+
     fn refuse<T>(&self, node: &impl HasSpan, construct: &'static str) -> Result<T, Unsupported> {
         Err(Unsupported { file: self.file.to_owned(), offset: node.span().start.offset, construct })
     }
@@ -1250,6 +1264,14 @@ impl<'program> Front<'program> {
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
             }
             Statement::Foreach(each) => self.each(body, each, written)?,
+            // Only the interpreter runs a script, so only it calls `sharp_echo`.
+            Statement::Echo(echo) if self.script => {
+                for value in echo.values.iter() {
+                    let text = self.text_of(body, value)?;
+                    let echoed = mir::Expression::Runtime("sharp_echo", Type::Bool, vec![text]);
+                    written.push(mir::Statement::Evaluate(echoed));
+                }
+            }
             Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break),
             Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue),
             _ => return self.refuse(statement, "This statement"),
@@ -1627,7 +1649,8 @@ impl<'program> Front<'program> {
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
-                let any = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
+                let held = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
+                let any = held || self.script;
                 let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
                 let local = self.store(body, target, variable.name, kind)?;
 
