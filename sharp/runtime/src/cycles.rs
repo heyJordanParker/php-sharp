@@ -4,6 +4,10 @@
 //! Only an object whose table can visit what it holds takes part. One that lost a holder and has others left becomes a
 //! root. Once there are as many roots as PHP collects at, the collector takes one holder away for each reference inside
 //! what the roots reach. An object left with no holder is held by those references alone, so it is freed.
+//!
+//! A method with `yield` that is paused inside a `try` with a `finally` runs that block before it is freed, as PHP's
+//! generator does. The collector gives the garbage its holders back, runs the blocks, and looks again, so what a block
+//! stored somewhere live stays. What is still paused when the program or the request ends runs its blocks then.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -20,6 +24,7 @@ use crate::mixed::Mixed;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
+use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
 
@@ -35,6 +40,9 @@ const HELD_FOR_GOOD: i64 = 1 << 62;
 
 /// What a visit calls on each slot that holds a counted object or null.
 pub type Each = unsafe extern "C" fn(slot: *mut *mut Header, context: *mut c_void);
+
+/// Runs the `finally` blocks of the paused body `object` holds, and releases what the body keeps.
+pub type Close = unsafe extern "C" fn(object: NonNull<Header>);
 
 /// Calls `each` on each slot of `object` that holds a counted object or null.
 pub type Visit = unsafe extern "C" fn(object: NonNull<Header>, each: Each, context: *mut c_void);
@@ -54,6 +62,11 @@ thread_local! {
     static RUNS: Cell<i64> = const { Cell::new(0) };
     static COLLECTED: Cell<i64> = const { Cell::new(0) };
     static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// The paused bodies whose release runs a `finally`, each with when it paused and what closes it.
+    static PAUSED: RefCell<HashMap<NonNull<Header>, (u64, Close)>> = RefCell::new(HashMap::new());
+    static PAUSES: Cell<u64> = const { Cell::new(0) };
+    /// What a `finally` threw as a body was closed, until the program's next statement throws it on.
+    static PENDING: Cell<Option<Reference>> = const { Cell::new(None) };
     static STARTED: Instant = Instant::now();
     static STATUS_KEYS: [Text; 12] = [
         "running",
@@ -112,7 +125,7 @@ pub fn gc_collect_cycles() -> i64 {
     COLLECTING.set(true);
     let started = Instant::now();
     // SAFETY: each root is live, since an object that dies is forgotten.
-    let freed = unsafe { collect(&ROOTS.take()) } as i64;
+    let freed = unsafe { collect(&ROOTS.take(), true) } as i64;
     COLLECTING.set(false);
     SPENT.set(SPENT.get() + started.elapsed());
     RUNS.set(RUNS.get() + 1);
@@ -172,12 +185,57 @@ pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
     let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
 
+/// Keeps `object`, a body paused inside a `try` with a `finally`, and what closes it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_paused(object: NonNull<Header>, close: Close) {
+    let order = PAUSES.get();
+    PAUSES.set(order + 1);
+    let _ = PAUSED.try_with(|paused| paused.borrow_mut().insert(object, (order, close)));
+}
+
+/// Forgets `object`, whose body goes on or is being closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_resumed(object: NonNull<Header>) {
+    let _ = PAUSED.try_with(|paused| paused.borrow_mut().remove(&object));
+}
+
+/// Keeps what a `finally` threw as its body was closed. The first one is thrown on, and the rest are released.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_pending_throw(exception: Reference) {
+    PENDING.set(PENDING.take().or(Some(exception)));
+}
+
+/// What to throw on, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_pending_take() -> Option<Reference> {
+    PENDING.take()
+}
+
+/// Closes what is still paused, in the order each paused, as the program or the request ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_paused_end() {
+    let first =
+        || PAUSED.with_borrow(|paused| paused.iter().min_by_key(|(_, (order, _))| *order).map(|(object, _)| *object));
+    while let Some(object) = first() {
+        let Some((_, close)) = PAUSED.with_borrow_mut(|paused| paused.remove(&object)) else {
+            break;
+        };
+        // SAFETY: a paused body is live, since it is forgotten as it is closed.
+        let held = unsafe { Reference::hold(object) };
+        // SAFETY: `close` is the object's own.
+        unsafe { close(object) };
+        drop(held);
+    }
+}
+
 /// Frees what the roots reach and nothing else holds.
+///
+/// When `closes`, garbage that has a `finally` to run is closed and looked at again, and otherwise it stays.
 ///
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
+unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> usize {
     let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
@@ -217,8 +275,43 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
         }
     }
 
-    let garbage: Vec<_> =
-        colors.iter().filter(|(_, color)| **color == Color::White).map(|(object, _)| *object).collect();
+    let white = |colors: &HashMap<NonNull<Header>, Color>| -> Vec<NonNull<Header>> {
+        colors.iter().filter(|(_, color)| **color == Color::White).map(|(object, _)| *object).collect()
+    };
+    let mut garbage = white(&colors);
+    let closing: Vec<(NonNull<Header>, Close)> = PAUSED.with_borrow(|paused| {
+        garbage.iter().filter_map(|object| paused.get(object).map(|(_, close)| (*object, *close))).collect()
+    });
+    if !closing.is_empty() {
+        // The blocks read the garbage, so each object takes its holders back, or only what they reach when this run
+        // closes nothing.
+        let kept = if closes { garbage.clone() } else { closing.iter().map(|(object, _)| *object).collect() };
+        for object in kept {
+            if colors.get(&object) == Some(&Color::White) {
+                // SAFETY: no object is freed yet.
+                unsafe { hold_again(object, &mut colors) };
+            }
+        }
+        if !closes {
+            ROOTS.with_borrow_mut(|roots| roots.extend(closing.iter().map(|(object, _)| *object)));
+            garbage = white(&colors);
+        } else {
+            ROOTS.with_borrow_mut(|roots| roots.extend(garbage.iter().copied()));
+            // SAFETY: each is live, and held here until every block ran.
+            let held: Vec<_> = closing.iter().map(|(object, _)| unsafe { Reference::hold(*object) }).collect();
+            for (object, close) in closing {
+                sharp_resumed(object);
+                // SAFETY: `close` is the object's own.
+                unsafe { close(object) };
+            }
+            drop(held);
+            // SAFETY: what was freed since is forgotten.
+            unsafe { collect(&ROOTS.take(), false) };
+            // A closed body often lets its cycle go by counting alone, so what was found is what the run freed, which
+            // decides when the next run is.
+            return garbage.len();
+        }
+    }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
     let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };

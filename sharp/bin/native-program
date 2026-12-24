@@ -3281,9 +3281,19 @@ echo "The native program's yields ran as expected."
 
 # A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.
 cd "$project"
-for count in 200000 600000; do
-  "$sharp" new console "paused-$count"
-  cd "paused-$count"
+for run in 200000:plain 600000:plain 200000:finally 600000:finally; do
+  count="${run%:*}"
+  lines='yield kept;
+        yield kept;'
+  if [[ $run == *:finally ]]; then
+    lines="try {
+            $lines
+        } finally {
+            this.size();
+        }"
+  fi
+  "$sharp" new console "paused-${run/:/-}"
+  cd "paused-${run/:/-}"
   cat > app/Commands.sharp <<SHARP
 namespace App;
 
@@ -3306,7 +3316,7 @@ public class Commands
     }
 }
 SHARP
-  cat > app/Holder.sharp <<'SHARP'
+  cat > app/Holder.sharp <<SHARP
 namespace App;
 
 internal class Holder
@@ -3325,9 +3335,8 @@ internal class Holder
 
     private Iterable<string> lines(int number)
     {
-        const kept = `a line that the paused method keeps, ${number}`;
-        yield kept;
-        yield kept;
+        const kept = \`a line that the paused method keeps, \${number}\`;
+        $lines
     }
 }
 SHARP
@@ -3341,13 +3350,275 @@ echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 10
 ' "$project/paused")"
   diff - paused.out <<<"$count held"
   if ((memory > 32)); then
-    echo "The native program's $count paused methods in cycles held $memory MB." >&2
+    echo "The native program's $run paused methods in cycles held $memory MB." >&2
     exit 1
   fi
-  echo "The native program's $count paused methods in cycles held $memory MB."
+  echo "The native program's $run paused methods in cycles held $memory MB."
   cd "$project"
 done
 echo "The native program's paused methods ran as expected."
+
+# A paused method's `finally`, run as PHP's generator runs it: before its cycle is freed, once, keeping what it stores,
+# with its error thrown where the object was let go, and at the end of the program for what is still paused.
+cd "$project"
+"$sharp" new console closing-app
+cd closing-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const log = new Log();
+        this.hold(log, 1);
+        for (int i = 0; i < 20000; i++) {
+            this.hold(log, i + 2);
+        }
+        this.console.writeLine(`${log.ran() > 0} ${log.saved()}`);
+        try {
+            for (const line of this.failing()) {
+                break;
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            for (int i = 0; i < 20000; i++) {
+                this.fail(i);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        const held = this.waiting();
+        for (const line of held) {
+            break;
+        }
+        this.hold(log, -1);
+        this.console.writeLine("end of main");
+    }
+
+    private void hold(Log log, int number)
+    {
+        const holder = new Holder(log, number);
+        holder.start();
+    }
+
+    private void fail(int number)
+    {
+        const failing = new Failing(number);
+    }
+
+    private Iterable<string> failing()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            throw new InvalidOperationException("the release failed");
+        }
+    }
+
+    private Iterable<string> waiting()
+    {
+        try {
+            yield "one";
+        } finally {
+            this.console.writeLine("closed as main ends");
+        }
+    }
+}
+SHARP
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    private int closes = 0;
+    private Holder? kept = null;
+
+    public void closed(Holder holder, int number)
+    {
+        this.closes += 1;
+        if (number == 1) {
+            this.kept = holder;
+        }
+        if (number == -1) {
+            throw new InvalidOperationException(`${this.closes} closed`);
+        }
+    }
+
+    public int ran() => this.closes;
+
+    public string saved()
+    {
+        const kept = this.kept;
+        if (kept != null) {
+            return kept.name();
+        }
+
+        return "none";
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Iterable<string> rest;
+
+    public Holder(
+        private Log log,
+        private int number,
+    ) {
+        this.rest = ["none"];
+    }
+
+    public void start()
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    public string name() => `holder ${this.number}`;
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            this.log.closed(this, this.number);
+        }
+    }
+}
+SHARP
+cat > app/Failing.sharp <<'SHARP'
+namespace App;
+
+internal class Failing
+{
+    private Iterable<string> rest;
+
+    public Failing(private int number)
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            if (this.number == 0) {
+                throw new InvalidOperationException("the cycle's release failed");
+            }
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/closing" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+"$project/closing" > closing.out 2> closing.log || status=$?
+if ((status == 0)) || ! grep -q '20002 closed' closing.log; then
+  echo "The native program's last paused method ended it with $status: $(cat closing.log)" >&2
+  exit 1
+fi
+diff - closing.out <<'OUTPUT'
+true holder 1
+the release failed
+the cycle's release failed
+end of main
+closed as main ends
+OUTPUT
+echo "The native program's paused methods closed as expected."
+
+# A request the server answers is an end too: what it left paused in a cycle runs its `finally` then.
+mkdir -p "$project/closed/app"
+cd "$project/closed"
+printf '[workspace]\nname = "app/closed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        const waiting = new Waiting();
+        waiting.start();
+        context.response.write("paused");
+    }
+}
+SHARP
+cat > app/Waiting.sharp <<'SHARP'
+namespace App;
+
+internal class Waiting
+{
+    private Iterable<string> rest;
+
+    public Waiting()
+    {
+        this.rest = ["none"];
+    }
+
+    public void start()
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            throw new InvalidOperationException("closed as the request ended");
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/ending" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+rm -f "$project/listening"
+mkfifo "$project/listening"
+"$project/ending" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/ending.log" &
+server=$!
+exec 3< "$project/listening"
+read -r -t 30 _ _ _ address <&3
+for _ in first second; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$address")"
+  if [[ $output != 500 ]]; then
+    kill "$server"
+    echo "The native web program whose paused method threw as the request ended answered $output" >&2
+    exit 1
+  fi
+done
+kill "$server"
+wait "$server"
+exec 3<&-
+if (($(grep -c 'closed as the request ended' "$project/ending.log") != 2)); then
+  echo "The native web program's two requests wrote: $(cat "$project/ending.log")" >&2
+  exit 1
+fi
+echo "The native web program closed what each request left paused."
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
