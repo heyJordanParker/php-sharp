@@ -142,12 +142,20 @@ public class Commands
         const back = numbers.reversed();
         const backwards = names.reversed();
         this.console.writeLine(`${back[0]} ${back[2]} ${numbers[0]} ${backwards[0]} ${names[0]}`);
+        const by = numbers.count();
+        const scaled = numbers.map(number => number * by);
+        const large = numbers.filter(number => number > by);
+        const labels = numbers.map(number => `n${number}`);
+        const any = numbers.any(number => number == by);
+        const sum = numbers.sumOf(number => number * by);
+        const halves = shares.sumOf(share => share * 4.0);
+        this.console.writeLine(`${scaled[1]} ${large.count()} ${labels[2]} ${any} ${sum} ${(int) halves}`);
     }
 }
 SHARP
 (cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
 output="$("$project/lists.out")"
-if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada' ]]; then
+if [[ $output != $'true false\ntrue false\ntrue false\n4 3 3 b3 ada\n27 2 n4 true 48 3' ]]; then
   echo "The native program of lists printed: $output" >&2
   exit 1
 fi

@@ -188,6 +188,9 @@ fn new_file(folder: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
     Some(path.into_bytes())
 }
 
+/// PHP's `clearstatcache`: sharp-runtime keeps no file's status, so there is none to forget.
+pub const fn clearstatcache() {}
+
 /// PHP's `chdir`: whether the folder is now `path`.
 #[must_use]
 pub fn chdir(path: &[u8]) -> bool {
