@@ -40,6 +40,7 @@ use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Extension;
 use mago_syntax::cst::ForOf;
 use mago_syntax::cst::ForOfTarget;
 use mago_syntax::cst::FunctionLikeParameter;
@@ -5813,7 +5814,7 @@ impl<'program> Front<'program, '_> {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let count = Box::new(mir::Expression::Count(list.clone()));
                     let kept = self.walked(body, expression, b"reject", *list, element, Some(argument.value))?;
-                    let written = match place {
+                    let written = match *place {
                         mir::Place::Local(local) => mir::Expression::Assign(local, Box::new(kept)),
                         mir::Place::Field(held, class, index) => {
                             mir::Expression::SetField(Box::new(held), class, index, Box::new(kept))
