@@ -79,7 +79,10 @@ internal class Exercise
 }
 `;
 
-    public RateLimitTests(private Projects projects, private Environment environment) {}
+    public RateLimitTests(
+        private Projects projects,
+        private Environment environment,
+    ) {}
 
     [Test]
     public async void everyStoreRefusesSpendsAndResetsAlike()
@@ -89,11 +92,12 @@ internal class Exercise
         if (redis != null) {
             stores.add("redis");
         }
-        const sources = [
-            "app/Exercise.sharp": RateLimitTests.LIMITS,
-            "app/Commands.sharp": RateLimitTests.commands(redis != null),
-            "app/Module.sharp": RateLimitTests.bindings(redis),
-        ];
+        const sources =
+            [
+                "app/Exercise.sharp": RateLimitTests.LIMITS,
+                "app/Commands.sharp": RateLimitTests.commands(redis != null),
+                "app/Module.sharp": RateLimitTests.bindings(redis),
+            ];
         const project = await this.projects.create("rate-limit-stores", sources);
 
         const result = await project.sharp(["run", "app/Commands.sharp"]);
@@ -108,10 +112,11 @@ internal class Exercise
 
         if (redis != null) {
             // Each run is its own connection, and both share one count.
-            const two = await this.projects.create("rate-limit-shared", [
-                "app/Commands.sharp": RateLimitTests.shared(),
-                "app/Module.sharp": RateLimitTests.bindings(redis),
-            ]);
+            const two =
+                await this.projects.create("rate-limit-shared", [
+                    "app/Commands.sharp": RateLimitTests.shared(),
+                    "app/Module.sharp": RateLimitTests.bindings(redis),
+                ]);
             const first = await two.sharp(["run", "app/Commands.sharp"]);
             const second = await two.sharp(["run", "app/Commands.sharp", "last"]);
             Expect.that(first.output == "go go, keys a look holds: 0");
@@ -123,7 +128,10 @@ internal class Exercise
 
     private static string bindings(string? redis)
     {
-        const server = redis == null ? "" : `    singleton RedisConnection = new RedisConnection("${redis}");
+        const server =
+            redis == null
+                ? ""
+                : `    singleton RedisConnection = new RedisConnection("${redis}");
     singleton RedisRateLimits = new RedisRateLimits(new RedisConnection("${redis}"));
 `;
         const imports = redis == null ? "" : "import Sharp.Data.RedisConnection;\nimport Sharp.Net.RedisRateLimits;\n";
@@ -140,7 +148,8 @@ ${server}}
     }
 
     // The program that runs the exercise on each store.
-    private static string commands(bool redis) => `namespace App;
+    private static string commands(bool redis) =>
+        `namespace App;
 
 import Sharp.IO.Console;
 import Sharp.Net.SystemRateLimits;
@@ -169,7 +178,8 @@ public class Commands
 `;
 
     // Takes two permits of 2 from the key every run shares, or one in the last run, which then resets it.
-    private static string shared() => `namespace App;
+    private static string shared() =>
+        `namespace App;
 
 import Sharp.Data.RedisConnection;
 import Sharp.IO.Console;

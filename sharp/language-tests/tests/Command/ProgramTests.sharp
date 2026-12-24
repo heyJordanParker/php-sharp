@@ -50,15 +50,19 @@ public class Commands
 }
 `;
 
-    public ProgramTests(private Projects projects, private Files files) {}
+    public ProgramTests(
+        private Projects projects,
+        private Files files,
+    ) {}
 
     [Test]
     public async void aProgramReadsItsArgumentsAndTheEnvFileUnlessNothingIsBuilt()
     {
-        const project = await this.projects.create("run-program", [
-            "app/Commands.sharp": ProgramTests.GREETER,
-            ".env": "# the development environment\nGREETING=hi\n",
-        ]);
+        const project =
+            await this.projects.create("run-program", [
+                "app/Commands.sharp": ProgramTests.GREETER,
+                ".env": "# the development environment\nGREETING=hi\n",
+            ]);
 
         const named = await project.sharp(["run", "app/Commands.sharp", "hello"]);
         const entry = await project.sharp(["run"]);
@@ -77,7 +81,10 @@ public class Commands
     public async void aLoneFileRunsWithNoProjectAroundItAndIsBuiltOnce()
     {
         const folder = await this.projects.empty("run-lone");
-        await folder.write("Hi.sharp", "#!/usr/bin/env -S sharp run\n" + ProgramTests.GREETER.replace("Commands", "Hi"));
+        await folder.write(
+            "Hi.sharp",
+            "#!/usr/bin/env -S sharp run\n" + ProgramTests.GREETER.replace("Commands", "Hi"),
+        );
         await folder.write("NoNamespace.sharp", "public class Hi\n{\n    public void main() {}\n}\n");
         await folder.write("NoMain.sharp", "namespace App;\n\npublic class Hi\n{}\n");
         const cache = [`XDG_CACHE_HOME=${folder.path("cache")}`];
@@ -92,9 +99,15 @@ public class Commands
         Expect.that(second.exitCode == 0);
         Expect.that(second.output == "greeting=nothing argument=a");
         Expect.that(noNamespace.exitCode == 1);
-        Expect.that(noNamespace.errorOutput == "error: NoNamespace.sharp declares no namespace. Write `namespace App;` as its first line.");
+        Expect.that(
+            noNamespace.errorOutput
+            == "error: NoNamespace.sharp declares no namespace. Write `namespace App;` as its first line.",
+        );
         Expect.that(noMain.exitCode == 1);
-        Expect.that(noMain.errorOutput == "error: NoMain.sharp has no class with a `main` method. Write one: `public ExitCode main()` in the program's class.");
+        Expect.that(
+            noMain.errorOutput
+            == "error: NoMain.sharp has no class with a `main` method. Write one: `public ExitCode main()` in the program's class.",
+        );
         Expect.that((await this.files.list(folder.path("cache/mago/run")) ?? []).count() == 1);
         await folder.remove();
     }
@@ -102,9 +115,10 @@ public class Commands
     [Test]
     public async void aPhpScriptRunsWithItsArgumentAndExitCodeAndNoTimeLimit()
     {
-        const project = await this.projects.create("run-script", [
-            "vendor/bin/tool": "<?php\necho 'argument=', $argv[1], ' limit=', ini_get('max_execution_time'), PHP_EOL;\nexit(3);\n",
-        ]);
+        const project =
+            await this.projects.create("run-script", [
+                "vendor/bin/tool": "<?php\necho 'argument=', $argv[1], ' limit=', ini_get('max_execution_time'), PHP_EOL;\nexit(3);\n",
+            ]);
 
         const result = await project.sharp(["run", "vendor/bin/tool", "hello"]);
 
@@ -116,26 +130,31 @@ public class Commands
     [Test]
     public async void aProgramHasTheMachinesMemoryAndAnIniSettingStillLimitsIt()
     {
-        const project = await this.projects.create("run-memory", [
-            "vendor/bin/tool": "<?php\n$text = str_repeat('x', (int) $argv[1] * 1024 * 1024);\necho 'length=', strlen($text), ' limit=', ini_get('memory_limit'), PHP_EOL;\n",
-            "ini/limit.ini": "memory_limit=64M\n",
-        ]);
+        const project =
+            await this.projects.create("run-memory", [
+                "vendor/bin/tool": "<?php\n$text = str_repeat('x', (int) $argv[1] * 1024 * 1024);\necho 'length=', strlen($text), ' limit=', ini_get('memory_limit'), PHP_EOL;\n",
+                "ini/limit.ini": "memory_limit=64M\n",
+            ]);
 
         const free = await project.sharp(["run", "vendor/bin/tool", "300"]);
-        const limited = await project.under([`PHP_INI_SCAN_DIR=${project.path("ini")}`], ["run", "vendor/bin/tool", "100"]);
+        const limited =
+            await project.under([`PHP_INI_SCAN_DIR=${project.path("ini")}`], ["run", "vendor/bin/tool", "100"]);
 
         Expect.that(free.exitCode == 0);
         Expect.that(free.output == "length=314572800 limit=-1");
         Expect.that(limited.exitCode == 255);
-        Expect.that(`${limited.output}${limited.errorOutput}`.contains("Allowed memory size of 67108864 bytes exhausted"));
+        Expect.that(`${limited.output}${limited.errorOutput}`.contains(
+            "Allowed memory size of 67108864 bytes exhausted",
+        ));
         await project.remove();
     }
 
     [Test]
     public async void rateLimitsCountAsTheWebHostCountsThem()
     {
-        const project = await this.projects.create("run-rate-limits", [
-            "app/Commands.sharp": `namespace App;
+        const project =
+            await this.projects.create("run-rate-limits", [
+                "app/Commands.sharp": `namespace App;
 
 import Sharp.IO.Console;
 import Sharp.Net.RateLimits;
@@ -164,7 +183,7 @@ public class Commands
     }
 }
 `,
-            "app/Module.sharp": `namespace App;
+                "app/Module.sharp": `namespace App;
 
 import Sharp.Net.RateLimits;
 import Sharp.Net.SystemRateLimits;
@@ -174,7 +193,7 @@ module
     singleton RateLimits = new SystemRateLimits();
 }
 `,
-        ]);
+            ]);
 
         const result = await project.sharp(["run", "app/Commands.sharp"]);
 
@@ -190,19 +209,26 @@ module
         await project.sharp(["new", "console", "hello"]);
         const hello = project.child("hello");
         // One error with a second place in another file: the method a class leaves out.
-        await hello.write("app/Word.sharp", "namespace App;\n\ninternal abstract class Word\n{\n    public abstract string text();\n}\n");
+        await hello.write(
+            "app/Word.sharp",
+            "namespace App;\n\ninternal abstract class Word\n{\n    public abstract string text();\n}\n",
+        );
         await hello.write("app/Loud.sharp", "namespace App;\n\ninternal class Loud : Word\n{\n}\n");
-        const cases = [
-            ["CLAUDECODE=1", "build"],
-            ["CODEX_SANDBOX=1", "build"],
-            ["GEMINI_CLI=1", "build"],
-            ["OPENCODE_CLIENT=1", "build"],
-            ["CLAUDECODE=1", "test"],
-            ["CLAUDECODE=1", "run"],
-        ];
+        const cases =
+            [
+                ["CLAUDECODE=1",      "build"],
+                ["CODEX_SANDBOX=1",   "build"],
+                ["GEMINI_CLI=1",      "build"],
+                ["OPENCODE_CLIENT=1", "build"],
+                ["CLAUDECODE=1",      "test"],
+                ["CLAUDECODE=1",      "run"],
+            ];
 
         for (const each of cases) {
-            const result = await hello.under(["-u", "GITHUB_ACTIONS", "-u", "GITLAB_CI", "-u", "MAGO_REPORTING_FORMAT", each[0]], [each[1]]);
+            const result =
+                await hello.under(["-u", "GITHUB_ACTIONS", "-u", "GITLAB_CI", "-u", "MAGO_REPORTING_FORMAT", each[0]], [
+                    each[1],
+                ]);
             const shown = `${result.output}\n${result.errorOutput}`;
 
             Expect.that(shown.contains("internal class Loud : Word"));
