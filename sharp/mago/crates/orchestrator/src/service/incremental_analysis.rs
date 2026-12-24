@@ -2203,7 +2203,8 @@ impl IncrementalAnalysisService {
             .external_codebase_scan_plan()
             .map_err(mago_analyzer::error::AnalysisError::from)?
             .map(Arc::new);
-        self.codebase_scan_unsent = true;
+        // Without extension hosts there is nothing to send, so a recheck that finds no changed file does no work.
+        self.codebase_scan_unsent = self.codebase_scan_plan.is_some();
         self.initialized = true;
         tracing::debug!(
             "Restored the analysis of {} files, {} the analysis with the extension hosts.",
@@ -2518,6 +2519,39 @@ impl IncrementalAnalysisService {
             &self.external_symbol_references,
             &self.late_symbol_references,
         )
+    }
+
+    /// What each PHP# call of the file `file_id` runs, by the call's range in order, as its last analysis resolved it.
+    pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
+        self.file_states
+            .get(&file_id)
+            .into_iter()
+            .flat_map(|state| state.call_targets.iter().map(|(range, targets)| (*range, &**targets)))
+    }
+
+    /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
+    #[must_use]
+    pub fn name_references(&self, file_id: FileId, name: &[u8]) -> Vec<(u32, u32)> {
+        let Ok(file) = self.database.get(&file_id) else {
+            return Vec::new();
+        };
+
+        let arena = LocalArena::new();
+        let program = parse_file_with_settings(&arena, &file, self.parser_settings);
+        let resolved_names = NameResolver::new(&arena).resolve_in(
+            program,
+            &self.namespace_classes,
+            &self.changing_members,
+            &self.extern_namespaces,
+        );
+
+        resolved_names.references_to(name, None)
+    }
+
+    /// Whether the last analysis of the file `file_id` found that it doesn't parse.
+    #[must_use]
+    pub fn parse_failed(&self, file_id: FileId) -> bool {
+        self.file_states.get(&file_id).is_some_and(|state| !state.parse_issues.is_empty())
     }
 
     /// Returns a reference to the current database.
