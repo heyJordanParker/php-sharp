@@ -4098,6 +4098,8 @@ impl<'program> Front<'program, '_> {
                             mir::Part::Value(mir::Expression::Conditional(held, written(b"true"), written(b"false")))
                         }
                         Type::Float
+                        | Type::Array
+                        | Type::Mixed
                         | Type::Object
                         | Type::Async
                         | Type::List(_)
