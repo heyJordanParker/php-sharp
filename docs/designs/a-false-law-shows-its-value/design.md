@@ -12,7 +12,7 @@ It said that `sharp build` prints the value that breaks a false law, that it tri
 
 - **12-24:** "Organize those in their proper SEPARATE threads." This design holds only the false law.
 - **12-24**, on tests over values: "just make sure it's fast, of course".
-- **12-23:** "THE GOAL IS RAW FUCKING SPEED". A save where every law is true does no work for this.
+- **12-23:** "THE GOAL IS RAW FUCKING SPEED". A save where every law is proven does no work for this.
 
 ## Problem
 
@@ -78,7 +78,8 @@ He approved both on 12-24. UX.md: none, because its section "Build a project" na
 -     an open law: Lean compiles «$breaking» and runs it on five values
 +     an open law, in the compiler itself:
 +       its claim and `when`, lowered to the compiler's middle form
-+       the interpreter runs them on `values`, at most 100
++       the interpreter runs them on `values`, at most 100,
++         within one count of steps for the whole save
 +       a value that breaks it is made smaller, and printed
 ```
 
@@ -87,7 +88,9 @@ He approved both on 12-24. UX.md: none, because its section "Build a project" na
 - **A claim computes with exact integers,** and the code it calls throws where it overflows. A value whose run throws breaks no law, as today.
 - **Values of a `machine`** that break one of its case's own rules are left out, as today.
 - **Deleted:** `translate/search.rs`, `Sharp.Law` in `Law.lean`, and the runner's search. The search for the moves that break a machine's rule stays in Lean, because the proof uses it.
-- **Time.** Today a save with a false law takes 0.41 to 0.45 s, and one with a true law 0.38 to 0.42 s. Compiling and running the search in Lean goes away, and 100 runs in the interpreter take its place.
+- **All open laws of a save share one count of steps,** which the interpreter counts, and which takes at most 0.05 s. A step is a call or one turn of a loop. One value gets a hundredth of the count, and a run that passes it is dropped and proves nothing. So a law about a method that loops as often as its number says is tried on small numbers, and the largest one ends early. This holds for a true law without a proof too.
+- **The count is a number of steps and no time,** so a law gives the same answer on every machine. `benchmark/speed.php` sets it on the test host.
+- **Time today.** A save with a false law takes 0.41 to 0.45 s, and one with a true law 0.38 to 0.42 s. Compiling and running the search in Lean goes away.
 
 The five questions:
 
@@ -254,9 +257,10 @@ It starts once `a-test-runs-on-many-values` is built.
 ## Done when
 
 - `sharp build` prints `fails for: cents = 701` and `fails for: title = "ß"`.
-- A save with a false law takes at most 0.05 s more than one with a true law, by `benchmark/speed.php`.
-- A save where every law is true takes the same time as before.
+- `benchmark/speed.php` holds one limit for three saves, at most 0.05 s more than a save where every law is proven: the false law above, `law totalIsNotNegative(int days) when days >= 0 => Fees.total(days) >= 0` on a method that loops `days` times, and 100 laws without a proof at once.
+- A save where every law is proven takes the same time as before.
 
 ## Revisions
 
+- 2: one count of steps for all open laws of a save.
 - 1: the first.
