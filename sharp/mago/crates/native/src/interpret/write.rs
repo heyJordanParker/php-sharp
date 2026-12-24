@@ -14,6 +14,7 @@ use crate::mir::Binary;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::Part;
 use crate::mir::Place;
@@ -805,13 +806,20 @@ impl Writer<'_> {
                 let from = self.operand(value)?;
                 self.instructions.push(Instruction::Check { mask: types, to, from });
             }
-            Expression::ArrayOf(values) => {
+            Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.
                 let array = self.take(File::Value)?;
                 self.instructions.push(Instruction::NewArray { to: array });
-                for value in values {
-                    let value = self.operand(value)?;
-                    self.instructions.push(Instruction::Push { array, value });
+                for item in items {
+                    let instruction = match item {
+                        Item::Next(value) => Instruction::Push { array, value: self.operand(value)? },
+                        Item::Spread(values) => Instruction::Spread { array, values: self.operand(values)? },
+                        Item::At(key, value) => {
+                            let key = self.first_operand(key, value)?;
+                            Instruction::Insert { array, key, value: self.operand(value)? }
+                        }
+                    };
+                    self.instructions.push(instruction);
                 }
                 self.copy(into, array);
             }
