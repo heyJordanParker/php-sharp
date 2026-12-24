@@ -137,9 +137,10 @@ fn linked_package_files(root: &Path) -> impl Iterator<Item = PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mago_database::file::FileId;
 
     fn test(name: &str, hash: Option<u64>) -> TestHash {
-        TestHash { name: name.to_owned(), hash }
+        TestHash { name: name.to_owned(), hash, file: FileId::zero(), takes_arguments: false }
     }
 
     #[test]
