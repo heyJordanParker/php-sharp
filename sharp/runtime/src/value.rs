@@ -202,6 +202,19 @@ impl Table {
 pub struct Reference(NonNull<Header>);
 
 impl Reference {
+    /// One more holder of `object`.
+    ///
+    /// # Safety
+    ///
+    /// `object` is live.
+    pub(crate) unsafe fn hold(object: NonNull<Header>) -> Self {
+        // SAFETY: the caller's contract above.
+        let holders = unsafe { &object.as_ref().holders };
+        holders.set(holders.get() + 1);
+
+        Self(object)
+    }
+
     pub(crate) fn new<T>(body: T) -> Self
     where
         T: Body,
