@@ -1697,6 +1697,10 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
+            Expression::Construct(Construct::Print(print)) if self.script => {
+                let text = self.text_of(body, print.value)?;
+                return Ok(echoed(text));
+            }
             Expression::Construct(
                 Construct::Eval(_)
                 | Construct::Include(_)
