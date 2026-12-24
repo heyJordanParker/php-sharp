@@ -1,0 +1,146 @@
+//! ext/standard/var.c.
+
+use crate::console;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::number::float_text;
+use crate::value::Key;
+
+/// PHP's `serialize`.
+///
+/// # Panics
+///
+/// Panics for an object, whose stored form its class gives.
+#[must_use]
+pub fn serialize(value: &Mixed) -> Vec<u8> {
+    let mut written = Vec::with_capacity(match value {
+        Mixed::Array(array) => array.len() * 24 + 16,
+        Mixed::String(text) => text.len() + 24,
+        _ => 32,
+    });
+    store(value, &mut written);
+
+    written
+}
+
+fn store(value: &Mixed, written: &mut Vec<u8>) {
+    match value {
+        Mixed::Null => written.extend_from_slice(b"N;"),
+        Mixed::Bool(value) => written.extend_from_slice(if *value { b"b:1;" } else { b"b:0;" }),
+        Mixed::Int(value) => store_int(*value, written),
+        Mixed::Float(value) => {
+            written.extend_from_slice(b"d:");
+            written.extend_from_slice(&float_text(*value, None));
+            written.push(b';');
+        }
+        Mixed::String(text) => store_text(text, written),
+        Mixed::Array(array) => store_array(array, written),
+        Mixed::Object(_) => panic!("an object's stored form needs its class"),
+    }
+}
+
+fn store_int(value: i64, written: &mut Vec<u8>) {
+    written.extend_from_slice(b"i:");
+    written.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    written.push(b';');
+}
+
+fn store_text(text: &[u8], written: &mut Vec<u8>) {
+    written.extend_from_slice(b"s:");
+    written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
+    written.extend_from_slice(b":\"");
+    written.extend_from_slice(text);
+    written.extend_from_slice(b"\";");
+}
+
+fn store_array(array: &Array, written: &mut Vec<u8>) {
+    written.extend_from_slice(b"a:");
+    written.extend_from_slice(itoa::Buffer::new().format(array.len()).as_bytes());
+    written.extend_from_slice(b":{");
+    if let Some(values) = array.listed() {
+        for (value, key) in values.iter().zip(0..) {
+            store_int(key, written);
+            store(value, written);
+        }
+    } else {
+        for (key, value) in array.iter() {
+            match key {
+                Key::Word(key) => store_int(key, written),
+                Key::Text(key) => store_text(&key, written),
+            }
+            store(&value, written);
+        }
+    }
+    written.push(b'}');
+}
+
+/// PHP's `var_export`: the text when `returned`, and otherwise `None` with the text written to the output.
+///
+/// # Panics
+///
+/// Panics for an object, whose form its class gives.
+#[must_use]
+pub fn var_export(value: &Mixed, returned: bool) -> Option<Vec<u8>> {
+    let mut written = Vec::new();
+    export(value, 1, &mut written);
+    if returned {
+        return Some(written);
+    }
+    console::write(|output| output.write_all(&written));
+
+    None
+}
+
+fn export(value: &Mixed, level: usize, written: &mut Vec<u8>) {
+    match value {
+        Mixed::Null => written.extend_from_slice(b"NULL"),
+        Mixed::Bool(value) => written.extend_from_slice(if *value { b"true" } else { b"false" }),
+        Mixed::Int(i64::MIN) => written.extend_from_slice(b"-9223372036854775807-1"),
+        Mixed::Int(value) => written.extend_from_slice(itoa::Buffer::new().format(*value).as_bytes()),
+        Mixed::Float(value) => {
+            let text = float_text(*value, None);
+            written.extend_from_slice(&text);
+            if value.is_finite() && !text.contains(&b'.') {
+                written.extend_from_slice(b".0");
+            }
+        }
+        Mixed::String(text) => export_text(text, written),
+        Mixed::Array(array) => export_array(array, level, written),
+        Mixed::Object(_) => panic!("an object's form needs its class"),
+    }
+}
+
+fn export_text(text: &[u8], written: &mut Vec<u8>) {
+    written.push(b'\'');
+    for &byte in text {
+        match byte {
+            b'\'' | b'\\' => written.extend_from_slice(&[b'\\', byte]),
+            0 => written.extend_from_slice(b"' . \"\\0\" . '"),
+            byte => written.push(byte),
+        }
+    }
+    written.push(b'\'');
+}
+
+fn export_array(array: &Array, level: usize, written: &mut Vec<u8>) {
+    let indent = |written: &mut Vec<u8>, spaces: usize| written.resize(written.len() + spaces, b' ');
+    if level > 1 {
+        written.push(b'\n');
+        indent(written, level - 1);
+    }
+    written.extend_from_slice(b"array (\n");
+    for (key, value) in array.iter() {
+        indent(written, level + 1);
+        match key {
+            Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
+            Key::Text(key) => export_text(&key, written),
+        }
+        written.extend_from_slice(b" => ");
+        export(&value, level + 2, written);
+        written.extend_from_slice(b",\n");
+    }
+    if level > 1 {
+        indent(written, level - 1);
+    }
+    written.push(b')');
+}
