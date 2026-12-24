@@ -142,7 +142,7 @@ fn a_member_of_a_class_named_in_the_code_is_no_use_of_the_same_name_elsewhere() 
     write(
         project.path(),
         "app/Shop/Base.sharp",
-        "namespace App.Shop;\n\npublic open class Base\n{\n    public open string total(string currency) => currency;\n}\n",
+        "namespace App.Shop;\n\npublic abstract class Base\n{\n    public virtual string total(string currency) => currency;\n}\n",
     );
     write(
         project.path(),
