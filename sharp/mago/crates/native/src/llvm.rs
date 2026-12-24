@@ -107,7 +107,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         Type::Int => context.i64_type().into(),
         Type::Float => context.f64_type().into(),
         Type::Bool => context.bool_type().into(),
-        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } => {
+        Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) => {
             context.ptr_type(AddressSpace::default()).into()
         }
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
@@ -1750,6 +1750,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Invoke(slot, returns, arguments) => return self.invoke(*slot, *returns, arguments),
             Expression::New(class, constructor, arguments) => self.object(*class, constructor.0, arguments)?,
+            Expression::Allocate(class) => self.allocate(*class)?.into(),
             Expression::Case(class, index) => {
                 let case = self.classes[class.0].cases[*index];
                 self.retain(case.into())?;
@@ -1807,7 +1808,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     Type::Float => self.float(*operator, lhs.into_float_value(), rhs.into_float_value())?,
                     Type::Object => self.same(*operator, lhs, rhs)?,
                     Type::Text => self.equals(*operator, lhs, rhs)?,
-                    Type::List(_) | Type::Table { .. } => return Err(Failure::new("an operator on two collections")),
+                    Type::List(_) | Type::Table { .. } | Type::Function(_) => {
+                        return Err(Failure::new("an operator on two collections or functions"));
+                    }
                     Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => self.both(*operator, lhs, rhs)?,
                     Type::Int | Type::Bool => self.integer(*operator, lhs.into_int_value(), rhs.into_int_value())?,
                 }

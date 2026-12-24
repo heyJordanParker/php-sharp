@@ -31,7 +31,7 @@ pub struct Class {
 pub struct FunctionId(pub usize);
 
 /// A local's place in [`Function::locals`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Local(pub usize);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +62,9 @@ pub enum Type {
         text: bool,
         counted: bool,
     },
+    /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
+    /// object whose one slot runs it, on the object itself and then the arguments.
+    Function(u32),
     /// An `int?`, held with whether it is there. A counted `T?` is its own type, and null is no object.
     MaybeInt,
     MaybeFloat,
@@ -83,7 +86,7 @@ impl Type {
     /// Whether a value of the type is counted, as its holders come and go.
     #[must_use]
     pub const fn is_counted(self) -> bool {
-        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. })
+        matches!(self, Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_))
     }
 
     /// The type of a `T?` of the type.
@@ -109,7 +112,7 @@ impl Type {
         match self {
             Type::Int | Type::Float | Type::MaybeInt | Type::MaybeFloat => Element::Word,
             Type::Bool | Type::MaybeBool => Element::Byte,
-            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } => Element::Counted,
+            Type::Object | Type::Text | Type::List(_) | Type::Table { .. } | Type::Function(_) => Element::Counted,
         }
     }
 }
@@ -265,6 +268,8 @@ pub enum Expression {
     Unary(Unary, Box<Expression>),
     /// A new object of the class, which its constructor, the function, takes as its first argument.
     New(ClassId, FunctionId, Vec<Expression>),
+    /// A new object of the class, whose fields are zero or null until they are set.
+    Allocate(ClassId),
     /// The one object of an enum's case, by its index.
     Case(ClassId, usize),
     /// A new object of the class whose fields hold what the object's fields hold.

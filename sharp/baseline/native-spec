@@ -1,5 +1,7 @@
+capture-by-reference
 decision-004-chosen
 enum-operators
+function-calls
 integer-division
 internal-struct
 one-body-per-method
