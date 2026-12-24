@@ -1268,3 +1268,76 @@ throw new Deeper('m', 2, new Mine('before'));
 
     Ok(())
 }
+
+/// PHP 8.5 gives these but for `, called in <file> on line 1` and `in <file> on line 1`, which hold lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_checks_the_arguments_a_text_passes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Shop
+{
+    public static function f(int $a): int
+    {
+        return $a;
+    }
+
+    public static function g(int $a, int $b = 7, string $c = 'x'): string
+    {
+        return $a . ' ' . $b . ' ' . $c;
+    }
+
+    public function h(?string $name = 'none', int|float $n = 2): string
+    {
+        return $name . ' ' . $n;
+    }
+}
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        $shop = new Shop();
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo Shop::g(1), ';', Shop::g('2', 3), ';', Shop::g(4, 5, 'y', 'dropped'), ';', $shop->h(), ';', $shop->h(null, 1.5), ';';
+foreach (['x', 'none', 'array'] as $call) {
+    try {
+        if ($call === 'x') {
+            Shop::f('x');
+        }
+        if ($call === 'none') {
+            Shop::f();
+        }
+        Shop::g(1, []);
+    } catch (ArgumentCountError $e) {
+        echo $e->getMessage(), ';';
+    } catch (TypeError $e) {
+        echo $e->getMessage(), ';';
+    }
+}
+echo PHP_EOL;
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "1 7 x;2 3 x;4 5 y;none 2; 1.5;",
+        "Shop::f(): Argument #1 ($a) must be of type int, string given;",
+        "Too few arguments to function Shop::f(), 0 passed and exactly 1 expected;",
+        "Shop::g(): Argument #2 ($b) must be of type int, array given;\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}

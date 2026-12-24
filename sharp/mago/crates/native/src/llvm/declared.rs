@@ -21,6 +21,7 @@ use crate::mir::FunctionId;
 use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Statement;
+use crate::mir::Taken;
 use crate::mir::Type;
 
 /// The method the front names a class's maker, which a `new` of its name runs.
@@ -64,7 +65,10 @@ pub(super) struct Wrapper {
     pub method: Vec<u8>,
     /// The place of the method's function in the program.
     pub place: usize,
-    pub function: Function,
+    /// One for each count of arguments a call may give, the fewest first. The last takes them all.
+    pub functions: Vec<Function>,
+    /// What `sharp_arguments` reads a call's arguments by, for a method whose parameters are known.
+    pub signature: Option<Vec<u8>>,
 }
 
 /// Whether a value of any type casts to the type, and the type boxes to one.
@@ -78,6 +82,11 @@ fn boxed(kind: Type, value: Expression) -> Expression {
 
 /// The wrapper of each method whose values cast. An object is passed only first, as the one a method is called on.
 pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
+    let signatures: std::collections::BTreeMap<usize, &Vec<Taken>> = program
+        .classes
+        .iter()
+        .flat_map(|class| class.signatures.iter().map(|(function, taken)| (function.0, taken)))
+        .collect();
     let wrapper = |(place, function): (usize, &Function)| {
         let at = function.name.windows(2).position(|pair| pair == b"::")?;
         let taken = &function.locals[..function.parameters];
@@ -94,35 +103,72 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let (class, method) = (&function.name[..at], &function.name[at + 2..]);
         // What makes an object is called by name with the constructor's arguments, so the wrapper makes the object.
         let taken = if method == MAKES { &taken[1..] } else { taken };
-        let arguments = taken.iter().enumerate().map(|(index, kind)| {
-            let held = Expression::Local(Local(index));
-            if matches!(kind, Type::Mixed | Type::Object) { held } else { Expression::Cast(*kind, Box::new(held)) }
-        });
-        let arguments = arguments.collect();
-        let body = if method == MAKES {
-            let id = ClassId(program.classes.iter().position(|held| held.name == class)?);
-            let new = Expression::New(id, FunctionId(place), arguments);
-            vec![Statement::Return(Some(boxed(Type::Object, new)))]
+        let signature = signatures.get(&place).copied();
+        let parameters = signature.map_or(&[][..], Vec::as_slice);
+        // The object a method is called on comes before its parameters.
+        let first = taken.len().saturating_sub(parameters.len());
+        let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
+        let least = if signature.is_some() { first + required } else { taken.len() };
+        let id = if method == MAKES {
+            Some(ClassId(program.classes.iter().position(|held| held.name == class)?))
         } else {
-            let call = Expression::Call(FunctionId(place), arguments);
-            match function.returns {
-                Some(kind) => vec![Statement::Return(Some(boxed(kind, call)))],
-                None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
+            None
+        };
+        // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
+        let written = |count: usize| {
+            let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
+                if index >= count {
+                    return parameters.get(index - first)?.default.clone();
+                }
+                let held = Expression::Local(Local(index));
+                Some(if matches!(kind, Type::Mixed | Type::Object) {
+                    held
+                } else {
+                    Expression::Cast(*kind, Box::new(held))
+                })
+            });
+            let arguments = arguments.collect();
+            let body = if let Some(id) = id {
+                let new = Expression::New(id, FunctionId(place), arguments);
+                vec![Statement::Return(Some(boxed(Type::Object, new)))]
+            } else {
+                let call = Expression::Call(FunctionId(place), arguments);
+                match function.returns {
+                    Some(kind) => vec![Statement::Return(Some(boxed(kind, call)))],
+                    None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
+                }
+            };
+            let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
+
+            Function {
+                name: [b"named.", function.name.as_slice(), ending.as_bytes()].concat(),
+                parameters: count,
+                locals: taken[..count].iter().map(|kind| given(*kind)).collect(),
+                returns: Some(Type::Mixed),
+                asynchronous: false,
+                body,
             }
         };
+        let signature = signature.map(|parameters| {
+            let written_name = if method == MAKES { b"__construct".as_slice() } else { method };
+            let mut lines = [class, b"::", written_name].concat();
+            for held in parameters {
+                let mask = held.mask.map_or_else(String::new, |mask| mask.to_string());
+                let optional = if held.default.is_some() { b"1" } else { b"0" };
+                let line = [held.name.as_slice(), &held.written, mask.as_bytes(), optional].join(&b'\t');
+                lines.push(b'\n');
+                lines.extend(line);
+            }
+
+            lines
+        });
 
         Some(Wrapper {
             class: class.to_vec(),
             method: method.to_vec(),
             place,
-            function: Function {
-                name: [b"named.", function.name.as_slice()].concat(),
-                parameters: taken.len(),
-                locals: taken.iter().map(|kind| given(*kind)).collect(),
-                returns: Some(Type::Mixed),
-                asynchronous: false,
-                body,
-            },
+            functions: (least..=taken.len()).map(written).collect(),
+            signature,
         })
     };
 
@@ -176,7 +222,8 @@ pub(super) fn declared<'context>(
 pub(super) fn called<'context>(
     context: &'context Context,
     module: &Module<'context>,
-    wrapper: FunctionValue<'context>,
+    wrappers: &[FunctionValue<'context>],
+    signature: Option<(PointerValue<'context>, usize)>,
     taken: &[Type],
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
@@ -187,8 +234,30 @@ pub(super) fn called<'context>(
         module.add_function("called", mixed.into_struct_type().fn_type(&table, false), Some(Linkage::Internal));
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(function, "entry"));
-    let arguments = function.get_nth_param(1).ok_or(Failure::new("a function has no parameter"))?;
-    let count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
+    let mut arguments = function.get_nth_param(1).ok_or(Failure::new("a function has no parameter"))?;
+    let mut count = function.get_nth_param(2).ok_or(Failure::new("a function has no parameter"))?.into_int_value();
+    let total = integer.const_int(taken.len() as u64, false);
+    let mut holds = total;
+    if let Some((signature, first)) = signature {
+        let reads = module.get_function("sharp_arguments").unwrap_or_else(|| {
+            let five = [pointer.into(), pointer.into(), integer.into(), integer.into(), pointer.into()];
+            module.add_function("sharp_arguments", integer.fn_type(&five, false), None)
+        });
+        let places = builder.build_array_alloca(mixed, total, "arguments")?;
+        let first = integer.const_int(first as u64, false);
+        let given = [signature.into(), arguments.into(), count.into(), first.into(), places.into()];
+        let read = builder.build_call(reads, &given, "")?.try_as_basic_value().basic();
+        holds = read.ok_or(Failure::new("a runtime function gives no value"))?.into_int_value();
+        let throws = context.append_basic_block(function, "refused");
+        let goes = context.append_basic_block(function, "read");
+        let refused = builder.build_int_compare(IntPredicate::EQ, holds, integer.const_all_ones(), "")?;
+        builder.build_conditional_branch(refused, throws, goes)?;
+        builder.position_at_end(throws);
+        builder.build_return(Some(&mixed.into_struct_type().const_zero()))?;
+        builder.position_at_end(goes);
+        arguments = places.into();
+        count = total;
+    }
     let mut values = Vec::new();
     for (index, kind) in (0u32..).zip(taken) {
         let held = builder.build_alloca(mixed, "argument")?;
@@ -235,8 +304,34 @@ pub(super) fn called<'context>(
         builder.position_at_end(object);
         values.push(builder.build_int_to_ptr(word, pointer, "")?.into());
     }
-    let result = builder.build_call(wrapper, &values, "")?.try_as_basic_value().basic();
-    let pair = result.ok_or(Failure::new("a function gives no result"))?.into_struct_value();
+    let (all, fewer) = wrappers.split_last().ok_or(Failure::new("a method has no wrapper"))?;
+    // Each wrapper takes as many values as it has parameters, and the last takes them all.
+    let called = context.append_basic_block(function, "called");
+    let takes_all = context.append_basic_block(function, "all");
+    let cases: Vec<_> = fewer
+        .iter()
+        .map(|wrapper| {
+            let count = integer.const_int(u64::from(wrapper.count_params()), false);
+
+            (count, context.append_basic_block(function, "fewer"))
+        })
+        .collect();
+    builder.build_switch(holds, takes_all, &cases)?;
+    let mut results = Vec::new();
+    for (wrapper, block) in fewer.iter().zip(cases.iter().map(|case| case.1)).chain([(all, takes_all)]) {
+        builder.position_at_end(block);
+        let values = values.get(..wrapper.count_params() as usize).ok_or(Failure::new("a wrapper takes too much"))?;
+        let result = builder.build_call(*wrapper, values, "")?.try_as_basic_value().basic();
+        results.push((result.ok_or(Failure::new("a function gives no result"))?, block));
+        builder.build_unconditional_branch(called)?;
+    }
+    builder.position_at_end(called);
+    let result = all.get_type().get_return_type().ok_or(Failure::new("a function gives no result"))?;
+    let phi = builder.build_phi(result, "")?;
+    for (result, block) in &results {
+        phi.add_incoming(&[(result, *block)]);
+    }
+    let pair = phi.as_basic_value().into_struct_value();
     let thrown = builder.build_extract_value(pair, 1, "")?.into_pointer_value();
     let ends = context.append_basic_block(function, "throws");
     let returns = context.append_basic_block(function, "returns");

@@ -411,6 +411,12 @@ pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Sl
 /// Panics where PHP throws a `TypeError`.
 #[must_use]
 pub fn check(value: Mixed, mask: u64) -> Mixed {
+    read_as(value, mask).unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
+}
+
+/// The value as a place of the types takes it, or none where PHP throws a `TypeError`.
+#[must_use]
+pub fn read_as(value: Mixed, mask: u64) -> Option<Mixed> {
     let takes = |bit: u64| mask & bit != 0;
     let own = match value {
         Mixed::Null => NULL,
@@ -423,10 +429,10 @@ pub fn check(value: Mixed, mask: u64) -> Mixed {
         Mixed::Resource(_) => 0,
     };
     if takes(own) {
-        return value;
+        return Some(value);
     }
     let weak = !takes(STRICT);
-    let read = match &value {
+    match &value {
         Mixed::Int(int) if takes(FLOAT) => Some(Mixed::Float(*int as f64)),
         Mixed::String(text) if weak && takes(INT | FLOAT) => match number_of(text) {
             Some(Number::Int(int)) if takes(INT) => Some(Mixed::Int(int)),
@@ -442,8 +448,7 @@ pub fn check(value: Mixed, mask: u64) -> Mixed {
         }
         Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => Some(Mixed::Bool(value.to_bool())),
         _ => None,
-    };
-    read.unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
+    }
 }
 
 #[unsafe(no_mangle)]
