@@ -80,7 +80,7 @@ pub fn copied_install() -> CopiedInstall {
     let folder = tempfile::tempdir().unwrap();
     let built = Path::new(env!("CARGO_BIN_EXE_sharp"));
     let sharp = folder.path().join("sharp");
-    std::fs::copy(built, &sharp).unwrap();
+    std::fs::hard_link(built, &sharp).unwrap();
     let library = folder.path().join("library");
     let copied =
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
@@ -106,7 +106,7 @@ pub fn linked_install() -> CopiedInstall {
     std::fs::create_dir_all(folder.path().join("bin")).unwrap();
     std::fs::create_dir_all(folder.path().join("libexec/sharp")).unwrap();
     let sharp = folder.path().join("bin/sharp");
-    std::fs::copy(built, &sharp).unwrap();
+    std::fs::hard_link(built, &sharp).unwrap();
     let library = folder.path().join("libexec/sharp/library");
     let copied =
         process::status(Command::new("cp").arg("-R").arg(built.with_file_name("library")).arg(&library)).unwrap();
