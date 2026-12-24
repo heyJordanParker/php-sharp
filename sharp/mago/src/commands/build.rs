@@ -9,7 +9,6 @@ use mago_reporting::ReportingFormat;
 use crate::commands::analyze::AnalyzeCommand;
 use crate::commands::args::reporting::ReportingArgs;
 use crate::commands::args::reporting::default_reporting_format;
-use crate::commands::changes;
 use crate::commands::changes::Changes;
 use crate::commands::guard::GuardCommand;
 use crate::commands::lint::LintCommand;
@@ -125,7 +124,7 @@ impl BuildCommand {
 fn watch(configuration: &Configuration) -> Result<CommandOutcome, Error> {
     let mut changes = Changes::of(configuration, &[])?;
     loop {
-        changes::build()?;
+        changes.build()?;
         changes.follow_the_last_build();
         tracing::info!("Watching for changes. Press Ctrl+C to stop.");
         let changed = changes.wait()?;
