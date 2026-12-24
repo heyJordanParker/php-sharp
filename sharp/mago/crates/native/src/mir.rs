@@ -204,11 +204,11 @@ pub enum Statement {
     /// Adds the value at the end of the list the place holds.
     Append(Place, Expression),
     /// `$array[$key] = $value`, the key and the value of any type.
-    ArraySet(Local, Expression, Expression),
+    ArraySet(Place, Expression, Expression),
     /// `$array[] = $value`.
-    ArrayPush(Local, Expression),
+    ArrayPush(Place, Expression),
     /// `$array[$key]++`.
-    ArrayIncrement(Local, Expression),
+    ArrayIncrement(Place, Expression),
     /// PHP's `foreach` over an array as it stood when the loop began.
     ForEach {
         /// A local that holds the array while the loop runs.
