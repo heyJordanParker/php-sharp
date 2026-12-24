@@ -621,6 +621,21 @@ fn stored() {
         case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
         case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));
     }
+    let array = Array::list([Mixed::Int(1)]);
+    case("array_key_first", "short", None, || array::array_key_first(black_box(&array)));
+    case("gettype", "short", None, || black_box(&Mixed::Int(1)).gettype());
+    case("is_infinite", "short", None, || math::is_infinite(black_box(1.5)));
+    case("ob_get_clean", "short", None, || {
+        sharp_runtime::console::ob_start();
+        sharp_runtime::console::sharp_console_write_int(black_box(1));
+        sharp_runtime::console::ob_get_clean()
+    });
+    case("ini_get", "short", None, || sharp_runtime::ini::ini_get(black_box(b"memory_limit")));
+    case("ini_set", "short", None, || sharp_runtime::ini::ini_set(black_box(b"precision"), b"14"));
+    case("error_reporting", "short", None, || sharp_runtime::ini::error_reporting(black_box(None)));
+    case("extension_loaded", "short", None, || sharp_runtime::ini::extension_loaded(black_box(b"ctype")));
+    case("memory_get_usage", "short", None, sharp_runtime::memory::memory_get_usage);
+    case("memory_get_peak_usage", "short", None, sharp_runtime::memory::memory_get_peak_usage);
     case("mt_rand", "short", None, || sharp_runtime::mt::mt_rand_between(1, black_box(1000)));
     case("getrusage", "short", None, || clock::getrusage(black_box(0)));
 }
