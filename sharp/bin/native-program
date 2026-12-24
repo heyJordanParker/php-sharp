@@ -2287,8 +2287,7 @@ public class Commands
 {
     public Commands(private Console console) {}
 
-    [Command("run")]
-    public void run()
+    public void main()
     {
         Map<string, int> none = [:];
         List<int> empty = [];
