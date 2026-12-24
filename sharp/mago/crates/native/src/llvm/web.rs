@@ -53,6 +53,7 @@ pub(super) fn main<'context>(
     module: &Module<'context>,
     start: FunctionValue<'context>,
     settings: &[u8],
+    ends: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
 ) -> Result<(), Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let (status, length) = (context.i32_type(), context.i64_type());
@@ -67,6 +68,19 @@ pub(super) fn main<'context>(
         return Err(Failure::new("a web program's start gives a value"));
     };
     builder.build_store(thrown, exception)?;
+    if let Some((paused_end, pending_take)) = ends {
+        // A request that threw nothing ends the program's run of it, so what is still paused runs its `finally`.
+        let (answers, returns) =
+            (context.append_basic_block(handle, "ends"), context.append_basic_block(handle, "out"));
+        let none = builder.build_is_null(exception, "")?;
+        builder.build_conditional_branch(none, answers, returns)?;
+        builder.position_at_end(answers);
+        builder.build_call(paused_end, &[], "")?;
+        let pending = builder.build_call(pending_take, &[], "")?.try_as_basic_value().basic();
+        builder.build_store(thrown, pending.ok_or(Failure::new("nothing says what is pending"))?)?;
+        builder.build_unconditional_branch(returns)?;
+        builder.position_at_end(returns);
+    }
     builder.build_return(None)?;
 
     let bytes = context.const_string(settings, false);

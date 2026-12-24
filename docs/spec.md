@@ -2842,6 +2842,7 @@ public List<Order> recent() { yield this.latest; }               // compile erro
 ```
 
 - **Each yielded value is checked against `T`.**
+- **A method with `yield` is read once,** so a loop over one that was read past its first element throws.
 - **`yield ...other;` replaces PHP's `yield from`,** with PHP#'s spread. `other` is an `Iterable<T>`.
 - **The body runs only when a loop or `toList()` reads the result,** so an error inside it surfaces at the loop, not at the call.
 - **A method with `yield` compiles to a PHP generator.** PHP's `send()` and two-way generators are not part of PHP#, so `yield` is a statement and gives no value back.
