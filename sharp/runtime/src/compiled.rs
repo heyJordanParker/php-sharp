@@ -4,7 +4,6 @@
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
 use std::cmp::Ordering;
-use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
@@ -16,12 +15,12 @@ use crate::mixed::number_key;
 use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
-use crate::names;
 use crate::value::Key;
 use crate::value::Slot;
 use crate::value::Text;
 
 /// The key PHP reads a value as.
+///
 /// # Panics
 ///
 /// Panics for an array and an object, which are no keys.
@@ -33,8 +32,7 @@ pub fn key(value: &Mixed) -> Key {
         Mixed::Int(value) => Key::Word(*value),
         Mixed::Float(value) => Key::Word(*value as i64),
         Mixed::String(text) => key_of(text),
-        Mixed::Resource(resource) => Key::Word(resource.id()),
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) => panic!("Illegal offset type"),
+        Mixed::Array(_) | Mixed::Object(_) => panic!("Illegal offset type"),
     }
 }
 
@@ -81,11 +79,6 @@ pub extern "C" fn sharp_array_isset(array: ManuallyDrop<Array>, word: u64, tag: 
     with_words(word, tag, |key| array.is_set(key))
 }
 
-/// Whether the array has the key, a null value or not.
-pub(crate) fn sharp_array_has(array: &Array, word: u64, tag: u64) -> bool {
-    with_words(word, tag, |key| array.get(key).is_some())
-}
-
 /// Sets a key of the array the slot holds, which takes the value and leaves the key to the caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_set(array: &mut Array, word: u64, tag: u64, value_word: u64, value_tag: u64) {
@@ -96,33 +89,6 @@ pub extern "C" fn sharp_array_set(array: &mut Array, word: u64, tag: u64, value_
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_push(array: &mut Array, word: u64, tag: u64) {
     array.push(owned(word, tag));
-}
-
-/// PHP's `...$values` in an array literal, which takes them.
-///
-/// # Panics
-///
-/// Panics for a value that is no array.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_array_spread(array: &mut Array, word: u64, tag: u64) {
-    spread(array, &owned(word, tag));
-}
-
-/// Adds each value under an `int` key at the next key of the array, and sets each under a `string` key at its own.
-///
-/// # Panics
-///
-/// Panics for a value that is no array, as PHP's `Error` does.
-pub fn spread(array: &mut Array, values: &Mixed) {
-    let Mixed::Array(values) = values.clone().received() else {
-        panic!("Only arrays and Traversables can be unpacked");
-    };
-    for (key, value) in values.iter() {
-        match key {
-            Key::Word(_) => array.push(value),
-            key => array.insert(key, value),
-        }
-    }
 }
 
 /// PHP's `$array[$key]++`.
@@ -157,12 +123,6 @@ fn incremented(value: &Mixed) -> Mixed {
         Mixed::Null => Mixed::Int(1),
         Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(*value as f64 + 1.0), Mixed::Int),
         Mixed::Float(value) => Mixed::Float(value + 1.0),
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
-            let why = format!("Cannot increment {}", names::type_name(value));
-            assert!(names::raise(b"TypeError", &why), "{why}");
-
-            value.clone()
-        }
         _ => panic!("Cannot increment this value"),
     }
 }
@@ -176,10 +136,14 @@ pub extern "C" fn sharp_array_next(
     key_out: &mut Slot,
     value_out: &mut Slot,
 ) -> bool {
-    let next = array.entry_into(*position, key_out, value_out);
-    *position = next.unwrap_or(*position);
+    let Some((next, key, value)) = array.entry_from(*position) else {
+        return false;
+    };
+    *key_out = key_value(&key).into_slot();
+    *value_out = value.into_slot();
+    *position = next;
 
-    next.is_some()
+    true
 }
 
 /// Runs `read` on the key PHP reads the value of the two words as. The caller stays their holder.
@@ -218,9 +182,7 @@ pub fn int(value: &Mixed) -> i64 {
                 .unwrap_or(0)
         }
         Mixed::Array(array) => i64::from(!array.is_empty()),
-        Mixed::Map(table) | Mixed::Set(table) => i64::from(!table.is_empty()),
         Mixed::Object(_) => 1,
-        Mixed::Resource(resource) => resource.id(),
     }
 }
 
@@ -253,9 +215,7 @@ fn number(value: &Mixed) -> Number {
         Mixed::String(text) => {
             number_of(text).unwrap_or_else(|| panic!("Unsupported operand types: a non-numeric string"))
         }
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
-            panic!("Unsupported operand types")
-        }
+        Mixed::Array(_) | Mixed::Object(_) => panic!("Unsupported operand types"),
     }
 }
 
@@ -277,13 +237,6 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
         }
 
         return Mixed::Array(union);
-    }
-    if refuses(one) || refuses(two) {
-        let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
-        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
-        assert!(names::raise(b"TypeError", &why), "{why}");
-
-        return Mixed::Null;
     }
     let (one, two) = (number(one), number(two));
     if operator == 4 {
@@ -337,8 +290,7 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
-        (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
-        | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
+        (Mixed::Array(_) | Mixed::Object(_), _) | (_, Mixed::Array(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")
         }
         _ => match (number(one), number(two)) {
@@ -361,27 +313,6 @@ pub extern "C" fn sharp_mixed_operator(
 ) {
     let (one, two) = (Mixed::of_slot(&[one_word, one_tag]), Mixed::of_slot(&[two_word, two_tag]));
     *out = self::operator(operator, &one, &two).into_slot();
-}
-
-/// Whether PHP's arithmetic refuses the value, whatever the other one is.
-#[must_use]
-pub fn refuses(value: &Mixed) -> bool {
-    matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_))
-}
-
-/// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
-#[must_use]
-pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
-    let zero = match operator {
-        3 => float(&number(two)) == 0.0,
-        4 => match number(two) {
-            Number::Int(value) => value == 0,
-            Number::Float(value) => value as i64 == 0,
-        },
-        _ => false,
-    };
-
-    zero.then_some(operator == 4)
 }
 
 /// PHP's operator on two values, which `operator` numbers as compiled code does.
@@ -408,200 +339,25 @@ const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
 const STRICT: u64 = 128;
-/// An object of `stdClass`, where `OBJECT` takes one of any class.
-const STD_CLASS: u64 = 256;
 
-/// PHP's check of a value against a declared type, which `mask` names, at a parameter, a return or a property.
-///
-/// It takes the value and writes the one the type reads it as. For a value the type doesn't take, it writes `null`,
-/// throws the `TypeError` that says `told`, and gives 1.
+/// PHP's check of a value against a declared type, which `mask` names, at a parameter, a return or a property. It takes
+/// the value and writes the one the type reads it as.
 ///
 /// # Panics
 ///
-/// Panics where the program has no compiled `TypeError`.
+/// Panics where PHP throws a `TypeError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot, told: Text) -> u64 {
-    match read_as(owned(word, tag), mask) {
-        Ok(read) => {
-            *out = read.into_slot();
-            0
-        }
-        Err(value) => {
-            refused(&value, &told);
-            *out = Mixed::Null.into_slot();
-            1
-        }
-    }
+pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot) {
+    *out = check(owned(word, tag), mask).into_slot();
 }
 
-/// Throws PHP's `TypeError` to the compiled code that runs this. `told` holds a zero byte where the given type goes.
+/// The value a declared type, which `mask` names, reads the value as.
 ///
 /// # Panics
 ///
-/// Panics where the program has no compiled `TypeError`.
-fn refused(given: &Mixed, told: &[u8]) {
-    let why = refusal(given, told);
-    assert!(crate::names::raise(b"typeerror", &why), "{why}");
-}
-
-/// What PHP's `TypeError` says of the value, which goes where `told` holds a zero byte.
+/// Panics where PHP throws a `TypeError`.
 #[must_use]
-pub fn refusal(given: &Mixed, told: &[u8]) -> String {
-    let mut parts = told.splitn(2, |byte| *byte == 0).map(String::from_utf8_lossy);
-    let before = parts.next().unwrap_or_default();
-
-    match parts.next() {
-        Some(after) => format!("{before}{}{after}", crate::names::type_name(given)),
-        None => before.into_owned(),
-    }
-}
-
-/// PHP's check of a value against a class type: the object the value holds, whose table is one of `tables`. It takes the
-/// value's holder.
-///
-/// # Panics
-///
-/// Panics where the program has no compiled `TypeError`.
-/// # Safety
-///
-/// `tables` holds `count` pointers.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_instance(
-    word: u64,
-    tag: u64,
-    tables: *const *const c_void,
-    count: u64,
-    name: Text,
-    told: Text,
-) -> *mut c_void {
-    let name = std::mem::ManuallyDrop::new(name);
-    let object = word as usize as *mut c_void;
-    // SAFETY: the caller gives `count` pointers.
-    let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
-    let held = holds(word, tag, tables);
-    let value = Mixed::of_slot(&[word, tag]);
-    if held || crate::names::is_a(&value, &name) {
-        return object;
-    }
-    refused(&value, &told);
-
-    std::ptr::null_mut()
-}
-
-/// # Safety
-///
-/// `tables` points at `count` pointers.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_instance_of(
-    word: u64,
-    tag: u64,
-    tables: *const *const c_void,
-    count: u64,
-    name: Text,
-) -> u64 {
-    let name = std::mem::ManuallyDrop::new(name);
-    // SAFETY: the caller gives `count` pointers.
-    let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
-
-    u64::from(holds(word, tag, tables) || crate::names::is_a(&Mixed::of_slot(&[word, tag]), &name))
-}
-
-/// Gives 1 or 0 as `names::instance_of` answers, or throws PHP's `Error` and gives 2.
-///
-/// # Panics
-///
-/// Panics where the program has no compiled `Error`.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_instance_of_named(word: u64, tag: u64, class: u64, kind: u64) -> u64 {
-    let (value, class) = (Mixed::of_slot(&[word, tag]), Mixed::of_slot(&[class, kind]));
-    let Some(is) = crate::names::instance_of(&value, &class) else {
-        let why = crate::names::NO_CLASS_NAME;
-        assert!(crate::names::raise(b"error", why), "{why}");
-        return 2;
-    };
-
-    u64::from(is)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_check_classes(word: u64, tag: u64, classes: Text, told: Text) -> u64 {
-    let (classes, told) = (std::mem::ManuallyDrop::new(classes), std::mem::ManuallyDrop::new(told));
-    let value = Mixed::of_slot(&[word, tag]);
-    let other = crate::names::is_of_another(&value, &classes);
-    if other {
-        refused(&value, &told);
-    }
-
-    u64::from(other)
-}
-
-fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
-    // A value tagged an object holds one.
-    tag == crate::mixed::OBJECT && {
-        // SAFETY: an object starts with its holders and then its table.
-        let slot = unsafe { (word as usize as *const *const c_void).add(1) };
-        // SAFETY: the slot is inside the object.
-        tables.contains(&unsafe { slot.read() })
-    }
-}
-
-/// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
-///
-/// # Errors
-///
-/// The mask of a type as PHP's stubs write it.
-pub(crate) fn mask(written: &str) -> u64 {
-    const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
-    if let Some(rest) = written.strip_prefix('?') {
-        return NULL | mask(rest);
-    }
-
-    written.split('|').fold(0, |held, named| {
-        held | match named {
-            "null" => NULL,
-            "bool" | "false" | "true" => BOOL,
-            "int" => INT,
-            "float" => FLOAT,
-            "string" => STRING,
-            "array" => ARRAY,
-            // What is callable is found out by the call.
-            "mixed" | "callable" => ANY,
-            _ => OBJECT,
-        }
-    })
-}
-
-/// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
-pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
-    // A value of any type, a resource among them.
-    if mask == self::mask("mixed") {
-        return Ok(value);
-    }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
-        if mask & STRING != 0 {
-            return Ok(Mixed::String(Text::new(Vec::new())));
-        }
-        if mask & INT != 0 {
-            return Ok(Mixed::Int(0));
-        }
-        if mask & FLOAT != 0 {
-            return Ok(Mixed::Float(0.0));
-        }
-        if mask & BOOL != 0 {
-            return Ok(Mixed::Bool(false));
-        }
-    }
-
-    read_as(value, mask)
-}
-
-/// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
-///
-/// # Errors
-///
-/// Gives back a value the types don't take.
-pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
+pub fn check(value: Mixed, mask: u64) -> Mixed {
     let takes = |bit: u64| mask & bit != 0;
     let own = match value {
         Mixed::Null => NULL,
@@ -609,13 +365,11 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
         Mixed::Int(_) => INT,
         Mixed::Float(_) => FLOAT,
         Mixed::String(_) => STRING,
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => ARRAY,
+        Mixed::Array(_) => ARRAY,
         Mixed::Object(_) => OBJECT,
-        Mixed::Resource(_) => 0,
     };
-    let std_class = takes(STD_CLASS) && matches!(&value, Mixed::Object(object) if object.properties().is_some());
-    if takes(own) || std_class {
-        return Ok(value);
+    if takes(own) {
+        return value;
     }
     let weak = !takes(STRICT);
     let read = match &value {
@@ -635,8 +389,7 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
         Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => Some(Mixed::Bool(value.to_bool())),
         _ => None,
     };
-
-    read.ok_or(value)
+    read.unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
 }
 
 #[unsafe(no_mangle)]
