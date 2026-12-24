@@ -4443,6 +4443,15 @@ impl<'program> Front<'program, '_> {
                     let index = Box::new(self.expression(body, index.value)?);
                     mir::Expression::Find(list, index, element)
                 }
+                (b"reversed", None, _) => {
+                    let symbol = match element {
+                        Type::Int | Type::Float => "sharp_list_reversed_words",
+                        Type::Bool => "sharp_list_reversed_bytes",
+                        _ if element.is_counted() => "sharp_list_reversed_references",
+                        _ => return self.refuse(expression, "`reversed` of a `List` of these values"),
+                    };
+                    mir::Expression::Runtime(symbol, Type::List(element.element()), vec![*list])
+                }
                 (b"contains", Some(Argument::Positional(value)), None) => {
                     let symbol = match element {
                         Type::Int => "sharp_list_has_int",
