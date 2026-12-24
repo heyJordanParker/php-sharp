@@ -3,6 +3,7 @@
 //!
 //! The `llvm` feature holds everything that needs LLVM, so a build without it needs none.
 
+mod builtins;
 pub mod front;
 pub mod mir;
 

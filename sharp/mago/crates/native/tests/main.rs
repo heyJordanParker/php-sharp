@@ -97,3 +97,15 @@ fn an_int_past_its_range_throws_and_ends_the_program() -> Result<(), Box<dyn std
 
     Ok(())
 }
+
+#[test]
+fn a_call_of_a_runtime_function_gives_its_value() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Expression::Runtime("sharp_sqrt", Type::Float, vec![Expression::Float(1764.0)]);
+    let main = main_of(vec![Statement::Return(Some(Expression::FloatToInt(Box::new(root))))], Vec::new());
+
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
+
+    assert_eq!(output.status.code(), Some(42));
+
+    Ok(())
+}
