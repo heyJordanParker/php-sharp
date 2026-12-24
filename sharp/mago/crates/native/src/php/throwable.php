@@ -1,0 +1,101 @@
+<?php
+
+// What PHP itself declares to be thrown, written as a package writes a class.
+
+interface Throwable
+{
+    public function getMessage(): string;
+
+    public function getCode();
+
+    public function getPrevious(): ?Throwable;
+}
+
+class Exception implements Throwable
+{
+    protected $message = '';
+    protected $code = 0;
+    private ?Throwable $previous = null;
+
+    public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
+    {
+        if ($message !== '') {
+            $this->message = $message;
+        }
+        if ($code !== 0) {
+            $this->code = $code;
+        }
+        $this->previous = $previous;
+    }
+
+    public function getMessage(): string
+    {
+        return $this->message;
+    }
+
+    public function getCode()
+    {
+        return $this->code;
+    }
+
+    public function getPrevious(): ?Throwable
+    {
+        return $this->previous;
+    }
+}
+
+class ErrorException extends Exception {}
+class RuntimeException extends Exception {}
+class LogicException extends Exception {}
+class JsonException extends Exception {}
+class InvalidArgumentException extends LogicException {}
+class DomainException extends LogicException {}
+class LengthException extends LogicException {}
+class OutOfRangeException extends LogicException {}
+class BadFunctionCallException extends LogicException {}
+class BadMethodCallException extends BadFunctionCallException {}
+class RangeException extends RuntimeException {}
+class OutOfBoundsException extends RuntimeException {}
+class OverflowException extends RuntimeException {}
+class UnderflowException extends RuntimeException {}
+class UnexpectedValueException extends RuntimeException {}
+
+class Error implements Throwable
+{
+    protected $message = '';
+    protected $code = 0;
+    private ?Throwable $previous = null;
+
+    public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null)
+    {
+        if ($message !== '') {
+            $this->message = $message;
+        }
+        if ($code !== 0) {
+            $this->code = $code;
+        }
+        $this->previous = $previous;
+    }
+
+    public function getMessage(): string
+    {
+        return $this->message;
+    }
+
+    public function getCode()
+    {
+        return $this->code;
+    }
+
+    public function getPrevious(): ?Throwable
+    {
+        return $this->previous;
+    }
+}
+
+class TypeError extends Error {}
+class ValueError extends Error {}
+class ArithmeticError extends Error {}
+class AssertionError extends Error {}
+class DivisionByZeroError extends ArithmeticError {}
+class ArgumentCountError extends TypeError {}
