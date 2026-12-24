@@ -28,6 +28,9 @@ export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 cd "$root/sharp/mago"
 cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$build/native" ${runtime_target[@]+"${runtime_target[@]}"}
 export SHARP_RUNTIME_ARCHIVE="$runtime"
+# The interpreter with the runtime, which a program that evals links in the runtime's place.
+cargo rustc -p mago-native --features interpret --lib --crate-type staticlib --target-dir "$build/native" ${runtime_target[@]+"${runtime_target[@]}"}
+export SHARP_EVAL_ARCHIVE="${runtime%libsharp_runtime.a}libmago_native.a"
 if [[ "$(uname -s)" == Darwin ]]; then
   SHARP_SYSTEM_LIBRARIES="$(xcrun --show-sdk-path)"
 else
