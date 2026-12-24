@@ -417,6 +417,14 @@ impl From<Vec<Mixed>> for Array {
     /// The list of `values`, keyed from 0.
     fn from(values: Vec<Mixed>) -> Self {
         let cyclic = values.iter().any(can_cycle);
+        Self::of_list(values, cyclic)
+    }
+}
+
+impl Array {
+    /// The list of `values`, keyed from 0, which `cyclic` says hold an array or an object.
+    #[inline]
+    pub(crate) fn of_list(values: Vec<Mixed>, cyclic: bool) -> Self {
         let array = Reference::new(Store::List(values));
         if cyclic {
             array.colour_as(&ARRAYS);
@@ -424,9 +432,7 @@ impl From<Vec<Mixed>> for Array {
 
         Self(array)
     }
-}
 
-impl Array {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -579,7 +585,7 @@ impl Array {
     }
 
     /// [`Array::get`], for a key read out of one array after another, whose place `place` keeps.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get_near(&self, key: &Key, place: &mut usize) -> Option<Mixed> {
         match self.store() {
             Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
