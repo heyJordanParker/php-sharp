@@ -1785,9 +1785,14 @@ impl CodebaseMetadata {
     }
 
     /// The dev-only package that installs the file `declared_in`, when the production PHP# file `user`
-    /// can't use what it declares, since a production install leaves the package out, spec section 5.
+    /// can't use what it declares, since a production install leaves the package out, spec section 5. None for the
+    /// standard library, which belongs to the `sharp` that runs, wherever it lies.
     #[must_use]
     pub fn dev_package(&self, user: FileId, declared_in: FileId) -> Option<&DevPackage> {
+        if self.is_standard_library_file(declared_in) {
+            return None;
+        }
+
         let packages = self.dev_packages.get(&user)?;
         let name = self.file_name(declared_in)?;
 

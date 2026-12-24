@@ -80,6 +80,8 @@ Pour les projets PHP :
 composer require --dev "heyjordanparker/mago-sharp:^0.8"
 ```
 
+Un projet PHP# requiert lui aussi le paquet avec `--dev`. Son étape de build lance `vendor/bin/sharp publish`, puis `composer install --no-dev` retire le paquet.
+
 Le paquet Composer est un fin wrapper. Le premier appel à `vendor/bin/mago` télécharge le binaire pré-construit correspondant depuis la release GitHub et le met en cache. Les appels suivants réutilisent le cache et ne font aucune requête réseau. Chaque version du paquet contient le SHA-256 de chaque archive construite par sa release, et le wrapper refuse de décompresser un téléchargement dont le SHA-256 diffère : la version que vous requérez épingle le binaire exact.
 
 Si la limite de taux anonyme de GitHub bloque le premier téléchargement (fréquent sur les runners CI partagés), définissez `GITHUB_TOKEN` ou `GH_TOKEN` pour cette invocation. Dans GitHub Actions, le jeton n'est pas exporté automatiquement, donc passez-le explicitement :
