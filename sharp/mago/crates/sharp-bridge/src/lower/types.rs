@@ -1301,7 +1301,10 @@ impl<'analysis> Types<'analysis> {
                 .get_function_like(callee)
                 .filter(|metadata| !metadata.flags.is_sharp())
                 .map(|metadata| (callee, metadata)),
-            CallTarget::Property { .. } | CallTarget::Element { .. } => None,
+            CallTarget::Property { .. }
+            | CallTarget::Element { .. }
+            | CallTarget::Member { .. }
+            | CallTarget::Unknown { .. } => None,
         })?;
         let name = match callee {
             FunctionLikeIdentifier::Method(class, _) => {

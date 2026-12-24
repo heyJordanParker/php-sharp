@@ -54,6 +54,7 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::As;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -88,6 +89,7 @@ use mago_word::word;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::assertion::CodebasePatternNames;
@@ -410,6 +412,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
 
             result?;
 
+            record_unknown_member(self, context.codebase, artifacts);
             crate::async_call::note_async_expression(context, block_context, artifacts, self);
 
             if artifacts.null_safe_write_target == Some(self.span())
@@ -2844,6 +2847,34 @@ pub(crate) fn is_refused(expression: &Expression<'_>) -> bool {
         Expression::As(r#as) => !has_type_test(r#as.hint),
         Expression::PatternMatch(pattern_match) => is_refused_match(pattern_match),
         _ => false,
+    }
+}
+
+/// Records the member `expression` calls, reads or writes, when the analyzer doesn't know the type it is a member of.
+fn record_unknown_member(expression: &Expression<'_>, codebase: &CodebaseMetadata, artifacts: &mut AnalysisArtifacts) {
+    let expression = match expression {
+        Expression::Assignment(assignment) => assignment.lhs.unparenthesized(),
+        expression => expression,
+    };
+    let (object, selector) = match expression {
+        Expression::Call(Call::Method(call)) => (call.object, &call.method),
+        Expression::Call(Call::NullSafeMethod(call)) => (call.object, &call.method),
+        Expression::Access(Access::Property(access)) => (access.object, &access.property),
+        Expression::Access(Access::NullSafeProperty(access)) => (access.object, &access.property),
+        _ => return,
+    };
+    let ClassLikeMemberSelector::Identifier(name) = selector else {
+        return;
+    };
+    let unknown = artifacts.get_expression_type(object).is_none_or(|object| {
+        object.types.iter().any(|atomic| match atomic {
+            TAtomic::Object(TObject::Named(named)) => codebase.get_class_like(named.name).is_none(),
+            TAtomic::Object(TObject::Any) | TAtomic::Reference(_) | TAtomic::Error => true,
+            atomic => atomic.is_mixed(),
+        })
+    });
+    if unknown {
+        artifacts.record_call_target(name.span, CallTarget::Unknown { member: word(name.value) });
     }
 }
 
