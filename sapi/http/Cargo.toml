@@ -35,9 +35,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "
 # The engine's ext/sharp calls Rust functions this rlib holds, so the binary links one Rust standard library, its own,
 # as mago-engine links it, where the libsharp.a a static libphp.a holds would bring a second.
 sharp = { path = "../../ext/sharp" }
+# The server, whose requests PHP's engine answers here.
+sharp-server = { path = "../../sharp/runtime/server" }
 
 [dev-dependencies]
-# The paused clock main.rs's tests advance by hand, so a timeout's test waits no real seconds.
+# The paused clock sharp/runtime/server's tests advance by hand, so a timeout's test waits no real seconds.
 tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
