@@ -2376,6 +2376,9 @@ impl<'program> Front<'program> {
         if matches!(new.class, Expression::Static(_)) && self.extended(self.class) {
             return self.refuse(expression, "`static` in a class that another extends");
         }
+        if let Some(called) = self.foreign_new(body, new)? {
+            return Ok(called);
+        }
         let class = self.class_of_name(new.class)?;
         let id = self.use_class(class)?;
         if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
