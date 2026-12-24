@@ -7,6 +7,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::module::NamespaceImportMetadata;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::scanner::scan_program;
+use mago_database::file::DevPackage;
 use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
@@ -84,6 +85,43 @@ mod should_replace_metadata_tests {
         let resolved_names = NameResolver::new(&arena).resolve(program);
 
         (scan_program(&arena, &file, program, &resolved_names, PHPVersion::LATEST), id)
+    }
+
+    /// `sharp` ships the standard library beside itself, which Composer downloads into a dev-only package's folder, so
+    /// the library's files belong to no package, while the package's own stay refused.
+    #[test]
+    fn the_standard_library_belongs_to_no_dev_only_package_whose_folder_holds_it() {
+        const FOLDER: &str = "vendor/heyjordanparker/mago-sharp/";
+        let package = DevPackage {
+            name: "heyjordanparker/mago-sharp".into(),
+            folder: FOLDER.as_bytes().into(),
+            features: Vec::new(),
+        };
+        let scan = |name: String, library: bool, packages: Vec<DevPackage>| {
+            let mut file = File::new(
+                Cow::Owned(name.into_bytes()),
+                FileType::Host,
+                None,
+                Cow::Borrowed(b"<?php class Console {}"),
+            );
+            file.is_standard_library = library;
+            file.dev_packages = packages.into();
+            let id = file.id;
+            let arena = LocalArena::new();
+            let program = parse_file(&arena, &file);
+            let resolved_names = NameResolver::new(&arena).resolve(program);
+
+            (scan_program(&arena, &file, program, &resolved_names, PHPVersion::LATEST), id)
+        };
+
+        let (mut codebase, user) = scan("app/Commands.php".to_owned(), false, vec![package.clone()]);
+        let (library, console) = scan(format!("{FOLDER}composer/bin/linux/library/Console.php"), true, Vec::new());
+        let (own, wrapper) = scan(format!("{FOLDER}composer/src/Wrapper.php"), false, Vec::new());
+        codebase.extend(library);
+        codebase.extend(own);
+
+        assert_eq!(codebase.dev_package(user, console), None);
+        assert_eq!(codebase.dev_package(user, wrapper), Some(&package));
     }
 
     /// A declaration of the standard library keeps its name over a project's, whichever is merged first.
