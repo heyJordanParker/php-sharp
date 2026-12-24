@@ -5,6 +5,7 @@
 
 pub mod front;
 pub mod mir;
+pub mod php;
 
 #[cfg(feature = "llvm")]
 pub mod link;
