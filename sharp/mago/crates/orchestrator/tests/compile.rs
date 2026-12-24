@@ -257,9 +257,7 @@ fn fresh(
     let folder =
         Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
-    service
-        .compile(folder, None, stamp, check, standard_library, refusing)
-        .map(|((compiled, files), _)| stamped(compiled, &files))
+    service.compile(folder, stamp, check, standard_library, refusing).map(|(compiled, files)| stamped(compiled, &files))
 }
 
 /// Each compiled file of `service` by its name.
@@ -345,8 +343,8 @@ fn an_upgrade_that_changes_no_compiled_code_compiles_the_same_bytes() {
             Folder { last: CompiledFiles::default(), compiled: &uncompiled, intact: &mut |_| false, write: &unwritten };
 
         service
-            .compile(folder, None, empty_stamp, proved, &library, |issues| issues)
-            .map(|((compiled, _), _)| compiled)
+            .compile(folder, empty_stamp, proved, &library, |issues| issues)
+            .map(|(compiled, _)| compiled)
             .expect("the compile runs")
             .into_iter()
             .map(|(file_id, compilation)| match compilation {
@@ -2008,8 +2006,8 @@ fn compile_keeping_checked(
         Ok(bytes)
     };
     let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
-    let ((compiled, kept), _) =
-        service.compile(folder, None, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
+    let (compiled, kept) =
+        service.compile(folder, stamp, check, &Library::default(), |issues| issues).expect("the compile runs");
     let database = service.database();
     let compiled = stamped(compiled, &kept)
         .into_iter()
@@ -2136,7 +2134,7 @@ fn a_compile_whose_edit_no_law_reaches_reads_no_codex_translation() {
     let folder = Folder { last, compiled: &compiled, intact: &mut intact, write: &unwritten };
 
     let Err(OrchestratorError::General(message)) =
-        service.compile(folder, None, empty_stamp, check, &Library::default(), |issues| issues)
+        service.compile(folder, empty_stamp, check, &Library::default(), |issues| issues)
     else {
         panic!("a compile after an edit a law reaches reads no translation of the damaged codex");
     };
