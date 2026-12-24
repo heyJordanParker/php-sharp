@@ -18,8 +18,7 @@ use crate::value::Text;
 ///
 /// Panics for an array and an object, which are no keys.
 fn key(word: u64, tag: u64) -> Key {
-    let value = ManuallyDrop::new([word, tag]);
-    match Mixed::of_slot(&value) {
+    match Mixed::of_slot(&[word, tag]) {
         Mixed::Null => Key::Text(Text::new(Vec::new())),
         Mixed::Bool(value) => Key::Word(i64::from(value)),
         Mixed::Int(value) => Key::Word(value),
@@ -105,8 +104,7 @@ pub extern "C" fn sharp_array_next(
 /// PHP's `(int)` of a value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_int(word: u64, tag: u64) -> i64 {
-    let value = ManuallyDrop::new([word, tag]);
-    match Mixed::of_slot(&value) {
+    match Mixed::of_slot(&[word, tag]) {
         Mixed::Null => 0,
         Mixed::Bool(value) => i64::from(value),
         Mixed::Int(value) => value,
@@ -125,8 +123,7 @@ pub extern "C" fn sharp_mixed_int(word: u64, tag: u64) -> i64 {
 /// PHP's `(string)` of a value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_text(word: u64, tag: u64) -> Text {
-    let value = ManuallyDrop::new([word, tag]);
-    match Mixed::of_slot(&value) {
+    match Mixed::of_slot(&[word, tag]) {
         Mixed::String(text) => text,
         other => Text::new(text_of(&other, &mut |_| {})),
     }
