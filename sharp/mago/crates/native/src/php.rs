@@ -61,6 +61,7 @@ use crate::mir::Type;
 mod closures;
 mod script;
 
+pub use script::Script;
 pub use script::lower_file;
 pub use script::lower_script;
 
@@ -2083,6 +2084,9 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        if let Some(called) = self.foreign_static(body, expression)? {
+            return Ok(called);
+        }
         // `parent::` runs the parent's method on this object, whatever the object's class declares.
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
@@ -2323,6 +2327,10 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
         let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
+            // A script calls a function of the program it runs in by its name.
+            if self.script {
+                return self.named_call(body, "sharp_call_function", &[&name], &arguments);
+            }
             return self.refuse(expression, "A call of this function");
         };
         let mut passed = arguments
