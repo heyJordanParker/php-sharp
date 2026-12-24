@@ -2210,6 +2210,7 @@ land_reads_its_own_threads_note() {
       echo "sharp/bin/land left refs/notes/$lane after it pushed." >&2
       return 1
     fi
+    git -C "$folder/tree" push -q origin --delete "land/$lane"
   done
 }
 # sharp/bin/land pushes the commit that was checked, so it rebases nothing: it refuses a commit that isn't on top of
@@ -2300,6 +2301,7 @@ land_refuses_unformatted_sharp() {
     echo "sharp/bin/land downloaded a release for a commit with no .sharp file." >&2
     return 1
   fi
+  git -C "$folder/tree" push -q origin --delete land/note
   # An older release's folder, which the land removes once the current release is in place, as rustup removes the
   # toolchain an update replaces.
   mkdir -p "$folder/cache/php-sharp/0.0.9/bin"
