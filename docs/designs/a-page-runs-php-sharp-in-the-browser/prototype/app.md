@@ -1,49 +1,68 @@
 # The order desk, one app written whole in PHP#
 
-A shop's staff sees its orders, searches them, adds one and marks one paid. `CustomerName`, `Cents`, `NewOrder`, `Order`, the module and the database code build with sharp 0.24.170 today. The rest is what the design adds.
+A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has three pages: sign-in, the list, and one order.
+
+The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks. The pages in the browser, the components and the test are what the design adds.
 
 ## The server
+
+`[Remote]`, `[Query]`, `[Command]` and `.remote(...)` are new. The rest of these files is PHP# as it is.
 
 ```csharp
 // app/Orders/OrderDesk.sharp
 namespace App.Orders;
 
+import App.Staff.CurrentStaff;
 import Sharp.Data.Database;
 import Sharp.Web.Command;
 import Sharp.Web.Query;
 import Sharp.Web.Remote;
 
 [Remote("/desk")]
-internal class OrderDesk
+public class OrderDesk
 {
-    public OrderDesk(private Database database) {}
+    public OrderDesk(private Database database, private CurrentStaff staff) {}
 
-    [Query]
-    internal async List<Order> matching(string search) on OrdersChanged
+    [Query(refreshOn: [typeof(OrdersChanged)])]
+    internal async List<Order> matching(string search)
     {
         const rows = await this.database.query(
-            "select id, customer, amount, paid from orders where customer like ? order by id desc limit 50",
-            [`%${search}%`],
+            "select id, customer, amount, paid from orders where staff = ? and customer like ? order by id desc limit 50",
+            [await this.staff.name(), `%${search}%`],
         );
 
         return rows.map(row => Order.parse(row).unwrap());
+    }
+
+    [Query(refreshOn: [typeof(OrdersChanged)])]
+    internal async Order? find(int id)
+    {
+        const rows = await this.database.query(
+            "select id, customer, amount, paid from orders where staff = ? and id = ?",
+            [await this.staff.name(), id],
+        );
+
+        return rows.map(row => Order.parse(row).unwrap()).firstOrNull(order => true);
     }
 
     [Command]
     internal async void add(NewOrder order)
     {
         await this.database.execute(
-            "insert into orders (customer, amount, paid) values (?, ?, 0)",
-            [order.customer.value, order.amount.value],
+            "insert into orders (staff, customer, amount, paid) values (?, ?, ?, 0)",
+            [await this.staff.name(), order.customer.value, order.amount.value],
         );
-        emit new OrdersChanged();
+        await emit new OrdersChanged();
     }
 
     [Command]
     internal async void pay(int id)
     {
-        await this.database.execute("update orders set paid = 1 where id = ?", [id]);
-        emit new OrdersChanged();
+        await this.database.execute(
+            "update orders set paid = 1 where staff = ? and id = ?",
+            [await this.staff.name(), id],
+        );
+        await emit new OrdersChanged();
     }
 }
 ```
@@ -53,6 +72,92 @@ internal class OrderDesk
 namespace App.Orders;
 
 internal event OrdersChanged();
+```
+
+```csharp
+// app/Staff/CurrentStaff.sharp
+namespace App.Staff;
+
+import Sharp.Async;
+import Sharp.Net.Authentication;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+
+public class CurrentStaff
+{
+    public CurrentStaff(private HttpContext context, private Authentication authentication) {}
+
+    public async string name()
+        => await this.authentication.user(this.context) ?? throw new ArgumentException("Nobody is signed in.");
+
+    // A route group's filter: a visitor who isn't signed in goes to the sign-in page.
+    public async HttpResponse required(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
+        => await this.authentication.user(context) is string
+            ? await next(context)
+            : HttpResponse.redirect("/sign-in");
+}
+```
+
+```csharp
+// app/Web.sharp
+namespace App;
+
+import App.Orders.OrderDesk;
+import App.Orders.OrderPage;
+import App.Orders.OrderPaths;
+import App.Orders.OrderRoute;
+import App.Orders.OrdersPage;
+import App.Orders.OrdersRoute;
+import App.Staff.CurrentStaff;
+import App.Staff.SignIn;
+import App.Staff.SignInRoute;
+import Sharp.Net.HttpContext;
+import Sharp.Net.HttpResponse;
+import Sharp.Net.RoutePath;
+import Sharp.Net.Routes;
+
+public class Web
+{
+    public Web(private CurrentStaff staff, private OrderDesk desk, private SignIn signIn) {}
+
+    public void main(HttpContext context)
+    {
+        new Routes(context)
+            .get(new RoutePath<SignInRoute>("/sign-in"), this.signIn.show)
+            .post(new RoutePath<SignInRoute>("/sign-in"), this.signIn.save)
+            .group("/", this.staff.required, (Routes signedIn) => signedIn
+                .get(OrderPaths.orders, (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
+                .get(OrderPaths.order, (HttpContext c, OrderRoute route) => HttpResponse.html(new OrderPage(id: route.id)))
+                .remote(this.desk));
+    }
+}
+```
+
+```csharp
+// app/Module.sharp
+namespace App;
+
+import App.Orders.OrderDesk;
+import App.Orders.Picked;
+import App.Staff.CurrentStaff;
+import App.Staff.SignIn;
+import Sharp.Data.Database;
+import Sharp.Data.SystemSqliteDatabase;
+import Sharp.Net.Authentication;
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.SystemClock;
+
+module
+{
+    singleton Clock = SystemClock;
+    singleton Database() = new SystemSqliteDatabase("orders.db");
+    singleton Authentication(Clock clock) = new Authentication(clock);
+    scoped CurrentStaff = CurrentStaff;
+    scoped SignIn = SignIn;
+    scoped OrderDesk = OrderDesk;
+    scoped Picked = Picked;
+}
 ```
 
 ```csharp
@@ -70,7 +175,20 @@ internal struct CustomerName : string
 }
 ```
 
-`Cents : int` is written the same way, with "The amount is over 0.".
+```csharp
+// app/Orders/Cents.sharp
+namespace App.Orders;
+
+internal struct Cents : int
+{
+    public Cents(int value)
+    {
+        if (value <= 0) {
+            throw new ArgumentException("The amount is over 0.");
+        }
+    }
+}
+```
 
 ```csharp
 // app/Orders/NewOrder.sharp
@@ -78,10 +196,7 @@ namespace App.Orders;
 
 internal struct NewOrder
 {
-    public NewOrder(
-        internal CustomerName customer { get; },
-        internal Cents amount { get; },
-    ) {}
+    public NewOrder(internal CustomerName customer { get; }, internal Cents amount { get; }) {}
 }
 ```
 
@@ -101,37 +216,132 @@ internal struct Order
 ```
 
 ```csharp
-// app/Orders/OrderRoutes.sharp
+// app/Orders/OrderPaths.sharp
 namespace App.Orders;
 
+import Sharp.Net.RoutePath;
+import Sharp.Net.Url;
+
+public static class OrderPaths
+{
+    public static RoutePath<OrdersRoute> orders { get; } = new RoutePath<OrdersRoute>("/");
+    public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
+
+    internal static Url linkTo(int id) => Url.parse(OrderPaths.order.path(new OrderRoute(id))).unwrap();
+}
+```
+
+`OrdersRoute`, `OrderRoute` and `SignInRoute` are the structs of the three addresses.
+
+## A page that stays as it is today
+
+Nothing in the sign-in page runs in the browser. So it is HTML, its form posts, and no WebAssembly loads with it.
+
+```sharphtml
+@* app/Staff/SignInPage.sharphtml *@
+@import Sharp.Net.AntiforgeryTokens;
+<!doctype html>
+<html lang="en">
+<head><title>Sign in</title></head>
+<body>
+  <form method="post" action="/sign-in">
+    <input type="hidden" name=@this.tokens.formFieldName value=@this.tokens.requestToken />
+    <label for="name">Your name</label>
+    <input id="name" name="name" />
+    <button type="submit">Sign in</button>
+  </form>
+</body>
+</html>
+
+@code {
+    [Parameter] internal AntiforgeryTokens tokens { get; init; }
+}
+```
+
+```csharp
+// app/Staff/SignIn.sharp
+namespace App.Staff;
+
+import Sharp.Net.Antiforgery;
+import Sharp.Net.Authentication;
+import Sharp.Net.Form;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
-import Sharp.Net.RoutePath;
-import Sharp.Net.Routes;
 
-public class OrderRoutes
+public class SignIn
 {
-    public OrderRoutes(private OrderDesk desk) {}
+    public SignIn(private Authentication authentication) {}
 
-    public void map(HttpContext context)
+    public HttpResponse show(HttpContext context, SignInRoute route) => HttpResponse.html(new SignInPage(tokens: Antiforgery.tokens(context)));
+
+    public HttpResponse save(HttpContext context, SignInRoute route)
     {
-        new Routes(context)
-            .get(new RoutePath<OrdersRoute>("/"), (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
-            .remote(this.desk);
+        const form = Form.parse<SignInForm>(context.request).unwrap();
+        this.authentication.signIn(context, form.name);
+
+        return HttpResponse.redirect("/");
     }
 }
 ```
 
-## The page
+## What both pages share
+
+```csharp
+// app/Orders/Picked.sharp
+namespace App.Orders;
+
+// The orders a member of staff picked to pack.
+public class Picked
+{
+    internal List<int> ids { get; private set; } = [];
+
+    internal void toggle(int id)
+    {
+        this.ids = this.ids.contains(id) ? this.ids.filter(picked => picked != id) : [...this.ids, id];
+    }
+}
+```
+
+The module binds `Picked` as `scoped`, so there is one for each open tab. The list changes it, and the count in the layout follows. It lives until the tab closes or reloads.
+
+```sharphtml
+@* app/Layout.sharphtml *@
+@import App.Orders.OrderPaths;
+@import App.Orders.Picked;
+@import App.Components.Badge;
+<!doctype html>
+<html lang="en">
+<head><title>@this.title</title></head>
+<body class="mx-auto max-w-3xl p-6">
+  <header class="flex justify-between">
+    <a href="/">Orders</a>
+    <Badge>@this.picked.ids.count() picked</Badge>
+  </header>
+  @this.content
+</body>
+</html>
+
+@code {
+    [Parameter] public string title { get; init; }
+    [Parameter] public Html content { get; init; }
+    [Inject] private Picked picked { get; }
+}
+```
+
+## The list
 
 ```sharphtml
 @* app/Orders/OrdersPage.sharphtml *@
-@import Sharp.Components.Button;
-@import Sharp.Components.Input;
-@import Sharp.Components.Skeleton;
+@import App.Components.Button;
+@import App.Components.Checkbox;
+@import App.Components.Input;
+@import App.Components.Label;
+@import App.Components.Skeleton;
+@import App.Layout;
 
 <Layout title="Orders">
-  <Input label="Search" @bind=@this.search />
+  <Label for="search">Search</Label>
+  <Input id="search" @bind=@this.search />
   <Button @onclick=@this.startAdding>Add an order</Button>
 
   @await (let orders = this.desk.matching(this.search)) {
@@ -139,13 +349,20 @@ public class OrderRoutes
     <table>
     @for (const order of orders) {
       <tr @key=@order.id>
-        <td>@order.customer.value</td>
+        <td>
+          <Checkbox
+            aria-label=@`Pick order ${order.id}`
+            checked=@this.picked.ids.contains(order.id)
+            onCheckedChange=@((bool on) => this.picked.toggle(order.id))
+          />
+        </td>
+        <td><a href=@OrderPaths.linkTo(order.id)>@order.customer.value</a></td>
         <td>@order.amount.value</td>
         <td>
         @if (order.paid) {
           Paid
         } else {
-          <Button @onclick=@(async () => {
+          <Button variant="outline" @onclick=@(async () => {
             orders = orders.map(o => o.id == order.id ? o with { paid: true } : o);
             await this.desk.pay(order.id);
           })>Mark as paid</Button>
@@ -155,65 +372,117 @@ public class OrderRoutes
     }
     </table>
   } loading {
-    <Skeleton />
+    <Skeleton class="h-40" />
   } catch {
     <p>The orders did not load.</p>
   }
 
-  @if (this.adding) {
-    <AddOrder onDone=@this.stopAdding />
-  }
+  <AddOrder open=@this.adding onOpenChange=@((bool open) => { this.adding = open; }) />
 </Layout>
 
 @code {
     [Inject] private OrderDesk desk { get; }
+    [Inject] private Picked picked { get; }
 
     private string search = "";
     private bool adding = false;
 
     private void startAdding() { this.adding = true; }
-
-    private void stopAdding() { this.adding = false; }
 }
 ```
 
 ```sharphtml
 @* app/Orders/AddOrder.sharphtml *@
-@import Sharp.Components.Button;
-@import Sharp.Components.Dialog;
-@import Sharp.Components.Input;
+@import App.Components.Button;
+@import App.Components.Dialog;
+@import App.Components.DialogContent;
+@import App.Components.DialogFooter;
+@import App.Components.DialogHeader;
+@import App.Components.DialogTitle;
+@import App.Components.Field;
+@import App.Components.FieldError;
+@import App.Components.FieldLabel;
+@import App.Components.Input;
 
-<Dialog title="Add an order" onClose=@this.onDone>
-  <form @onsubmit=@this.add>
-    <Input label="Customer" name="customer" />
-    <Input label="Amount in cents" name="amount" />
-    <Button type="submit">Add</Button>
-  </form>
+<Dialog open=@this.open onOpenChange=@this.onOpenChange>
+  <DialogContent>
+    <DialogHeader><DialogTitle>Add an order</DialogTitle></DialogHeader>
+    <form @onsubmit=@this.add>
+      <Field>
+        <FieldLabel for="customer">Customer</FieldLabel>
+        <Input id="customer" name="customer" />
+        <FieldError />
+      </Field>
+      <Field>
+        <FieldLabel for="amount">Amount in cents</FieldLabel>
+        <Input id="amount" name="amount" />
+        <FieldError />
+      </Field>
+      <DialogFooter><Button type="submit">Add</Button></DialogFooter>
+    </form>
+  </DialogContent>
 </Dialog>
 
 @code {
-    [Parameter] public Function<void()> onDone { get; init; }
+    [Parameter] public bool open { get; init; }
+    [Parameter] public Function<void(bool)> onOpenChange { get; init; }
     [Inject] private OrderDesk desk { get; }
 
     private async void add(NewOrder order)
     {
         await this.desk.add(order);
-        this.onDone();
+        this.onOpenChange(false);
     }
 }
 ```
 
+## One order
+
+A link from the list opens it with no reload. The layout stays, with its count.
+
 ```sharphtml
-@* app/Orders/Layout.sharphtml *@
-<!doctype html>
-<html lang="en">
-<head><title>@this.title</title></head>
-<body class="mx-auto max-w-3xl p-6">@this.content</body>
-</html>
+@* app/Orders/OrderPage.sharphtml *@
+@import App.Components.Skeleton;
+@import App.Layout;
+
+<Layout title="Order">
+  @await (const order = this.desk.find(this.id)) {
+    @if (order is Order found) {
+      <h1>@found.customer.value</h1>
+      <p>@found.amount.value cents, @(found.paid ? "paid" : "not paid yet")</p>
+    } else {
+      <p>You have no order with this number.</p>
+    }
+  } loading {
+    <Skeleton class="h-10" />
+  } catch {
+    <p>The order did not load.</p>
+  }
+</Layout>
 
 @code {
-    [Parameter] public string title { get; init; }
+    [Parameter] public int id { get; init; }
+    [Inject] private OrderDesk desk { get; }
+}
+```
+
+## A component the app owns
+
+`sharp add component button` writes this file. The developer changes it like any other.
+
+```sharphtml
+@* app/Components/Button.sharphtml *@
+<button class=@`${this.look()} ${this.class}` @attributes>@this.content</button>
+
+@code {
+    [Parameter] public string variant { get; init; } = "default";
+    [Parameter] public string class { get; init; } = "";
     [Parameter] public Html content { get; init; }
+
+    private string look() => match (this.variant) {
+        "outline" => "h-9 rounded-md border px-4 py-2 text-sm",
+        default => "h-9 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground",
+    };
 }
 ```
 
@@ -233,17 +502,22 @@ import Sharp.Testing.TestBrowser;
 public class OrdersPageTests
 {
     [Test]
-    public async void anAddedOrderShowsAndCanBePaid()
+    public async void anAddedOrderCanBePickedPaidAndOpened()
     {
         const page = await new TestBrowser<Web>().open("/");
 
+        await page.field("Your name").fill("Mia");
+        await page.button("Sign in").click();
         await page.button("Add an order").click();
         await page.field("Customer").fill("Ada");
         await page.field("Amount in cents").fill("1200");
         await page.button("Add").click();
+        await page.field("Pick order 1").click();
         await page.button("Mark as paid").click();
+        await page.link("Ada").click();
 
-        Expect.that(await page.text("Paid").isVisible());
+        Expect.that(await page.text("1200 cents, paid").isVisible());
+        Expect.that(await page.text("1 picked").isVisible());
     }
 }
 ```
