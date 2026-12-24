@@ -180,6 +180,12 @@ impl Server {
         self.service.codebase()
     }
 
+    /// Reads a restored analysis as it is when no file changed, as
+    /// [`IncrementalAnalysisService::keep_restored_analysis`] does.
+    pub fn keep_restored_analysis(&mut self) {
+        self.service.keep_restored_analysis();
+    }
+
     /// What each PHP# call of the file `file_id` runs, by the call's range in order, as the last analysis resolved it.
     pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
         self.service.call_targets(file_id)
