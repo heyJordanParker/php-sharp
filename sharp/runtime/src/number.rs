@@ -254,7 +254,7 @@ fn leading_number(text: &[u8]) -> i64 {
 }
 
 /// The number `text` starts with, and whether it is written as a float.
-fn numeric_prefix(text: &[u8]) -> Option<(&str, bool)> {
+pub(crate) fn numeric_prefix(text: &[u8]) -> Option<(&str, bool)> {
     let number = skip_whitespace(text);
     let (sign, unsigned) = split_sign(number);
     let whole = digits(unsigned);
