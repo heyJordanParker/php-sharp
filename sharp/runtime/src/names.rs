@@ -132,13 +132,13 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
 }
 
 /// Declares a class, whose objects hold `table`, and which `make` makes objects of.
-pub fn declare_class(name: &[u8], table: *const c_void, make: Call, context: *const c_void) {
+pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, context: *const c_void) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
     let held = names.classes.entry(key).or_default();
     held.name = name.to_vec();
-    held.make = Some(Callable { call: make, context });
+    held.make = make.map(|call| Callable { call, context });
 }
 
 /// Declares a method of a class, static or not.
@@ -280,6 +280,16 @@ pub fn invoke_static(class: &[u8], method: &[u8], arguments: Vec<Mixed>) -> Mixe
     unsafe { call_static(class, method, &words).take() }
 }
 
+/// What a call by name stops with where a method is called with no object.
+///
+/// # Panics
+///
+/// Always.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_not_object() {
+    panic!("a method is called on a value that is no object");
+}
+
 /// The `count` arguments at `arguments`.
 ///
 /// # Safety
@@ -300,7 +310,7 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_declare_class(name: Text, table: *const c_void, make: Call, context: *const c_void) {
+pub extern "C" fn sharp_declare_class(name: Text, table: *const c_void, make: Option<Call>, context: *const c_void) {
     declare_class(&std::mem::ManuallyDrop::new(name), table, make, context);
 }
 
