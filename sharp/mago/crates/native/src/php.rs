@@ -653,6 +653,13 @@ impl<'program> Front<'program> {
                 self.function_of(declared, NEW);
             }
         }
+        // Text may name any method of a class the program only calls statically, so that class holds them too.
+        if self.runs_text {
+            let called: Vec<usize> = self.called.iter().map(|(class, _)| *class).collect();
+            for class in called {
+                self.use_class(class)?;
+            }
+        }
         // A check of a `private` or `protected` method follows each class's parent, so the table needs every one.
         let mut place = 0;
         while let Some(used) = self.used.get(place) {
