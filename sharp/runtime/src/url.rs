@@ -292,22 +292,26 @@ pub fn urlencode(text: &[u8]) -> Vec<u8> {
 fn push_form(encoded: &mut Vec<u8>, text: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
-    let mut end = encoded.len();
-    encoded.resize(end + text.len() * 3, 0);
+    encoded.reserve(text.len() * 3);
+    let spare = encoded.spare_capacity_mut();
+    let mut end = 0;
     for &byte in text {
         if UNRESERVED[usize::from(byte)] && byte != b'~' {
-            encoded[end] = byte;
+            spare[end].write(byte);
             end += 1;
         } else if byte == b' ' {
-            encoded[end] = b'+';
+            spare[end].write(b'+');
             end += 1;
         } else {
-            let escaped = [b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
-            encoded[end..end + 3].copy_from_slice(&escaped);
+            spare[end].write(b'%');
+            spare[end + 1].write(DIGITS[usize::from(byte >> 4)]);
+            spare[end + 2].write(DIGITS[usize::from(byte & 15)]);
             end += 3;
         }
     }
-    encoded.truncate(end);
+    let length = encoded.len() + end;
+    // SAFETY: the loop wrote the `end` bytes past the text there was.
+    unsafe { encoded.set_len(length) };
 }
 
 /// PHP's `urldecode`: [`rawurldecode`], where `+` is a space.
