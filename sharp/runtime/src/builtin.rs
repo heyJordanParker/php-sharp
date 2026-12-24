@@ -134,18 +134,53 @@ of_two_strings! {
 /// PHP's mbstring and string functions that `string`'s members run, each with the arguments they give it. The members
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
+    use std::cell::Cell;
     use std::mem::ManuallyDrop;
 
     use crate::Warn;
     use crate::csv;
+    use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::pcre;
     use crate::string;
     use crate::value::List;
+    use crate::value::Slot;
     use crate::value::Text;
 
     type Taken = ManuallyDrop<Text>;
+
+    thread_local! {
+        /// Why the last `sharp_json_encode` of the thread wrote nothing.
+        static JSON_FAILURE: Cell<&'static str> = const { Cell::new("") };
+    }
+
+    /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode(value: *const Slot, flags: i64, indent: i64) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+        let flags = u32::try_from(flags).unwrap_or_default();
+
+        match json::json_written(&value, flags, usize::try_from(indent).unwrap_or_default()) {
+            Ok(text) => Some(Text::new(text)),
+            Err(error) => {
+                JSON_FAILURE.set(error.message());
+
+                None
+            }
+        }
+    }
+
+    /// Why `sharp_json_encode` gave none.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_error() -> Text {
+        Text::new(JSON_FAILURE.get().as_bytes().to_vec())
+    }
 
     /// Runs `function`, and drops what it would warn of.
     fn quietly<R>(function: impl FnOnce(&mut Warn<'_>) -> R) -> R {
