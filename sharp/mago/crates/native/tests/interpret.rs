@@ -1305,7 +1305,13 @@ class Made
 ";
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
-    functions.insert(0, printing(call));
+    // A web program's start gives no value.
+    let start = Function {
+        returns: None,
+        body: vec![Statement::Evaluate(call), Statement::Return(None)],
+        ..printing(Expression::Int(0))
+    };
+    functions.insert(0, start);
     let program = Program { classes, functions, main: FunctionId(0) };
     let settings = br#"{"listen": "127.0.0.1:0", "max-request-body-size": 1024, "max-request-headers-total-size": 8192,
         "max-request-header-count": 100, "max-request-line-size": 4096, "keep-alive-timeout": 5,
