@@ -638,10 +638,7 @@ class Made
 {
     public static function run(string $view): int
     {
-        $data = [];
-        $data['title'] = 'from the page';
-        $data['a-b'] = 'no name';
-        $data[7] = 'no name';
+        $data = ['title' => 'from the page', 'a-b' => 'no name', 7 => 'no name'];
         $count = extract($data);
         require $view;
         return (int) $count;
@@ -837,6 +834,37 @@ fn a_text_adds_a_variable_it_sets_to_null_and_drops_one_it_unsets() -> Result<()
     assert!(scope.get(&key("never")).is_none());
     assert!(scope.get(&key("missing")).is_none());
     assert!(matches!(scope.get(&key("list")), Some(Mixed::Array(_))));
+
+    Ok(())
+}
+
+/// A key and a spread add what PHP adds, in a compiled method and in the text it runs.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_its_text_write_arrays_with_keys_and_spreads() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        $rows = [5 => 'a', 'k' => 'old'];
+        $all = [9 => 'z', ...$rows, 'k' => 'new'];
+        require $view;
+        return (int) count($all);
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, "<?php $t = ['x' => 1, ...$all]; echo $all[9], $all[10], $all['k'], count($t), PHP_EOL;")?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "zanew4\n3\n");
 
     Ok(())
 }
