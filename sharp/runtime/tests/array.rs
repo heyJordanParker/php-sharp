@@ -1,12 +1,29 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::array::Given;
+use sharp_runtime::array::array_chunk;
 use sharp_runtime::array::array_combine;
+use sharp_runtime::array::array_count_values;
+use sharp_runtime::array::array_diff;
+use sharp_runtime::array::array_diff_key;
+use sharp_runtime::array::array_fill;
 use sharp_runtime::array::array_fill_keys;
+use sharp_runtime::array::array_filter;
+use sharp_runtime::array::array_find;
 use sharp_runtime::array::array_flip;
+use sharp_runtime::array::array_is_list;
 use sharp_runtime::array::array_keys;
+use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
+use sharp_runtime::array::array_pad;
+use sharp_runtime::array::array_reduce;
+use sharp_runtime::array::array_replace;
 use sharp_runtime::array::array_reverse;
 use sharp_runtime::array::array_search;
+use sharp_runtime::array::array_shift;
 use sharp_runtime::array::array_slice;
+use sharp_runtime::array::array_splice;
+use sharp_runtime::array::array_unique;
+use sharp_runtime::array::array_unshift;
 use sharp_runtime::array::array_values;
 use sharp_runtime::array::implode;
 use sharp_runtime::array::in_array;
@@ -82,4 +99,67 @@ fn a_value_is_found_loosely_or_strictly() {
     assert!(!Mixed::text(b"abc").equals(&Mixed::Int(0)));
     assert!(Mixed::text(b"1e3").equals(&Mixed::text(b"1000")));
     assert!(!Mixed::text(b"9223372036854775808").equals(&Mixed::text(b"9223372036854775807")));
+}
+
+#[test]
+fn taking_entries_out_numbers_the_int_keys_that_are_left() {
+    let mut popped = mixed_keys();
+    assert_eq!(popped.pop().map(|value| value.to_bool()), Some(true));
+    popped.push(Mixed::Int(3));
+    assert_eq!(shown(&popped), "10=a n=2 11=3");
+    let mut shifted = mixed_keys();
+    array_shift(&mut shifted);
+    assert_eq!(shown(&shifted), "n=2 0=1");
+    let mut unshifted = mixed_keys();
+    array_unshift(&mut unshifted, &[Mixed::Int(7)]);
+    assert_eq!(shown(&unshifted), "0=7 1=a n=2 2=1");
+    let mut spliced = mixed_keys();
+    let removed = array_splice(&mut spliced, 1, Some(1), &Array::list([Mixed::text(b"r")]));
+    assert_eq!((shown(&spliced), shown(&removed)), ("0=a 1=r 2=1".to_owned(), "n=2".to_owned()));
+}
+
+#[test]
+fn a_negative_key_starts_the_numbering_after_it() {
+    let mut array = Array::new();
+    array.insert(Key::Word(-5), Mixed::Int(1));
+    array.push(Mixed::Int(2));
+    assert_eq!(shown(&array), "-5=1 -4=2");
+}
+
+#[test]
+fn arrays_are_joined_filled_and_cut() {
+    let array = mixed_keys();
+    let other = Array::list([Mixed::Int(2)]);
+    let mut warn = |_: &str| {};
+    assert_eq!(shown(&array_diff(&array, std::slice::from_ref(&other), &mut warn)), "10=a 11=1");
+    assert_eq!(shown(&array_diff_key(&array, &[mixed_keys()])), "");
+    assert_eq!(shown(&array_unique(&array_merge(&[array.clone(), array.clone()]), &mut warn)), "0=a n=2 1=1");
+    assert_eq!(array_pad(&other, -3, &Mixed::Int(0)).map(|padded| shown(&padded)), Ok("0=0 1=0 2=2".to_owned()));
+    assert_eq!(shown(&array_replace(&other, std::slice::from_ref(&array))), "0=2 10=a n=2 11=1");
+    assert_eq!(shown(&array_count_values(&Array::list([Mixed::Int(2), Mixed::Int(2)]), &mut warn)), "2=2");
+    assert_eq!(array_fill(-2, 2, &Mixed::Int(9)).map(|filled| shown(&filled)), Ok("-2=9 -1=9".to_owned()));
+    assert_eq!(
+        array_chunk(&array, 0, false).map(|chunks| chunks.len()),
+        Err(ValueError("array_chunk(): Argument #2 ($length) must be greater than 0"))
+    );
+    assert!(array_is_list(&other));
+    assert!(!array_is_list(&array));
+}
+
+#[test]
+fn a_callback_sees_each_entry_in_order() {
+    let array = mixed_keys();
+    let mut boxed = |args: &[Mixed]| Mixed::Bool(args[0].equals(&Mixed::Int(2)));
+    assert_eq!(shown(&array_filter(&array, Some(&mut boxed), Given::Value)), "n=2 11=1");
+    assert_eq!(shown(&array_map(&mut boxed, &array)), "10= n=1 11=1");
+    assert_eq!(array_find(&array, &mut boxed, true).map(|found| found.1.to_bool()), Some(true));
+    let counted = array_reduce(&array, &mut |args| Mixed::Int(int(&args[0]) + 1), Mixed::Int(0));
+    assert_eq!(int(&counted), 3);
+}
+
+fn int(value: &Mixed) -> i64 {
+    match value {
+        Mixed::Int(int) => *int,
+        _ => 0,
+    }
 }

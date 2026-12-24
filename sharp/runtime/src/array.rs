@@ -1,5 +1,8 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use std::collections::HashSet;
+use std::ops::Range;
+
 use crate::ValueError;
 use crate::Warn;
 use crate::mixed::Array;
@@ -89,10 +92,9 @@ pub fn array_reverse(array: &Array, preserve_keys: bool) -> Array {
     reversed
 }
 
-/// PHP's `array_slice`.
-#[must_use]
-pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_keys: bool) -> Array {
-    let size = array.len() as i64;
+/// The entries `offset` and `length` name in an array of `size` entries, cut to the array.
+fn range(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
+    let size = size as i64;
     let start = if offset < 0 { offset.saturating_add(size).max(0) } else { offset.min(size) };
     let rest = size - start;
     let taken = match length {
@@ -100,8 +102,16 @@ pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_key
         Some(length) => length.min(rest),
         None => rest,
     };
+
+    start as usize..(start + taken) as usize
+}
+
+/// PHP's `array_slice`.
+#[must_use]
+pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_keys: bool) -> Array {
+    let taken = range(array.len(), offset, length);
     let mut slice = Array::new();
-    for (key, value) in array.iter().skip(start as usize).take(taken as usize) {
+    for (key, value) in array.iter().skip(taken.start).take(taken.len()) {
         append(&mut slice, key, value, preserve_keys);
     }
 
@@ -177,4 +187,318 @@ pub fn implode(separator: &[u8], pieces: &Array, warn: &mut Warn<'_>) -> Vec<u8>
     }
 
     joined
+}
+
+/// PHP's `array_shift`, which numbers the int keys that are left from 0.
+pub fn array_shift(array: &mut Array) -> Option<Mixed> {
+    let (_, first) = array.first()?;
+    let mut rest = Array::new();
+    for (key, value) in array.iter().skip(1) {
+        append(&mut rest, key, value, false);
+    }
+    *array = rest;
+
+    Some(first)
+}
+
+/// PHP's `array_unshift`, which puts `values` first and numbers the int keys anew.
+pub fn array_unshift(array: &mut Array, values: &[Mixed]) {
+    let mut joined = Array::list(values.iter().cloned());
+    for (key, value) in array.iter() {
+        append(&mut joined, key, value, false);
+    }
+    *array = joined;
+}
+
+/// PHP's `array_splice`: takes the range out of `array`, puts `replacement`'s values in its place, and gives what it
+/// took.
+pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replacement: &Array) -> Array {
+    let taken = range(array.len(), offset, length);
+    let (mut kept, mut removed) = (Array::new(), Array::new());
+    let put = |kept: &mut Array| {
+        for (_, value) in replacement.iter() {
+            kept.push(value);
+        }
+    };
+    for (at, (key, value)) in array.iter().enumerate() {
+        if at == taken.start {
+            put(&mut kept);
+        }
+        append(if taken.contains(&at) { &mut removed } else { &mut kept }, key, value, false);
+    }
+    if taken.start == array.len() {
+        put(&mut kept);
+    }
+    *array = kept;
+
+    removed
+}
+
+/// PHP's `array_diff`: the entries of `array` whose text is the text of no value in `others`.
+#[must_use]
+pub fn array_diff(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let mut unwanted = HashSet::new();
+    for other in others {
+        for (_, value) in other.iter() {
+            unwanted.insert(text_of(&value, warn));
+        }
+    }
+
+    only(array, |_, value| !unwanted.contains(&text_of(value, warn)))
+}
+
+/// PHP's `array_diff_key`: the entries of `array` whose key is in none of `others`.
+#[must_use]
+pub fn array_diff_key(array: &Array, others: &[Array]) -> Array {
+    only(array, |key, _| others.iter().all(|other| other.get(key).is_none()))
+}
+
+/// The entries of `array` that `wanted` keeps, under their own keys.
+fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
+    let mut kept = Array::new();
+    for (key, value) in array.iter() {
+        if wanted(&key, &value) {
+            kept.insert(key, value);
+        }
+    }
+
+    kept
+}
+
+/// PHP's `array_unique`: the first entry of each text.
+#[must_use]
+pub fn array_unique(array: &Array, warn: &mut Warn<'_>) -> Array {
+    let mut seen = HashSet::new();
+
+    only(array, |_, value| seen.insert(text_of(value, warn)))
+}
+
+/// The most values a PHP array holds.
+const MOST: i64 = 0x4000_0000;
+
+/// PHP's `array_pad`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` past the most values an array holds.
+pub fn array_pad(array: &Array, length: i64, value: &Mixed) -> Result<Array, ValueError> {
+    if !(-MOST..=MOST).contains(&length) {
+        return Err(ValueError("array_pad(): Argument #2 ($length) must not exceed the maximum allowed array size"));
+    }
+    let wanted = length.unsigned_abs() as usize;
+    if array.len() >= wanted {
+        return Ok(array.clone());
+    }
+    let pads = std::iter::repeat_n(value, wanted - array.len());
+    let mut padded = Array::new();
+    if length < 0 {
+        pads.clone().for_each(|value| padded.push(value.clone()));
+    }
+    for (key, value) in array.iter() {
+        append(&mut padded, key, value, false);
+    }
+    if length > 0 {
+        pads.for_each(|value| padded.push(value.clone()));
+    }
+
+    Ok(padded)
+}
+
+/// PHP's `array_replace`: each later array's values take the places of those under their keys.
+#[must_use]
+pub fn array_replace(array: &Array, replacements: &[Array]) -> Array {
+    let mut replaced = array.clone();
+    for replacement in replacements {
+        for (key, value) in replacement.iter() {
+            replaced.insert(key, value);
+        }
+    }
+
+    replaced
+}
+
+/// PHP's `array_replace_recursive`: [`array_replace`], which goes into two arrays under one key.
+#[must_use]
+pub fn array_replace_recursive(array: &Array, replacements: &[Array]) -> Array {
+    let mut replaced = array.clone();
+    for replacement in replacements {
+        replace_into(&mut replaced, replacement);
+    }
+
+    replaced
+}
+
+fn replace_into(array: &mut Array, replacement: &Array) {
+    for (key, value) in replacement.iter() {
+        match (&value, array.get(&key)) {
+            (Mixed::Array(deeper), Some(Mixed::Array(mut held))) => {
+                replace_into(&mut held, deeper);
+                array.insert(key, Mixed::Array(held));
+            }
+            _ => array.insert(key, value),
+        }
+    }
+}
+
+/// PHP's `array_merge_recursive`: [`array_merge`], which joins the two values under one string key into an array.
+#[must_use]
+pub fn array_merge_recursive(arrays: &[Array]) -> Array {
+    let mut merged = Array::new();
+    for array in arrays {
+        merge_into(&mut merged, array);
+    }
+
+    merged
+}
+
+fn merge_into(merged: &mut Array, array: &Array) {
+    for (key, value) in array.iter() {
+        if let Key::Word(_) = key {
+            merged.push(value);
+            continue;
+        }
+        let Some(held) = merged.get(&key) else {
+            merged.insert(key, value);
+            continue;
+        };
+        let mut joined = match held {
+            Mixed::Array(held) => held,
+            held => Array::list([held]),
+        };
+        match value {
+            Mixed::Array(deeper) => merge_into(&mut joined, &deeper),
+            value => joined.push(value),
+        }
+        merged.insert(key, Mixed::Array(joined));
+    }
+}
+
+/// PHP's `array_is_list`: whether the keys count from 0 with no gap.
+#[must_use]
+pub fn array_is_list(array: &Array) -> bool {
+    array.iter().zip(0..).all(|((key, _), at)| key == Key::Word(at))
+}
+
+/// PHP's `array_count_values`: how many times each int and string is in `array`, with a warning for any other value.
+#[must_use]
+pub fn array_count_values(array: &Array, warn: &mut Warn<'_>) -> Array {
+    let mut counts = Array::new();
+    for (_, value) in array.iter() {
+        if !matches!(value, Mixed::Int(_) | Mixed::String(_)) {
+            warn("array_count_values(): Can only count string and integer values, entry skipped");
+            continue;
+        }
+        let key = key_from(&value, warn);
+        let count = match counts.get(&key) {
+            Some(Mixed::Int(count)) => count + 1,
+            _ => 1,
+        };
+        counts.insert(key, Mixed::Int(count));
+    }
+
+    counts
+}
+
+/// PHP's `array_fill`: `count` times `value`, keyed from `start`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `count` below 0 or past the most values an array holds.
+pub fn array_fill(start: i64, count: i64, value: &Mixed) -> Result<Array, ValueError> {
+    if count < 0 {
+        return Err(ValueError("array_fill(): Argument #2 ($count) must be greater than or equal to 0"));
+    }
+    if count > MOST {
+        return Err(ValueError("array_fill(): Argument #2 ($count) is too large"));
+    }
+    let mut filled = Array::new();
+    for at in 0..count {
+        filled.insert(Key::Word(start.wrapping_add(at)), value.clone());
+    }
+
+    Ok(filled)
+}
+
+/// PHP's `array_chunk`: `array` cut into arrays of `length` entries, the last holding what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn array_chunk(array: &Array, length: i64, preserve_keys: bool) -> Result<Array, ValueError> {
+    if length < 1 {
+        return Err(ValueError("array_chunk(): Argument #2 ($length) must be greater than 0"));
+    }
+    let mut chunks = Array::new();
+    let mut chunk = Array::new();
+    for (key, value) in array.iter() {
+        if preserve_keys {
+            chunk.insert(key, value);
+        } else {
+            chunk.push(value);
+        }
+        if chunk.len() as i64 == length {
+            chunks.push(Mixed::Array(std::mem::take(&mut chunk)));
+        }
+    }
+    if !chunk.is_empty() {
+        chunks.push(Mixed::Array(chunk));
+    }
+
+    Ok(chunks)
+}
+
+/// A callback PHP calls with its arguments in their order.
+pub type Callback<'call> = dyn FnMut(&[Mixed]) -> Mixed + 'call;
+
+/// PHP's `array_map` of one array, which keeps its keys.
+#[must_use]
+pub fn array_map(callback: &mut Callback<'_>, array: &Array) -> Array {
+    let mut mapped = Array::new();
+    for (key, value) in array.iter() {
+        mapped.insert(key, callback(&[value]));
+    }
+
+    mapped
+}
+
+/// What `array_filter` gives its callback: the value, the key, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Given {
+    Value,
+    Key,
+    Both,
+}
+
+/// PHP's `array_filter`: the entries the callback says `true` of, or those that are `true` with no callback.
+#[must_use]
+pub fn array_filter(array: &Array, callback: Option<&mut Callback<'_>>, given: Given) -> Array {
+    let Some(callback) = callback else {
+        return only(array, |_, value| value.to_bool());
+    };
+
+    only(array, |key, value| {
+        let answer = match given {
+            Given::Value => callback(std::slice::from_ref(value)),
+            Given::Key => callback(&[key_value(key)]),
+            Given::Both => callback(&[value.clone(), key_value(key)]),
+        };
+        answer.to_bool()
+    })
+}
+
+/// PHP's `array_reduce`.
+#[must_use]
+pub fn array_reduce(array: &Array, callback: &mut Callback<'_>, initial: Mixed) -> Mixed {
+    array.iter().fold(initial, |carried, (_, value)| callback(&[carried, value]))
+}
+
+/// PHP's `array_find`, `array_find_key`, `array_any` and `array_all` ask the callback of each entry in turn: the first
+/// entry it says `wanted` of.
+pub fn array_find(array: &Array, callback: &mut Callback<'_>, wanted: bool) -> Option<(Mixed, Mixed)> {
+    array.iter().find_map(|(key, value)| {
+        let key = owned_key_value(key);
+        let found = callback(&[value.clone(), key.clone()]).to_bool() == wanted;
+
+        found.then_some((key, value))
+    })
 }
