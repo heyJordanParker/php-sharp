@@ -13,6 +13,7 @@ use super::Front;
 use super::Kind;
 use super::Unsupported;
 use super::inheritance;
+use super::shape_of;
 use crate::mir;
 use crate::mir::Type;
 
@@ -29,6 +30,15 @@ impl<'program> Front<'program, '_> {
             Type::Mixed => Ok(written),
             Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
                 Ok(mir::Expression::Boxed(kind, Box::new(written)))
+            }
+            // A collection goes in as the array PHP reads it as.
+            Type::List(_) | Type::Table { .. } => {
+                let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
+                let Some(shape) = found.as_ref().and_then(shape_of) else {
+                    return self.refuse(expression, "A collection of objects or functions as an `Any`");
+                };
+
+                Ok(mir::Expression::Collected(shape, Box::new(written)))
             }
             _ => self.refuse(expression, "A value of this type as an `Any`"),
         }
