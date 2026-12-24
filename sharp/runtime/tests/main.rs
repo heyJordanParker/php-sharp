@@ -1,5 +1,6 @@
 //! Each expected value is what PHP's function answers for the same input.
 
+mod any;
 mod array;
 mod base64;
 mod bcmath;
