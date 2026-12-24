@@ -2,10 +2,12 @@
 
 use std::borrow::Cow;
 use std::mem::MaybeUninit;
+use std::ops::Range;
 
 use memchr::memchr;
 use memchr::memchr_iter;
 use memchr::memchr2;
+use memchr::memchr2_iter;
 use memchr::memchr3;
 use memchr::memmem;
 use memchr::memrchr;
@@ -439,6 +441,289 @@ pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u
     unsafe { escaped.set_len(length) };
 
     escaped
+}
+
+/// PHP's `ltrim`: `text` without the bytes of `characters` at its start, as [`rtrim`] reads them.
+#[must_use]
+pub fn ltrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
+    match characters {
+        None => cut_start(text, is_space),
+        Some(characters) => {
+            let mask = mask(characters, warn);
+            cut_start(text, |byte| mask[usize::from(byte)])
+        }
+    }
+}
+
+/// PHP's `str_repeat`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a negative `times`.
+///
+/// # Panics
+///
+/// Panics when the answer is longer than memory can be, where PHP ends the program.
+pub fn str_repeat(text: &[u8], times: i64) -> Result<Vec<u8>, ValueError> {
+    let Ok(times) = usize::try_from(times) else {
+        return Err(ValueError("str_repeat(): Argument #2 ($times) must be greater than or equal to 0"));
+    };
+
+    Ok(match *text {
+        [] => Vec::new(),
+        [byte] => vec![byte; times],
+        _ => text.repeat(times),
+    })
+}
+
+/// PHP's `strcasecmp`, with ASCII letters lowered: how far apart the first two bytes that differ are, or else -1, 0 or 1
+/// as the lengths compare.
+#[must_use]
+pub fn strcasecmp(first: &[u8], second: &[u8]) -> i64 {
+    let shared = first.len().min(second.len());
+    let (blocks, _) = first[..shared].as_chunks::<32>();
+    // Equal blocks go 32 bytes at a time, which the compiler compares in vectors.
+    let same = blocks.iter().zip(second.as_chunks::<32>().0).take_while(|(one, two)| one.eq_ignore_ascii_case(*two));
+    let from = 32 * same.count();
+    let differ =
+        first[from..shared].iter().zip(&second[from..shared]).find(|(one, two)| !one.eq_ignore_ascii_case(two));
+
+    differ.map_or_else(
+        || first.len().cmp(&second.len()) as i64,
+        |(one, two)| i64::from(one.to_ascii_lowercase()) - i64::from(two.to_ascii_lowercase()),
+    )
+}
+
+/// PHP's `strncmp`: what the C library's `memcmp` answers for the first `length` bytes, or else -1, 0 or 1 as the
+/// lengths compare.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a negative `length`.
+pub fn strncmp(first: &[u8], second: &[u8], length: i64) -> Result<i64, ValueError> {
+    let Ok(length) = usize::try_from(length) else {
+        return Err(ValueError("strncmp(): Argument #3 ($length) must be greater than or equal to 0"));
+    };
+    let (first, second) = (&first[..length.min(first.len())], &second[..length.min(second.len())]);
+    // SAFETY: the call reads no more bytes of either text than the shorter one has.
+    let order = unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) };
+
+    Ok(match order {
+        0 => first.len().cmp(&second.len()) as i64,
+        order => i64::from(order),
+    })
+}
+
+/// PHP's `strspn`: how many bytes from `offset` on are each one of `characters`.
+#[must_use]
+pub fn strspn(text: &[u8], characters: &[u8], offset: i64, length: Option<i64>) -> i64 {
+    span(&text[window(text.len(), offset, length)], characters, true)
+}
+
+/// PHP's `strcspn`: how many bytes from `offset` on are none of `characters`.
+#[must_use]
+pub fn strcspn(text: &[u8], characters: &[u8], offset: i64, length: Option<i64>) -> i64 {
+    span(&text[window(text.len(), offset, length)], characters, false)
+}
+
+/// The range `offset` and `length` name in a text of `size` bytes, cut to the text.
+fn window(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
+    let size = size as i64;
+    let start = if offset < 0 { offset.saturating_add(size).max(0) } else { offset.min(size) };
+    let rest = size - start;
+    let taken = match length {
+        Some(length) if length < 0 => length.saturating_add(rest).max(0),
+        Some(length) => length.min(rest),
+        None => rest,
+    };
+
+    start as usize..(start + taken) as usize
+}
+
+fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
+    let at = match *characters {
+        [one] if !wanted => memchr(one, text),
+        [one, two] if !wanted => memchr2(one, two, text),
+        [one, two, three] if !wanted => memchr3(one, two, three, text),
+        [one] => text.iter().position(|&byte| byte != one),
+        _ => {
+            let mut listed = [false; 256];
+            for &character in characters {
+                listed[usize::from(character)] = true;
+            }
+            text.iter().position(|&byte| listed[usize::from(byte)] != wanted)
+        }
+    };
+
+    at.unwrap_or(text.len()) as i64
+}
+
+/// PHP's `stripos`: where `needle` first starts in `text`, at `offset` or after it, with ASCII letters lowered.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an `offset` outside the text.
+pub fn stripos(text: &[u8], needle: &[u8], offset: i64) -> Result<Option<i64>, ValueError> {
+    let size = text.len() as i64;
+    let from = if offset < 0 { offset.saturating_add(size) } else { offset };
+    if from < 0 || from > size {
+        return Err(ValueError("stripos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"));
+    }
+
+    Ok(find_caseless(&text[from as usize..], needle).map(|at| from + at as i64))
+}
+
+fn find_caseless(text: &[u8], needle: &[u8]) -> Option<usize> {
+    let Some(&first) = needle.first() else {
+        return Some(0);
+    };
+    let starts = text.len().checked_sub(needle.len())? + 1;
+    let found = memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), &text[..starts]);
+    for (tried, at) in found.enumerate() {
+        if text[at..at + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(at);
+        }
+        if tried == TRIES {
+            let lowered = text[at..].to_ascii_lowercase();
+            return memmem::find(&lowered, &needle.to_ascii_lowercase()).map(|found| at + found);
+        }
+    }
+
+    None
+}
+
+/// PHP's `strstr`: `text` from where `needle` first starts, or the part before it.
+#[must_use]
+pub fn strstr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    find(text, needle).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// PHP's `strtoupper`, which raises ASCII letters.
+#[must_use]
+pub fn strtoupper(text: &[u8]) -> Vec<u8> {
+    text.to_ascii_uppercase()
+}
+
+/// PHP's `substr_count`: how many times `needle` is in the range, none of them overlapping.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an empty needle and for a range outside the text.
+pub fn substr_count(text: &[u8], needle: &[u8], offset: i64, length: Option<i64>) -> Result<i64, ValueError> {
+    if needle.is_empty() {
+        return Err(ValueError("substr_count(): Argument #2 ($needle) must not be empty"));
+    }
+    let size = text.len() as i64;
+    let start = if offset < 0 { offset.saturating_add(size) } else { offset };
+    if start < 0 || start > size {
+        return Err(ValueError("substr_count(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"));
+    }
+    let rest = size - start;
+    let taken = match length {
+        Some(length) if length < 0 => length.saturating_add(rest),
+        Some(length) => length,
+        None => rest,
+    };
+    if taken < 0 || taken > rest {
+        return Err(ValueError("substr_count(): Argument #4 ($length) must be contained in argument #1 ($haystack)"));
+    }
+    let range = &text[start as usize..(start + taken) as usize];
+    let count = match *needle {
+        [byte] => memchr_iter(byte, range).count(),
+        _ => memmem::find_iter(range, needle).count(),
+    };
+
+    Ok(count as i64)
+}
+
+/// PHP's `substr_replace` of one string: the range [`substr`] would take gives way to `replacement`.
+#[must_use]
+pub fn substr_replace(text: &[u8], replacement: &[u8], from: i64, length: Option<i64>) -> Vec<u8> {
+    let taken = window(text.len(), from, length);
+    let mut replaced = Vec::with_capacity(text.len() - taken.len() + replacement.len());
+    replaced.extend_from_slice(&text[..taken.start]);
+    replaced.extend_from_slice(replacement);
+    replaced.extend_from_slice(&text[taken.end..]);
+
+    replaced
+}
+
+/// PHP's `ucfirst`.
+#[must_use]
+pub fn ucfirst(text: &[u8]) -> Vec<u8> {
+    let mut raised = text.to_vec();
+    if let Some(first) = raised.first_mut() {
+        first.make_ascii_uppercase();
+    }
+
+    raised
+}
+
+/// PHP's `ucwords`: the first letter, and each that follows one of `separators`, raised.
+#[must_use]
+pub fn ucwords(text: &[u8], separators: Option<&[u8]>, warn: &mut Warn<'_>) -> Vec<u8> {
+    let mut raised = ucfirst(text);
+    if raised.is_empty() {
+        return raised;
+    }
+    let separated = mask(separators.unwrap_or(b" \t\r\n\x0C\x0B"), warn);
+    for at in 1..raised.len() {
+        if separated[usize::from(raised[at - 1])] {
+            raised[at].make_ascii_uppercase();
+        }
+    }
+
+    raised
+}
+
+/// PHP's `basename`: the last part of `path`, without `suffix` when more than the suffix is left.
+#[must_use]
+pub fn basename<'path>(path: &'path [u8], suffix: &[u8]) -> &'path [u8] {
+    let trimmed = cut_end(path, |byte| byte == b'/');
+    let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |slash| slash + 1)..];
+    match name.strip_suffix(suffix) {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => name,
+    }
+}
+
+/// PHP's `dirname`: the folder `levels` above `path`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for `levels` below 1.
+pub fn dirname(path: &[u8], levels: i64) -> Result<&[u8], ValueError> {
+    if levels < 1 {
+        return Err(ValueError("dirname(): Argument #2 ($levels) must be greater than or equal to 1"));
+    }
+    let mut folder = path;
+    for _ in 0..levels {
+        let above = parent(folder);
+        let shorter = above.len() < folder.len();
+        folder = above;
+        if !shorter {
+            break;
+        }
+    }
+
+    Ok(folder)
+}
+
+/// Zend's zend_dirname.
+fn parent(path: &[u8]) -> &[u8] {
+    if path.is_empty() {
+        return path;
+    }
+    let trimmed = cut_end(path, |byte| byte == b'/');
+    if trimmed.is_empty() {
+        return b"/";
+    }
+    let Some(slash) = memrchr(b'/', trimmed) else {
+        return b".";
+    };
+    let folder = cut_end(&trimmed[..slash], |byte| byte == b'/');
+
+    if folder.is_empty() { b"/" } else { folder }
 }
 
 /// The bytes a `trim` takes away, as php_charmask reads them.

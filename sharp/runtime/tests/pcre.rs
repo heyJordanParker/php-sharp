@@ -1,5 +1,6 @@
 use sharp_runtime::pcre::PregError;
 use sharp_runtime::pcre::preg_match;
+use sharp_runtime::pcre::preg_quote;
 use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
 use sharp_runtime::pcre::preg_test;
@@ -138,4 +139,11 @@ fn preg_replace_writes_each_group_the_replacement_names() {
 
         assert_eq!(replaced, Ok((expected.as_bytes().to_vec(), count)), "{pattern} {replacement}");
     }
+}
+
+#[test]
+fn preg_quote_escapes_what_a_pattern_reads() {
+    assert_eq!(preg_quote(b"a.b#c\0", None), b"a\\.b\\#c\\000");
+    assert_eq!(preg_quote(b"a/b", Some(b"/")), b"a\\/b");
+    assert_eq!(preg_quote(b"a/b", None), b"a/b");
 }
