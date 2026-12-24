@@ -271,8 +271,8 @@ impl<'program> Front<'program> {
         if node.extends.is_some() {
             return self.refuse(node, "A class that extends another");
         }
-        let public = |modifiers: &mut dyn Iterator<Item = &Modifier<'_>>| {
-            modifiers.all(|modifier| !matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
+        let public = |modifiers: &[Modifier<'_>]| {
+            !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)))
         };
         let mut properties = Vec::new();
         for member in node.members.iter() {
@@ -289,7 +289,7 @@ impl<'program> Front<'program> {
                             PropertyItem::Concrete(item) => (item.variable.name, Some(item.value)),
                         };
                         let name = name.strip_prefix(b"$").unwrap_or(name);
-                        let public = public(&mut property.modifiers.iter());
+                        let public = public(property.modifiers.as_slice());
                         properties.push(Rc::new(Field { name, kind, default, public }));
                     }
                 }
@@ -302,7 +302,7 @@ impl<'program> Front<'program> {
                         let kind = self.kind(parameter, parameter.hint.as_ref())?;
                         let name = parameter.variable.name;
                         let name = name.strip_prefix(b"$").unwrap_or(name);
-                        let public = public(&mut parameter.modifiers.iter());
+                        let public = public(parameter.modifiers.as_slice());
                         properties.push(Rc::new(Field { name, kind, default: None, public }));
                     }
                 }
@@ -633,7 +633,7 @@ impl<'program> Front<'program> {
     fn array_place(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         match array {
             Expression::Variable(Variable::Direct(variable)) => {
-                if is_this(expression) && !body.unset.is_empty() {
+                if variable.name == b"$this" && !body.unset.is_empty() {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
                 let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
