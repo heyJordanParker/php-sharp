@@ -1046,6 +1046,18 @@ impl Tables {
                     vec![returned(*read(result))],
                 )
             }
+            // The values `filter` leaves out, which `removeAll` keeps.
+            (b"reject", true) if given == Type::Bool => {
+                let kept = mir::Expression::Unary(mir::Unary::Not, Box::new(answer()));
+                let append = mir::Statement::Append(mir::Place::Local(result), *read(held));
+
+                (
+                    Type::List(element.element()),
+                    Some(nothing()),
+                    Some(vec![found(kept, append)]),
+                    vec![returned(*read(result))],
+                )
+            }
             (b"any", true) if given == Type::Bool => (
                 Type::Bool,
                 None,
@@ -1516,6 +1528,31 @@ impl Tables {
         body.push(mir::Statement::Return(Some(*read(result))));
 
         Some(self.written("sortedBy", 2, locals, whole, body))
+    }
+
+    /// The function that gives what `operation` makes of the value so far and each element in turn, from the first
+    /// value. It takes the list, the function, then the first value.
+    fn fold(&self, element: Type, kind: Type, result: Type) -> mir::FunctionId {
+        let [list, operation, held, count, index] = [0, 1, 2, 3, 4].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let each = mir::Expression::Index(read(list), read(index), element);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let made = mir::Expression::Invoke(0, Some(result), vec![*read(operation), *read(held), each]);
+        let locals = vec![Type::List(element.element()), kind, result, Type::Int, Type::Int];
+        let body = vec![
+            mir::Statement::Set(count, mir::Expression::Count(read(list))),
+            mir::Statement::Set(index, *int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), read(count)),
+                body: vec![mir::Statement::Set(held, made)],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+            mir::Statement::Return(Some(*read(held))),
+        ];
+
+        self.written("fold", 3, locals, result, body)
     }
 
     /// The function of `groupBy`: each value of a list, in the `List` of its key. The map lets go of a group while the
@@ -2161,6 +2198,36 @@ impl<'program> Front<'program, '_> {
         })
     }
 
+    /// A member of an `extension` block is the static method it runs as, whose first parameter is the receiver, and
+    /// whose type parameters are the block's, then its own.
+    fn declared_extension(
+        &self,
+        extension: &Extension<'_>,
+        member: &ClassLikeMember<'_>,
+        scope: &[Vec<u8>],
+    ) -> Result<DeclaredMethod, Unsupported> {
+        let ClassLikeMember::Method(method) = member else {
+            return self.refuse(member, "A member of an extension that is not a method");
+        };
+        let block = names_of(extension.type_parameters);
+        let scope = [scope, &block].concat();
+        let mut declared = self.declared_method(method, &scope)?;
+        declared.type_parameters = [block, declared.type_parameters].concat();
+        if !declared.is_static {
+            let Some(receiver) = extension.receiver_parameter() else {
+                return self.refuse(method, "A method of an extension with no receiver");
+            };
+            // A library's `ref` receiver is one whose members the compiler runs itself.
+            if receiver.ampersand.is_some() {
+                return self.refuse(method, "A method of a `ref` extension");
+            }
+            declared.parameters.insert(0, self.parameter(receiver, &scope)?);
+            declared.is_static = true;
+        }
+
+        Ok(declared)
+    }
+
     /// An operator is the static method it runs as, such as `op_Equality`.
     fn declared_operator(&self, operator: &Operator<'_>, scope: &[Vec<u8>]) -> Result<DeclaredMethod, Unsupported> {
         let parameters = operator
@@ -2580,6 +2647,15 @@ impl<'program> Front<'program, '_> {
                         }
                         constructor.variadic = parameter.ellipsis.is_some();
                         constructor.parameters.push(written);
+                    }
+                }
+                ClassLikeMember::Extension(extension) => {
+                    for member in &extension.members {
+                        match self.declared_extension(extension, member, &type_parameters) {
+                            Ok(declared) => methods.push(declared),
+                            Err(_) if self.key(class).starts_with(b"sharp\\") => {}
+                            Err(unsupported) => return Err(unsupported),
+                        }
                     }
                 }
                 ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
@@ -3223,6 +3299,7 @@ impl<'program> Front<'program, '_> {
     ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
         let mut body = Self::start(tables, instance, signature);
         let written = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
+        let written = method.receiver.into_iter().chain(written);
         let written = written.filter(|parameter| !self.is_request(method.name, parameter));
         let mut declared = Vec::new();
         for (parameter, kind) in written.zip(&signature.parameters) {
@@ -5395,6 +5472,12 @@ impl<'program> Front<'program, '_> {
         let tables = body.tables;
         let safely = receiver.is_some();
         if let Some(object) = object
+            && names_global(object)
+            && let Some(value) = self.array_function(body, expression, name.value, arguments)?
+        {
+            return Ok(value);
+        }
+        if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
         {
             let builtin =
@@ -5601,6 +5684,7 @@ impl<'program> Front<'program, '_> {
         }
         if let Some(object) = object
             && self.is_list(body, object)
+            && !self.runs_library(expression, name.value)
         {
             let element = self.element_of(body, object)?;
             let null_safe = receiver.is_some();
@@ -5705,6 +5789,38 @@ impl<'program> Front<'program, '_> {
                     let place = self.changed(body, expression, object, null_safe)?;
                     let value = self.expression_as(body, value.value, Some(element))?;
                     mir::Expression::Mutate(symbol, place, vec![value], Some(Type::Bool))
+                }
+                (b"set", Some(Argument::Positional(at)), Some(Argument::Positional(value))) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let held = body.temporary(Type::Int);
+                    let at = self.expression_as(body, at.value, Some(Type::Int))?;
+                    let past = outside(held, at, *list, mir::Binary::GreaterOrEqual);
+                    let value = self.expression_as(body, value.value, Some(element))?;
+                    let symbol = match element.element() {
+                        mir::Element::Word => "sharp_list_set_words",
+                        mir::Element::Byte => "sharp_list_set_bytes",
+                        mir::Element::Counted => "sharp_list_set_references",
+                    };
+                    let index = mir::Expression::Local(held);
+                    let replaced = mir::Expression::Mutate(symbol, place, vec![index, value], Some(element));
+                    mir::Expression::Conditional(
+                        Box::new(past),
+                        Box::new(missing_index(held, element)),
+                        Box::new(replaced),
+                    )
+                }
+                (b"removeAll", Some(Argument::Positional(argument)), None) => {
+                    let place = self.changed(body, expression, object, null_safe)?;
+                    let count = Box::new(mir::Expression::Count(list.clone()));
+                    let kept = self.walked(body, expression, b"reject", *list, element, Some(argument.value))?;
+                    let written = match place {
+                        mir::Place::Local(local) => mir::Expression::Assign(local, Box::new(kept)),
+                        mir::Place::Field(held, class, index) => {
+                            mir::Expression::SetField(Box::new(held), class, index, Box::new(kept))
+                        }
+                    };
+                    let left = Box::new(mir::Expression::Count(Box::new(written)));
+                    mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, count, left)
                 }
                 (walked @ (b"toSet" | b"entries"), None, _) => {
                     return self.walked(body, expression, walked, *list, element, None);
@@ -5820,7 +5936,7 @@ impl<'program> Front<'program, '_> {
                 if matches!(self.checked.names().binding(&name.name), Some(Binding::TypeParameter { .. })))
         });
         let type_argument = type_argument.and_then(|object| self.named_class(body, object));
-        let instance = target.and_then(|class| {
+        let instance = target.clone().and_then(|class| {
             if type_argument.is_some() {
                 return type_argument;
             }
@@ -5858,7 +5974,18 @@ impl<'program> Front<'program, '_> {
                 if matches!(self.checked.names().binding(&name.name), Some(Binding::This)))
         };
         let mut values = Vec::new();
+        // An extension's method takes the value it is called on as its first argument.
+        let extends = object.is_some_and(|object| !names_a_class(object))
+            && target.is_some_and(|class| {
+                self.codebase
+                    .get_method(word(&class), word(name.value))
+                    .is_some_and(|method| method.flags.is_extension_method())
+            });
         match object {
+            Some(object) if extends => values.push(match receiver {
+                Some(receiver) => receiver,
+                None => self.expression_as(body, object, signature.parameters.first().copied())?,
+            }),
             Some(object) if !signature.is_static => values.push(match receiver {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
@@ -5875,7 +6002,7 @@ impl<'program> Front<'program, '_> {
             body,
             expression,
             arguments,
-            &signature.parameters,
+            signature.parameters.get(usize::from(extends)..).unwrap_or_default(),
             signature.variadic,
             &signature.optional,
         )?);
@@ -5886,6 +6013,100 @@ impl<'program> Front<'program, '_> {
             Some(returns) if !safely => self.narrowed(body, expression, returns, called),
             _ => called,
         })
+    }
+
+    /// Whether the call of `name` on a `List` runs a method written in PHP#: an extension of the program's own, or one
+    /// of the library's that no code here replaces.
+    fn runs_library(&self, expression: &Expression<'_>, name: &[u8]) -> bool {
+        self.checked.types().call_target(expression).is_some_and(|target| {
+            !target.class.as_bytes().eq_ignore_ascii_case(b"Sharp\\ListMembers")
+                || matches!(
+                    name,
+                    b"indexOfFirst"
+                        | b"zip"
+                        | b"windowed"
+                        | b"partition"
+                        | b"binarySearch"
+                        | b"partitionPoint"
+                        | b"distinct"
+                        | b"slice"
+                        | b"chunked"
+                        | b"all"
+                        | b"fold"
+                )
+        })
+    }
+
+    /// What one of PHP's functions over an array gives, for each that takes a `List` of any element, or none for any
+    /// other function.
+    fn array_function(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        if !matches!(name, b"array_slice" | b"array_chunk" | b"array_reduce" | b"array_unique" | b"array_values") {
+            return Ok(None);
+        }
+        let values: Vec<&Expression<'_>> = arguments
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Positional(argument) => Some(argument.value),
+                _ => None,
+            })
+            .collect();
+        let Some(source) = values.first().copied() else {
+            return self.refuse(expression, "This call of a PHP function");
+        };
+        // `array_values` of the `List` that `array_unique` gives is that `List`.
+        if name == b"array_values" {
+            return self.expression(body, source).map(Some);
+        }
+        let element = self.element_of(body, source)?;
+        let list = self.expression(body, source)?;
+        let whole = Type::List(element.element());
+        let references = match element.element() {
+            mir::Element::Word => 0,
+            mir::Element::Byte => 1,
+            mir::Element::Counted => 2,
+        };
+
+        Ok(Some(match (name, values.get(1), values.get(2)) {
+            (b"array_slice", Some(start), Some(length)) => {
+                let symbols = ["sharp_list_slice_words", "sharp_list_slice_bytes", "sharp_list_slice_references"];
+                let start = self.expression_as(body, start, Some(Type::Int))?;
+                let length = self.expression_as(body, length, Some(Type::Int))?;
+
+                mir::Expression::Runtime(symbols[references], whole, vec![list, start, length])
+            }
+            (b"array_chunk", Some(size), None) => {
+                let symbols = ["sharp_list_chunk_words", "sharp_list_chunk_bytes", "sharp_list_chunk_references"];
+                let size = self.expression_as(body, size, Some(Type::Int))?;
+
+                mir::Expression::Runtime(symbols[references], Type::List(whole.element()), vec![list, size])
+            }
+            (b"array_reduce", Some(operation), Some(initial)) => {
+                let kind = self.type_of(body, operation)?;
+                let Some((_, Some(result))) = function_of(kind) else {
+                    return self.refuse(expression, "A function of this type over a collection");
+                };
+                let operation = self.expression_as(body, operation, Some(kind))?;
+                let initial = self.expression_as(body, initial, Some(result))?;
+                let fold = body.tables.fold(element, kind, result);
+
+                mir::Expression::Call(fold, vec![list, operation, initial])
+            }
+            (b"array_unique", _, _) if matches!(element, Type::Int | Type::Text) => {
+                let Some(walk) = body.tables.walk(b"toSet", element, None) else {
+                    return self.refuse(expression, "`distinct` of a `List` of these values");
+                };
+
+                mir::Expression::Keys(Box::new(mir::Expression::Call(walk, vec![list])), element)
+            }
+            _ => return self.refuse(expression, "`distinct` of a `List` of these values"),
+        }))
     }
 
     /// Whether `expression` is `Internal`, the class of the natives.
@@ -6379,6 +6600,8 @@ fn names_of(list: Option<&TypeParameterList<'_>>) -> Vec<Vec<u8>> {
 #[derive(Clone, Copy)]
 struct Runs<'program> {
     name: &'program [u8],
+    /// The receiver of an extension's method, which is its first parameter.
+    receiver: Option<&'program FunctionLikeParameter<'program>>,
     parameters: Option<&'program FunctionLikeParameterList<'program>>,
     body: Code<'program>,
 }
@@ -6448,24 +6671,53 @@ fn runs_of<'program>(
     members: &'program Sequence<'program, ClassLikeMember<'program>>,
     owner: &'program [u8],
 ) -> impl Iterator<Item = Runs<'program>> {
-    members.iter().filter_map(move |member| match member {
+    members.iter().flat_map(move |member| -> Vec<Runs<'program>> {
+        match member {
+            ClassLikeMember::Extension(extension) => extension
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let ClassLikeMember::Method(method) = member else {
+                        return None;
+                    };
+                    let receiver = if is_static(method) { None } else { extension.receiver_parameter() };
+
+                    Some(Runs {
+                        name: method.name.value,
+                        receiver,
+                        parameters: Some(&method.parameter_list),
+                        body: Code::Body(&method.body),
+                    })
+                })
+                .collect(),
+            member => runs(member, owner).into_iter().collect(),
+        }
+    })
+}
+
+/// What `member` runs, when it is one method, operator or computed property.
+fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program [u8]) -> Option<Runs<'program>> {
+    match member {
         ClassLikeMember::Method(method) if method.name.value != owner => Some(Runs {
             name: method.name.value,
+            receiver: None,
             parameters: Some(&method.parameter_list),
             body: Code::Body(&method.body),
         }),
         ClassLikeMember::Operator(operator) => Some(Runs {
             name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
+            receiver: None,
             parameters: Some(&operator.parameter_list),
             body: Code::Body(&operator.body),
         }),
         ClassLikeMember::Property(Property::Computed(property)) => Some(Runs {
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
+            receiver: None,
             parameters: None,
             body: Code::Value(property.body.expression),
         }),
         _ => None,
-    })
+    }
 }
 
 fn variable_name(name: &[u8]) -> Vec<u8> {

@@ -269,6 +269,34 @@ list_changes! {
         sharp_list_extend_references,
 }
 
+/// The functions that write one value of a `List` and give the one it held, take a run of a `List`'s values, and cut
+/// it into runs, each in a new `List`. The compiled code checks the index, the range and the size.
+macro_rules! list_runs {
+    ($($element:ty: $set:ident $slice:ident $chunk:ident,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $set(list: &mut List<$element>, index: usize, value: ManuallyDrop<$element>) -> $element {
+            let value = <$element>::clone(&value);
+            list.change(|values| std::mem::replace(&mut values[index], value))
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $slice(values: ManuallyDrop<List<$element>>, start: usize, length: usize) -> List<$element> {
+            List::new(values[start..start + length].to_vec())
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $chunk(values: ManuallyDrop<List<$element>>, size: usize) -> List<Reference> {
+            List::new(values.chunks(size).map(|run| List::new(run.to_vec()).0).collect())
+        }
+    )* };
+}
+
+list_runs! {
+    i64: sharp_list_set_words sharp_list_slice_words sharp_list_chunk_words,
+    bool: sharp_list_set_bytes sharp_list_slice_bytes sharp_list_chunk_bytes,
+    Reference: sharp_list_set_references sharp_list_slice_references sharp_list_chunk_references,
+}
+
 /// The functions that remove the first value of a `List` that equals one, and say whether it held one.
 macro_rules! list_remove {
     ($($symbol:ident $element:ty,)*) => { $(
