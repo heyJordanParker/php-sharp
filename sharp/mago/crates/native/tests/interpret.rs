@@ -256,3 +256,49 @@ return $last * 2;
 
     Ok(())
 }
+
+/// Built with LLVM too, a compiled program calls the interpreter, which `SHARP_EVAL_ARCHIVE` names the static library of.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_text_it_evals() -> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use mago_native::link::System;
+
+    let source = b"<?php
+
+class Made
+{
+    public static function run(int $n): int
+    {
+        $code = 'echo ' . $n . ' * 6, PHP_EOL; return ' . $n . ' + 1;';
+        return (int) eval($code);
+    }
+}
+";
+    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let folder = tempfile::tempdir()?;
+    let object = folder.path().join("program.o");
+    let executable = folder.path().join("program");
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        body: vec![Statement::WriteLine(vec![Part::Int(call)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+
+    mago_native::llvm::write_object(&Program { classes, functions, main: FunctionId(0) }, &object)?;
+    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
+    let output = mago_database::process::output(&mut Command::new(&executable))?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "42\n8\n");
+
+    Ok(())
+}
