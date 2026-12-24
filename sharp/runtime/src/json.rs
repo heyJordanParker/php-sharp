@@ -124,17 +124,9 @@ impl Encoder {
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => {
-                let listed = self.flags & FORCE_OBJECT == 0;
-                // A list's values are read where they are, with no holder of their own.
-                if let Some(values) = array.listed() {
-                    let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
-                    self.entries(listed, values.len(), entries)?;
-                } else {
-                    let list = listed
-                        && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
-                    let entries = array.entries().map(|(key, value)| (InPlace(key), InPlace(value)));
-                    self.entries(list, array.len(), entries)?;
-                }
+                let list = self.flags & FORCE_OBJECT == 0
+                    && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+                self.entries(list, array.len(), array.iter())?;
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
             Mixed::Map(table) => {
@@ -145,10 +137,7 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held) {
-                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
-                None => object(),
-            },
+            Mixed::Object(_) => object(),
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 
@@ -197,9 +186,12 @@ impl Encoder {
         Ok(())
     }
 
-    fn array(&mut self, array: &Array) -> Result<(), JsonError> {
-        let list = self.flags & FORCE_OBJECT == 0
-            && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+    fn entries(
+        &mut self,
+        list: bool,
+        count: usize,
+        entries: impl Iterator<Item = (Key, Mixed)>,
+    ) -> Result<(), JsonError> {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
@@ -211,7 +203,7 @@ impl Encoder {
             return Ok(());
         }
         self.level += 1;
-        for (position, (key, value)) in array.iter().enumerate() {
+        for (position, (key, value)) in entries.enumerate() {
             if position > 0 {
                 self.out.push(b',');
             }
