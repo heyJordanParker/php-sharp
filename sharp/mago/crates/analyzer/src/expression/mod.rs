@@ -40,6 +40,7 @@ use mago_codex::ttype::template::TemplateResult;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
 use mago_codex::ttype::wrap_atomic;
+use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::binding::Local;
 use mago_names::binding::LocalKind;
@@ -103,6 +104,7 @@ use crate::formula::get_formula;
 use crate::formula::negate_or_synthesize;
 use crate::formula::with_named_locals;
 use crate::plugin::ExpressionHookResult;
+use crate::plugin::hook::NamedCall;
 use crate::plugin::context::HookContext;
 use crate::reconciler::reconcile_keyed_types;
 use crate::statement::attributes::analyze_class_like_attributes;
@@ -412,7 +414,7 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for Expression<'arena> {
 
             result?;
 
-            record_unknown_member(self, context.codebase, artifacts);
+            record_unknown_member(self, context.resolved_names, context.codebase, artifacts);
             crate::async_call::note_async_expression(context, block_context, artifacts, self);
 
             if artifacts.null_safe_write_target == Some(self.span())
@@ -2851,21 +2853,42 @@ pub(crate) fn is_refused(expression: &Expression<'_>) -> bool {
 }
 
 /// Records the member `expression` calls, reads or writes, when the analyzer doesn't know the type it is a member of.
-fn record_unknown_member(expression: &Expression<'_>, codebase: &CodebaseMetadata, artifacts: &mut AnalysisArtifacts) {
+fn record_unknown_member(
+    expression: &Expression<'_>,
+    resolved_names: &ResolvedNames<'_>,
+    codebase: &CodebaseMetadata,
+    artifacts: &mut AnalysisArtifacts,
+) {
     let expression = match expression {
         Expression::Assignment(assignment) => assignment.lhs.unparenthesized(),
         expression => expression,
     };
-    let (object, selector) = match expression {
-        Expression::Call(Call::Method(call)) => (call.object, &call.method),
-        Expression::Call(Call::NullSafeMethod(call)) => (call.object, &call.method),
-        Expression::Access(Access::Property(access)) => (access.object, &access.property),
-        Expression::Access(Access::NullSafeProperty(access)) => (access.object, &access.property),
+    let (object, selector, class) = match expression {
+        Expression::Call(call @ Call::Method(method)) => {
+            // `Pdf.render()` calls a function of the namespace `Pdf`, so it names no member of anything.
+            if NamedCall::from_call(resolved_names, codebase, call).is_some() {
+                return;
+            }
+
+            (method.object, &method.method, resolved_names.static_call_class(method))
+        }
+        Expression::Call(Call::NullSafeMethod(call)) => (call.object, &call.method, None),
+        Expression::Access(Access::Property(access)) => {
+            (access.object, &access.property, resolved_names.static_property_class(access))
+        }
+        Expression::Access(Access::NullSafeProperty(access)) => (access.object, &access.property, None),
         _ => return,
     };
     let ClassLikeMemberSelector::Identifier(name) = selector else {
         return;
     };
+    // `Self.`, `super.` and a class the project has name their class in the code, so the object has no type to know.
+    let named = matches!(object, Expression::Self_(_) | Expression::Parent(_) | Expression::SuperOf(_))
+        || class.is_some_and(|class| codebase.get_class_like(word(resolved_names.get(&class.name))).is_some());
+    if named {
+        return;
+    }
+
     let unknown = artifacts.get_expression_type(object).is_none_or(|object| {
         object.types.iter().any(|atomic| match atomic {
             TAtomic::Object(TObject::Named(named)) => codebase.get_class_like(named.name).is_none(),
