@@ -51,6 +51,7 @@ pub(super) fn interrupts<'context>(
 pub(super) fn main<'context>(
     context: &'context Context,
     module: &Module<'context>,
+    names: Option<FunctionValue<'context>>,
     start: FunctionValue<'context>,
     settings: &[u8],
 ) -> Result<(), Failure> {
@@ -79,6 +80,9 @@ pub(super) fn main<'context>(
     let serve = module.add_function("sharp_serve", status.fn_type(&takes, false), None);
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     builder.position_at_end(context.append_basic_block(main, "entry"));
+    if let Some(declare) = names {
+        builder.build_call(declare, &[], "")?;
+    }
     let arguments = [
         main.get_nth_param(0).ok_or(Failure::new("main takes no count"))?.into(),
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
