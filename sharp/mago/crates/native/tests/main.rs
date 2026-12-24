@@ -854,9 +854,9 @@ class Basket
 fn a_method_only_a_call_by_name_reaches_gives_php_s_answer() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
-class Fruit
+class Named
 {
-    public function __construct(private int $count)
+    public function __construct(protected int $count)
     {
     }
 
@@ -864,6 +864,10 @@ class Fruit
     {
         return 'apples ' . ($this->count + $extra);
     }
+}
+
+class Fruit extends Named
+{
 }
 
 class Basket
