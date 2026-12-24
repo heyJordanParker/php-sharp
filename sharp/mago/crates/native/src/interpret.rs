@@ -13,6 +13,7 @@ use std::io::Write;
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
 use crate::mir::Binary;
@@ -327,6 +328,34 @@ enum Instruction {
     Null {
         to: Register,
     },
+    /// A new object of the class, whose fields are null.
+    New {
+        to: Register,
+        class: u32,
+        fields: Register,
+    },
+    Field {
+        to: Register,
+        object: Register,
+        at: Register,
+    },
+    SetField {
+        object: Register,
+        at: Register,
+        from: Register,
+    },
+    /// Calls the function the class of the object holds in the slot, as `Call` does.
+    Invoke {
+        slot: Register,
+        object: Register,
+        words: Register,
+        values: Register,
+        to: Slot,
+    },
+    IsNull {
+        to: Register,
+        from: Register,
+    },
     /// Writes a `string` to the output.
     Echo {
         from: Register,
@@ -399,6 +428,8 @@ struct Code {
 
 struct Written {
     functions: Vec<Code>,
+    /// Each class's function for each method slot.
+    methods: Vec<Vec<Option<u32>>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
 }
@@ -462,6 +493,23 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mi
                 ($register:expr) => {
                     v[$register as usize]
                 };
+            }
+            macro_rules! enter {
+                ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
+                    frames.push(Frame { function, at, words: base, values: value_base, to: $to });
+                    function = $callee as usize;
+                    code = written.functions.get(function).ok_or(Fault::Form)?;
+                    at = 0;
+                    base += $first as usize;
+                    value_base += $first_value as usize;
+                    if words.len() < base + FRAME {
+                        words.resize(base + FRAME, 0);
+                    }
+                    if values.len() < value_base + code.values {
+                        values.resize(value_base + code.values, Mixed::Null);
+                    }
+                    break;
+                }};
             }
             macro_rules! jump_unless {
                 ($holds:expr, $to:expr) => {{
@@ -551,20 +599,26 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mi
                     jump_unless!(float(word!(left)) <= float(word!(right)), to);
                 }
                 Instruction::Call { function: callee, words: first, values: first_value, to } => {
-                    frames.push(Frame { function, at, words: base, values: value_base, to });
-                    function = callee as usize;
-                    code = written.functions.get(function).ok_or(Fault::Form)?;
-                    at = 0;
-                    base += first as usize;
-                    value_base += first_value as usize;
-                    if words.len() < base + FRAME {
-                        words.resize(base + FRAME, 0);
-                    }
-                    if values.len() < value_base + code.values {
-                        values.resize(value_base + code.values, Mixed::Null);
-                    }
-                    break;
+                    enter!(callee, first, first_value, to);
                 }
+                Instruction::Invoke { slot, object, words: first, values: first_value, to } => {
+                    let class = object_of(&value!(object))?.class().ok_or(Fault::Form)?;
+                    let held = written.methods.get(class as usize).and_then(|methods| methods.get(usize::from(slot)));
+                    let callee = held.copied().flatten().ok_or(Fault::Form)?;
+                    enter!(callee, first, first_value, to);
+                }
+                Instruction::New { to, class, fields } => {
+                    value!(to) = Mixed::Object(Reference::instance(class, usize::from(fields)));
+                }
+                Instruction::Field { to, object, at: field } => {
+                    let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
+                    value!(to) = found;
+                }
+                Instruction::SetField { object, at: field, from } => {
+                    let value = value!(from).clone();
+                    object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
+                }
+                Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
                 Instruction::Return { value } => {
                     let value = word!(value);
                     v[..code.values].fill(Mixed::Null);
@@ -693,6 +747,14 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mi
                 }
             }
         }
+    }
+}
+
+#[inline]
+fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
+    match value {
+        Mixed::Object(object) => Ok(object),
+        _ => Err(Fault::Form),
     }
 }
 
