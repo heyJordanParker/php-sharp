@@ -38,6 +38,13 @@ else
 fi
 export SHARP_SYSTEM_LIBRARIES
 
+# A web program links sharp/runtime/web, which holds the HTTP server.
+MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
+  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
+web_runtime="${runtime/\/native\//\/native-web\/}"
+web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
+export SHARP_WEB_ARCHIVE="$web_runtime"
+
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them.
 "$root/sharp/bin/build-mago" --bin --features mago/native
