@@ -2388,5 +2388,69 @@ Json.encode: indent is -1, and it must be 0 or more
 OUTPUT
 echo "The native program's JSON ran as expected."
 
+# Each set of type arguments of a generic class has statics of its own.
+cd "$project"
+"$sharp" new console gstat-app
+cd gstat-app
+cat > app/Commands.sharp <<SHARP
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+$1
+    }
+}
+SHARP
+}
+cat > app/Counter.sharp <<'SHARP'
+namespace App;
+
+internal class Counter<T>
+{
+    public static int count { get; set; } = 0;
+    public static List<T> seen { get; set; } = [];
+
+    public static void see(T value)
+    {
+        Counter<T>.count += 1;
+        Counter<T>.seen.add(value);
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Counter<int>.count += 1;
+        Counter<int>.see(4);
+        Counter<string>.see("a");
+        this.console.writeLine(`${Counter<int>.count} ${Counter<string>.count} ${Counter<int>.seen.count()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/gstat" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/gstat" > gstat.out
+diff - gstat.out <<'OUTPUT'
+2 1 1
+OUTPUT
+echo "The native program's generic statics ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
