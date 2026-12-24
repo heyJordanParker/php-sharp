@@ -19,6 +19,7 @@ use crate::mt;
 use crate::number;
 use crate::pcre;
 use crate::string;
+use crate::value::Key;
 use crate::value::Text;
 use crate::var;
 use crate::version;
@@ -273,6 +274,40 @@ pub extern "C" fn sharp_array_slice_of(array: Array, offset: i64, length: i64) -
 /// # Panics
 ///
 /// Panics for an argument that is no array, as PHP's `TypeError` does.
+/// The array of a method's scope with a variable that not every path has set, which holds null where none set it. A null
+/// goes in only where the array has the name already.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_put(mut held: Array, name: Text, word: u64, tag: u64) -> Array {
+    let value = owned(word, tag);
+    let key = crate::mixed::key_of(&name);
+    if !matches!(value, Mixed::Null) || held.get(&key).is_some() {
+        held.insert(key, value);
+    }
+
+    held
+}
+
+/// The entries of `data` that PHP's `extract` writes as variables: each whose key a variable can have, other than
+/// `this`, and with `skip` only each that `held` has no entry for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_extracted(data: Array, held: Array, skip: bool) -> Array {
+    let letter = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80;
+    let mut written = Array::new();
+    for (key, value) in data.iter() {
+        let Key::Text(name) = &key else {
+            continue;
+        };
+        let named = name.first().copied().is_some_and(letter)
+            && name.iter().all(|&byte| letter(byte) || byte.is_ascii_digit())
+            && &**name != b"this";
+        if named && !(skip && held.get(&key).is_some()) {
+            written.insert(key, value);
+        }
+    }
+
+    written
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_merge(arrays: Array) -> Array {
     let arrays: Vec<Array> = arrays

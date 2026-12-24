@@ -21,6 +21,7 @@ mod output;
 mod pack;
 mod pcre;
 mod process;
+mod scope;
 mod stream;
 mod string;
 mod system;
