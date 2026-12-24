@@ -135,6 +135,34 @@ fn a_call_on_an_unknown_type_is_listed_apart_and_a_property_lists_its_reads_and_
     );
 }
 
+/// The class a static call, `Self.` or `super.` names is known, so none of them may use another class's method.
+#[test]
+fn a_member_of_a_class_named_in_the_code_is_no_use_of_the_same_name_elsewhere() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Base.sharp",
+        "namespace App.Shop;\n\npublic open class Base\n{\n    public open string total(string currency) => currency;\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Fee.sharp",
+        "namespace App.Shop;\n\npublic class Fee : Base\n{\n    public static string total = \"EUR\";\n\n    \
+         public static string of(string currency) => currency;\n\n    public static string own() => Fee.of(Fee.total);\n\n    \
+         public static string self() => Self.of(Self.total);\n\n    \
+         public override string total(string currency) => super.total(currency);\n}\n",
+    );
+
+    let output = show(project.path(), "Order.total");
+
+    let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        shown.ends_with("1 use\napp/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"),
+        "{}",
+        printed(&output)
+    );
+}
+
 #[test]
 fn a_name_two_declarations_end_in_prints_both_full_names() {
     let project = shop();
