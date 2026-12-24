@@ -107,6 +107,7 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 
 /// PHP's `trim`: `text` without the bytes of `characters` at its two ends, as [`rtrim`] reads them.
 #[must_use]
+#[inline]
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
         None => cut_start(cut_end(text, is_space), is_space),
@@ -203,9 +204,15 @@ pub fn explode<'text>(separator: &[u8], text: &'text [u8], limit: i64) -> Result
     };
     let mut pieces = Vec::new();
     let mut start = 0;
-    for at in memmem::find_iter(text, separator).take(most - 1) {
+    let mut cut = |at: usize| {
         pieces.push(&text[start..at]);
         start = at + separator.len();
+    };
+    // One byte needs no substring searcher.
+    if let &[byte] = separator {
+        memchr::memchr_iter(byte, text).take(most - 1).for_each(&mut cut);
+    } else {
+        memmem::find_iter(text, separator).take(most - 1).for_each(&mut cut);
     }
     pieces.push(&text[start..]);
     if limit < 0 {
@@ -364,15 +371,15 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 /// The most pairs `strtr` compares with each byte, past which its table is faster.
 const COMPARED_PAIRS: usize = 8;
 
-/// `strtr` of a few pairs, which compares 16 bytes at a time with each. The compiler does that in vectors on every
+/// `strtr` of a few pairs, which compares 32 bytes at a time with each. The compiler does that in vectors on every
 /// processor, where a table takes one byte at a time.
 #[inline(never)]
 fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let changed_byte =
         |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
     let mut changed = Vec::with_capacity(text.len());
-    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<16>();
-    let (blocks, rest) = text.as_chunks::<16>();
+    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<32>();
+    let (blocks, rest) = text.as_chunks::<32>();
     for (written, block) in written.iter_mut().zip(blocks) {
         let mut bytes = *block;
         for (&from, &to) in from.iter().zip(to) {
@@ -399,37 +406,34 @@ pub fn addcslashes(text: &[u8], characters: &[u8], warn: &mut Warn<'_>) -> Vec<u
         return Vec::new();
     }
     let mask = mask(characters, warn);
-    // A byte takes 4 at the most, as PHP allocates.
-    let mut escaped: Vec<u8> = Vec::with_capacity(text.len() * 4);
+    // A byte takes 4 at the most, as PHP allocates, and each write is 2 wide.
+    let mut escaped: Vec<u8> = Vec::with_capacity(text.len() * 4 + 1);
     let start = escaped.as_mut_ptr();
     let mut end = start;
-    let mut push = |byte: u8, count: usize| {
-        // SAFETY: a byte of `text` writes 4 bytes at the most, so `end` stays inside the capacity.
-        unsafe { end.write(byte) };
+    let mut push = |pair: [u8; 2], count: usize| {
+        // SAFETY: a byte of `text` moves `end` 4 at the most, and the capacity holds 1 more.
+        unsafe { end.cast::<[u8; 2]>().write(pair) };
         // SAFETY: as above.
         end = unsafe { end.add(count) };
     };
     for &byte in text {
         let listed = mask[usize::from(byte)];
         if !listed || matches!(byte, b' '..=b'~') {
-            // The backslash is written over, and stays only before a listed byte.
-            push(b'\\', usize::from(listed));
-            push(byte, 1);
+            // One write for both, where an unlisted byte keeps the first alone.
+            push([if listed { b'\\' } else { byte }, byte], 1 + usize::from(listed));
             continue;
         }
-        push(b'\\', 1);
         match byte {
-            b'\n' => push(b'n', 1),
-            b'\t' => push(b't', 1),
-            b'\r' => push(b'r', 1),
-            0x07 => push(b'a', 1),
-            0x0B => push(b'v', 1),
-            0x08 => push(b'b', 1),
-            0x0C => push(b'f', 1),
+            b'\n' => push(*b"\\n", 2),
+            b'\t' => push(*b"\\t", 2),
+            b'\r' => push(*b"\\r", 2),
+            0x07 => push(*b"\\a", 2),
+            0x0B => push(*b"\\v", 2),
+            0x08 => push(*b"\\b", 2),
+            0x0C => push(*b"\\f", 2),
             _ => {
-                push(b'0' + (byte >> 6), 1);
-                push(b'0' + ((byte >> 3) & 7), 1);
-                push(b'0' + (byte & 7), 1);
+                push([b'\\', b'0' + (byte >> 6)], 2);
+                push([b'0' + ((byte >> 3) & 7), b'0' + (byte & 7)], 2);
             }
         }
     }
