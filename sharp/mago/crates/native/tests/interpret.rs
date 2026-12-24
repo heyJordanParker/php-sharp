@@ -895,20 +895,25 @@ class Magic
 
 class Made
 {
-    public static function run(int $n): int
+    public static function run(string $view): int
     {
         $magic = new Magic();
-        echo $magic->hidden(), '|', $magic->lacks(1, 2), '|', Magic::gone(), PHP_EOL;
-        return $n;
+        $said = [$magic->hidden(), $magic->lacks(1, 2), Magic::gone()];
+        require $view;
+        return count($said);
     }
 }
 ";
-    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, "<?php echo $said[0], '|', $said[1], '|', $said[2], PHP_EOL;")?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "__call hidden 0|__call lacks 2|__callStatic gone\n0\n");
+    assert_eq!(compiled(&program)?, "__call hidden 0|__call lacks 2|__callStatic gone\n3\n");
 
     Ok(())
 }
