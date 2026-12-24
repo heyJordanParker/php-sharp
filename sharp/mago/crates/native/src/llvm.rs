@@ -309,10 +309,11 @@ fn emit<'context>(
             let name = String::from_utf8_lossy(&function.name);
             let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                 function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let returns = if function.asynchronous { Some(Type::Async) } else { function.returns };
+            let stops = function.asynchronous || function.yields.is_some();
+            let returns = if stops { Some(Type::Async) } else { function.returns };
             let signature = signature(context, returns, &parameters);
             let declared = module.add_function(&name, signature, Some(Linkage::Internal));
-            if function.asynchronous {
+            if stops {
                 coroutine::mark(context, declared);
             }
 
@@ -380,52 +381,26 @@ fn emit<'context>(
         served: settings.is_some(),
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        writer(*value).write(function)?;
-    }
-    // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
-    // is called by name. `main` declares the names before anything else, since not every platform runs a list of
-    // constructors.
-    let mut names_declared = None;
-    let by_name = [
-        "sharp_eval",
-        "sharp_include",
-        "sharp_require",
-        "sharp_call_method",
-        "sharp_new_built_in",
-        "sharp_offset_get",
-        "sharp_offset_isset",
-        "sharp_offset_set",
-        "sharp_object_offset_set",
-        "sharp_iterator",
-        "sharp_offset_push",
-        "sharp_offset_unset",
-        "sharp_offset_count",
-        "sharp_call_value",
-        "sharp_property_set",
-        "sharp_unpack",
-    ];
-    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
-        let held = module.get_function(name);
-        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
-    });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
-        let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
-        let builder = context.create_builder();
-        builder.position_at_end(context.append_basic_block(constructor, "entry"));
-        let names = writer(constructor);
-        let shape = [pointer.into(); 6];
-        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
-        let byte = context.i8_type();
-        let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
-        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
-        let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
-        let restricted: std::collections::BTreeMap<usize, u8> =
-            restricted.map(|(function, held)| (function.0, held)).collect();
-        // The visibility, with the high bit for a method that takes its object first.
-        let shape = |place: usize| {
-            let instance = wrappers.iter().any(|wrapper| wrapper.place == place && wrapper.instance);
-            let visibility = *restricted.get(&place).unwrap_or(&0);
-            byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
+        let writer = Writer {
+            context,
+            module,
+            builder: context.create_builder(),
+            function: *value,
+            runtime,
+            functions: &functions,
+            counting: &counting,
+            classes: &classes,
+            declared: &program.classes,
+            objects: Vec::new(),
+            locals: Vec::new(),
+            kinds: Vec::new(),
+            scopes: Vec::new(),
+            kept: Vec::new(),
+            site: None,
+            exception: &exception,
+            literal,
+            coroutine: None,
+            served: settings.is_some(),
         };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
@@ -1106,9 +1081,11 @@ struct Writer<'context, 'program, 'body> {
     counting: &'program Counting<'context, 'program>,
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
-    /// The locals that hold an object, which each return releases.
-    objects: Vec<PointerValue<'context>>,
+    /// The locals that hold an object, with the type of each, which each return releases.
+    objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
+    /// The type of the value each local holds.
+    kinds: Vec<BasicTypeEnum<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
@@ -1128,9 +1105,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
+        // paused.
+        let generator = match function.yields {
+            Some(gives) => Some(self.generator(gives, &function.locals)?),
+            None => None,
+        };
         let mut given = Vec::new();
         for (index, kind) in function.locals.iter().enumerate() {
-            let local = self.builder.build_alloca(value_type(self.context, *kind), "local")?;
+            let local = match generator {
+                Some(frame) => self.kept_local(frame, index)?,
+                None => self.builder.build_alloca(value_type(self.context, *kind), "local")?,
+            };
             let parameter = self.function.get_nth_param(u32::try_from(index).unwrap_or(u32::MAX));
             if let Some(parameter) = parameter {
                 given.push((local, parameter));
@@ -1140,9 +1126,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let nothing = value_type(self.context, *kind).const_zero();
                     self.builder.build_store(local, nothing)?;
                 }
-                self.objects.push(local);
+                self.objects.push((local, value_type(self.context, *kind)));
             }
             self.locals.push(local);
+            self.kinds.push(value_type(self.context, *kind));
         }
         for (local, parameter) in given {
             self.builder.build_store(local, parameter)?;
@@ -1162,6 +1149,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let frame = self.coroutine(function.returns, &kinds)?;
             self.coroutine = Some(frame);
             self.wait_to_run(frame, &given)?;
+        }
+        if let Some(frame) = generator {
+            self.coroutine = Some(frame);
+            self.wait_to_be_read(frame)?;
         }
         self.end_if_timed_out()?;
         let goes_on = self.statements(&function.body)?;
@@ -1246,6 +1237,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
+            Statement::Yield(value) => self.yielded(value)?,
+            Statement::Start(local) => self.start_reading(*local)?,
+            Statement::Resume(local) => self.resume(*local)?,
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;
@@ -2496,6 +2490,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held
             }
             Expression::Await(operand, gives) => return self.awaited(operand, *gives),
+            Expression::Valid(local) => self.valid(*local)?,
+            Expression::Current(local, kind) => self.current_value(*local, *kind)?,
             Expression::Exception(kind, message) => {
                 let message = self.value(message)?.into_pointer_value();
                 self.thrown(*kind, message)?.into()
@@ -2809,12 +2805,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release_locals(&self) -> Result<(), Failure> {
-        for local in &self.objects {
-            let kind: BasicTypeEnum<'context> = local
-                .as_instruction()
-                .and_then(|alloca| alloca.get_allocated_type().ok())
-                .ok_or(Failure::new("a local is no alloca"))?;
-            let held = self.builder.build_load(kind, *local, "")?;
+        let paused = self.coroutine.is_some_and(|frame| frame.generates());
+        for (local, kind) in &self.objects {
+            let held = self.builder.build_load(*kind, *local, "")?;
+            // The collector reads and writes a paused body's locals, so each is read from its slot again, and emptied
+            // before its object is let go.
+            if paused {
+                if let Some(load) = held.as_instruction_value() {
+                    load.set_volatile(true).map_err(|_| Failure::new("a local is read by other than a load"))?;
+                }
+                self.builder.build_store(*local, kind.const_zero())?;
+            }
             self.release(held)?;
         }
 
@@ -3456,13 +3457,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.locals[local];
-        let kind: BasicTypeEnum<'context> = pointer
-            .as_instruction()
-            .and_then(|alloca| alloca.get_allocated_type().ok())
-            .ok_or(Failure::new("a local is no alloca"))?;
-
-        Ok(self.builder.build_load(kind, pointer, "")?)
+        Ok(self.builder.build_load(self.kinds[local], self.locals[local], "")?)
     }
 
     /// `&&` when `and` holds, or else `||`: the right side runs only when the left one doesn't decide.
