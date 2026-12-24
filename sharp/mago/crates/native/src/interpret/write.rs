@@ -225,7 +225,7 @@ impl Writer<'_> {
                 let to = self.local(*local)?;
                 self.write_to(value, to)?;
             }
-            Statement::Evaluate(Expression::Runtime("sharp_echo", _, arguments)) => {
+            Statement::Evaluate(Expression::Given("sharp_echo", _, arguments)) => {
                 let [text] = arguments.as_slice() else {
                     return Err("An echo of no one text".to_owned());
                 };
