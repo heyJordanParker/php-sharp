@@ -288,6 +288,10 @@ pub enum Expression {
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.
     ExceptionMessage(Box<Expression>),
+    /// The name of the exception's class, as PHP# writes it, a `string`.
+    ExceptionClass(Box<Expression>),
+    /// The one object that holds the statics of a class, whose fields are zero or null until they are set.
+    Statics(ClassId),
     /// A new `List` of the values, each held as the element says.
     List(Element, Vec<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
