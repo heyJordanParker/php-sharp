@@ -22,7 +22,10 @@ On 12-23:
 
 - **"FULL coverage of any issue":** a save prints the errors a first build prints.
 
-**Where this falls short:** a save that proves a law. It waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
+**Where this falls short:**
+
+- A save that proves a law waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
+- The widest edit, a parameter of the most used constructor, stays under 100 MB only in more time and instructions than he allows.
 
 ## Related requests
 
@@ -37,13 +40,11 @@ On 12-12, on a check of every file after each save:
 This design follows the newer words. As today, a save keeps each answer with the hash of what it read, and no server stays alive. The first build uses no stored answer.
 
 - 11-23: "proving laws is no different from compilation for us." "The goals apply to the entire time agents need for their code change to be validated. Not to PART of that."
-- 12-05: "agents shouldn't be *forced* to use copies of the application for parallel workers to work"
-- 12-11, on the first build: "3 seconds on THIS machine while having moderate load."
 - 12-11: `.sharp/` holds at most 800 MB. It holds 647 today.
 
 ## Problem
 
-The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. An agent that puts one above a method waits for 19.5 to 21.3 billion instructions and 1,180 MB.
+The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. One above a method takes 19.5 to 21.3 billion instructions and 1,180 MB.
 
 ## Why
 
@@ -55,7 +56,7 @@ When the answer comes at once, an agent asks after every edit, and each mistake 
 
 ## Current state
 
-A save checks only the files its edit reaches, but reads over 100 MB of stored answers. Those hold line numbers, so a moved line makes it work out again what every method can do.
+A save checks only the files its edit reaches, but reads over 100 MB of stored answers. Those hold line numbers, so a moved line makes it work out every method's effects again.
 
 ## Solution
 
@@ -107,24 +108,33 @@ sharp build
 
 ### Limits
 
-**Every save takes at most 0.25 s, 5 billion instructions and under 100 MB,** also one of the most used constructor.
+**Every save takes at most 0.25 s, 5 billion instructions and under 100 MB,** also one of the most used constructor. That is the whole command, with the project's own checks, which run inside the compiler.
 
-A prototype of this store ran 141 edits spread over the frozen project and that constructor. It asked single methods, once. Each number times the whole command on the test host, at a load of 3 to 8 on 20 cores.
+A prototype of this store ran 141 edits spread over the frozen project and that constructor. It asks single methods, once, and keeps the members they name. The project's check doesn't load there, so the last column adds the 12 MB of a small one, which also takes 0.03 s and 0.3 billion. Load 4 to 11 on 20 cores, 8 threads.
 
-| Edits, median / nine in ten under | Seconds | Billion instructions | MB |
+| Edits, median / nine in ten under | Seconds | Billion instructions | MB | MB with a check |
+| --- | --- | --- | --- | --- |
+| 50 inside a method | 0.11 / 0.13 | 1.1 / 1.2 | 46 / 52 | 58 / 64 |
+| 91 of a signature | 0.11 / 0.14 | 1.1 / 1.4 | 47 / 58 | 59 / 70 |
+
+Two of the 141 missed, one at 0.30 s and one at 108 MB.
+
+**The widest edit asks 547 methods in 523 files.** Without writing its answers:
+
+| How it asks | Seconds | Billion instructions | MB |
 | --- | --- | --- | --- |
-| 50 inside a method | 0.11 / 0.12 | 1.2 / 1.3 | 62 / 73 |
-| 91 of a signature | 0.11 / 0.14 | 1.2 / 1.6 | 67 / 94 |
-| the most used constructor, 523 files | 0.36 | 6.4 | 181 |
-| an empty project | 0.02 | 0.2 | 29 |
+| all at once | 0.30 | 5.2 | 133 |
+| in groups of 100 files | 0.49 | 6.5 | 102 |
+| the same, reading one level less | 0.49 | 6.2 | 88 |
 
-All 50 and 85 of the 91 met the three limits. The six missed on memory alone, at most 147 MB.
+- **Memory:** 75 MB of the 133 are declarations, and a group lets its own go.
+- **Instructions:** the prototype starts a service for each group, and the build one.
+- **One level less** gives 3 more errors. The build reads what is asked for.
 
-**What holds the memory:** the prototype reads each asked file's answers whole, and every thread keeps what it freed. In groups of 20, the 523 files took 119 MB, and each later group took less. So a save needs nothing of the first file at the last one. The build reads only the asked methods' rows, frees each group, and uses at most 8 threads.
+**Two tests come before the store changes,** and a miss sends the design back:
 
-**The widest edit is just over.** Reading, joining and writing whole answers took 1.6 billion and 0.10 s of it, which go in the build. The compiled code of its 547 methods adds 0.3 billion. That leaves 5.1 billion and 0.26 s. Push 2 tests it before the store changes: asking those methods takes at most 3.2 billion and 0.12 s, against 3.3 and 0.13. A miss sends the design back.
-
-**The prototype leaves out two things.** The project's own checks add 0.01 s, and their program holds 45 MB of its own, as today. The prototype also guesses which declarations an answer needs. One level more of them took 17 MB and left 2 wrong errors of 4, and the table holds that cost. The build reads each when asked.
+1. Push 2: asking those methods takes at most 3.2 billion and 0.12 s.
+2. Before push 3, the prototype runs the whole edit on push 2's code, in one service and in groups: at most 4.7 billion, 0.22 s and 88 MB, which leaves room for the check.
 
 ### The five questions
 
@@ -278,10 +288,11 @@ Each push keeps every error and compiled file the same.
 
 ## Done when
 
-On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, and for a parameter added to its constructor, prints at most 0.25 s, 5 billion instructions and under 100 MB, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
+On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, and for a parameter added to its constructor, prints at most 0.25 s, 5 billion instructions and under 100 MB, with the project's own checks loaded, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
 
 ## Revisions
 
+4. Memory counts the project's own checks, and has a test before the store changes. Refused in 3: the checks beside the limit.
 3. His numbers are the limit of every save. Refused in 2: the prototype's misses as limits.
 2. A prototype's numbers. Refused in 1: limits with no measurement.
 1. First version.
