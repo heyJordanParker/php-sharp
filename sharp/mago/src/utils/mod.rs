@@ -11,6 +11,8 @@ use mago_database::change::ChangeLog;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
+use mago_database::loader::Manifests;
+use mago_database::loader::nearest_manifest;
 use mago_formatter::settings::FormatSettings;
 use mago_guard::settings::Settings as GuardSettings;
 use mago_linter::settings::RulesSettings;
@@ -95,6 +97,25 @@ fn is_library_package(workspace: &Path) -> bool {
         .is_some_and(|composer| composer.get("type").and_then(serde_json::Value::as_str) == Some("library"))
 }
 
+/// The folder of each package the project at `root` installs that sits in the project's own folder, as a `path` entry
+/// lists it, from `root` and ending in `/`.
+pub(crate) fn project_packages(root: &Path) -> Vec<String> {
+    let Some(manifest) = nearest_manifest(root, &mut Manifests::default()) else {
+        return Vec::new();
+    };
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+
+    manifest
+        .package_folders()
+        .filter_map(|folder| {
+            let folder = folder.canonicalize().ok()?;
+            let folder = folder.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
+
+            (!folder.is_empty() && !folder.starts_with("vendor/")).then(|| format!("{folder}/"))
+        })
+        .collect()
+}
+
 pub(crate) fn create_orchestrator<'a>(
     configuration: &'a Configuration,
     color_choice: ColorChoice,
@@ -113,6 +134,7 @@ pub(crate) fn create_orchestrator<'a>(
             library_package: is_library_package(&configuration.source.workspace),
             plain_uses: configuration.is_sharp_toml_project,
             extension_host_files: configuration.host_files.clone(),
+            project_packages: project_packages(&configuration.source.workspace),
             ..AnalyzerSettings::new(configuration.php_version)
         },
         linter_settings,
