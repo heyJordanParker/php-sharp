@@ -57,6 +57,7 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod closures;
 mod script;
 
 pub use script::lower_script;
@@ -107,6 +108,7 @@ pub fn lower(
         first,
         slots: Vec::new(),
         made: HashSet::default(),
+        closures: HashMap::default(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -299,6 +301,8 @@ struct Front<'program> {
     functions: Vec<&'program mago_syntax::cst::Function<'program>>,
     /// The classes some function makes an object of.
     made: HashSet<usize>,
+    /// The function of each closure a call writes, until it takes its place among the functions.
+    closures: HashMap<mir::FunctionId, mir::Function>,
 }
 
 /// The locals of the function being written.
@@ -481,7 +485,13 @@ impl<'program> Front<'program> {
     ) -> Result<(Vec<mir::Class>, Vec<mir::Function>), Unsupported> {
         let tables = loop {
             while let Some((class, name)) = self.called.get(functions.len()).cloned() {
-                functions.push(self.function(class, &name)?);
+                // A closure's function was written where the call that takes it was.
+                let written = self.closures.remove(&mir::FunctionId(self.first + functions.len()));
+                let function = match written {
+                    Some(function) => function,
+                    None => self.function(class, &name)?,
+                };
+                functions.push(function);
             }
             // Each class that has objects fills the slots of the interfaces it implements, which may use more of both.
             let tables = self.fill_tables()?;
@@ -1702,6 +1712,20 @@ impl<'program> Front<'program> {
         }
     }
 
+    /// The check a value runs where it is held as a scalar or an array, which the file's `strict_types` is part of.
+    fn mask_of(&self, kind: Type) -> Option<u64> {
+        let mask = match kind {
+            Type::Bool => BOOL,
+            Type::Int => INT,
+            Type::Float => FLOAT,
+            Type::Text => STRING,
+            Type::Array => ARRAY,
+            _ => return None,
+        };
+
+        Some(mask | self.classes[self.class].strict)
+    }
+
     /// The expression as a value of the type, which an `int` becomes a `float` for, as PHP passes it.
     fn value_of(
         &mut self,
@@ -1709,24 +1733,17 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         kind: Type,
     ) -> Result<mir::Expression, Unsupported> {
-        let strict = self.classes[self.class].strict;
-        let mask = match kind {
-            Type::Bool => BOOL,
-            Type::Int => INT,
-            Type::Float => FLOAT,
-            Type::Text => STRING,
-            Type::Array => ARRAY,
-            _ => 0,
-        };
         match self.value(body, expression)? {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
-            (value, found) if mask != 0 && found != Type::Object => {
-                let checked = mir::Expression::Checked(mask | strict, Box::new(boxed(found, value)));
-                Ok(mir::Expression::Cast(kind, Box::new(checked)))
-            }
-            _ => self.refuse(expression, "A value of another type than its place"),
+            (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
+                Some(mask) => {
+                    let checked = mir::Expression::Checked(mask, Box::new(boxed(found, value)));
+                    Ok(mir::Expression::Cast(kind, Box::new(checked)))
+                }
+                None => self.refuse(expression, "A value of another type than its place"),
+            },
         }
     }
 
@@ -2126,6 +2143,9 @@ impl<'program> Front<'program> {
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        if let Some(over) = closures::Over::named(&name) {
+            return self.over(body, expression, &arguments, over);
+        }
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
         }
