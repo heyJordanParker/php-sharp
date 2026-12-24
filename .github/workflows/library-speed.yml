@@ -49,4 +49,6 @@ jobs:
       - name: Time the source of master
         run: |
           cp -R master/sharp/runtime/src/. sharp/runtime/src/
+          # The source of master uses crc32fast, which the commit keeps as a dev-dependency.
+          sed -i 's/^\[dependencies\]$/[dependencies]\ncrc32fast = "1.5"/' sharp/runtime/Cargo.toml
           sharp/bin/library-speed || true
