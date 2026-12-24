@@ -529,3 +529,33 @@ fn a_text_reads_and_sets_the_variables_of_the_code_that_runs_it() -> Result<(), 
 
     Ok(())
 }
+
+#[test]
+fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dyn std::error::Error>> {
+    use sharp_runtime::mixed::Array;
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::names::Words;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::value::Text;
+
+    let text = |held: &str| Text::new(held.as_bytes().to_vec());
+    let declaring = b"class Held { public function seven(): int { return 7; } } return new Held();";
+    let this = mago_native::eval::run(declaring, &mut Vec::new())?;
+    let mut variables = Array::new();
+    variables.insert(Key::Text(text("x")), Mixed::Int(5));
+    let mut scope = Words::new(Mixed::Array(variables));
+    let code = text("$sum = $this->seven() + $x; return $sum;");
+    // SAFETY: `scope` holds an array.
+    let returned = unsafe {
+        mago_native::eval::sharp_eval(code, &raw mut scope, Words::new(this), text("Held"), text("Held"))
+    };
+    // SAFETY: the call gives one holder of its result.
+    assert!(matches!(unsafe { returned.take() }, Mixed::Int(12)));
+    // SAFETY: the call puts an array back.
+    let Mixed::Array(variables) = (unsafe { scope.take() }) else {
+        return Err("the scope is no array".into());
+    };
+    assert!(matches!(variables.get(&Key::Text(text("sum"))), Some(Mixed::Int(12))));
+
+    Ok(())
+}
