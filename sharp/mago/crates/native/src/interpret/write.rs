@@ -174,6 +174,7 @@ impl Writer<'_> {
             | Expression::Checked(..)
             | Expression::Runtime("sharp_call_function" | "sharp_call_static" | "sharp_new", ..)
             | Expression::Named(..)
+            | Expression::Runtime("sharp_unset" | "sharp_defined", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -695,6 +696,14 @@ impl Writer<'_> {
                 let parts = 1 + usize::from(matches!(by, By::Static));
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
+            }
+            Expression::Runtime("sharp_unset", ..) => self.instructions.push(Instruction::Unset { to }),
+            Expression::Runtime("sharp_defined", _, read) => {
+                let Some(Expression::Local(local)) = read.first() else {
+                    return Err("A read of no variable".to_owned());
+                };
+                let from = self.local(*local)?.at;
+                self.instructions.push(Instruction::Defined { to, from });
             }
             Expression::Named(name, arguments) => {
                 self.call_named(std::iter::once(&**name), By::Object, arguments, to)?;
