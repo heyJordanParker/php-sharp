@@ -126,7 +126,7 @@ impl Encoder {
 
     fn array(&mut self, array: &Array) -> Result<(), JsonError> {
         let list = self.flags & FORCE_OBJECT == 0
-            && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
+            && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
@@ -138,13 +138,13 @@ impl Encoder {
             return Ok(());
         }
         self.level += 1;
-        for (position, (key, value)) in array.entries().enumerate() {
+        for (position, (key, value)) in array.iter().enumerate() {
             if position > 0 {
                 self.out.push(b',');
             }
             self.line();
             if !list {
-                match key {
+                match &key {
                     Key::Word(word) => {
                         self.out.push(b'"');
                         self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
