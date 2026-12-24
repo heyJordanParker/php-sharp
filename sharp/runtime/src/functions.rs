@@ -271,9 +271,6 @@ pub extern "C" fn sharp_array_slice_of(array: Array, offset: i64, length: i64) -
     array::array_slice(&array, offset, Some(length), false)
 }
 
-/// # Panics
-///
-/// Panics for an argument that is no array, as PHP's `TypeError` does.
 /// The array of a method's scope with a variable that not every path has set, which holds null where none set it. A null
 /// goes in only where the array has the name already.
 #[unsafe(no_mangle)]
@@ -308,6 +305,9 @@ pub extern "C" fn sharp_extracted(data: Array, held: Array, skip: bool) -> Array
     written
 }
 
+/// # Panics
+///
+/// Panics for an argument that is no array, as PHP's `TypeError` does.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_merge(arrays: Array) -> Array {
     let arrays: Vec<Array> = arrays
