@@ -212,7 +212,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             None,
         ),
     };
-    let counting = Counting::new(context, module, runtime)?;
+    let counting = Counting::new(context, module, &runtime)?;
     let mut classes = program
         .classes
         .iter()
@@ -523,7 +523,7 @@ impl<'context, 'module> Counting<'context, 'module> {
     fn new(
         context: &'context Context,
         module: &'module Module<'context>,
-        runtime: Runtime<'context>,
+        runtime: &Runtime<'context>,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let integer = context.i64_type();
