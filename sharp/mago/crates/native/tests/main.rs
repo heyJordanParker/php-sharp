@@ -43,6 +43,67 @@ fn binary(operator: Binary, lhs: Expression, rhs: Expression) -> Expression {
     Expression::Binary(operator, Type::Int, Box::new(lhs), Box::new(rhs))
 }
 
+#[test]
+fn a_package_s_typed_function_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace Vendor\Numbers;
+
+class Integer
+{
+    public static function isPrime(int $n): bool
+    {
+        if ($n <= 1) {
+            return false;
+        }
+
+        if ($n === 2 || $n === 3) {
+            return true;
+        }
+
+        if ($n % 2 === 0 || $n % 3 === 0) {
+            return false;
+        }
+
+        for ($i = 5; $i <= \sqrt($n); $i += 6) {
+            if ($n % $i === 0 || $n % ($i + 2) === 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function primesBelow(int $limit): int
+    {
+        $count = 0;
+        $n = 0;
+        while ($n < $limit) {
+            if (self::isPrime($n)) {
+                $count++;
+            }
+            $n++;
+        }
+
+        return $count;
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(100_000)]);
+    let main = main_of(
+        vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))],
+        Vec::new(),
+    );
+    let mut functions = vec![main];
+    functions.extend(mago_native::php::lower("Integer.php", source, b"Integer", b"primesBelow", 1)?);
+
+    let output = run(&Program { classes: Vec::new(), functions, main: FunctionId(0) })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "9592\n");
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
