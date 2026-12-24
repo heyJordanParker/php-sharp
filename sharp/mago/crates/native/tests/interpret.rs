@@ -158,3 +158,36 @@ class Sums
 
     Ok(())
 }
+
+#[test]
+fn a_count_of_values_in_an_array_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Tally
+{
+    public static function run(int $turns): int
+    {
+        $total = 0;
+        for ($turn = 0; $turn < $turns; $turn++) {
+            $counts = [];
+            $counts['b'] = null;
+            $counts['c'] = 5;
+            foreach (['a', 'b', 'a', 'c', '7', 'a'] as $word) {
+                if (!isset($counts[$word])) {
+                    $counts[$word] = 1;
+                } else {
+                    $counts[$word]++;
+                }
+            }
+            $total += (int) $counts['a'] * 1000 + (int) $counts['b'] * 100 + (int) $counts['c'] * 10
+                + (int) $counts['7'];
+        }
+        return $total;
+    }
+}
+";
+
+    assert_eq!(interpreted(&[("Tally.php", source)], b"Tally", b"run", 2)?, "6322\n");
+
+    Ok(())
+}
