@@ -2533,9 +2533,20 @@ echo "The native program's JSON ran as expected."
 mkdir -p "$project/objects/app"
 cd "$project/objects"
 printf '[workspace]\nname = "app/objects"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[DynamicallyAccessed]
+[Attribute(Attribute.TARGET_CLASS)]
+internal final class Kept {}
+SHARP
 cat > app/Email.sharp <<'SHARP'
 namespace App;
 
+[Kept]
 public struct Email : string
 {
     public Email(string value) {}
@@ -2544,6 +2555,7 @@ SHARP
 cat > app/Level.sharp <<'SHARP'
 namespace App;
 
+[Kept]
 public enum Level : int
 {
     case Low = 1;
@@ -2555,6 +2567,7 @@ namespace App;
 
 import Sharp.Tag;
 
+[Kept]
 [Tag("type")]
 public sealed interface PaymentMethod { }
 SHARP
@@ -2563,6 +2576,7 @@ namespace App;
 
 import Sharp.Key;
 
+[Kept]
 [Key("card")]
 public struct Card : PaymentMethod
 {
@@ -2572,6 +2586,7 @@ SHARP
 cat > app/Line.sharp <<'SHARP'
 namespace App;
 
+[Kept]
 public class Line
 {
     public Line(public string name { get; }, public float price { get; }) { }
@@ -2582,6 +2597,7 @@ namespace App;
 
 import Sharp.Key;
 
+[Kept]
 public class Order
 {
     public Order(
@@ -2642,7 +2658,45 @@ public class Commands
 SHARP
 "$sharp" --colors never debug native objects --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 ./objects > objects.out
-sed 's/^/OBJECTS /' objects.out
+diff - objects.out <<'OUTPUT'
+{"order_id":7,"email":"a@b.c","level":2,"lines":[{"name":"é/\u003Ca\u003E","price":2.0},{"name":"b","price":0.5}],"named":{"first":{"name":"é/\u003Ca\u003E","price":2.0}},"method":{"type":"card","last4":"4242"},"quantity":null,"paid":true,"extra":null,"coupon":"x","state":"new"}
+{
+  "order_id": 7,
+  "email": "a@b.c",
+  "level": 2,
+  "lines": [
+    {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    },
+    {
+      "name": "b",
+      "price": 0.5
+    }
+  ],
+  "named": {
+    "first": {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    }
+  },
+  "method": {
+    "type": "card",
+    "last4": "4242"
+  },
+  "quantity": null,
+  "paid": true,
+  "extra": null,
+  "coupon": "x",
+  "state": "new"
+}
+[{"name":"é/\u003Ca\u003E","price":2.0}]
+{"a":{"type":"card","last4":"1"}}
+"d@e.f"
+1
+null
+OUTPUT
+echo "The native program's JSON of objects ran as expected."
 
 # Each set of type arguments of a generic class has statics of its own.
 cd "$project"
