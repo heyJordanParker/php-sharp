@@ -2754,7 +2754,10 @@ public class Commands
         this.console.writeLine(Json.encode(Shape.Dot));
         this.console.writeLine(Json.encode(Event.Paid("a1", 250)));
         this.console.writeLine(Json.encode(Event.Pending));
-        this.console.writeLine(Json.encode([Event.Paid("b2", 1), Event.Pending]));
+        List<Event> events = [];
+        events.add(Event.Paid("b2", 1));
+        events.add(Event.Pending);
+        this.console.writeLine(Json.encode(events));
         this.console.writeLine(Json.encode([Shape.Circle(2.0, "o")], false, false, true, 2));
     }
 }
