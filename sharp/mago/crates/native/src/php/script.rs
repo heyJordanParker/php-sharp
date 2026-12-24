@@ -43,6 +43,9 @@ pub struct Script {
     pub variables: Vec<(Vec<u8>, mir::Local)>,
 }
 
+/// Whether the program that runs a text has a class of the name that the text can make objects of.
+pub type Compiled = fn(&[u8]) -> bool;
+
 /// A method of a class a text declares.
 pub struct Declaring {
     pub class: mir::ClassId,
@@ -60,8 +63,8 @@ pub struct Declaring {
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower_script(text: &[u8]) -> Result<Script, Unsupported> {
-    lower_source("eval", &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed))
+pub fn lower_script(text: &[u8], compiled: Compiled) -> Result<Script, Unsupported> {
+    lower_source("eval", &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed), compiled)
 }
 
 /// The classes and functions of a PHP file, as `include` takes it. The first function runs the top-level statements, and
@@ -70,13 +73,13 @@ pub fn lower_script(text: &[u8]) -> Result<Script, Unsupported> {
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower_file(file: &str, source: &[u8]) -> Result<Script, Unsupported> {
+pub fn lower_file(file: &str, source: &[u8], compiled: Compiled) -> Result<Script, Unsupported> {
     let one = mir::Expression::Boxed(mir::Type::Int, Box::new(mir::Expression::Int(1)));
 
-    lower_source(file, source, one)
+    lower_source(file, source, one, compiled)
 }
 
-fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Script, Unsupported> {
+fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compiled) -> Result<Script, Unsupported> {
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
@@ -113,6 +116,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
         traits: Vec::new(),
     });
 
+    let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && compiled(held.full));
+    let foreign = built_in.map(|(at, _)| at).collect();
     let mut front = Front {
         file: name,
         class: top,
@@ -137,6 +142,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        foreign,
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
@@ -226,7 +232,7 @@ impl Front<'_> {
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
         };
-        if !self.script || self.class_at(class).is_some() {
+        if !self.script || self.class_at(class).is_some_and(|declared| !self.foreign.contains(&declared)) {
             return Ok(None);
         }
         let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
