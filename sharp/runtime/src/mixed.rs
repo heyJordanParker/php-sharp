@@ -7,6 +7,7 @@ use std::mem::ManuallyDrop;
 use crate::Scalar;
 use crate::Warn;
 use crate::number;
+use crate::value::Body;
 use crate::value::COUNTED_TAG;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -339,6 +340,8 @@ enum Store {
     List(Vec<Mixed>),
     Table(Keyed),
 }
+
+impl Body for Store {}
 
 impl Default for Array {
     fn default() -> Self {
