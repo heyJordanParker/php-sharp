@@ -29,6 +29,9 @@ fn owned_key_value(key: Key) -> Mixed {
 /// PHP's `array_keys`, of every key, or of those whose value is `filter`.
 #[must_use]
 pub fn array_keys(array: &Array, filter: Option<&Mixed>, strict: bool) -> Array {
+    if filter.is_none() && array.as_list().is_some() {
+        return Array::list((0..array.len() as i64).map(Mixed::Int));
+    }
     let wanted = array.iter().filter(|(_, value)| filter.is_none_or(|filter| matches(filter, value, strict)));
 
     Array::list(wanted.map(|(key, _)| key_value(&key)))
@@ -37,6 +40,10 @@ pub fn array_keys(array: &Array, filter: Option<&Mixed>, strict: bool) -> Array 
 /// PHP's `array_values`.
 #[must_use]
 pub fn array_values(array: &Array) -> Array {
+    if array.as_list().is_some() {
+        return array.clone();
+    }
+
     Array::list(array.iter().map(|(_, value)| value))
 }
 
@@ -59,6 +66,14 @@ pub fn in_array(needle: &Mixed, haystack: &Array, strict: bool) -> bool {
 /// PHP's `array_merge`: string keys keep their names, and int keys are numbered anew.
 #[must_use]
 pub fn array_merge(arrays: &[Array]) -> Array {
+    if let Some(lists) = arrays.iter().map(Array::as_list).collect::<Option<Vec<_>>>() {
+        let mut values = Vec::with_capacity(lists.iter().map(|list| list.len()).sum());
+        for list in lists {
+            values.extend_from_slice(list);
+        }
+
+        return Array::from(values);
+    }
     let mut merged = Array::new();
     for array in arrays {
         for (key, value) in array.iter() {
@@ -83,6 +98,9 @@ fn append(array: &mut Array, key: Key, value: Mixed, preserve: bool) {
 /// PHP's `array_reverse`.
 #[must_use]
 pub fn array_reverse(array: &Array, preserve_keys: bool) -> Array {
+    if !preserve_keys && let Some(values) = array.as_list() {
+        return Array::list(values.iter().rev().cloned());
+    }
     let entries: Vec<(Key, Mixed)> = array.iter().collect();
     let mut reversed = Array::new();
     for (key, value) in entries.into_iter().rev() {
@@ -110,6 +128,11 @@ fn range(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
 #[must_use]
 pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_keys: bool) -> Array {
     let taken = range(array.len(), offset, length);
+    if let Some(values) = array.as_list()
+        && (!preserve_keys || taken.start == 0)
+    {
+        return Array::from(values[taken].to_vec());
+    }
     let mut slice = Array::new();
     for (key, value) in array.iter().skip(taken.start).take(taken.len()) {
         append(&mut slice, key, value, preserve_keys);
@@ -182,6 +205,7 @@ pub fn implode(separator: &[u8], pieces: &Array, warn: &mut Warn<'_>) -> Vec<u8>
         }
         match &piece {
             Mixed::String(text) => joined.extend_from_slice(text),
+            Mixed::Int(int) => joined.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
             _ => joined.extend_from_slice(&text_of(&piece, warn)),
         }
     }
@@ -192,17 +216,27 @@ pub fn implode(separator: &[u8], pieces: &Array, warn: &mut Warn<'_>) -> Vec<u8>
 /// PHP's `array_shift`, which numbers the int keys that are left from 0.
 pub fn array_shift(array: &mut Array) -> Option<Mixed> {
     let (_, first) = array.first()?;
-    let mut rest = Array::new();
-    for (key, value) in array.iter().skip(1) {
-        append(&mut rest, key, value, false);
-    }
-    *array = rest;
+    let rest = match array.as_list() {
+        Some(values) => Array::from(values[1..].to_vec()),
+        None => {
+            let mut rest = Array::new();
+            for (key, value) in array.iter().skip(1) {
+                append(&mut rest, key, value, false);
+            }
+            rest
+        }
+    };
+    *array = if rest.is_empty() { Array::emptied() } else { rest };
 
     Some(first)
 }
 
 /// PHP's `array_unshift`, which puts `values` first and numbers the int keys anew.
 pub fn array_unshift(array: &mut Array, values: &[Mixed]) {
+    if let Some(held) = array.as_list() {
+        *array = Array::list(values.iter().chain(held).cloned());
+        return;
+    }
     let mut joined = Array::list(values.iter().cloned());
     for (key, value) in array.iter() {
         append(&mut joined, key, value, false);
@@ -214,6 +248,13 @@ pub fn array_unshift(array: &mut Array, values: &[Mixed]) {
 /// took.
 pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replacement: &Array) -> Array {
     let taken = range(array.len(), offset, length);
+    if let Some(values) = array.as_list() {
+        let mut kept = values.to_vec();
+        let removed: Vec<Mixed> = kept.splice(taken, replacement.iter().map(|(_, value)| value)).collect();
+        *array = Array::from(kept);
+
+        return Array::from(removed);
+    }
     let (mut kept, mut removed) = (Array::new(), Array::new());
     let put = |kept: &mut Array| {
         for (_, value) in replacement.iter() {
@@ -234,17 +275,31 @@ pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replace
     removed
 }
 
+/// A set of values' texts, as the keys [`same_text`] gives.
+fn texts(size: usize) -> HashSet<Key, foldhash::fast::RandomState> {
+    HashSet::with_capacity_and_hasher(size, foldhash::fast::RandomState::default())
+}
+
+/// The key two values share when their texts are the same, which takes no new text of an int or a `string`.
+fn same_text(value: &Mixed, warn: &mut Warn<'_>) -> Key {
+    match value {
+        Mixed::Int(int) => Key::Word(*int),
+        Mixed::String(text) => key_of(text),
+        _ => key_of(&Text::new(text_of(value, warn))),
+    }
+}
+
 /// PHP's `array_diff`: the entries of `array` whose text is the text of no value in `others`.
 #[must_use]
 pub fn array_diff(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
-    let mut unwanted = HashSet::new();
+    let mut unwanted = texts(others.iter().map(Array::len).sum());
     for other in others {
         for (_, value) in other.iter() {
-            unwanted.insert(text_of(&value, warn));
+            unwanted.insert(same_text(&value, warn));
         }
     }
 
-    only(array, |_, value| !unwanted.contains(&text_of(value, warn)))
+    only(array, |_, value| !unwanted.contains(&same_text(value, warn)))
 }
 
 /// PHP's `array_diff_key`: the entries of `array` whose key is in none of `others`.
@@ -268,9 +323,9 @@ fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
 /// PHP's `array_unique`: the first entry of each text.
 #[must_use]
 pub fn array_unique(array: &Array, warn: &mut Warn<'_>) -> Array {
-    let mut seen = HashSet::new();
+    let mut seen = texts(array.len());
 
-    only(array, |_, value| seen.insert(text_of(value, warn)))
+    only(array, |_, value| seen.insert(same_text(value, warn)))
 }
 
 /// The most values a PHP array holds.
@@ -290,6 +345,11 @@ pub fn array_pad(array: &Array, length: i64, value: &Mixed) -> Result<Array, Val
         return Ok(array.clone());
     }
     let pads = std::iter::repeat_n(value, wanted - array.len());
+    if let Some(values) = array.as_list() {
+        let (pads, values) = (pads.cloned(), values.iter().cloned());
+
+        return Ok(if length < 0 { Array::list(pads.chain(values)) } else { Array::list(values.chain(pads)) });
+    }
     let mut padded = Array::new();
     if length < 0 {
         pads.clone().for_each(|value| padded.push(value.clone()));
@@ -376,7 +436,7 @@ fn merge_into(merged: &mut Array, array: &Array) {
 /// PHP's `array_is_list`: whether the keys count from 0 with no gap.
 #[must_use]
 pub fn array_is_list(array: &Array) -> bool {
-    array.iter().zip(0..).all(|((key, _), at)| key == Key::Word(at))
+    array.as_list().is_some() || array.iter().zip(0..).all(|((key, _), at)| key == Key::Word(at))
 }
 
 /// PHP's `array_count_values`: how many times each int and string is in `array`, with a warning for any other value.
@@ -411,6 +471,9 @@ pub fn array_fill(start: i64, count: i64, value: &Mixed) -> Result<Array, ValueE
     if count > MOST {
         return Err(ValueError("array_fill(): Argument #2 ($count) is too large"));
     }
+    if start == 0 {
+        return Ok(Array::from(vec![value.clone(); count as usize]));
+    }
     let mut filled = Array::new();
     for at in 0..count {
         filled.insert(Key::Word(start.wrapping_add(at)), value.clone());
@@ -427,6 +490,11 @@ pub fn array_fill(start: i64, count: i64, value: &Mixed) -> Result<Array, ValueE
 pub fn array_chunk(array: &Array, length: i64, preserve_keys: bool) -> Result<Array, ValueError> {
     if length < 1 {
         return Err(ValueError("array_chunk(): Argument #2 ($length) must be greater than 0"));
+    }
+    if !preserve_keys && let Some(values) = array.as_list() {
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+
+        return Ok(Array::list(values.chunks(length).map(|chunk| Mixed::Array(Array::from(chunk.to_vec())))));
     }
     let mut chunks = Array::new();
     let mut chunk = Array::new();
@@ -453,6 +521,9 @@ pub type Callback<'call> = dyn FnMut(&[Mixed]) -> Mixed + 'call;
 /// PHP's `array_map` of one array, which keeps its keys.
 #[must_use]
 pub fn array_map(callback: &mut Callback<'_>, array: &Array) -> Array {
+    if let Some(values) = array.as_list() {
+        return Array::list(values.iter().map(|value| callback(std::slice::from_ref(value))));
+    }
     let mut mapped = Array::new();
     for (key, value) in array.iter() {
         mapped.insert(key, callback(&[value]));
