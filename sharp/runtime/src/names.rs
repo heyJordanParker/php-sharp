@@ -9,6 +9,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::mixed::Mixed;
+use crate::value::Reference;
 use crate::value::Text;
 
 /// A value of any type as a slot holds it, with its holder.
@@ -59,8 +60,52 @@ unsafe impl Send for Callable {}
 // SAFETY: as above.
 unsafe impl Sync for Callable {}
 
+/// Who may read a property.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Protected,
+    Private,
+}
+
+/// Reads one property of an object, and gives one holder of its value.
+pub type Read = unsafe extern "C" fn(object: *const c_void) -> Words;
+
+/// A property as compiled code declares it.
+#[repr(C)]
+pub struct Field {
+    name: Text,
+    declared_by: Text,
+    visibility: Visibility,
+    read: Read,
+}
+
+/// An object's class and properties, in PHP's order.
+pub struct Shape {
+    pub class: Vec<u8>,
+    pub properties: Vec<Property>,
+}
+
+pub struct Property {
+    pub name: Vec<u8>,
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+    pub value: Mixed,
+}
+
+struct Declaration {
+    name: Vec<u8>,
+    declared_by: Vec<u8>,
+    visibility: Visibility,
+    read: Read,
+}
+
 #[derive(Default)]
 struct Class {
+    /// The name as the class declares it.
+    name: Vec<u8>,
+    fields: Vec<Declaration>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Callable>,
 }
@@ -89,9 +134,10 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
 /// Declares a class, whose objects hold `table`, and which `make` makes objects of.
 pub fn declare_class(name: &[u8], table: *const c_void, make: Call, context: *const c_void) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let name = folded(name);
-    names.tables.insert(table.addr(), name.clone());
-    let held = names.classes.entry(name).or_default();
+    let key = folded(name);
+    names.tables.insert(table.addr(), key.clone());
+    let held = names.classes.entry(key).or_default();
+    held.name = name.to_vec();
     held.make = Some(Callable { call: make, context });
 }
 
@@ -100,6 +146,51 @@ pub fn declare_method(class: &[u8], method: &[u8], call: Call, context: *const c
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let held = names.classes.entry(folded(class)).or_default();
     held.methods.insert(folded(method), Callable { call, context });
+}
+
+/// Declares the properties of a declared class, in PHP's order.
+pub fn declare_fields(class: &[u8], fields: &[Field]) {
+    let declarations = fields.iter().map(|field| Declaration {
+        name: field.name.to_vec(),
+        declared_by: field.declared_by.to_vec(),
+        visibility: field.visibility,
+        read: field.read,
+    });
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    names.classes.entry(folded(class)).or_default().fields = declarations.collect();
+}
+
+/// The address of the table the object holds after its count.
+fn table(object: *const c_void) -> usize {
+    let header = object.cast::<*const c_void>();
+    // SAFETY: the table follows the count.
+    let table = unsafe { header.add(1) };
+    // SAFETY: the object lives while the caller holds it.
+    unsafe { table.read() }.addr()
+}
+
+/// The class and the properties of an object of a declared class, none for any other.
+#[must_use]
+pub fn shape(object: &Reference) -> Option<Shape> {
+    let object = object.object();
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let class = names.classes.get(names.tables.get(&table(object))?)?;
+    let properties = class.fields.iter().map(|field| Property {
+        name: field.name.clone(),
+        visibility: field.visibility,
+        declared_by: field.declared_by.clone(),
+        value: read(field.read, object),
+    });
+
+    Some(Shape { class: class.name.clone(), properties: properties.collect() })
+}
+
+fn read(field: Read, object: *const c_void) -> Mixed {
+    // SAFETY: the field was declared for objects of this class.
+    let words = unsafe { field(object) };
+
+    // SAFETY: reading a property gives one holder of its value.
+    unsafe { words.take() }
 }
 
 fn run(callable: Callable, arguments: &[Words]) -> Words {
@@ -154,14 +245,7 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
 /// Panics where the first argument is no object of a declared class, or its class has no such method.
 pub fn call_method(method: &[u8], arguments: &[Words]) -> Words {
     let object = arguments.first().filter(|first| first.tag == crate::mixed::OBJECT);
-    let table = object.map(|object| {
-        // An object's word points at its count, then at its table.
-        let header = object.word as *const *const c_void;
-        // SAFETY: the table follows the count.
-        let table = unsafe { header.add(1) };
-        // SAFETY: the object lives while the caller holds it.
-        unsafe { table.read() }.addr()
-    });
+    let table = object.map(|object| table(object.word as *const c_void));
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let class = table.and_then(|table| names.tables.get(&table)).and_then(|class| names.classes.get(class));
     let found = class.and_then(|class| class.methods.get(&folded(method))).copied();
@@ -225,6 +309,20 @@ pub extern "C" fn sharp_declare_method(class: Text, method: Text, call: Call, co
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
 
     declare_method(&class, &method, call, context);
+}
+
+/// # Safety
+///
+/// `fields` points at `count` fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_declare_fields(class: Text, fields: *const Field, count: usize) {
+    let fields = if count == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract above.
+        unsafe { std::slice::from_raw_parts(fields, count) }
+    };
+    declare_fields(&std::mem::ManuallyDrop::new(class), fields);
 }
 
 /// # Safety
