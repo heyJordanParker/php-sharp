@@ -6,4 +6,3 @@ integer-division
 internal-struct
 one-body-per-method
 static-constructor
-static-constructor-failure
