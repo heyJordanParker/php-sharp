@@ -239,7 +239,7 @@ class Ledger
 
 #[test]
 fn a_package_s_values_of_any_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 class Mixer
 {
@@ -289,7 +289,8 @@ class Mixer
 }
 ";
     let text = Expression::Call(FunctionId(1), vec![int(100)]);
-    let main = main_of(vec![Statement::WriteLine(vec![Part::Text(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
     let (classes, mut functions) = mago_native::php::lower(&[("Mixer.php", &source[..])], b"Mixer", b"run", 1)?;
     functions.insert(0, main);
 
