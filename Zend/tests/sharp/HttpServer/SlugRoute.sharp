@@ -1,9 +1,0 @@
-namespace Served;
-
-// What `Routes` reads for a page that its mapping names by `defaults`.
-public struct SlugRoute
-{
-    public SlugRoute(
-        public string slug { get; },
-    ) {}
-}

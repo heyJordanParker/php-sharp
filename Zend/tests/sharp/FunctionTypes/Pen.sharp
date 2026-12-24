@@ -1,8 +1,0 @@
-namespace Demo;
-
-public class Pen<TAnimal : Animal>
-{
-    internal Any? keeper() => (TAnimal animal) => animal;
-
-    internal Any? holder<TFood>(TFood food) => () => food;
-}
