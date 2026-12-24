@@ -1,6 +1,7 @@
 //! PHP's functions as compiled code calls them, by C's calling convention. A `string` a function takes stays its
 //! caller's.
 
+use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
 use crate::base64;
@@ -186,4 +187,49 @@ list_reversed! {
     sharp_list_reversed_words i64,
     sharp_list_reversed_bytes bool,
     sharp_list_reversed_references Reference,
+}
+
+/// `values` in the order of `keys`, one key each, as `compare` orders them. Values of equal keys keep their order.
+fn sorted_by<T, K>(values: &[T], keys: &[K], descending: bool, compare: impl Fn(&K, &K) -> Ordering) -> Vec<T>
+where
+    T: Clone,
+{
+    let mut pairs: Vec<(&K, &T)> = keys.iter().zip(values).collect();
+    pairs.sort_by(|(left, _), (right, _)| if descending { compare(right, left) } else { compare(left, right) });
+
+    pairs.into_iter().map(|(_, value)| value.clone()).collect()
+}
+
+/// The functions that give a `List`'s values in the order of the keys beside them.
+macro_rules! list_sorted {
+    ($($symbol:ident $element:ty, $key:ty, $compare:expr;)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(
+            values: ManuallyDrop<List<$element>>,
+            keys: ManuallyDrop<List<$key>>,
+            descending: bool,
+        ) -> List<$element> {
+            List::new(sorted_by(&values, &keys, descending, $compare))
+        }
+    )* };
+}
+
+fn floats(left: &f64, right: &f64) -> Ordering {
+    left.partial_cmp(right).unwrap_or(Ordering::Equal)
+}
+
+fn texts(left: &Text, right: &Text) -> Ordering {
+    (**left).cmp(&**right)
+}
+
+list_sorted! {
+    sharp_list_sorted_words_by_ints i64, i64, Ord::cmp;
+    sharp_list_sorted_bytes_by_ints bool, i64, Ord::cmp;
+    sharp_list_sorted_references_by_ints Reference, i64, Ord::cmp;
+    sharp_list_sorted_words_by_floats i64, f64, floats;
+    sharp_list_sorted_bytes_by_floats bool, f64, floats;
+    sharp_list_sorted_references_by_floats Reference, f64, floats;
+    sharp_list_sorted_words_by_texts i64, Text, texts;
+    sharp_list_sorted_bytes_by_texts bool, Text, texts;
+    sharp_list_sorted_references_by_texts Reference, Text, texts;
 }
