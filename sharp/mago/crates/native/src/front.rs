@@ -55,6 +55,7 @@ use mago_syntax::cst::MatchGuard;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::NamedValue;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Operator;
@@ -79,6 +80,9 @@ use mago_word::word;
 use crate::mir;
 use crate::mir::Type;
 
+mod awaits;
+
+const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
 
@@ -145,6 +149,8 @@ enum Written {
     Function(Option<Box<Written>>, Vec<Written>),
     Nullable(Box<Written>),
     Parameter(Vec<u8>),
+    /// An `Async` of the type, or of nothing.
+    Async(Option<Box<Written>>),
 }
 
 impl Written {
@@ -172,6 +178,8 @@ impl Written {
                 Some(Concrete::Function(returns, parameters))
             }
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
+            Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
+            Written::Async(None) => Some(Concrete::Async(None)),
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
             }
@@ -189,6 +197,7 @@ enum Concrete {
     Set(Box<Concrete>),
     Function(Option<Box<Concrete>>, Vec<Concrete>),
     Nullable(Box<Concrete>),
+    Async(Option<Box<Concrete>>),
 }
 
 impl Concrete {
@@ -207,6 +216,7 @@ impl Concrete {
                 function_type((parameters, returns.as_ref().map(|returns| returns.kind())))
             }
             Concrete::Nullable(held) => held.kind().maybe(),
+            Concrete::Async(_) => Type::Async,
         }
     }
 }
@@ -295,6 +305,7 @@ struct DeclaredMethod {
     is_static: bool,
     /// Whether it is a computed property, which a read of its name runs.
     computed: bool,
+    is_async: bool,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
 }
@@ -373,6 +384,8 @@ struct Signature {
     id: mir::FunctionId,
     parameters: Vec<Type>,
     returns: Option<Type>,
+    /// What an `async` method's body returns, which its `Async` gives. None for a method that is not `async`.
+    gives: Option<Option<Type>>,
     is_static: bool,
     takes_console: bool,
     /// The type of each type parameter of the class, then of the method.
@@ -403,14 +416,20 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         .map(|written| written.with(&arguments).map(|parameter| parameter.kind()))
         .collect::<Option<Vec<_>>>()?;
     let returns = match &method.returns {
-        Some(written) => Some(written.with(&arguments)?.kind()),
+        Some(written) => Some(written.with(&arguments)?),
         None => None,
     };
+    let gives = match &returns {
+        Some(Concrete::Async(gives)) if method.is_async => Some(gives.as_deref().map(Concrete::kind)),
+        _ => None,
+    };
+    let returns = returns.as_ref().map(Concrete::kind);
 
     Some(Signature {
         id,
         parameters,
         returns,
+        gives,
         is_static: method.is_static,
         takes_console: method.takes_console,
         arguments,
@@ -562,17 +581,21 @@ impl Tables {
                     if template.file == PROGRAM.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
                         && taken.parameters.is_empty()
-                        && matches!(taken.returns, None | Some(Type::Int))
+                        && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
                     {
-                        main = Some((function, taken.returns, method.is_static));
+                        main = Some((function, taken.gives, taken.returns, method.is_static));
                     }
                     signatures.insert((instance.clone(), method.name.clone(), types), Arc::new(taken));
                 }
             }
-            if let (Some((main, returns, is_static)), Some(constructor)) = (main, constructor) {
+            if let (Some((main, gives, returns, is_static)), Some(constructor)) = (main, constructor) {
                 let receiver =
                     if is_static { Vec::new() } else { vec![mir::Expression::New(id, constructor, Vec::new())] };
-                start = Some(start_of(mir::Expression::Call(main, receiver), returns));
+                let call = mir::Expression::Call(main, receiver);
+                start = Some(match gives {
+                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                    None => start_of(call, returns),
+                });
             }
             let implemented = closure(&interfaces, &template.implements);
             for ((interface, name), slot) in &ordered {
@@ -646,6 +669,7 @@ impl Tables {
                     .iter()
                     .map(|field| match field {
                         Concrete::Value(kind) => Some((*kind, None)),
+                        Concrete::Async(_) => None,
                         // A collection's `==` compares its elements, which is not compiled yet.
                         Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Function(..) => None,
                         Concrete::Nullable(held) => match held.as_ref() {
@@ -765,6 +789,7 @@ fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir
         parameters: parameters.len() + 1,
         locals: [&[Type::Object], parameters].concat(),
         returns: None,
+        asynchronous: false,
         body,
     }
 }
@@ -817,6 +842,7 @@ fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir:
         parameters: 1,
         locals: vec![Type::Object],
         returns: Some(returns),
+        asynchronous: false,
         body: vec![mir::Statement::Return(Some(read))],
     }
 }
@@ -828,7 +854,7 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
         None => vec![mir::Statement::Evaluate(call), mir::Statement::Return(None)],
     };
 
-    mir::Function { name: b"start".to_vec(), parameters: 0, locals: Vec::new(), returns, body }
+    mir::Function { name: b"start".to_vec(), parameters: 0, locals: Vec::new(), returns, asynchronous: false, body }
 }
 
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
@@ -852,6 +878,7 @@ fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::Funct
         parameters: 2,
         locals: vec![Type::Object; 2],
         returns: Some(Type::Bool),
+        asynchronous: false,
         body: vec![mir::Statement::Return(Some(equal))],
     }
 }
@@ -1124,6 +1151,7 @@ impl<'program> Front<'program, '_> {
                         returns: Some(self.written(hint, &[])?),
                         is_static: false,
                         computed: true,
+                        is_async: false,
                         takes_console: false,
                     });
                 }
@@ -1173,6 +1201,7 @@ impl<'program> Front<'program, '_> {
             returns: Some(self.written(hint, scope)?),
             is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
+            is_async: false,
             takes_console: false,
         })
     }
@@ -1191,6 +1220,8 @@ impl<'program> Front<'program, '_> {
             Some(hint) => Some(self.written(&hint.hint, &scope)?),
             None => return self.refuse(method, "A method with no return type"),
         };
+        let is_async = method.modifiers.contains_async();
+        let returns = if is_async { Some(Written::Async(returns.map(Box::new))) } else { returns };
 
         Ok(DeclaredMethod {
             name: method.name.value.to_vec(),
@@ -1199,6 +1230,7 @@ impl<'program> Front<'program, '_> {
             returns,
             is_static: is_static(method),
             computed: false,
+            is_async,
             takes_console: false,
         })
     }
@@ -1222,6 +1254,7 @@ impl<'program> Front<'program, '_> {
             returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
             is_static: true,
             computed: false,
+            is_async: false,
             takes_console: false,
         })
     }
@@ -1295,6 +1328,16 @@ impl<'program> Front<'program, '_> {
             };
 
             return Some(Concrete::Map(Box::new(key), Box::new(value)));
+        }
+        if let Some(object) = found.get_single_named_object()
+            && object.name.as_bytes().eq_ignore_ascii_case(ASYNC)
+        {
+            let gives = match object.type_parameters.as_deref().and_then(<[TUnion]>::first) {
+                Some(gives) if !gives.is_void() => Some(Box::new(Self::concrete(gives, arguments)?)),
+                _ => None,
+            };
+
+            return Some(Concrete::Async(gives));
         }
         if let Some(object) = found.get_single_named_object() {
             let types = object
@@ -1522,6 +1565,7 @@ impl<'program> Front<'program, '_> {
             returns: None,
             is_static: false,
             computed: false,
+            is_async: false,
             takes_console: false,
         };
         for member in class.members {
@@ -1637,6 +1681,7 @@ impl<'program> Front<'program, '_> {
                         returns: None,
                         is_static: false,
                         computed: false,
+                        is_async: false,
                         takes_console: false,
                     });
                     item.name.value
@@ -1770,6 +1815,13 @@ impl<'program> Front<'program, '_> {
             // A name the resolver gives no class, as a built-in type's.
             Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
                 Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
+            }
+            Hint::Generic(generic) if generic.name.value == b"Async" && generic.type_arguments.arguments.len() == 1 => {
+                match generic.type_arguments.arguments.iter().next() {
+                    Some(Hint::Void(_)) => Written::Async(None),
+                    Some(gives) => Written::Async(Some(Box::new(self.written(gives, scope)?))),
+                    None => return self.refuse(hint, "An `Async` with no type"),
+                }
             }
             Hint::Generic(generic) if generic.name.value == b"List" && generic.type_arguments.arguments.len() == 1 => {
                 let element = generic.type_arguments.arguments.iter().next();
@@ -1917,7 +1969,14 @@ impl<'program> Front<'program, '_> {
 
         Ok((
             signature.id,
-            mir::Function { name, parameters: parameter_count, locals: body.locals, returns: None, body: statements },
+            mir::Function {
+                name,
+                parameters: parameter_count,
+                locals: body.locals,
+                returns: None,
+                asynchronous: false,
+                body: statements,
+            },
         ))
     }
 
@@ -2014,6 +2073,7 @@ impl<'program> Front<'program, '_> {
                     parameters: 0,
                     locals: ran.locals,
                     returns: None,
+                    asynchronous: false,
                     body: statements,
                 },
             ));
@@ -2034,6 +2094,7 @@ impl<'program> Front<'program, '_> {
                 parameters: 0,
                 locals: body.locals,
                 returns: Some(Type::Object),
+                asynchronous: false,
                 body: vec![used, mir::Statement::Return(Some(mir::Expression::Statics(statics.class)))],
             },
         ));
@@ -2071,7 +2132,7 @@ impl<'program> Front<'program, '_> {
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
-            returns: signature.returns,
+            returns: signature.gives.unwrap_or(signature.returns),
         };
         if !signature.is_static {
             body.this = Some((body.temporary(Type::Object), instance.clone()));
@@ -2098,24 +2159,25 @@ impl<'program> Front<'program, '_> {
         }
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
+        let (returns, asynchronous) = (body.returns, signature.gives.is_some());
         let code = match method.body {
             Code::Body(code) => code,
             Code::Value(value) => {
-                let value = self.expression_as(&mut body, value, signature.returns)?;
+                let value = self.expression_as(&mut body, value, returns)?;
                 let name = [owner, b"::", method.name].concat();
 
                 shared.push(mir::Statement::Return(Some(value)));
 
                 return Ok((
                     signature.id,
-                    mir::Function { name, parameters, locals: body.locals, returns: signature.returns, body: shared },
+                    mir::Function { name, parameters, locals: body.locals, returns, asynchronous, body: shared },
                 ));
             }
         };
         let statements = match code {
             MethodBody::Concrete(block) => self.statements(&mut body, block.statements.as_slice())?,
-            MethodBody::Expression(arrow) if signature.returns.is_some() => {
-                let value = self.expression_as(&mut body, arrow.expression, signature.returns)?;
+            MethodBody::Expression(arrow) if returns.is_some() => {
+                let value = self.expression_as(&mut body, arrow.expression, returns)?;
                 vec![mir::Statement::Return(Some(value))]
             }
             MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
@@ -2124,10 +2186,7 @@ impl<'program> Front<'program, '_> {
         let name = [owner, b"::", method.name].concat();
         shared.extend(statements);
 
-        Ok((
-            signature.id,
-            mir::Function { name, parameters, locals: body.locals, returns: signature.returns, body: shared },
-        ))
+        Ok((signature.id, mir::Function { name, parameters, locals: body.locals, returns, asynchronous, body: shared }))
     }
 
     fn field_of_this(
@@ -2958,6 +3017,7 @@ impl<'program> Front<'program, '_> {
                         }
                         Type::Float
                         | Type::Object
+                        | Type::Async
                         | Type::List(_)
                         | Type::Table { .. }
                         | Type::Function(_)
@@ -3183,6 +3243,9 @@ impl<'program> Front<'program, '_> {
             }
             Expression::Binary(binary) if self.declared_call(body, expression, &[binary.lhs, binary.rhs]).is_some() => {
                 self.operator_call(body, expression, binary)?
+            }
+            Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Await(_)) => {
+                self.awaited(body, expression, unary.operand)?
             }
             Expression::UnaryPrefix(unary) if self.declared_call(body, expression, &[unary.operand]).is_some() => {
                 let Some((function, parameters, _)) = self.declared_call(body, expression, &[unary.operand]) else {
@@ -3864,7 +3927,7 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } | Type::Function(_) => false,
+            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
@@ -4249,7 +4312,14 @@ impl<'program> Front<'program, '_> {
         }
         body.tables.write_function(
             number,
-            mir::Function { name: b"lambda".to_vec(), parameters, locals: inner.locals, returns, body: statements },
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters,
+                locals: inner.locals,
+                returns,
+                asynchronous: false,
+                body: statements,
+            },
         );
 
         let mut values: Vec<(usize, mir::Expression)> =
@@ -4313,7 +4383,7 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
         Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
-        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) => return None,
+        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) | Concrete::Async(_) => return None,
         Concrete::List(element) => (b'L', element),
         Concrete::Set(element) => (b'S', element),
         Concrete::Map(key, value) => {
