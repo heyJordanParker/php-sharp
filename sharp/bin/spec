@@ -1497,7 +1497,7 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
         static function (array $m) use ($claims): string {
-            $class = $claims[(int) $m[1]]['class'] ?? 'Exception';
+            $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
@@ -1525,7 +1525,7 @@ function native_outcomes(string $stdout, array $claims): string
         $expect = $claims[$line] ?? [];
         $outcome = ($expect['kind'] ?? 'value') === 'value'
             ? ['line' => $line, 'kind' => 'value', 'type' => $m[2][0], 'value' => $m[2][0] === 'string' ? $payload : null, 'export' => $payload]
-            : ['line' => $line, 'kind' => 'threw', 'class' => $expect['class'] ?? 'Exception', 'message' => $payload, 'types' => [$expect['class'] ?? 'Exception']];
+            : ['line' => $line, 'kind' => 'threw', 'class' => $expect['class'] ?? 'Throwable', 'message' => $payload, 'types' => [$expect['class'] ?? 'Throwable']];
         $outcomes .= json_encode($outcome, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
     }
 
