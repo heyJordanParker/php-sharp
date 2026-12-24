@@ -1,4 +1,4 @@
-//! ext/standard's `inet_pton`, on C's.
+//! ext/standard's `inet_pton` and `inet_ntop`, on C's.
 
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -12,6 +12,8 @@ use crate::ValueError;
 unsafe extern "C" {
     #[link_name = "inet_pton"]
     fn c_inet_pton(family: c_int, text: *const c_char, address: *mut c_void) -> c_int;
+    #[link_name = "inet_ntop"]
+    fn c_inet_ntop(family: c_int, address: *const c_void, text: *mut c_char, size: libc::socklen_t) -> *const c_char;
 }
 
 /// PHP's `inet_pton`: the 4 or 16 bytes of an IP address, or `None` where it returns false.
@@ -56,4 +58,24 @@ pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
     let read = unsafe { c_inet_pton(family, address.cast(), bytes.as_mut_ptr().cast()) };
 
     Ok((read > 0).then(|| bytes[..size].to_vec()))
+}
+
+/// PHP's `inet_ntop`: the text of a 4 or 16 byte address, or `None` where it returns false.
+#[must_use]
+pub fn inet_ntop(address: &[u8]) -> Option<Vec<u8>> {
+    let family = match address.len() {
+        4 => libc::AF_INET,
+        16 => libc::AF_INET6,
+        _ => return None,
+    };
+    let mut text = [0u8; 46];
+    // SAFETY: the address has the family's length, and `text` holds the longest text.
+    let written = unsafe {
+        c_inet_ntop(family, address.as_ptr().cast(), text.as_mut_ptr().cast(), text.len() as libc::socklen_t)
+    };
+    if written.is_null() {
+        return None;
+    }
+
+    Some(text.iter().copied().take_while(|&byte| byte != 0).collect())
 }

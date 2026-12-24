@@ -5,6 +5,7 @@ use sharp_runtime::clock::hrtime;
 use sharp_runtime::clock::time;
 use sharp_runtime::file::getcwd;
 use sharp_runtime::file::is_file;
+use sharp_runtime::network::inet_ntop;
 use sharp_runtime::network::inet_pton;
 use sharp_runtime::random::random_bytes;
 
@@ -45,4 +46,11 @@ fn inet_pton_packs_an_address() {
         inet_pton(b"1.1.1.1\0"),
         Err(ValueError("inet_pton(): Argument #1 ($ip) must not contain any null bytes"))
     );
+}
+
+#[test]
+fn an_address_of_bytes_is_written_as_text() {
+    assert_eq!(inet_ntop(&[127, 0, 0, 1]), Some(b"127.0.0.1".to_vec()));
+    assert_eq!(inet_ntop(b"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"), Some(b"::1".to_vec()));
+    assert_eq!(inet_ntop(b"abc"), None);
 }

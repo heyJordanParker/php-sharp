@@ -22,6 +22,7 @@ use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
 use sharp_runtime::json;
+use sharp_runtime::html;
 use sharp_runtime::math;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -458,6 +459,7 @@ fn main() {
     }
     tables();
     sorts();
+    web();
 }
 
 /// Building, reading, `isset` and `foreach` of 1,000 entries, keyed by ints that are no list and by `string`s.
@@ -522,4 +524,38 @@ fn sorts() {
             copy
         });
     }
+}
+
+/// Escaping, stripping and query text, of a short and a long input.
+fn web() {
+    let flags = html::ENT_QUOTES | html::ENT_SUBSTITUTE;
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let page = "<a href=\"/x?a=1&b=2\">Caf\u{E9}'s menu</a> today ".repeat(count).into_bytes();
+        let escaped = htmlspecialchars_of(&page, flags);
+        let query = "name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&".repeat(count.min(50)).into_bytes();
+        case("htmlspecialchars", size, None, || {
+            html::htmlspecialchars(black_box(&page), flags, None, true, &mut |_| {}).into_owned()
+        });
+        case("htmlentities", size, None, || {
+            html::htmlentities(black_box(&page), flags, None, true, &mut |_| {}).into_owned()
+        });
+        case("htmlspecialchars_decode", size, None, || {
+            html::htmlspecialchars_decode(black_box(&escaped), flags).into_owned()
+        });
+        case("html_entity_decode", size, None, || {
+            html::html_entity_decode(black_box(&escaped), flags, None, &mut |_| {}).into_owned()
+        });
+        case("strip_tags", size, None, || sharp_runtime::string::strip_tags(black_box(&page), None));
+        case("urlencode", size, None, || url::urlencode(black_box(&page)));
+        case("urldecode", size, None, || url::urldecode(black_box(&query)));
+        case("parse_str", size, None, || url::parse_str(black_box(&query), &mut |_| {}));
+        let parsed = url::parse_str(&query, &mut |_| {});
+        case("http_build_query", size, None, || {
+            url::http_build_query(black_box(&parsed), b"", None, url::PHP_QUERY_RFC1738, &mut |_| {})
+        });
+    }
+}
+
+fn htmlspecialchars_of(page: &[u8], flags: i64) -> Vec<u8> {
+    html::htmlspecialchars(page, flags, None, true, &mut |_| {}).into_owned()
 }
