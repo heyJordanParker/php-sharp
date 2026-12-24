@@ -1339,8 +1339,8 @@ impl<'program> Front<'program> {
         if self.classes[class].name.is_empty() {
             return self.script_function(name);
         }
-        if name == NEW {
-            return self.new_object(class);
+        if let Some(site) = name.strip_prefix(NEW) {
+            return self.new_object(class, name, site);
         }
         if name == VALUE_OF_CASE || name == NAME_OF_CASE {
             return self.case_word(class, name);
@@ -1424,8 +1424,9 @@ impl<'program> Front<'program> {
         }
     }
 
-    /// What `new` runs: each property's default, then the constructor the class has or inherits.
-    fn new_object(&mut self, class: usize) -> Result<mir::Function, Unsupported> {
+    /// What `new` runs: each property's default, then the constructor the class has or inherits. A thrown class has
+    /// one for each place that writes `new`, whose `site` gives the line and the file PHP sets before the constructor.
+    fn new_object(&mut self, class: usize, name: &[u8], site: &[u8]) -> Result<mir::Function, Unsupported> {
         let id = self.use_class(class)?;
         let constructor = self.method_of(class, CONSTRUCTOR);
         let kinds = match constructor {
@@ -1454,6 +1455,22 @@ impl<'program> Front<'program> {
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
+        let mut words = site.splitn(3, |byte| *byte == b' ').skip(1);
+        if let (Some(line), Some(file)) = (words.next(), words.next()) {
+            let line = std::str::from_utf8(line).ok().and_then(|line| line.parse().ok()).unwrap_or(0);
+            let set = [
+                (b"file".as_slice(), mir::Expression::Text(file.to_vec())),
+                (b"line".as_slice(), mir::Expression::Int(line)),
+            ];
+            for (property, value) in set {
+                let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == property) else {
+                    continue;
+                };
+                let object = Box::new(mir::Expression::Local(this));
+                let value = mir::Expression::SetField(object, id, index, Box::new(value));
+                statements.push(mir::Statement::Evaluate(value));
+            }
+        }
         if let Some((held, _)) = constructor {
             let call = mir::Expression::Call(self.function_of(held, CONSTRUCTOR), arguments);
             statements.push(mir::Statement::Evaluate(call));
@@ -1469,7 +1486,7 @@ impl<'program> Front<'program> {
             }
         }
 
-        Ok(self.written(class, NEW, kinds.len() + 1, body, None, statements))
+        Ok(self.written(class, name, kinds.len() + 1, body, None, statements))
     }
 
     /// What a constructor does before its body: it sets each promoted parameter's property.
@@ -1662,6 +1679,14 @@ impl<'program> Front<'program> {
         self.class_named(b"Throwable").is_some_and(|throwable| self.closure(declared).contains(&throwable))
     }
 
+    /// The line of the file being written that the node starts on.
+    fn line_of(&self, node: &impl HasSpan) -> u32 {
+        let ends = self.classes.get(self.text).and_then(|class| self.newlines.get(class.unit));
+        let line = ends.map_or(0, |ends| ends.partition_point(|end| *end < node.span().start.offset as usize)) + 1;
+
+        u32::try_from(line).unwrap_or(0)
+    }
+
     fn throw(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
         // A text's exception may be of a class only the program knows, so what it throws is checked while it runs.
         if self.script {
@@ -1674,10 +1699,7 @@ impl<'program> Front<'program> {
         if !matches!(expression, Expression::Instantiation(_)) {
             return Ok(mir::Statement::Throw(value));
         }
-        let ends = self.classes.get(self.text).and_then(|class| self.newlines.get(class.unit));
-        let line =
-            ends.map_or(0, |ends| ends.partition_point(|end| *end < expression.span().start.offset as usize)) + 1;
-        let site = mir::Site { file: self.file.to_owned(), line: u32::try_from(line).unwrap_or(0) };
+        let site = mir::Site { file: self.file.to_owned(), line: self.line_of(expression) };
 
         Ok(mir::Statement::Throw(mir::Expression::At(site, Box::new(value))))
     }
@@ -2691,7 +2713,11 @@ impl<'program> Front<'program> {
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
         let arguments = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
-        let constructor = self.function_of(class, NEW);
+        let mut name = NEW.to_vec();
+        if self.thrown_class(class) {
+            name.extend_from_slice(format!(" {} {}", self.line_of(expression), self.file).as_bytes());
+        }
+        let constructor = self.function_of(class, &name);
 
         Ok((mir::Expression::New(id, constructor, arguments), Type::Object))
     }
