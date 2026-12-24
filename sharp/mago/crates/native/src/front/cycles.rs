@@ -18,8 +18,9 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
                 Concrete::List(inner) | Concrete::Nullable(inner) => pending.push(inner),
                 // A `Map` counts its values only, and a `Set` none of its elements.
                 Concrete::Map(_, value) => pending.push(value),
-                Concrete::Function(..) => function = true,
-                Concrete::Value(_) | Concrete::Set(_) | Concrete::Async(_) => {}
+                // A function value can have captured any object, and an `Async` can hold any.
+                Concrete::Function(..) | Concrete::Async(_) => function = true,
+                Concrete::Value(_) | Concrete::Set(_) => {}
             }
         }
         edges.push((held, function));
@@ -50,7 +51,7 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
 }
 
 /// Whether a class the compiler makes for a lambda or a shared local, whose fields have these types, can be part of a
-/// cycle: a `string` and an `Async` are all it can hold that leads back to no object.
+/// cycle.
 pub(super) fn holds_objects(fields: &[Type]) -> bool {
-    fields.iter().any(|kind| kind.is_counted() && !matches!(kind, Type::Text | Type::Async))
+    fields.iter().copied().any(Type::may_hold_objects)
 }
