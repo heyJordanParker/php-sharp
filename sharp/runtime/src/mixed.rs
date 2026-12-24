@@ -25,6 +25,10 @@ pub enum Mixed {
     String(Text),
     Array(Array),
     Object(Reference),
+    /// PHP#'s `Map`, whose keys stay as the program wrote them, until plain PHP receives it as an array.
+    Map(Keyed),
+    /// PHP#'s `Set`, each element under itself as its key.
+    Set(Keyed),
 }
 
 const NULL: u64 = 0;
@@ -34,6 +38,8 @@ const FLOAT: u64 = 3;
 const STRING: u64 = COUNTED_TAG;
 const ARRAY: u64 = COUNTED_TAG + 1;
 const OBJECT: u64 = COUNTED_TAG + 2;
+const MAP: u64 = COUNTED_TAG + 3;
+const SET: u64 = COUNTED_TAG + 4;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
@@ -86,6 +92,8 @@ impl Mixed {
             Mixed::String(text) => [word(text), STRING],
             Mixed::Array(array) => [word(array.0), ARRAY],
             Mixed::Object(object) => [word(object), OBJECT],
+            Mixed::Map(table) => [word(table), MAP],
+            Mixed::Set(table) => [word(table), SET],
         }
     }
 
@@ -101,6 +109,10 @@ impl Mixed {
             // SAFETY: as above.
             ARRAY => Mixed::Array(Array(unsafe { held(value) })),
             // SAFETY: as above.
+            MAP => Mixed::Map(unsafe { held(value) }),
+            // SAFETY: as above.
+            SET => Mixed::Set(unsafe { held(value) }),
+            // SAFETY: as above.
             _ => Mixed::Object(unsafe { held(value) }),
         }
     }
@@ -114,7 +126,7 @@ impl Mixed {
             Mixed::Int(_) => b"integer",
             Mixed::Float(_) => b"double",
             Mixed::String(_) => b"string",
-            Mixed::Array(_) => b"array",
+            Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => b"array",
             Mixed::Object(_) => b"object",
         }
     }
@@ -129,6 +141,7 @@ impl Mixed {
             Mixed::Float(value) => *value != 0.0,
             Mixed::String(text) => !matches!(&**text, b"" | b"0"),
             Mixed::Array(array) => !array.is_empty(),
+            Mixed::Map(table) | Mixed::Set(table) => !table.is_empty(),
             Mixed::Object(_) => true,
         }
     }
@@ -142,8 +155,26 @@ impl Mixed {
             Mixed::Int(value) => Some(Scalar::Int(*value)),
             Mixed::Float(value) => Some(Scalar::Float(*value)),
             Mixed::String(text) => Some(Scalar::String(text)),
-            Mixed::Array(_) | Mixed::Object(_) => None,
+            Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) => None,
         }
+    }
+
+    /// Both values with a `Map` or a `Set` among them as the array PHP holds it as, or none when neither is one.
+    fn as_arrays(&self, other: &Self) -> Option<(Self, Self)> {
+        let array = |value: &Self| match value {
+            Mixed::Map(table) | Mixed::Set(table) => {
+                let mut array = Array::new();
+                for (entry, slot) in table.iter() {
+                    array.insert(entry.clone(), Mixed::of_slot(slot));
+                }
+
+                Mixed::Array(array)
+            }
+            value => value.clone(),
+        };
+        let collection = |value: &Self| matches!(value, Mixed::Map(_) | Mixed::Set(_));
+
+        (collection(self) || collection(other)).then(|| (array(self), array(other)))
     }
 
     /// PHP's `===`.
@@ -162,6 +193,12 @@ impl Mixed {
                         && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.identical(&two.1))
             }
             (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
+            (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
+                one.len() == two.len()
+                    && one.iter().zip(two.iter()).all(|((one_key, one), (two_key, two))| {
+                        one_key == two_key && Mixed::of_slot(one).identical(&Mixed::of_slot(two))
+                    })
+            }
             _ => false,
         }
     }
@@ -175,6 +212,9 @@ impl Mixed {
     pub fn compare(&self, other: &Self) -> Ordering {
         // `ZEND_THREEWAY_COMPARE`, where a `NAN` is greater than what it meets.
         let floats = |one: f64, two: f64| one.partial_cmp(&two).unwrap_or(Ordering::Greater);
+        if let Some((one, two)) = self.as_arrays(other) {
+            return one.compare(&two);
+        }
         match (self, other) {
             (Mixed::Int(one), Mixed::Int(two)) => one.cmp(two),
             (Mixed::Float(one), Mixed::Int(two)) => floats(*one, *two as f64),
@@ -201,8 +241,8 @@ impl Mixed {
 
                 Ordering::Equal
             }
-            (Mixed::Array(_), _) => Ordering::Greater,
-            (_, Mixed::Array(_)) => Ordering::Less,
+            (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_), _) => Ordering::Greater,
+            (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)) => Ordering::Less,
         }
     }
 
@@ -213,6 +253,9 @@ impl Mixed {
     /// Panics for two different objects, which compare by their classes' properties.
     #[must_use]
     pub fn equals(&self, other: &Self) -> bool {
+        if let Some((one, two)) = self.as_arrays(other) {
+            return one.equals(&two);
+        }
         match (self, other) {
             (Mixed::Int(one), Mixed::Int(two)) => one == two,
             (Mixed::Float(one), Mixed::Float(two)) => one == two,

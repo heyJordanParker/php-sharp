@@ -1491,6 +1491,26 @@ public class Commands
         this.console.writeLine(`${reader.kind(new Special())}, ${reader.kind(true)}, ${reader.kind(null)}`);
         this.console.writeLine(`${reader.twice(21)} ${reader.twice("21")}`);
         this.console.writeLine(`${reader.named(new Special())} ${reader.named(3)} ${reader.whole(4) ?? 0}`);
+        this.collections(new Holder());
+    }
+
+    private void collections(Holder holder)
+    {
+        Map<string, int> none = [:];
+        List<int> empty = [];
+        Map<string, Map<string, int>> maps = ["none": none];
+        Map<string, List<int>> lists = ["empty": empty];
+        Map<int, string> numbered = [0: "a", 1: "b"];
+        Map<string, int> digits = ["5": 1];
+        Set<string> tags = ["a", "b"];
+        holder.hold(none);
+        holder.hold(empty);
+        holder.hold(maps);
+        holder.hold(lists);
+        holder.hold(numbered);
+        holder.hold(digits);
+        holder.hold(tags);
+        this.console.writeLine(`${holder.holds()}`);
     }
 }
 SHARP
@@ -1573,6 +1593,7 @@ int 7, string a, item
 special, other, null
 42 0
 special none 4
+true
 OUTPUT
 if ((memory > 32)); then
   echo "The native program's 1,000,000 values of any type held $memory MB." >&2
