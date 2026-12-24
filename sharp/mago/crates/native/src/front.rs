@@ -2756,7 +2756,9 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
                     Ok(mut declared) => {
                         let key = self.key(class);
-                        declared.when_used = key == b"sharp\\listmembers" || key == b"sharp\\text\\stringmembers";
+                        declared.when_used =
+                            [b"sharp\\listmembers".as_slice(), b"sharp\\text\\stringmembers", b"sharp\\encoding\\json"]
+                                .contains(&key.as_slice());
                         // An interface's slot takes each argument as written, so it has no `...`.
                         if declared.variadic && class.inheritance.is_some() {
                             return self.refuse(method, "A `...` method of a class that names an interface");
@@ -5701,6 +5703,20 @@ impl<'program> Front<'program, '_> {
             let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
 
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+
+            // A value JSON can't hold throws, as on the engine.
+            if builtin.symbol == "sharp_json_encode" {
+                let held = body.temporary(builtin.returns);
+                let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
+                let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+                let written = mir::Expression::Assign(held, Box::new(called));
+
+                return Ok(mir::Expression::Conditional(
+                    Box::new(mir::Expression::IsNull(Box::new(written))),
+                    Box::new(mir::Expression::Throw(Box::new(thrown), builtin.returns)),
+                    Box::new(mir::Expression::Local(held)),
+                ));
+            }
 
             return Ok(if builtin.missing {
                 let held = body.temporary(builtin.returns);
