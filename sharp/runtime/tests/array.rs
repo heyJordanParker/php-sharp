@@ -11,6 +11,7 @@ use sharp_runtime::array::array_filter;
 use sharp_runtime::array::array_find;
 use sharp_runtime::array::array_flip;
 use sharp_runtime::array::array_is_list;
+use sharp_runtime::array::array_key_first;
 use sharp_runtime::array::array_keys;
 use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
@@ -22,6 +23,7 @@ use sharp_runtime::array::array_search;
 use sharp_runtime::array::array_shift;
 use sharp_runtime::array::array_slice;
 use sharp_runtime::array::array_splice;
+use sharp_runtime::array::array_sum;
 use sharp_runtime::array::array_unique;
 use sharp_runtime::array::array_unshift;
 use sharp_runtime::array::array_values;
@@ -229,4 +231,19 @@ fn a_sort_orders_values_as_php_compares_them() {
     usort(&mut called, &mut |args| Mixed::Int(int(&args[1]) - int(&args[0])));
     assert_eq!(called.first().map(|first| int(&first.1)), Some(39));
     assert_eq!(called.last().map(|last| int(&last.1)), Some(0));
+}
+
+#[test]
+fn array_sum_adds_what_php_adds() {
+    let mut warnings = Vec::new();
+    let values = [Mixed::Int(1), Mixed::Null, Mixed::Bool(true), Mixed::text(b"2.5"), Mixed::text(b"a")];
+    let sum = array_sum(&Array::list(values), &mut |warning| warnings.push(warning.to_owned()));
+    assert!(matches!(sum, Mixed::Float(sum) if sum == 4.5));
+    assert_eq!(warnings, ["array_sum(): Addition is not supported on type string"]);
+}
+
+#[test]
+fn array_key_first_is_null_for_an_empty_array() {
+    assert!(matches!(array_key_first(&Array::new()), Mixed::Null));
+    assert!(matches!(array_key_first(&Array::list([Mixed::Int(5)])), Mixed::Int(0)));
 }

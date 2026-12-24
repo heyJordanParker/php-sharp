@@ -1,6 +1,9 @@
 //! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
 
+use std::cell::RefCell;
 use std::io::Write;
+
+use crate::Warn;
 
 /// Writes `length` bytes at `text` to standard output. A closed standard output ends the process with the exit code of
 /// an uncaught exception.
@@ -21,16 +24,70 @@ pub extern "C" fn sharp_console_write_int(value: i64) {
     write(|output| write!(output, "{value}"));
 }
 
-/// Writes a newline to standard output, and sends the line on.
+/// Writes a newline, and sends the line on.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_end_line() {
     write(|output| output.write_all(b"\n").and_then(|()| output.flush()));
 }
 
-pub(crate) fn write(written: impl FnOnce(&mut std::io::StdoutLock<'static>) -> std::io::Result<()>) {
-    if written(&mut std::io::stdout().lock()).is_err() {
+thread_local! {
+    /// PHP's output buffers, the innermost last.
+    static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Writes to the innermost output buffer, or to standard output when there is none.
+pub(crate) fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+    let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
+        Some(buffer) => written(buffer),
+        None => written(&mut std::io::stdout().lock()),
+    });
+    if written.is_err() {
         end("error: IOException: Console.writeLine: standard output is closed");
     }
+}
+
+/// PHP's `ob_start` with no callback: what is written from now on is kept.
+pub fn ob_start() {
+    BUFFERS.with_borrow_mut(|buffers| buffers.push(Vec::new()));
+}
+
+/// PHP's `ob_get_level`.
+#[must_use]
+pub fn ob_get_level() -> i64 {
+    BUFFERS.with_borrow(|buffers| buffers.len() as i64)
+}
+
+/// PHP's `ob_get_contents`, `None` where it returns false.
+#[must_use]
+pub fn ob_get_contents() -> Option<Vec<u8>> {
+    BUFFERS.with_borrow(|buffers| buffers.last().cloned())
+}
+
+/// PHP's `ob_get_clean`: the innermost buffer's bytes, which ends it. `None` where it returns false.
+#[must_use]
+pub fn ob_get_clean() -> Option<Vec<u8>> {
+    BUFFERS.with_borrow_mut(Vec::pop)
+}
+
+/// PHP's `ob_end_clean`, which drops the innermost buffer. False with a notice when there is none.
+pub fn ob_end_clean(warn: &mut Warn<'_>) -> bool {
+    let ended = ob_get_clean().is_some();
+    if !ended {
+        warn("ob_end_clean(): Failed to delete buffer. No buffer to delete");
+    }
+
+    ended
+}
+
+/// PHP's `ob_end_flush`, which writes the innermost buffer out. False with a notice when there is none.
+pub fn ob_end_flush(warn: &mut Warn<'_>) -> bool {
+    let Some(buffer) = ob_get_clean() else {
+        warn("ob_end_flush(): Failed to delete and flush buffer. No buffer to delete or flush");
+        return false;
+    };
+    write(|output| output.write_all(&buffer));
+
+    true
 }
 
 /// Ends the process as an exception nothing catches does, with `message` on standard error.
