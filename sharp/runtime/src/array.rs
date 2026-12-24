@@ -312,15 +312,26 @@ pub fn array_diff(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array
 /// PHP's `array_diff_key`: the entries of `array` whose key is in none of `others`.
 #[must_use]
 pub fn array_diff_key(array: &Array, others: &[Array]) -> Array {
-    only(array, |key, _| others.iter().all(|other| other.get(key).is_none()))
+    only(array, |key, _| !others.iter().any(|other| other.holds(key)))
 }
 
 /// The entries of `array` that `wanted` keeps, under their own keys.
 fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
     let mut kept = Array::new();
-    for (key, value) in array.iter() {
+    // A list is read straight from its values.
+    if let Some(values) = array.as_list() {
+        for (at, value) in (0..).zip(values) {
+            let key = Key::Word(at);
+            if wanted(&key, value) {
+                kept.insert(key, value.clone());
+            }
+        }
+
+        return kept;
+    }
+    for (key, value) in array.entries() {
         if wanted(&key, &value) {
-            kept.insert(key, value);
+            kept.insert(key.into_owned(), Mixed::clone(&value));
         }
     }
 
@@ -657,4 +668,123 @@ pub fn array_find(array: &Array, callback: &mut Callback<'_>, wanted: bool) -> O
 
         found.then_some((key, value))
     })
+}
+
+/// PHP's `array_key_last`, null for an empty array.
+#[must_use]
+pub fn array_key_last(array: &Array) -> Mixed {
+    array.last().map_or(Mixed::Null, |(key, _)| owned_key_value(key))
+}
+
+/// PHP's `array_pop`, null for an empty array.
+pub fn array_pop(array: &mut Array) -> Mixed {
+    array.pop().unwrap_or(Mixed::Null)
+}
+
+/// The key PHP reads `value` as between `[` and `]`.
+///
+/// # Panics
+///
+/// Panics for an array or an object, which PHP refuses with a `TypeError`.
+fn offset_of(value: &Mixed, warn: &mut Warn<'_>) -> Key {
+    match value {
+        Mixed::Null => {
+            warn("Using null as an array offset is deprecated, use an empty string instead");
+            key_of(&Text::new(Vec::new()))
+        }
+        Mixed::Bool(flag) => Key::Word(i64::from(*flag)),
+        Mixed::Float(float) => {
+            let word = *float as i64;
+            if word as f64 != *float {
+                let written = String::from_utf8_lossy(&crate::number::float_text(*float, None)).into_owned();
+                warn(&format!("Implicit conversion from float {written} to int loses precision"));
+            }
+            Key::Word(word)
+        }
+        Mixed::Array(_) => panic!("Cannot access offset of type array on array"),
+        Mixed::Object(_) => panic!("an object is no offset"),
+        _ => key_from(value, warn),
+    }
+}
+
+/// PHP's `array_any`: whether the callback says `true` of an entry.
+#[must_use]
+pub fn array_any(array: &Array, callback: &mut Callback<'_>) -> bool {
+    array_find(array, callback, true).is_some()
+}
+
+/// PHP's `array_all`: whether the callback says `true` of every entry.
+#[must_use]
+pub fn array_all(array: &Array, callback: &mut Callback<'_>) -> bool {
+    array_find(array, callback, false).is_none()
+}
+
+/// PHP's `array_intersect`: the entries of `array` whose text is the text of a value in each of `others`.
+#[must_use]
+pub fn array_intersect(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let wanted: Vec<_> = others
+        .iter()
+        .map(|other| {
+            let mut held = texts(other.len());
+            for (_, value) in other.iter() {
+                held.insert(same_text(&value, warn));
+            }
+            held
+        })
+        .collect();
+
+    only(array, |_, value| {
+        let text = same_text(value, warn);
+        wanted.iter().all(|held| held.contains(&text))
+    })
+}
+
+/// PHP's `array_intersect_key`: the entries of `array` whose key is in each of `others`.
+#[must_use]
+pub fn array_intersect_key(array: &Array, others: &[Array]) -> Array {
+    only(array, |key, _| others.iter().all(|other| other.holds(key)))
+}
+
+/// PHP's `array_diff_assoc`: the entries of `array` that no array of `others` holds under their key, by their text.
+#[must_use]
+pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    only(array, |key, value| {
+        !others.iter().any(|other| other.get(key).is_some_and(|held| same_text(&held, warn) == same_text(value, warn)))
+    })
+}
+
+/// PHP's `array_column` of rows that are arrays.
+///
+/// It takes the `column` of each row that has one, or each whole row when `column` is `None`, keyed by the row's `index`
+/// where it has one. An object's row is read by its class, and is left out.
+#[must_use]
+pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, warn: &mut Warn<'_>) -> Array {
+    // Without an index the answer counts from 0, so it is collected as a list of its whole size.
+    let mut listed = Vec::with_capacity(if index.is_none() { rows.len() } else { 0 });
+    let mut keyed = Array::new();
+    let mut take = |row: &Mixed| {
+        let Mixed::Array(row) = row else {
+            return;
+        };
+        let value = match column {
+            Some(column) => match row.get(column) {
+                Some(value) => value,
+                None => return,
+            },
+            None => Mixed::Array(row.clone()),
+        };
+        match index {
+            None => listed.push(value),
+            Some(index) => match row.get(index) {
+                Some(key) => keyed.insert(offset_of(&key, warn), value),
+                None => keyed.push(value),
+            },
+        }
+    };
+    match rows.as_list() {
+        Some(rows) => rows.iter().for_each(&mut take),
+        None => rows.entries().for_each(|(_, row)| take(&row)),
+    }
+
+    if index.is_none() { Array::list(listed) } else { keyed }
 }
