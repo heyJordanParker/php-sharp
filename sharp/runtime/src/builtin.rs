@@ -9,6 +9,7 @@ use crate::number;
 use crate::string;
 use crate::url;
 use crate::value::List;
+use crate::value::Reference;
 use crate::value::Text;
 
 /// The functions of one float that give one.
@@ -169,4 +170,20 @@ list_has! {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_has_text(values: ManuallyDrop<List<Text>>, value: ManuallyDrop<Text>) -> bool {
     values.iter().any(|held| **held == **value)
+}
+
+/// The functions that give a `List`'s values in a new `List`, last first.
+macro_rules! list_reversed {
+    ($($symbol:ident $element:ty,)*) => { $(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $symbol(values: ManuallyDrop<List<$element>>) -> List<$element> {
+            List::new(values.iter().rev().cloned().collect())
+        }
+    )* };
+}
+
+list_reversed! {
+    sharp_list_reversed_words i64,
+    sharp_list_reversed_bytes bool,
+    sharp_list_reversed_references Reference,
 }
