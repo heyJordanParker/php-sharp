@@ -2534,24 +2534,6 @@ echo "The native program's JSON ran as expected."
 cd "$project"
 "$sharp" new console gstat-app
 cd gstat-app
-cat > app/Commands.sharp <<SHARP
-namespace App;
-
-import Sharp.IO.Console;
-
-public class Commands
-{
-    public Commands(
-        private Console console,
-    ) {}
-
-    public void main()
-    {
-$1
-    }
-}
-SHARP
-}
 cat > app/Counter.sharp <<'SHARP'
 namespace App;
 
