@@ -39,6 +39,7 @@ use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::Variable;
@@ -66,10 +67,11 @@ pub fn lower(
     let arena = LocalArena::new();
     let mut classes = Vec::new();
     let mut names = Vec::new();
-    for (place, (file, source)) in sources.iter().enumerate() {
+    let mut newlines = Vec::new();
+    for (place, (file, source)) in sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).enumerate() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
-            return Err(Unsupported { file: (*file).to_owned(), offset: 0, construct: "A file that does not parse" });
+            return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
         }
         let written: Vec<u8> = source.iter().copied().filter(|byte| !byte.is_ascii_whitespace()).collect();
         let strict = written.windows(14).any(|window| window == b"strict_types=1");
@@ -77,6 +79,8 @@ pub fn lower(
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
         names.push(resolved);
+        let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
+        newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
     }
 
     let mut front = Front {
@@ -84,6 +88,7 @@ pub fn lower(
         class: 0,
         classes,
         names,
+        newlines,
         used: Vec::new(),
         called: Vec::new(),
         first,
@@ -117,7 +122,10 @@ pub fn lower(
             let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
             let name = front.classes[used.declared].name.to_vec();
 
-            mir::Class { name, fields, methods, cases: Vec::new(), exception: None, cyclic }
+            // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
+            let exception = front.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
+
+            mir::Class { name, fields, methods, cases: Vec::new(), exception, cyclic }
         })
         .collect();
 
@@ -262,6 +270,9 @@ struct Used<'program> {
     properties: Vec<Rc<Field<'program>>>,
 }
 
+/// The file of what PHP itself declares.
+const BUILT_IN: &str = "PHP";
+const THROWABLE: &[u8] = include_bytes!("php/throwable.php");
 const CONSTRUCTOR: &[u8] = b"__construct";
 /// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
 const NEW: &[u8] = b"new object";
@@ -273,6 +284,8 @@ struct Front<'program> {
     classes: Vec<Declared<'program>>,
     /// The names each file's identifiers are.
     names: Vec<ResolvedNames<'program>>,
+    /// Where each file's lines end.
+    newlines: Vec<Vec<usize>>,
     used: Vec<Used<'program>>,
     /// The classes and methods the functions call, in the order their ids are taken.
     called: Vec<(usize, Vec<u8>)>,
@@ -310,6 +323,18 @@ impl Body {
 }
 
 type Value = (mir::Expression, Type);
+
+/// Whether no path runs past the statements.
+fn ends(statements: &[mir::Statement]) -> bool {
+    match statements.last() {
+        Some(mir::Statement::Return(_) | mir::Statement::Throw(_)) => true,
+        Some(mir::Statement::If { then, otherwise, .. }) => ends(then) && ends(otherwise),
+        Some(mir::Statement::Try { body, catches, finally }) => {
+            ends(finally) || (ends(body) && catches.iter().all(|catch| ends(&catch.body)))
+        }
+        _ => false,
+    }
+}
 
 fn checked(mask: Option<u64>, value: mir::Expression) -> mir::Expression {
     match mask {
@@ -728,7 +753,7 @@ impl<'program> Front<'program> {
                 }
             }
         }
-        if body.returns.is_some() && !matches!(statements.last(), Some(mir::Statement::Return(Some(_)))) {
+        if body.returns.is_some() && !ends(&statements) {
             return self.refuse(method, "A method whose last statement is no `return`");
         }
         if !body.unset.is_empty() {
@@ -794,6 +819,16 @@ impl<'program> Front<'program> {
         if let Some((held, _)) = constructor {
             let call = mir::Expression::Call(self.function_of(held, CONSTRUCTOR), arguments);
             statements.push(mir::Statement::Evaluate(call));
+        }
+        // The header's message is what the program prints for an exception nothing catches.
+        if self.thrown_class(class) {
+            let index = self.used[id.0].properties.iter().position(|property| property.name == b"message");
+            if let Some(index) = index {
+                let object = Box::new(mir::Expression::Local(this));
+                let message = Box::new(mir::Expression::Field(object, id, index));
+                let message = mir::Expression::Cast(Type::Text, message);
+                statements.push(mir::Statement::Message(mir::Expression::Local(this), message));
+            }
         }
 
         Ok(self.written(class, NEW, kinds.len() + 1, body, None, statements))
@@ -868,7 +903,11 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
-            Statement::Expression(statement) => written.push(self.effect(body, statement.expression)?),
+            Statement::Expression(statement) => match statement.expression {
+                Expression::Throw(throw) => written.push(self.throw(body, throw.exception)?),
+                expression => written.push(self.effect(body, expression)?),
+            },
+            Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),
             Statement::Return(r#return) => {
                 if !body.unset.is_empty() {
                     return self.refuse(statement, "A `return` before every property is set");
@@ -944,6 +983,113 @@ impl<'program> Front<'program> {
         }
 
         Ok(())
+    }
+
+    /// Whether objects of the class are thrown.
+    fn thrown_class(&self, declared: usize) -> bool {
+        self.class_named(b"Throwable").is_some_and(|throwable| self.closure(declared).contains(&throwable))
+    }
+
+    fn throw(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
+        let value = self.value_of(body, expression, Type::Object)?;
+        if !self.class_of(body, &value).is_some_and(|class| self.thrown_class(class)) {
+            return self.refuse(expression, "A `throw` of an object of no known exception class");
+        }
+        if !matches!(expression, Expression::Instantiation(_)) {
+            return Ok(mir::Statement::Throw(value));
+        }
+        let ends = self.classes.get(self.class).and_then(|class| self.newlines.get(class.unit));
+        let line =
+            ends.map_or(0, |ends| ends.partition_point(|end| *end < expression.span().start.offset as usize)) + 1;
+        let site = mir::Site { file: self.file.to_owned(), line: u32::try_from(line).unwrap_or(0) };
+
+        Ok(mir::Statement::Throw(mir::Expression::At(site, Box::new(value))))
+    }
+
+    fn attempt(&mut self, body: &mut Body, attempt: &Try<'_>) -> Result<mir::Statement, Unsupported> {
+        let before = body.set.clone();
+        let tried = self.statements(body, attempt.block.statements.as_slice())?;
+        // What every way out that goes on has set.
+        let mut after = (!ends(&tried)).then(|| body.set.clone());
+        let mut catches = Vec::new();
+        for clause in attempt.catch_clauses.iter() {
+            body.set = before.clone();
+            let mut named = Vec::new();
+            self.caught(&clause.hint, &mut named)?;
+            let mut types = Vec::new();
+            for class in &named {
+                types.extend(self.tags(*class)?);
+            }
+            if named.iter().any(|class| self.classes[*class].full == b"Throwable") {
+                types.clear();
+            }
+            // A union's variable is only what every exception is.
+            let class = match named.as_slice() {
+                [class] => Some(*class),
+                _ => self.class_named(b"Throwable"),
+            };
+            let local = clause.variable.as_ref().map(|variable| {
+                let local = body.temporary((Type::Object, class));
+                body.names.insert(variable.name.to_vec(), local);
+                body.set.insert(variable.name.to_vec());
+                local
+            });
+            let taken = self.statements(body, clause.block.statements.as_slice())?;
+            if !ends(&taken) {
+                match &mut after {
+                    Some(after) => after.retain(|name| body.set.contains(name)),
+                    None => after = Some(body.set.clone()),
+                }
+            }
+            catches.push(mir::Catch { types, local, body: taken });
+        }
+        body.set = after.unwrap_or_else(|| before.clone());
+        let finally = match &attempt.finally_clause {
+            Some(clause) => self.statements(body, clause.block.statements.as_slice())?,
+            None => Vec::new(),
+        };
+
+        Ok(mir::Statement::Try { body: tried, catches, finally })
+    }
+
+    /// The classes a `catch` names.
+    fn caught(&self, hint: &Hint<'_>, named: &mut Vec<usize>) -> Result<(), Unsupported> {
+        match hint {
+            Hint::Parenthesized(inner) => self.caught(inner.hint, named),
+            Hint::Union(union) => {
+                self.caught(union.left, named)?;
+                self.caught(union.right, named)
+            }
+            Hint::Identifier(name) => match self.class_at(name) {
+                Some(class) => {
+                    named.push(class);
+                    Ok(())
+                }
+                None => self.refuse(hint, "A class that no file declares"),
+            },
+            _ => self.refuse(hint, "A `catch` of this type"),
+        }
+    }
+
+    /// The tags of the exceptions a `catch` of the class takes: its own and every subtype's.
+    fn tags(&mut self, caught: usize) -> Result<Vec<u64>, Unsupported> {
+        let mut tags = Vec::new();
+        for declared in 0..self.classes.len() {
+            if self.classes[declared].class.is_some() && self.closure(declared).contains(&caught) {
+                let id = self.use_class(declared)?;
+                tags.push(mir::Exception::tag_of(id));
+            }
+        }
+        // The runtime throws its own exception for a division by zero.
+        if matches!(self.classes[caught].full, b"DivisionByZeroError" | b"ArithmeticError" | b"Error") {
+            tags.push(mir::Exception::DivideByZero.tag());
+        }
+        // No tags would take every exception, so a type nothing is takes one no object has.
+        if tags.is_empty() {
+            tags.push(u64::MAX);
+        }
+
+        Ok(tags)
     }
 
     /// A `foreach` over an array, which a local holds as it was when the loop began.
