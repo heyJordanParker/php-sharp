@@ -1833,6 +1833,42 @@ public class Commands
         const nested = this.nested();
         const [inner, flag] = nested;
         this.console.writeLine(`${inner.name} ${inner.count} ${flag}`);
+        const [tag, number] = byName.get(x) ?? throw new ArgumentException("missing");
+        const age = ages.get(this.first(["bo", 0])) ?? throw new ArgumentException("missing");
+        this.console.writeLine(`${tag} ${number} ${age}`);
+        try {
+            const [none, _] = byName.get(name) ?? throw new ArgumentException("no such key");
+            this.console.writeLine(none);
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        Map<string, int?> scores = [this.first(["m", 0]): null, this.first(["n", 0]): 5];
+        for (const [player, score] of scores) {
+            this.console.writeLine(`${player} ${score ?? -1}`);
+        }
+        for (const [player, score] of scores.toList()) {
+            this.console.writeLine(`${player} ${score ?? -2}`);
+        }
+        Map<string, string?> notes = [this.first(["m", 0]): null, this.first(["n", 0]): name];
+        for (const [player, note] of notes.toList()) {
+            this.console.writeLine(`${player} ${note ?? "none"}`);
+        }
+        [int, string] one = [1, name];
+        [int, string] two = [1, name];
+        [int, string] other = [2, name];
+        this.console.writeLine(`${one == two} ${one != two} ${one == other} ${nested == this.nested()}`);
+        List<[int, int]> points = [[2, 1], [1, 2], [2, 0], [1, 1]];
+        for (const [a, b] of points.sortedBy(p => [p[0], p[1]])) {
+            this.console.writeLine(`${a}${b}`);
+        }
+        for (const [a, b] of points.sortedByDescending(p => [p[1], p[0]])) {
+            this.console.writeLine(`${a}${b}`);
+        }
+        [string name, int count]? absent = null;
+        [string name, int count]? present = this.pair("here", 4);
+        this.console.writeLine(`${absent?.count ?? 3} ${present?.count ?? 3}`);
+        [Function<int(int)> twice, string name] entry = [(int n) => n * 2, name];
+        this.console.writeLine(`${entry.twice(number)} ${entry.name}`);
     }
 
     private [string name, int count] pair(string name, int count) => [name, count];
@@ -1863,6 +1899,25 @@ ada is 36
 bo is 7
 2 2
 in 9 true
+ex 24 7
+no such key
+m -1
+n 5
+m -2
+n 5
+m none
+n unpacked
+true false false true
+11
+12
+20
+21
+12
+21
+11
+20
+3 4
+48 unpacked
 OUTPUT
 echo "The native program's tuples ran as expected."
 
