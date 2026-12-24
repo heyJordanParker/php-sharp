@@ -25,7 +25,7 @@ On 12-23:
 **Where this falls short:**
 
 - A save that proves a law waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
-- The widest edit, a parameter of the most used constructor, stays under 100 MB only in more time and instructions than he allows.
+- The prototype missed the limits on the widest edit. The build is tested on it before the store changes.
 
 ## Related requests
 
@@ -125,16 +125,15 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
 | --- | --- | --- | --- |
 | all at once | 0.30 | 5.2 | 133 |
 | in groups of 100 files | 0.49 | 6.5 | 102 |
-| the same, reading one level less | 0.49 | 6.2 | 88 |
 
 - **Memory:** 75 MB of the 133 are declarations, and a group lets its own go.
 - **Instructions:** the prototype starts a service for each group, and the build one.
-- **One level less** gives 3 more errors. The build reads what is asked for.
+- **Reading one level less** gives 88 MB and 3 more errors.
 
 **Two tests come before the store changes,** and a miss sends the design back:
 
 1. Push 2: asking those methods takes at most 3.2 billion and 0.12 s.
-2. Before push 3, the prototype runs the whole edit on push 2's code, in one service and in groups: at most 4.7 billion, 0.22 s and 88 MB, which leaves room for the check.
+2. Before push 3, the prototype runs the whole edit on push 2's code, in one service and in groups: at most 4.7 billion, 0.22 s and under 100 MB, with the project's own checks loaded.
 
 ### The five questions
 
@@ -292,6 +291,7 @@ On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the
 
 ## Revisions
 
+5. The test before push 3 loads the project's own checks.
 4. Memory counts the project's own checks, and has a test before the store changes. Refused in 3: the checks beside the limit.
 3. His numbers are the limit of every save. Refused in 2: the prototype's misses as limits.
 2. A prototype's numbers. Refused in 1: limits with no measurement.
