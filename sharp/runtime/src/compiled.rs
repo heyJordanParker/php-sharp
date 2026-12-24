@@ -22,18 +22,21 @@ use crate::value::Text;
 /// # Panics
 ///
 /// Panics for an array and an object, which are no keys.
-fn key(word: u64, tag: u64) -> Key {
-    match Mixed::of_slot(&[word, tag]) {
+#[must_use]
+pub fn key(value: &Mixed) -> Key {
+    match value {
         Mixed::Null => Key::Text(Text::new(Vec::new())),
-        Mixed::Bool(value) => Key::Word(i64::from(value)),
-        Mixed::Int(value) => Key::Word(value),
-        Mixed::Float(value) => Key::Word(value as i64),
-        Mixed::String(text) => key_of(&text),
+        Mixed::Bool(value) => Key::Word(i64::from(*value)),
+        Mixed::Int(value) => Key::Word(*value),
+        Mixed::Float(value) => Key::Word(*value as i64),
+        Mixed::String(text) => key_of(text),
         Mixed::Array(_) | Mixed::Object(_) => panic!("Illegal offset type"),
     }
 }
 
-fn key_value(key: &Key) -> Mixed {
+/// The value a key is.
+#[must_use]
+pub fn key_value(key: &Key) -> Mixed {
     match key {
         Key::Word(word) => Mixed::Int(*word),
         Key::Text(text) => Mixed::String(text.clone()),
@@ -53,12 +56,12 @@ pub extern "C" fn sharp_array_count(array: ManuallyDrop<Array>) -> i64 {
 /// Writes the value of the key to `out`, as another holder of it, or null when the array lacks the key.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_get(array: ManuallyDrop<Array>, word: u64, tag: u64, out: &mut Slot) {
-    *out = array.get(&key(word, tag)).unwrap_or(Mixed::Null).into_slot();
+    *out = array.get(&key_of_words(word, tag)).unwrap_or(Mixed::Null).into_slot();
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_isset(array: ManuallyDrop<Array>, word: u64, tag: u64) -> bool {
-    array.get(&key(word, tag)).is_some_and(|value| !matches!(value, Mixed::Null))
+    array.get(&key_of_words(word, tag)).is_some_and(|value| !matches!(value, Mixed::Null))
 }
 
 /// Whether the array has the key, a null value or not.
@@ -69,7 +72,7 @@ pub(crate) fn sharp_array_has(array: &Array, word: u64, tag: u64) -> bool {
 /// Sets a key of the array the slot holds, which takes the value and leaves the key to the caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_set(array: &mut Array, word: u64, tag: u64, value_word: u64, value_tag: u64) {
-    array.insert(key(word, tag), owned(value_word, value_tag));
+    array.insert(key_of_words(word, tag), owned(value_word, value_tag));
 }
 
 /// Adds a value to the array the slot holds, which takes it.
@@ -85,7 +88,16 @@ pub extern "C" fn sharp_array_push(array: &mut Array, word: u64, tag: u64) {
 /// Panics for a value that is no number and not null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_increment(array: &mut Array, word: u64, tag: u64) {
-    array.update(key(word, tag), |held| match held {
+    increment(array, key_of_words(word, tag));
+}
+
+/// PHP's `$array[$key]++`.
+///
+/// # Panics
+///
+/// Panics for a value that is no number and not null.
+pub fn increment(array: &mut Array, key: Key) {
+    array.update(key, |held| match held {
         None | Some(Mixed::Null) => Mixed::Int(1),
         Some(Mixed::Int(value)) => value.checked_add(1).map_or(Mixed::Float(value as f64 + 1.0), Mixed::Int),
         Some(Mixed::Float(value)) => Mixed::Float(value + 1.0),
@@ -112,6 +124,11 @@ pub extern "C" fn sharp_array_next(
     true
 }
 
+/// The key PHP reads the value of the two words as. The caller stays their holder.
+fn key_of_words(word: u64, tag: u64) -> Key {
+    key(&Mixed::of_slot(&[word, tag]))
+}
+
 /// The value the two words are, whose holder it becomes.
 pub(crate) fn owned(word: u64, tag: u64) -> Mixed {
     let value = Mixed::of_slot(&[word, tag]);
@@ -124,13 +141,19 @@ pub(crate) fn owned(word: u64, tag: u64) -> Mixed {
 /// PHP's `(int)` of a value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_int(word: u64, tag: u64) -> i64 {
-    match Mixed::of_slot(&[word, tag]) {
+    int(&Mixed::of_slot(&[word, tag]))
+}
+
+/// PHP's `(int)` of a value.
+#[must_use]
+pub fn int(value: &Mixed) -> i64 {
+    match value {
         Mixed::Null => 0,
-        Mixed::Bool(value) => i64::from(value),
-        Mixed::Int(value) => value,
-        Mixed::Float(value) => value as i64,
+        Mixed::Bool(value) => i64::from(*value),
+        Mixed::Int(value) => *value,
+        Mixed::Float(value) => *value as i64,
         Mixed::String(text) => {
-            crate::number::numeric_prefix(&text)
+            crate::number::numeric_prefix(text)
                 .and_then(|(written, float)| {
                     if float { written.parse::<f64>().ok().map(|value| value as i64) } else { written.parse().ok() }
                 })
@@ -144,9 +167,15 @@ pub extern "C" fn sharp_mixed_int(word: u64, tag: u64) -> i64 {
 /// PHP's `(string)` of a value.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_text(word: u64, tag: u64) -> Text {
-    match Mixed::of_slot(&[word, tag]) {
-        Mixed::String(text) => text,
-        other => Text::new(text_of(&other, &mut |_| {})),
+    text(&Mixed::of_slot(&[word, tag]))
+}
+
+/// PHP's `(string)` of a value.
+#[must_use]
+pub fn text(value: &Mixed) -> Text {
+    match value {
+        Mixed::String(text) => text.clone(),
+        other => Text::new(text_of(other, &mut |_| {})),
     }
 }
 
