@@ -151,7 +151,10 @@ impl Writer<'_> {
             | Expression::IntToText(_)
             | Expression::ArrayOf(_)
             | Expression::ArrayGet(..)
-            | Expression::Boxed(..) => File::Value,
+            | Expression::Boxed(..)
+            | Expression::Mixed(..)
+            | Expression::Checked(..) => File::Value,
+            Expression::Null(kind) => file(*kind)?,
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
@@ -323,7 +326,7 @@ impl Writer<'_> {
                 let key = self.operand(key)?;
                 self.instructions.push(Instruction::Increment { array, key });
             }
-            _ => return Err("This statement is not interpreted yet".to_owned()),
+            _ => return Err(format!("This statement is not interpreted yet: {statement:?}")),
         }
 
         Ok(())
@@ -575,8 +578,26 @@ impl Writer<'_> {
                 self.instructions.push(match kind {
                     Type::Int => Instruction::CastInt { to, from },
                     Type::Text => Instruction::CastText { to, from },
+                    Type::Float => Instruction::CastFloat { to, from },
+                    Type::Bool => Instruction::CastBool { to, from },
+                    // A checked value is an array already.
+                    Type::Array => Instruction::CopyValue { to, from },
                     _ => return Err("A cast to this type is not interpreted yet".to_owned()),
                 });
+            }
+            Expression::Null(kind) if file(*kind)? == File::Value => {
+                self.instructions.push(Instruction::Null { to });
+            }
+            Expression::Mixed(operator, left, right) => {
+                let operator = *operator as u8;
+                let left = self.first_operand(left, right)?;
+                let right = self.operand(right)?;
+                self.instructions.push(Instruction::Operator { operator, to, left, right });
+            }
+            Expression::Checked(mask, value) => {
+                let mask = u16::try_from(*mask).map_err(|_| "A check of more types than PHP has")?;
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::Check { mask, to, from });
             }
             Expression::ArrayOf(values) => {
                 // The array is built apart, since a value may read the local it goes to.
@@ -603,7 +624,7 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::Count { to, array });
             }
             Expression::At(_, value) => self.write_to(value, into)?,
-            _ => return Err("This expression is not interpreted yet".to_owned()),
+            _ => return Err(format!("This expression is not interpreted yet: {expression:?}")),
         }
         self.next = mark;
 
