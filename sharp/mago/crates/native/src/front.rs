@@ -428,6 +428,8 @@ pub struct Declared {
     base: Option<Vec<u8>>,
     /// Whether it declares a constructor.
     constructs: bool,
+    /// Whether a backed struct computes its value, which its `==` then compares.
+    computes_value: bool,
     /// The exception type of `Sharp` the class extends.
     exception: Option<mir::Exception>,
     is_interface: bool,
@@ -883,6 +885,17 @@ impl Tables {
         for instance in classes.keys() {
             if let Some(signature) = inheritance::implementation(&templates, &signatures, instance, EQUALITY) {
                 equalities.insert(instance.clone(), signature.id);
+            }
+        }
+        // A backed struct that computes its value is equal by that value alone.
+        for (instance, _, name, _) in &structs {
+            let computes = templates.get(&instance.class).is_some_and(|template| template.computes_value);
+            let getter = inheritance::implementation(&templates, &signatures, instance, b"value");
+            if let Some(getter) = getter.filter(|_| computes && !equalities.contains_key(instance)) {
+                let function = mir::FunctionId(next);
+                next += 1;
+                equalities.insert(instance.clone(), function);
+                equality_functions.push((function, value_equality(getter.id, getter.returns, name)));
             }
         }
         let mut found = true;
@@ -1572,6 +1585,21 @@ fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::Funct
     }
 }
 
+/// The `==` of a backed struct that computes its value, which `getter` reads.
+fn value_equality(getter: mir::FunctionId, returns: Option<Type>, name: &[u8]) -> mir::Function {
+    let value = |local| Box::new(mir::Expression::Call(getter, vec![mir::Expression::Local(mir::Local(local))]));
+    let kind = returns.unwrap_or(Type::Int);
+
+    mir::Function {
+        name: [name, b"::=="].concat(),
+        parameters: 2,
+        locals: vec![Type::Object; 2],
+        returns: Some(Type::Bool),
+        asynchronous: false,
+        body: vec![mir::Statement::Return(Some(mir::Expression::Binary(mir::Binary::Equal, kind, value(0), value(1))))],
+    }
+}
+
 /// The classes `checked` declares.
 ///
 /// # Errors
@@ -1784,13 +1812,13 @@ impl<'program> Front<'program, '_> {
                         type_parameters: r#enum.type_parameters.as_ref(),
                     });
                 }
-                Statement::Struct(r#struct) if r#struct.backing_type_hint.is_none() => {
+                Statement::Struct(r#struct) => {
                     classes.push(Item {
                         name: &r#struct.name,
                         members: &r#struct.members,
                         inheritance: r#struct.inheritance.as_ref(),
                         kind: Kind::Struct,
-                        backing: None,
+                        backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
                     });
                 }
@@ -1872,6 +1900,7 @@ impl<'program> Front<'program, '_> {
             implements,
             base: None,
             constructs: false,
+            computes_value: false,
             exception: None,
             is_interface: true,
             kind: Kind::Class,
@@ -2324,7 +2353,9 @@ impl<'program> Front<'program, '_> {
         let mut static_constructor = false;
         let mut methods = Vec::new();
         let mut cases = Vec::new();
+        let backed_struct = class.kind == Kind::Struct && class.backing.is_some();
         match class.backing {
+            Some(_) if backed_struct => {}
             Some(Hint::Integer(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Int))),
             Some(hint) => return self.refuse(hint, "An enum backed by other than `int`"),
             None => {}
@@ -2418,6 +2449,18 @@ impl<'program> Front<'program, '_> {
                 _ => return self.refuse(member, "A member that is not a field, a case, a method or an operator"),
             }
         }
+        let mut computes_value = false;
+        if let Some(backing) = class.backing.filter(|_| backed_struct) {
+            let written = self.written(backing, &type_parameters)?;
+            if holds_value(class) {
+                fields.push((b"value".to_vec(), written.clone()));
+                if !constructs {
+                    constructor.parameters.push(written);
+                }
+            } else {
+                computes_value = true;
+            }
+        }
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
         let mut implements = self.heritage(class.inheritance, &type_parameters)?;
@@ -2444,6 +2487,7 @@ impl<'program> Front<'program, '_> {
             exception,
             is_interface: false,
             kind: if union { Kind::Union } else { class.kind },
+            computes_value,
             cases,
             constants,
         })
@@ -2510,6 +2554,7 @@ impl<'program> Front<'program, '_> {
                 implements: Vec::new(),
                 base: None,
                 constructs: false,
+                computes_value: false,
                 exception: None,
                 is_interface: false,
                 kind: Kind::Union,
@@ -2784,8 +2829,26 @@ impl<'program> Front<'program, '_> {
         } else {
             Vec::new()
         };
+        // A backed struct with no fields holds what its constructor takes, which it gets when it declares none.
+        let value = if class.kind == Kind::Struct && class.backing.is_some() && holds_value(class) {
+            match declared_locals.first() {
+                Some((_, _, local)) => Some(*local),
+                None => signature.parameters.first().map(|kind| body.temporary(*kind)),
+            }
+        } else {
+            None
+        };
         let parameter_count = body.locals.len();
         let mut statements = self.shared_parameters(&mut body, &declared_locals);
+        if let Some(local) = value {
+            let (object, id, index, _) = self.field_of_this(&body, b"value", class.name)?;
+            statements.push(mir::Statement::Evaluate(mir::Expression::SetField(
+                Box::new(object),
+                id,
+                index,
+                Box::new(mir::Expression::Local(local)),
+            )));
+        }
         for member in class.members {
             if let ClassLikeMember::Property(property) = member
                 && !matches!(property, Property::Computed(_))
@@ -6145,6 +6208,20 @@ fn is_case(held: mir::Local, class: mir::ClassId, tag: i64) -> mir::Expression {
 }
 
 /// Whether a case of the enum `class` carries data.
+/// Whether a backed struct holds its value: it has no field, and computes no `value`.
+fn holds_value(class: Item<'_>) -> bool {
+    !class.members.iter().any(|member| match member {
+        ClassLikeMember::Property(Property::Computed(property)) => variable_name(property.variable.name) == b"value",
+        ClassLikeMember::Property(property) => !is_static_property(property),
+        ClassLikeMember::Method(method) if method.name.value == class.name.value && !is_static(method) => method
+            .parameter_list
+            .parameters
+            .iter()
+            .any(|parameter| !parameter.modifiers.is_empty() || parameter.hooks.is_some()),
+        _ => false,
+    })
+}
+
 fn carries_data(class: Item<'_>) -> bool {
     class
         .members
