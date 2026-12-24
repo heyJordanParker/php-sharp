@@ -2246,6 +2246,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
+            Expression::Given(symbol, returns, arguments) => {
+                let mark = self.kept.len();
+                let arguments = self.values(arguments)?;
+                self.kept.truncate(mark);
+                let function = self.module.get_function(symbol).unwrap_or_else(|| {
+                    let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                        arguments.iter().map(|argument| argument.get_type().into()).collect();
+                    let signature = value_type(self.context, *returns).fn_type(&parameters, false);
+                    self.module.add_function(symbol, signature, None)
+                });
+                let passed: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
+                let call = self.builder.build_call(function, &passed, "")?;
+                return Ok(call.try_as_basic_value().basic());
+            }
             Expression::Runtime(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
