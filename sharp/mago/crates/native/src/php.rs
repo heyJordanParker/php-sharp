@@ -633,9 +633,6 @@ impl<'program> Front<'program> {
     fn array_place(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         match array {
             Expression::Variable(Variable::Direct(variable)) => {
-                if variable.name == b"$this" && !body.unset.is_empty() {
-                    return self.refuse(expression, "`$this` before every property is set");
-                }
                 let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
                 match found.filter(|local| body.locals.get(local.0) == Some(&Type::Array)) {
                     Some(local) => Ok(mir::Place::Local(local)),
@@ -886,6 +883,9 @@ impl<'program> Front<'program> {
                 Ok((mir::Expression::ArrayIsset(array, key), Type::Bool))
             }
             Expression::Variable(Variable::Direct(variable)) => {
+                if variable.name == b"$this" && !body.unset.is_empty() {
+                    return self.refuse(expression, "`$this` before every property is set");
+                }
                 let found = body.names.get(variable.name).filter(|_| body.set.contains(variable.name));
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, kind)) => Ok((mir::Expression::Local(local), kind)),
