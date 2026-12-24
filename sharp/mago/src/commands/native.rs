@@ -144,7 +144,8 @@ fn compile_library(database: &mut Database<'_>) {
     // A library class's file sits at its name under the library's folder.
     let paths: Vec<Vec<u8>> = called
         .iter()
-        .filter(|class| class.starts_with(b"sharp\\"))
+        // The compiler writes the exceptions itself.
+        .filter(|class| class.strip_prefix(b"sharp\\").is_some_and(|name| !is_built_in(name)))
         .map(|class| {
             let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
 
@@ -167,6 +168,11 @@ fn compile_library(database: &mut Database<'_>) {
     for file in library {
         database.add(file);
     }
+}
+
+/// Whether the class of this name in `Sharp` is an exception the compiler writes.
+fn is_built_in(name: &[u8]) -> bool {
+    mago_native::mir::Exception::ALL.iter().any(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
 }
 
 fn refuse_all(issues: &IssueCollection) -> ExitCode {
