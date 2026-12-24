@@ -21,6 +21,8 @@ use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
+use mago_syntax::cst::ClassConstantAccess;
+use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Construct;
@@ -39,6 +41,7 @@ use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::StaticPropertyAccess;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
@@ -118,10 +121,14 @@ pub fn lower(
         .zip(tables)
         .map(|(used, methods)| {
             let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
+            let mut name = front.classes[used.declared].name.to_vec();
+            if let Some(starts) = &used.statics {
+                name.extend_from_slice(b"::");
+                let cases = vec![starts.clone()];
+                return mir::Class { name, fields, methods, cases, exception: None, cyclic: false };
+            }
             // A property that holds an object, or an array of any, may reach the object that has it.
             let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
-            let name = front.classes[used.declared].name.to_vec();
-
             // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
             let exception = front.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
 
@@ -267,6 +274,8 @@ struct Field<'program> {
 /// A class the functions make or read, by its place in the middle form.
 struct Used<'program> {
     declared: usize,
+    /// What each field of the object that holds a class's static properties starts as, for that object's class.
+    statics: Option<Vec<i64>>,
     properties: Vec<Rc<Field<'program>>>,
 }
 
@@ -613,18 +622,109 @@ impl<'program> Front<'program> {
 
     /// The class's place in the middle form, with its properties.
     fn use_class(&mut self, declared: usize) -> Result<mir::ClassId, Unsupported> {
-        if let Some(place) = self.used.iter().position(|used| used.declared == declared) {
+        if let Some(place) = self.used.iter().position(|used| used.declared == declared && used.statics.is_none()) {
             return Ok(mir::ClassId(place));
         }
         let place = self.used.len();
         // A property may hold an object of its own class.
-        self.used.push(Used { declared, properties: Vec::new() });
+        self.used.push(Used { declared, properties: Vec::new(), statics: None });
         let outer = std::mem::replace(&mut self.class, declared);
         let properties = self.properties(declared);
         self.class = outer;
         self.used[place].properties = properties?;
 
         Ok(mir::ClassId(place))
+    }
+
+    /// The one object that holds the static properties a class declares, as a class of its own.
+    fn use_statics(&mut self, declared: usize) -> Result<mir::ClassId, Unsupported> {
+        if let Some(place) = self.used.iter().position(|used| used.declared == declared && used.statics.is_some()) {
+            return Ok(mir::ClassId(place));
+        }
+        let members = self.classes[declared].members;
+        let outer = std::mem::replace(&mut self.class, declared);
+        let mut fields = Vec::new();
+        for member in members.iter() {
+            let ClassLikeMember::Property(Property::Plain(property)) = member else {
+                continue;
+            };
+            if !property.modifiers.iter().any(Modifier::is_static) {
+                continue;
+            }
+            let kind = self.kind(member, property.hint.as_ref())?;
+            let public = !property
+                .modifiers
+                .iter()
+                .any(|modifier| matches!(modifier, Modifier::Private(_) | Modifier::Protected(_)));
+            for item in property.items.iter() {
+                let (name, default) = match item {
+                    PropertyItem::Abstract(item) => (item.variable.name, None),
+                    PropertyItem::Concrete(item) => (item.variable.name, Some(item.value)),
+                };
+                let name = name.strip_prefix(b"$").unwrap_or(name);
+                // The word the field starts as. A value of any type starts as zero, which is null.
+                let start = match (default, kind.0) {
+                    (None | Some(Expression::Literal(Literal::Null(_))), Type::Mixed) => 0,
+                    (Some(Expression::Literal(Literal::False(_))), Type::Bool) => 0,
+                    (Some(Expression::Literal(Literal::True(_))), Type::Bool) => 1,
+                    (Some(Expression::Literal(Literal::Integer(integer))), Type::Int) => {
+                        integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default()
+                    }
+                    _ => return self.refuse(member, "A static property that starts as other than a number or null"),
+                };
+                let field = Rc::new(Field { name, kind, default, public, private: !public, check: None });
+                fields.push((start, field));
+            }
+        }
+        self.class = outer;
+        // The fields that start as something come first, since the rest of a case starts as zero.
+        fields.sort_by_key(|(start, _)| *start == 0);
+        let starts = fields.iter().map(|(start, _)| *start).take_while(|start| *start != 0).collect();
+        let properties = fields.into_iter().map(|(_, field)| field).collect();
+        self.used.push(Used { declared, properties, statics: Some(starts) });
+
+        Ok(mir::ClassId(self.used.len() - 1))
+    }
+
+    /// The value of a class's constant, written where it is read.
+    fn class_constant(
+        &mut self,
+        expression: &Expression<'_>,
+        access: &ClassConstantAccess<'_>,
+    ) -> Result<Value, Unsupported> {
+        let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
+            return self.refuse(expression, "A computed constant");
+        };
+        if matches!(access.class, Expression::Static(_)) && self.extended(self.class) {
+            return self.refuse(expression, "`static` in a class that another extends");
+        }
+        let class = match access.class {
+            Expression::Parent(_) => match self.parent_of(self.class)? {
+                Some(parent) => parent,
+                None => return self.refuse(expression, "`parent` in a class with none"),
+            },
+            named => self.class_of_name(named)?,
+        };
+        if name.value.eq_ignore_ascii_case(b"class") {
+            return Ok((mir::Expression::Text(self.classes[class].full.to_vec()), Type::Text));
+        }
+        let found = self.closure(class).into_iter().find_map(|held| {
+            self.classes[held].members.iter().find_map(|member| {
+                let ClassLikeMember::Constant(constant) = member else {
+                    return None;
+                };
+                constant.items.iter().find(|item| item.name.value == name.value).map(|item| (held, item.value))
+            })
+        });
+        let Some((held, value)) = found else {
+            return self.refuse(expression, "A constant the class does not declare");
+        };
+        let outer = (std::mem::replace(&mut self.class, held), self.file);
+        self.file = self.classes[held].file;
+        let value = self.value(&mut Body::default(), value);
+        (self.class, self.file) = outer;
+
+        value
     }
 
     fn properties(&self, declared: usize) -> Result<Vec<Rc<Field<'program>>>, Unsupported> {
@@ -1168,6 +1268,9 @@ impl<'program> Front<'program> {
         body: &mut Body,
         access: &Access<'_>,
     ) -> Result<(mir::Expression, mir::ClassId, usize, Rc<Field<'program>>), Unsupported> {
+        if let Access::StaticProperty(access) = access {
+            return self.static_property(access);
+        }
         let Access::Property(access) = access else {
             return self.refuse(access, "This access");
         };
@@ -1187,6 +1290,39 @@ impl<'program> Front<'program> {
         }
 
         Ok((object, id, index, property))
+    }
+
+    /// The static property an access reads, on the object that holds it.
+    fn static_property(
+        &mut self,
+        access: &StaticPropertyAccess<'_>,
+    ) -> Result<(mir::Expression, mir::ClassId, usize, Rc<Field<'program>>), Unsupported> {
+        let Variable::Direct(variable) = &access.property else {
+            return self.refuse(access, "A computed property");
+        };
+        if matches!(access.class, Expression::Static(_)) && self.extended(self.class) {
+            return self.refuse(access, "`static` in a class that another extends");
+        }
+        let class = self.class_of_name(access.class)?;
+        let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+        // A class shares the static properties of the class it extends, unless it declares them again.
+        for held in self.closure(class) {
+            if self.classes[held].class.is_none() {
+                continue;
+            }
+            let id = self.use_statics(held)?;
+            if let Some(index) = self.used[id.0].properties.iter().position(|property| property.name == name) {
+                let property = Rc::clone(&self.used[id.0].properties[index]);
+                let related = self.closure(held).contains(&self.class) || self.closure(self.class).contains(&held);
+                if !property.public && !related {
+                    return self.refuse(access, "A property PHP lets no other class reach");
+                }
+
+                return Ok((mir::Expression::Statics(id), id, index, property));
+            }
+        }
+
+        self.refuse(access, "A property the class does not declare")
     }
 
     /// An array that a write changes: a local's, or a property's.
@@ -1329,7 +1465,9 @@ impl<'program> Front<'program> {
                 let value = match (operator, value) {
                     (None, Some(value)) => self.value_as(body, value, property.kind)?,
                     (Some(operator), value) => {
-                        if !matches!(object, mir::Expression::Local(_)) || body.unset.contains(&index) {
+                        if !matches!(object, mir::Expression::Local(_) | mir::Expression::Statics(_))
+                            || body.unset.contains(&index)
+                        {
                             return self.refuse(expression, "This write to a property");
                         }
                         let read = mir::Expression::Field(Box::new(object.clone()), class, index);
@@ -1548,6 +1686,19 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::ConstantAccess(constant) => {
+                let name = constant.name.value();
+                match name.strip_prefix(b"\\").unwrap_or(name) {
+                    b"PHP_EOL" => Ok((mir::Expression::Text(b"\n".to_vec()), Type::Text)),
+                    b"DIRECTORY_SEPARATOR" => Ok((mir::Expression::Text(b"/".to_vec()), Type::Text)),
+                    b"PATH_SEPARATOR" => Ok((mir::Expression::Text(b":".to_vec()), Type::Text)),
+                    b"PHP_INT_MAX" => Ok((mir::Expression::Int(i64::MAX), Type::Int)),
+                    b"PHP_INT_MIN" => Ok((mir::Expression::Int(i64::MIN), Type::Int)),
+                    b"PHP_INT_SIZE" => Ok((mir::Expression::Int(8), Type::Int)),
+                    _ => self.refuse(expression, "A constant of this name"),
+                }
+            }
+            Expression::Access(Access::ClassConstant(access)) => self.class_constant(expression, access),
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
                 if body.unset.contains(&index) {
