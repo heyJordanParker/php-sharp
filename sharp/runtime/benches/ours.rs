@@ -300,6 +300,28 @@ fn main() {
             format::sprintf(black_box(format.as_bytes()), black_box(arguments), &mut |_| {})
         );
     }
+    for (size, value) in [("short", 0.5), ("long", 0.123_456_789)] {
+        case("sqrt", size, None, || math::sqrt(black_box(value)));
+        case("sin", size, None, || math::sin(black_box(value)));
+        case("log", size, None, || math::log(black_box(value), None).unwrap_or_default());
+        answered!(
+            "round",
+            size,
+            |v| format!("{v:.6}").into_bytes(),
+            math::round(black_box(value), 2, math::RoundingMode::HalfAwayFromZero)
+        );
+        case("random_int", size, None, || random::random_int(black_box(1), black_box(1_000_000)));
+    }
+    for (size, value) in [("short", 255), ("long", i64::MAX)] {
+        answered!("intdiv", size, |v| text(v.unwrap_or_default()), math::intdiv(black_box(value), 7));
+        answered!("dechex", size, |v| v, math::dechex(black_box(value)));
+    }
+    for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
+        answered!("hexdec", size, |v| scalar(v), math::hexdec(black_box(value.as_bytes()), &mut |_| {}));
+        answered!("base_convert", size, |v| v.unwrap_or_default(), {
+            math::base_convert(black_box(value.as_bytes()), 16, 36, &mut |_| {})
+        });
+    }
     answered!("abs", "short", |v| scalar(v), math::abs_int(black_box(-5)));
     answered!("abs", "long", |v| scalar(Scalar::Float(v)), math::abs_float(black_box(-5.5)));
     for (size, value) in [("short", 3.7), ("long", -1e15 + 0.5)] {
