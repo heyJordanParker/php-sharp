@@ -34,8 +34,8 @@ impl<'program> Front<'program, '_> {
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
                 let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
-                let Some(shape) = found.as_ref().and_then(shape_of) else {
-                    return self.refuse(expression, "A collection of objects or functions as an `Any`");
+                let Some(shape) = found.as_ref().and_then(any_shape) else {
+                    return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
 
                 Ok(mir::Expression::Collected(shape, Box::new(written)))
@@ -157,4 +157,23 @@ impl<'program> Front<'program, '_> {
 
         Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(written))), Box::new(chosen)))
     }
+}
+
+/// The shape `sharp_box` reads a collection by: a record's, and `o` for the objects a `List` or a `Map` holds.
+fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
+    let (mut shape, held) = match kind {
+        Concrete::Object(_) => return Some(b"o".to_vec()),
+        Concrete::List(element) => (b"L".to_vec(), element),
+        Concrete::Map(key, value) => {
+            let mut shape = b"M".to_vec();
+            shape.append(&mut shape_of(key)?);
+
+            (shape, value)
+        }
+        Concrete::Nullable(held) => (b"?".to_vec(), held),
+        _ => return shape_of(kind),
+    };
+    shape.append(&mut any_shape(held)?);
+
+    Some(shape)
 }
