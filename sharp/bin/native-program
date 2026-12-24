@@ -260,6 +260,7 @@ public class Commands
         Money back = -three;
         this.console.writeLine(`${three.cents} ${back.cents} ${(three - one).cents} ${one == two} ${one != two}`);
         this.console.writeLine(`${one < two} ${one >= two} ${two > one} ${one <= one} ${one <=> two}`);
+        this.console.writeLine(`${Money.SCALE} ${Money.UNIT} ${Money.EXACT}`);
     }
 
     private void lookups(string basic, string pro, string team, string fresh)
@@ -520,6 +521,10 @@ namespace App;
 
 internal class Money
 {
+    public const int SCALE = 100;
+    public const string UNIT = "cents";
+    public const bool EXACT = true;
+
     public int cents { get; }
 
     public Money(int cents)
@@ -599,6 +604,7 @@ old
 true 3000
 350 -350 250 false true
 true false true true -1
+100 cents true
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
