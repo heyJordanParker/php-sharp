@@ -355,6 +355,101 @@ fn missing(what: &str, name: &[u8]) -> String {
     format!("Call to undefined {what} {}()", String::from_utf8_lossy(name))
 }
 
+/// Reads the arguments of a call by name into `out`.
+///
+/// `out` has a place for each argument the method's function takes, past the first `first` of them, its object. `signature` holds the method's name, then a line for each parameter: its name, the
+/// type it writes, its mask or nothing, and whether it has a default, between tabs. It gives how many places hold an
+/// argument, or `usize::MAX` where PHP throws for the arguments, which it has then thrown.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled class of what it throws.
+///
+/// # Safety
+///
+/// `arguments` holds `count` values with a holder of each, and `out` a place for `first` and each parameter.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_arguments(
+    signature: Text,
+    arguments: *const Words,
+    count: usize,
+    first: usize,
+    out: *mut Words,
+) -> usize {
+    let signature = String::from_utf8_lossy(&signature).into_owned();
+    let mut lines = signature.lines();
+    let method = lines.next().unwrap_or_default();
+    let parameters: Vec<Vec<&str>> = lines.map(|line| line.split('\t').collect()).collect();
+    let total = first + parameters.len();
+    // SAFETY: the caller's array holds `count` values, whose holders this takes.
+    let arguments = unsafe { std::slice::from_raw_parts(arguments, count) };
+    // SAFETY: as above.
+    let mut given: Vec<Mixed> = arguments.iter().map(|held| unsafe { held.take() }).collect();
+    let passed = count.saturating_sub(first);
+    let required = parameters.iter().rposition(|held| held.get(3) == Some(&"0")).map_or(0, |last| last + 1);
+    if passed < required {
+        let many = if required == parameters.len() { "exactly" } else { "at least" };
+        let why = format!("Too few arguments to function {method}(), {passed} passed and {many} {required} expected");
+        assert!(raise(b"argumentcounterror", &why), "{why}");
+
+        return usize::MAX;
+    }
+    for (place, held) in parameters.iter().enumerate().take(passed) {
+        let [name, written, mask, _] = held.as_slice() else {
+            continue;
+        };
+        let (Ok(mask), Some(value)) = (mask.parse::<u64>(), given.get_mut(first + place)) else {
+            continue;
+        };
+        let was = type_name(value);
+        if let Some(read) = crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
+            *value = read;
+        } else {
+            let position = place + 1;
+            let why = format!("{method}(): Argument #{position} ({name}) must be of type {written}, {was} given");
+            assert!(raise(b"typeerror", &why), "{why}");
+
+            return usize::MAX;
+        }
+    }
+    let holds = count.min(total);
+    given.truncate(holds);
+    given.resize(total, Mixed::Null);
+    for (at, value) in given.into_iter().enumerate() {
+        // SAFETY: `out` has a place for each.
+        let place = unsafe { out.add(at) };
+        // SAFETY: as above.
+        unsafe { place.write(Words::new(value)) };
+    }
+
+    holds.max(first)
+}
+
+/// What PHP's messages call the type of the value.
+fn type_name(value: &Mixed) -> String {
+    match value {
+        Mixed::Null => "null",
+        Mixed::Bool(true) => "true",
+        Mixed::Bool(false) => "false",
+        Mixed::Int(_) => "int",
+        Mixed::Float(_) => "float",
+        Mixed::String(_) => "string",
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => "array",
+        Mixed::Resource(_) => "resource",
+        Mixed::Object(object) => {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let key = match object.declared() {
+                Some(declared) => names.interpreted.get(declared as usize),
+                None => names.tables.get(&table(object.object())),
+            };
+            let name = key.and_then(|key| names.classes.get(key));
+
+            return name.map_or_else(|| "object".to_owned(), |class| String::from_utf8_lossy(&class.name).into_owned());
+        }
+    }
+    .to_owned()
+}
+
 /// The exception compiled code threw at the last call by name, which is no longer on its way out.
 #[must_use]
 pub fn thrown() -> Option<Mixed> {
