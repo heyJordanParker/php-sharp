@@ -13,11 +13,13 @@ use std::io::Write;
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
 use crate::mir::Binary;
 use crate::mir::Program;
+use crate::mir::Type;
 use crate::mir::Unary;
 
 /// Runs the program's `main` and writes what it prints to `output`. Gives `main`'s exit code.
@@ -57,13 +59,22 @@ impl Prepared {
         Ok(Self { written: write::program(program)?, main: program.main.0 })
     }
 
+    /// Runs one of the program's functions with these arguments, and gives what it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns what ended the program early.
+    pub fn call(&self, function: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, String> {
+        execute(&self.written, function, arguments, output).map_err(Fault::message)
+    }
+
     /// Runs the instructions, and gives what the main function returns.
     ///
     /// # Errors
     ///
     /// Returns what ended the program early.
     pub fn evaluate(&self, output: &mut impl Write) -> Result<Mixed, String> {
-        execute(&self.written, self.main, output).map_err(Fault::message)
+        self.call(self.main, Vec::new(), output)
     }
 }
 
@@ -352,6 +363,15 @@ enum Instruction {
         values: Register,
         to: Slot,
     },
+    /// Calls the function the table of names holds, with the `count` values from `first`.
+    CallNamed {
+        to: Register,
+        /// The text of the function's name, or the class's, which the method's follows.
+        name: u32,
+        method: bool,
+        first: Register,
+        count: Register,
+    },
     IsNull {
         to: Register,
         from: Register,
@@ -423,6 +443,9 @@ const FRAME: usize = 1 << 16;
 /// One function's instructions, and the registers its frame takes for values.
 struct Code {
     instructions: Vec<Instruction>,
+    /// Where each parameter goes, and its type.
+    parameters: Vec<(Slot, Type)>,
+    returns: Option<Type>,
     values: usize,
 }
 
@@ -465,7 +488,7 @@ struct Frame {
     to: Slot,
 }
 
-fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mixed, Fault> {
+fn execute(written: &Written, main: usize, arguments: Vec<Mixed>, output: &mut impl Write) -> Result<Mixed, Fault> {
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
@@ -473,6 +496,18 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mi
     let mut words = vec![0i64; FRAME];
     let mut values = vec![Mixed::Null; code.values];
     let mut frames: Vec<Frame> = Vec::new();
+    let returns = code.returns;
+    let mut arguments = arguments.into_iter();
+    for &(slot, kind) in &code.parameters {
+        let given = arguments.next().unwrap_or(Mixed::Null);
+        let at = usize::from(slot.at);
+        match kind {
+            Type::Int => *words.get_mut(at).ok_or(Fault::Form)? = compiled::int(&given),
+            Type::Float => *words.get_mut(at).ok_or(Fault::Form)? = bits(compiled::float_of(&given)),
+            Type::Bool => *words.get_mut(at).ok_or(Fault::Form)? = i64::from(given.to_bool()),
+            _ => *values.get_mut(at).ok_or(Fault::Form)? = given,
+        }
+    }
     let mut line = Vec::new();
     loop {
         // A window of one size, so a register, which is a `u16`, needs no check.
@@ -618,12 +653,27 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mi
                     let value = value!(from).clone();
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
+                Instruction::CallNamed { to, name, method, first, count } => {
+                    let given = v[first as usize..][..count as usize].to_vec();
+                    let texts = &written.texts[name as usize..];
+                    let returned = match texts {
+                        [class, held, ..] if method => names::invoke_static(class, held, given),
+                        [held, ..] => names::invoke_function(held, given),
+                        [] => return Err(Fault::Form),
+                    };
+                    value!(to) = returned;
+                }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
                 Instruction::Return { value } => {
                     let value = word!(value);
                     v[..code.values].fill(Mixed::Null);
                     let Some(frame) = frames.pop() else {
-                        return Ok(Mixed::Int(value));
+                        return Ok(match returns {
+                            Some(Type::Bool) => Mixed::Bool(value != 0),
+                            Some(Type::Float) => Mixed::Float(float(value)),
+                            Some(_) => Mixed::Int(value),
+                            None => Mixed::Null,
+                        });
                     };
                     (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
                     code = written.functions.get(function).ok_or(Fault::Form)?;
