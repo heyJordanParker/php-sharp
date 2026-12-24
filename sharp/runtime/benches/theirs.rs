@@ -219,7 +219,37 @@ fn text_cases() {
     }
 }
 
+fn stream_cases() {
+    use std::io::BufRead;
+    use std::io::Seek;
+    use std::io::Write;
+
+    let path = std::env::temp_dir().join("sharp-runtime-bench");
+    for (size, lines) in [("short", 1), ("long", 100)] {
+        let text = b"Hello, PHP# world!\n".repeat(lines);
+        case("fgets", size, Some(&text), || {
+            let open = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path);
+            let Ok(mut file) = open else {
+                return 0;
+            };
+            let written = std::fs::remove_file(&path).and_then(|()| file.write_all(black_box(&text)));
+            if written.and_then(|()| file.rewind()).is_err() {
+                return 0;
+            }
+
+            std::io::BufReader::new(file).split(b'\n').map(|line| line.map_or(0, |line| line.len() + 1)).sum::<usize>()
+        });
+    }
+    case("proc_open", "short", None, || {
+        std::process::Command::new(black_box("true"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .status()
+    });
+}
+
 fn main() {
+    stream_cases();
     text_cases();
     date_cases();
     json_cases();

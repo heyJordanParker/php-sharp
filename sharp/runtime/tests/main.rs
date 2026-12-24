@@ -14,6 +14,7 @@ mod number;
 mod pack;
 mod pcre;
 mod process;
+mod stream;
 mod string;
 mod system;
 mod url;
