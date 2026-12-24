@@ -35,7 +35,7 @@ pub fn random_int(min: i64, max: i64) -> Result<i64, ValueError> {
         let mut bytes = [0; 8];
         fill(&mut bytes);
 
-        bytes.iter().fold(0, |value, &byte| value << 8 | u64::from(byte))
+        bytes.iter().fold(0, |value, &byte| (value << 8) | u64::from(byte))
     };
     let Some(count) = span.checked_add(1) else {
         return Ok(drawn().cast_signed());

@@ -49,7 +49,7 @@ fn round_keeps_the_places_it_is_asked_for_as_php_does() {
         (1234.5678, -2, 1200.0),
         (3.0, 0, 3.0),
         (1e20, 2, 1e20),
-        (1.5e-25, 25, 1.5e-25),
+        (1.5e-25, 25, 2e-25),
     ];
     for (value, places, expected) in cases {
         assert_eq!(round(value, places, RoundingMode::HalfAwayFromZero).to_bits(), expected.to_bits(), "{value}");
