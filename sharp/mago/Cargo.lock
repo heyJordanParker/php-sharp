@@ -4539,7 +4539,6 @@ dependencies = [
  "email_address",
  "foldhash 0.2.0",
  "getrandom 0.4.3",
- "hashbrown 0.17.1",
  "hex",
  "indexmap",
  "itoa",

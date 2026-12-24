@@ -736,4 +736,21 @@ fn main() {
             black_box(&array).iter().find(|&(_, &value)| black_box(value == last)).map(|(&key, _)| key)
         });
     }
+    let words: Vec<String> = (0..1000).map(|n| format!("key{n}")).collect();
+    let ints: IndexMap<i64, i64> = (0..1000).map(|n| (n * 7, n)).collect();
+    let strings: IndexMap<&str, i64> = words.iter().zip(0..).map(|(word, n)| (word.as_str(), n)).collect();
+    case("table_build", "int", None, || (0..1000).map(|n| (black_box(n) * 7, n)).collect::<IndexMap<i64, i64>>());
+    case("table_read", "int", None, || (0..1000).filter_map(|n| ints.get(&(black_box(n) * 7))).count());
+    case("table_isset", "int", None, || (0..1000).filter(|&n| ints.contains_key(&(black_box(n) * 7))).count());
+    case("table_foreach", "int", None, || ints.iter().for_each(|entry| _ = black_box(entry)));
+    case("table_build", "string", None, || {
+        words.iter().zip(0..).map(|(word, n)| (black_box(word.as_str()), n)).collect::<IndexMap<&str, i64>>()
+    });
+    case("table_read", "string", None, || {
+        words.iter().filter_map(|word| strings.get(black_box(word.as_str()))).count()
+    });
+    case("table_isset", "string", None, || {
+        words.iter().filter(|word| strings.contains_key(black_box(word.as_str()))).count()
+    });
+    case("table_foreach", "string", None, || strings.iter().for_each(|entry| _ = black_box(entry)));
 }

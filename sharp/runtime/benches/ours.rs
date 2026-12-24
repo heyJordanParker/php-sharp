@@ -25,6 +25,7 @@ use sharp_runtime::json;
 use sharp_runtime::math;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
+use sharp_runtime::mixed::key_of;
 use sharp_runtime::network;
 use sharp_runtime::number;
 use sharp_runtime::pack;
@@ -33,6 +34,8 @@ use sharp_runtime::random;
 use sharp_runtime::stream;
 use sharp_runtime::string;
 use sharp_runtime::url;
+use sharp_runtime::value::Key;
+use sharp_runtime::value::Text;
 use sharp_runtime::version;
 
 mod measure;
@@ -450,6 +453,35 @@ fn main() {
         });
         answered!("array_find", size, |v| flag(v.is_some()).to_vec(), {
             array::array_find(&array, &mut |args| Mixed::Bool(args[0].identical(&last)), true)
+        });
+    }
+    tables();
+}
+
+/// Building, reading, `isset` and `foreach` of 1,000 entries, keyed by ints that are no list and by `string`s.
+fn tables() {
+    let words: Vec<Text> = (0..1000).map(|n| Text::new(format!("key{n}").into_bytes())).collect();
+    for size in ["int", "string"] {
+        let key = |n: i64| if size == "int" { Key::Word(n * 7) } else { key_of(&words[n as usize]) };
+        let build = || {
+            let mut array = Array::new();
+            for n in 0..1000 {
+                array.insert(key(n), Mixed::Int(n));
+            }
+            array
+        };
+        let array = build();
+        case("table_build", size, None, build);
+        case("table_read", size, None, || {
+            (0..1000).filter_map(|n| array.get(&key(n))).filter(|value| matches!(value, Mixed::Int(_))).count()
+        });
+        case("table_isset", size, None, || {
+            (0..1000).filter(|&n| array.get(&key(n)).is_some_and(|value| !matches!(value, Mixed::Null))).count()
+        });
+        case("table_foreach", size, None, || {
+            for entry in array.iter() {
+                black_box(entry);
+            }
         });
     }
 }
