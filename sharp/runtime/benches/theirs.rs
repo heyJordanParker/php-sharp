@@ -7,6 +7,7 @@
 #![allow(clippy::big_endian_bytes, clippy::float_arithmetic, clippy::modulo_arithmetic, clippy::trivial_regex)]
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -658,6 +659,81 @@ fn main() {
         });
         answered!("array_implode", size, |v| v.into_bytes(), {
             black_box(&array).values().map(i64::to_string).collect::<Vec<_>>().join(",")
+        });
+        let changed = |edit: &dyn Fn(&mut IndexMap<i64, i64>)| {
+            let mut copy = array.clone();
+            edit(&mut copy);
+            copy.len()
+        };
+        answered!("array_pop", size, |v| text(v), changed(&|copy| _ = copy.pop()));
+        answered!(
+            "array_shift",
+            size,
+            |v| text(v),
+            changed(&|copy| *copy = listed(&mut copy.values().skip(1).copied()))
+        );
+        answered!("array_unshift", size, |v| text(v), {
+            changed(&|copy| *copy = listed(&mut std::iter::once(last).chain(copy.values().copied())))
+        });
+        answered!("array_splice", size, |v| text(v), {
+            changed(&|copy| {
+                let kept = copy.values().take(1).chain(array.values()).chain(copy.values().skip(2));
+                *copy = listed(&mut kept.copied());
+            })
+        });
+        let kept = |wanted: &dyn Fn(i64, i64) -> bool| -> IndexMap<i64, i64> {
+            black_box(&array).iter().filter(|&(&key, &value)| wanted(key, value)).map(|(&k, &v)| (k, v)).collect()
+        };
+        answered!("array_diff", size, |v| text(v.len()), {
+            let unwanted: HashSet<String> = array.values().map(i64::to_string).collect();
+            kept(&|_, value| !unwanted.contains(&value.to_string()))
+        });
+        answered!("array_diff_key", size, |v| text(v.len()), kept(&|key, _| !array.contains_key(&key)));
+        answered!("array_unique", size, |v| text(v.len()), {
+            let mut seen = HashSet::new();
+            let first = |(_, value): &(&i64, &i64)| seen.insert(value.to_string());
+            black_box(&array).iter().filter(first).map(|(&k, &v)| (k, v)).collect::<IndexMap<_, _>>()
+        });
+        answered!("array_pad", size, |v| text(v.len()), {
+            listed(&mut black_box(&array).values().copied().chain([last, last]))
+        });
+        let replaced = || {
+            let mut copy = black_box(&array).clone();
+            copy.extend(array.iter().map(|(&key, &value)| (key, value)));
+            copy
+        };
+        answered!("array_replace", size, |v| text(v.len()), replaced());
+        answered!("array_replace_recursive", size, |v| text(v.len()), replaced());
+        answered!("array_merge_recursive", size, |v| text(v.len()), {
+            listed(&mut black_box(&array).values().copied())
+        });
+        answered!("array_is_list", size, |v| flag(v).to_vec(), {
+            black_box(&array).keys().zip(0..).all(|(&key, at)| key == at)
+        });
+        answered!("array_count_values", size, |v| text(v.len()), {
+            let mut counts = IndexMap::new();
+            black_box(&array).values().for_each(|&value| *counts.entry(value).or_insert(0i64) += 1);
+            counts
+        });
+        answered!(
+            "array_fill",
+            size,
+            |v| text(v.len()),
+            listed(&mut std::iter::repeat_n(last, black_box(count) as usize))
+        );
+        answered!("array_chunk", size, |v| text(v.len()), {
+            let values: Vec<i64> = black_box(&array).values().copied().collect();
+            values.chunks(10).map(|chunk| listed(&mut chunk.iter().copied())).collect::<Vec<_>>()
+        });
+        answered!("array_map", size, |v| text(v.len()), {
+            black_box(&array).iter().map(|(&key, &value)| (key, black_box(value))).collect::<IndexMap<_, _>>()
+        });
+        answered!("array_filter", size, |v| text(v.len()), kept(&|_, value| value != 0));
+        answered!("array_reduce", size, |v| text(usize::from(v != 0)), {
+            black_box(&array).values().fold(0, |_, &value| black_box(value))
+        });
+        answered!("array_find", size, |v| flag(v.is_some()).to_vec(), {
+            black_box(&array).iter().find(|&(_, &value)| black_box(value == last)).map(|(&key, _)| key)
         });
     }
 }
