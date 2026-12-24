@@ -27,7 +27,7 @@ The language owner, 12-24:
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
-- The build checks what goes in against the package's TypeScript types. PHP# checks each value that comes out while the app runs.
+- The build checks what goes in against the package's TypeScript types. PHP# checks each value that comes out, and the page talks only to servers the developer lists.
 
 > Okay so Bun isn't particularly useful. And imports work. The big picture makes sense.
 
@@ -37,10 +37,9 @@ The language owner, 12-24:
 
 - **12-18:** "the point of this is FLEXIBILITY. I import the BEST package available no matter the language." and "no fucking wrappers should be required OBVIOUSLY". No file is written for a package.
 - **12-19:** "if a dependency is SUPPORTED, it's just a depedency". An npm package is a line of `[dependencies]`, beside a crate and a C library.
-- **12-12:** "Im saying that we should support frontend code & we should support frontend frameworks". React, Svelte and Vue components, and custom elements, are tags.
+- **12-12:** "we should support frontend frameworks". React, Svelte and Vue components, and custom elements, are tags.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# reads TypeScript's types and compiles no TypeScript.
 - **12-05:** "we most certainly want to cache 3rd party shit so we don't recompile". A package's types are read once per version.
-- **12-19:** "I want the minimum surface area so those 3rd party plugins can work". No syntax is added.
 - **12-23**, on C: "This needs to work, not stop all mistakes." Nothing inside a package is checked.
 - **12-24:** "we will wait for the native build for sure".
 
@@ -69,7 +68,7 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests, as a cache, keeps it for each processor core apart, as in Node.
+- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
 
 ## UX
 
@@ -98,21 +97,21 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
                                  called over a pipe, one per processor core
 ```
 
-- **It is the importer of `packages-in-other-languages` with a fourth reader.** The mapping, the declarations and the list of what stays out are its own. npm adds the TypeScript reader and the two places a package runs.
+- **It is the importer of `packages-in-other-languages` with a fourth reader.** npm adds the TypeScript reader and the two places a package runs.
 - **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job, a `[Query]` or a `[Command]` calls it on the server.
-- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. In a simulated page, a React, a Svelte and a Vue component were taken over this way, and a click worked in each.
-- **The server runs one package program for each processor core,** as Node's `cluster` runs an app. Another starts when a call finds none idle. A call waits in the app for the next idle one, so nobody waits behind a slow call while a program is free.
-- **Each program makes the app's startup calls first.** So a setting such as `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
-- **An object made during a request lives in one program.** That request's calls on objects go there, and it is let go with its PHP# object.
+- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. A React, a Svelte and a Vue component were taken over this way in a simulated page.
+- **The server runs one package program for each processor core,** as Node's `cluster` runs an app. A request's first call takes an idle one, and another starts when none is. So no request waits while a program is free.
+- **Each program makes the app's startup calls first.** So `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
+- **A request stays in its program, and has it alone until it awaits.** Then other requests may use it, as in Node, where other code runs only at an `await`. So `locale("bg")` holds for the date that the next line formats, and an object a request made is there.
 - **They stand outside the app** because packages expect all of Node, which only Bun and Node have, and a crash then doesn't end the app.
 
 Time and load, on a Mac under a load of 120:
 
 - In the page, a call takes 5 ns with numbers, 0.4 µs with a text of 20 letters, and 1.5 µs with an object of two fields.
-- On the server, Zod checks a small form in 0.6 µs. Going to the other program and back takes about 75 µs, which is the two processes waking each other. Calls that wait at the same time go together, and at 64 each takes 16 µs.
+- On the server, Zod checks a small form in 0.6 µs. Going to the other program and back takes about 75 µs, which is the two processes waking each other. So one program answers 13,000 single calls a second.
 - On a busy Mac with 20 cores, one program drew 364 calendars a second, 4 drew 858 and 8 drew 1,093. A Zod check sent behind ten calendars took 19 ms with one, 2.3 ms with 4 and 1.4 ms with 8.
 - A program starts in 40 to 90 ms, with its startup calls.
-- React is 58 KB of a page that shows a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac with Bun 1.4.
+- React is 58 KB of a page with a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac with Bun 1.4.
 
 The five questions:
 
@@ -258,7 +257,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data. So rules built in five calls and used once cross once.
 +- After a program crashed or was restarted, a call on an object a request made there throws a `PackageException` that says so. The app's startup objects are in the new one.
 +- A call that never returns ends with the caller's `Clock.timeout`, and its program is restarted then, or after 30 seconds. The others go on answering.
-+- A call that takes objects of two programs throws a `PackageException` that says to make the kept one when the app starts.
++- A call that takes an object of another program throws a `PackageException` that says to make that one when the app starts.
 +- A function: a function value, in both directions. A promise: an `await`.
 +- An error it throws: a `PackageException` with the package's name and message.
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
@@ -271,6 +270,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No install script of a package runs, which is Bun's default.
++- A page with an npm package talks only to the app's own server, and to those the package's line lists, as `servers = ["api.stripe.com"]`. The page's Content-Security-Policy holds the list, so the browser blocks any other, and the app's log names it.
 ```
 
 ### Depends on
@@ -304,18 +304,19 @@ The release turns it on once all three hold.
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
 - **Tags:** the React, Svelte and Vue pages of `## Architecture` run in a headless Chrome, and a day crosses in six time zones for 800 days.
-- **Server:** 64 clients call Zod at once and each gets its own answer, also while one program is ended and another never returns. Eight programs draw at least 2.5 times the calendars of one.
+- **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns. Eight programs draw at least 2.5 times the calendars of one.
 
 ## Done when
 
 - The app of `prototype/app.md` builds and passes its tests by `sharp test`.
-- The two mistakes shown there stop the build with those messages.
+- The two mistakes there stop the build with those messages.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
 
 ## Revisions
 
-- 4: a package program for each core.
-- 3: days, styles, and tags drawn by the server.
+- 5: a request stays in one program, and a page's servers.
+- 4: a program for each core.
+- 3: days and styles.
 - 2: Bun's weight.
 - 1: the first.
