@@ -137,6 +137,28 @@ fn function_type(taken: FunctionType) -> Type {
     Type::Function(u32::try_from(found).unwrap_or(u32::MAX))
 }
 
+/// Each tuple type the compiler has met, whose place here is the number [`Type::Tuple`] holds.
+static TUPLE_TYPES: Mutex<Vec<Vec<Type>>> = Mutex::new(Vec::new());
+
+fn tuple_type(elements: Vec<Type>) -> Type {
+    let mut types = TUPLE_TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = types.iter().position(|held| *held == elements).unwrap_or_else(|| {
+        types.push(elements);
+        types.len() - 1
+    });
+
+    Type::Tuple(u32::try_from(found).unwrap_or(u32::MAX))
+}
+
+/// The type of each element of the tuple type `kind`, or none when it is no tuple's.
+fn tuple_of(kind: Type) -> Option<Vec<Type>> {
+    let Type::Tuple(number) = kind else {
+        return None;
+    };
+
+    TUPLE_TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(number as usize).cloned()
+}
+
 /// The value the `table` holds under a `key` it has.
 fn stored(table: mir::Expression, key: mir::Expression, kind: Type, value: Type) -> mir::Expression {
     let found = mir::Expression::Lookup(Box::new(table), Box::new(key), kind, value);
@@ -245,6 +267,7 @@ enum Written {
     /// A `Function<…>`, with what it gives, or none for `void`, and what it takes.
     Function(Option<Box<Written>>, Vec<Written>),
     Nullable(Box<Written>),
+    Tuple(Vec<Written>),
     Parameter(Vec<u8>),
     /// An `Async` of the type, or of nothing.
     Async(Option<Box<Written>>),
@@ -277,6 +300,9 @@ impl Written {
                 Some(Concrete::Function(returns, parameters))
             }
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
+            Written::Tuple(elements) => {
+                elements.iter().map(|element| element.with(arguments)).collect::<Option<_>>().map(Concrete::Tuple)
+            }
             Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
             Written::Async(None) => Some(Concrete::Async(None)),
             Written::Parameter(name) => {
@@ -296,6 +322,7 @@ enum Concrete {
     Set(Box<Concrete>),
     Function(Option<Box<Concrete>>, Vec<Concrete>),
     Nullable(Box<Concrete>),
+    Tuple(Vec<Concrete>),
     Async(Option<Box<Concrete>>),
 }
 
@@ -315,6 +342,7 @@ impl Concrete {
                 function_type((parameters, returns.as_ref().map(|returns| returns.kind())))
             }
             Concrete::Nullable(held) => held.kind().maybe(),
+            Concrete::Tuple(elements) => tuple_type(elements.iter().map(Concrete::kind).collect()),
             Concrete::Async(_) => Type::Async,
         }
     }
@@ -868,7 +896,7 @@ impl Tables {
                     .iter()
                     .map(|field| match field {
                         Concrete::Value(kind) => Some((*kind, None)),
-                        Concrete::Async(_) => None,
+                        Concrete::Async(_) | Concrete::Tuple(_) => None,
                         // A collection's `==` compares its elements, which is not compiled yet.
                         Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Function(..) => None,
                         Concrete::Nullable(held) => match held.as_ref() {
@@ -2012,7 +2040,12 @@ impl<'program> Front<'program, '_> {
         }
         if let [TAtomic::Array(TArray::List(list))] = found.types.as_ref() {
             if list.tuple_names.is_some() {
-                return None;
+                let elements = list.known_elements.iter().flatten().map(|(_, (_, found))| found);
+
+                return elements
+                    .map(|found| Self::concrete(found, arguments))
+                    .collect::<Option<_>>()
+                    .map(Concrete::Tuple);
             }
             // A literal's type gives each element apart, and names no element type of its own.
             let element = match &list.known_elements {
@@ -2618,6 +2651,11 @@ impl<'program> Front<'program, '_> {
             // What may not be written through a value changes nothing about how it is held.
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
+            Hint::Tuple(tuple) => {
+                let elements = tuple.elements.iter().map(|element| self.written(&element.hint, scope));
+
+                Written::Tuple(elements.collect::<Result<_, _>>()?)
+            }
             Hint::Function(function) => {
                 let returns = match function.return_type {
                     Hint::Void(_) => None,
@@ -3279,7 +3317,22 @@ impl<'program> Front<'program, '_> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::PatternMatch(found) => self.match_statement(body, found, written)?,
-            Statement::LocalDeclaration(declaration) => written.push(self.declaration(body, declaration)?),
+            Statement::LocalDeclaration(declaration) => match &declaration.target {
+                LocalTarget::Name(_) => written.push(self.declaration(body, declaration)?),
+                LocalTarget::Unpack(unpack) => {
+                    let kind = self.type_of(body, declaration.value)?;
+                    let elements = tuple_of(kind).filter(|elements| elements.len() >= unpack.names.len());
+                    let Some(elements) = elements else {
+                        return self.refuse(declaration.value, "An unpacking of a value that is no tuple");
+                    };
+                    let held = body.temporary(kind);
+                    written.push(mir::Statement::Set(held, self.expression(body, declaration.value)?));
+                    for (index, (name, element)) in unpack.names.iter().zip(&elements).enumerate() {
+                        let value = self.element(body, held, &elements, index);
+                        written.push(self.declare(body, name.value, name.span.start.offset, *element, value));
+                    }
+                }
+            },
             Statement::Expression(statement) => written.push(self.effect(body, statement.expression)?),
             Statement::Return(r#return) => {
                 let value = match r#return.value {
@@ -3381,39 +3434,73 @@ impl<'program> Front<'program, '_> {
         let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
         body.scopes.push(HashMap::default());
-        // What each turn reads from: the local each element lands in, and the list that holds it.
-        let mut lists = Vec::new();
         let mut before = Vec::new();
-        match (&each.target, table) {
-            (ForOfTarget::Value(target), table) => {
-                let (element, list) = match table {
-                    Some((key, None)) => {
-                        let set = self.expression(body, each.expression)?;
+        // The lists a turn reads one element of each from, and what its elements are.
+        let lists = match table {
+            Some((key, None)) => {
+                let set = self.expression(body, each.expression)?;
 
-                        (key, mir::Expression::Keys(Box::new(set), key))
-                    }
-                    Some(_) => return self.refuse(each.expression, "A loop over a `Map`'s entries as tuples"),
-                    None => {
-                        let element = self.element_of(body, each.expression)?;
-
-                        (element, self.expression(body, each.expression)?)
-                    }
-                };
-                lists.push((target, element, list));
+                vec![(key, mir::Expression::Keys(Box::new(set), key))]
             }
-            (ForOfTarget::Unpack(target), Some((key, Some(value)))) => {
+            Some((key, Some(value))) => {
+                if value.is_maybe() {
+                    return self.refuse(each.expression, "A loop over a `Map` that holds null");
+                }
                 let text = key == Type::Text;
                 let map = body.temporary(Type::Table { text, counted: value.is_counted() });
                 before.push(mir::Statement::Set(map, self.expression(body, each.expression)?));
-                lists.push((&target.first, key, mir::Expression::Keys(read(map), key)));
-                lists.push((&target.second, value, mir::Expression::Values(read(map), value)));
+
+                vec![(key, mir::Expression::Keys(read(map), key)), (value, mir::Expression::Values(read(map), value))]
             }
-            _ => return self.refuse(each.expression, "A loop that unpacks its elements"),
-        }
+            None => {
+                let element = self.element_of(body, each.expression)?;
+
+                vec![(element, self.expression(body, each.expression)?)]
+            }
+        };
         let index = body.temporary(Type::Int);
         let mut turn = Vec::new();
         let mut count = None;
-        for (target, element, list) in lists {
+        let mut values = Vec::new();
+        for (element, list) in lists {
+            let held = body.temporary(Type::List(element.element()));
+            before.push(mir::Statement::Set(held, list));
+            count.get_or_insert_with(|| mir::Expression::Count(read(held)));
+            values.push((element, mir::Expression::Index(read(held), read(index), element)));
+        }
+        let Some(count) = count else {
+            return self.refuse(each.expression, "A loop over nothing");
+        };
+        // A `Map`'s entry is a tuple of its key and value, and a loop that unpacks takes the elements of one.
+        let targets = match &each.target {
+            ForOfTarget::Value(target) => {
+                if let [(key, _), (value, _)] = values.as_slice() {
+                    let elements = [*key, *value];
+                    let entry = self.tuple(
+                        body,
+                        &elements,
+                        std::mem::take(&mut values).into_iter().map(|(_, value)| value).collect(),
+                    );
+                    values.push((tuple_type(elements.to_vec()), entry));
+                }
+                vec![target]
+            }
+            ForOfTarget::Unpack(target) => {
+                if let [(element, _)] = values.as_slice() {
+                    let element = *element;
+                    let Some(elements) = tuple_of(element).filter(|elements| elements.len() >= 2) else {
+                        return self.refuse(each.expression, "A loop that unpacks a value that is no tuple");
+                    };
+                    let held = body.temporary(element);
+                    turn.extend(
+                        std::mem::take(&mut values).into_iter().map(|(_, value)| mir::Statement::Set(held, value)),
+                    );
+                    values.extend([0, 1].map(|at| (elements[at], self.element(body, held, &elements, at))));
+                }
+                vec![&target.first, &target.second]
+            }
+        };
+        for (target, (element, value)) in targets.into_iter().zip(values) {
             let kind = match target.hint {
                 Some(hint) => self.value_type(body, hint)?,
                 None => element,
@@ -3421,17 +3508,9 @@ impl<'program> Front<'program, '_> {
             if kind != element {
                 return self.refuse(each.expression, "A loop variable of another type than the elements");
             }
-            let held = body.temporary(Type::List(element.element()));
-            let value = mir::Expression::Index(read(held), read(index), element);
             // Each pass has a variable of its own, so a lambda keeps the one of its pass.
-            let item = self.declare(body, target.name.value, target.name.span.start.offset, element, value);
-            before.push(mir::Statement::Set(held, list));
-            count.get_or_insert_with(|| mir::Expression::Count(read(held)));
-            turn.push(item);
+            turn.push(self.declare(body, target.name.value, target.name.span.start.offset, element, value));
         }
-        let Some(count) = count else {
-            return self.refuse(each.expression, "A loop over nothing");
-        };
         written.append(&mut before);
         written.push(mir::Statement::Set(index, mir::Expression::Int(0)));
         let condition = mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), Box::new(count));
@@ -3495,6 +3574,124 @@ impl<'program> Front<'program, '_> {
         }
 
         Ok(Some((key.kind(), value)))
+    }
+
+    /// The class of the objects that hold a tuple of the `elements`.
+    fn tuple_class(&self, body: &Body<'_>, elements: &[Type]) -> mir::ClassId {
+        body.tables.add_class(b"tuple", elements.to_vec(), None)
+    }
+
+    /// A new tuple of the values.
+    fn tuple(&self, body: &Body<'_>, elements: &[Type], values: Vec<mir::Expression>) -> mir::Expression {
+        let class = self.tuple_class(body, elements);
+        let values = values.into_iter().enumerate().collect();
+
+        mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, values)
+    }
+
+    /// The element at `index` of the tuple of the `elements` that `held` holds.
+    fn element(&self, body: &Body<'_>, held: mir::Local, elements: &[Type], index: usize) -> mir::Expression {
+        let class = self.tuple_class(body, elements);
+
+        mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, index)
+    }
+
+    /// The tuple of the type `kind` that the literal `array` writes.
+    fn tupled(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        array: &Array<'_>,
+        kind: Type,
+    ) -> Result<mir::Expression, Unsupported> {
+        let elements =
+            tuple_of(kind).filter(|elements| elements.len() == array.elements.len() && array.colon.is_none());
+        let Some(elements) = elements else {
+            return self.refuse(expression, "This literal as a tuple");
+        };
+        let mut values = Vec::new();
+        for (value, element) in array.elements.iter().zip(&elements) {
+            let ArrayElement::Value(value) = value else {
+                return self.refuse(expression, "A literal that has keys, holes or a spread as a tuple");
+            };
+            values.push(self.expression_as(body, value.value, Some(*element))?);
+        }
+
+        Ok(self.tuple(body, &elements, values))
+    }
+
+    /// The read of the element of a tuple that `access` names, when it reads one.
+    fn element_named(
+        &self,
+        body: &mut Body<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        // `this` and a class's name are no tuple, and the checker gives a class's name no type.
+        if let Expression::ConstantAccess(name) = access.object.unparenthesized()
+            && matches!(
+                self.checked.names().binding(&name.name),
+                Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })
+            )
+        {
+            return Ok(None);
+        }
+        let (Ok(kind), ClassLikeMemberSelector::Identifier(name)) =
+            (self.type_of(body, access.object), &access.property)
+        else {
+            return Ok(None);
+        };
+        let Some(elements) = tuple_of(kind) else {
+            return Ok(None);
+        };
+        let found = self.checked.types().expression_type(access.object);
+        let [TAtomic::Array(TArray::List(list))] = found.types.as_ref() else {
+            return Ok(None);
+        };
+        let index = list
+            .tuple_names
+            .as_ref()
+            .and_then(|names| names.iter().position(|held| held.is_some_and(|held| held.as_bytes() == name.value)));
+        let Some(index) = index else {
+            return self.refuse(access.object, "A member of a tuple other than an element's name");
+        };
+        let object = self.expression(body, access.object)?;
+        let class = self.tuple_class(body, &elements);
+
+        Ok(Some(mir::Expression::Field(Box::new(object), class, index)))
+    }
+
+    /// The function that gives the `List` of the tuple of each key of a `List` and the value at its place in another.
+    fn pairs(&self, body: &Body<'_>, key: Type, value: Type) -> mir::FunctionId {
+        let [keys, values, result, index] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let kind = tuple_type(vec![key, value]);
+        let list = Type::List(kind.element());
+        let pair = self.tuple(
+            body,
+            &[key, value],
+            vec![
+                mir::Expression::Index(read(keys), read(index), key),
+                mir::Expression::Index(read(values), read(index), value),
+            ],
+        );
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(keys)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::Append(mir::Place::Local(result), pair)],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let locals = vec![Type::List(key.element()), Type::List(value.element()), list, Type::Int];
+        let written = vec![
+            mir::Statement::Set(result, mir::Expression::List(kind.element(), Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+
+        body.tables.written("toList", 2, locals, list, written)
     }
 
     /// The local or the field that holds the `List` `expression` reads.
@@ -3896,6 +4093,7 @@ impl<'program> Front<'program, '_> {
                         | Type::List(_)
                         | Type::Table { .. }
                         | Type::Function(_)
+                        | Type::Tuple(_)
                         | Type::Mixed
                         | Type::MaybeInt
                         | Type::MaybeFloat
@@ -3950,6 +4148,12 @@ impl<'program> Front<'program, '_> {
             {
                 return self.refuse(expression, "A function value where one of another type is read");
             }
+        }
+        // A literal that lands where a tuple is read is that tuple.
+        if let Some(kind @ Type::Tuple(_)) = kind
+            && let Expression::Array(array) = expression.unparenthesized()
+        {
+            return self.tupled(body, expression, array, kind);
         }
         // An empty literal holds what the place it lands in holds.
         if let Some(Type::Table { text, counted }) = kind
@@ -4067,6 +4271,9 @@ impl<'program> Front<'program, '_> {
                     && let ClassLikeMemberSelector::Identifier(name) = &access.property
                     && let Some(value) = builtins::constant(name.value)
                 {
+                    return Ok(value);
+                }
+                if let Some(value) = self.element_named(body, access)? {
                     return Ok(value);
                 }
                 if let Some(value) = self.computed(body, expression, access)? {
@@ -4289,6 +4496,10 @@ impl<'program> Front<'program, '_> {
                     Box::new(self.branch(body, then, kind)?),
                     Box::new(self.branch(body, conditional.r#else, kind)?),
                 )
+            }
+            Expression::Array(array) if matches!(self.type_of(body, expression), Ok(Type::Tuple(_))) => {
+                let kind = self.type_of(body, expression)?;
+                self.tupled(body, expression, array, kind)?
             }
             Expression::Array(array) if self.table_of(body, expression)?.is_some() => {
                 self.table_literal(body, expression, array)?
@@ -4849,7 +5060,9 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Async | Type::Mixed => false,
+            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Tuple(_) | Type::Async | Type::Mixed => {
+                false
+            }
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
@@ -5040,6 +5253,12 @@ impl<'program> Front<'program, '_> {
                     mir::Expression::Has(table, Box::new(self.expression_as(body, held, Some(key))?), key)
                 }
                 (b"keys", Some(_), []) | (b"toList", None, []) => mir::Expression::Keys(table, key),
+                (b"toList", Some(value), []) if !value.is_maybe() => {
+                    let keys = mir::Expression::Keys(table.clone(), key);
+                    let values = mir::Expression::Values(table, value);
+                    let pairs = self.pairs(body, key, value);
+                    mir::Expression::Call(pairs, vec![keys, values])
+                }
                 // No `List` holds a `T?` yet.
                 (b"values", Some(value), [])
                     if matches!(self.type_of(body, expression), Ok(Type::List(element)) if element == value.element())
@@ -5732,7 +5951,9 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
         Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
-        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) | Concrete::Async(_) => return None,
+        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) | Concrete::Tuple(_) | Concrete::Async(_) => {
+            return None;
+        }
         Concrete::List(element) => (b'L', element),
         Concrete::Set(element) => (b'S', element),
         Concrete::Map(key, value) => {
