@@ -179,3 +179,27 @@ fn a_list_becomes_keyed_and_a_copy_keeps_what_it_held() {
     emptied.push(Mixed::Int(2));
     assert_eq!(shown(&emptied), "-5=1 0=2");
 }
+
+#[test]
+fn a_table_keeps_each_key_through_removals_and_regrowth() {
+    let mut array = Array::new();
+    let mut kept = std::collections::BTreeMap::new();
+    for step in 0..2000i64 {
+        // Keys that share their low bits end up in one chain.
+        let number = (step * 7).rem_euclid(97) * 64;
+        if step % 3 == 0 {
+            array.remove(&Key::Word(number));
+            kept.remove(&number);
+        } else {
+            array.insert(Key::Word(number), Mixed::Int(step));
+            kept.insert(number, step);
+        }
+        assert_eq!(array.len(), kept.len());
+    }
+    for number in (0..97).map(|number| number * 64) {
+        assert_eq!(array.get(&Key::Word(number)).map(|value| int(&value)), kept.get(&number).copied());
+    }
+    let copy = array.clone();
+    array.remove(&Key::Word(64));
+    assert_eq!(copy.len(), kept.len());
+}
