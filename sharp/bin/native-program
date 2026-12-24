@@ -1557,6 +1557,128 @@ maker size fancy maker maker size
 OUTPUT
 echo "The native program's inherited classes ran as expected."
 
+# A `Map` and a `List` of `Any?`: mixed literals with null, reads, writes, loops, an `Any`, and cycles through one.
+cd "$project"
+"$sharp" new console mixed-app
+cd mixed-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const holder = new Holder();
+        Map<string, Any?> local = ["id": 7, "name": "a", "none": null, "nested": ["n": 1]];
+        holder.keep(local);
+        holder.set("price", 2.5);
+        string id = "id";
+        string none = "none";
+        string gone = "gone";
+        local[id] = 8;
+        this.console.writeLine(`${holder.describe(holder.row())} ${holder.describe(local)}`);
+        List<Any?> list = [1, "b", null, true];
+        list.add(holder);
+        list[0] = "first";
+        this.console.writeLine(`${list.count()} ${holder.each(list)} ${holder.describe(holder.fresh())}`);
+        Any boxed = holder.row();
+        Any listed = list;
+        this.console.writeLine(`${boxed is string} ${listed is string} ${local.get(none) == null} ${local.get(gone) == null}`);
+        for (int i = 0; i < 1000000; i++) {
+            const linked = new Holder();
+            linked.link();
+        }
+        this.console.writeLine(`${holder.linked()}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Map<string, Any?> held = [:];
+
+    public void keep(Map<string, Any?> given)
+    {
+        this.held = given;
+    }
+
+    public void set(string key, Any? value)
+    {
+        this.held[key] = value;
+    }
+
+    public Map<string, Any?> row() => this.held;
+
+    public Map<string, Any?> fresh() => ["a": "x", "b": null];
+
+    public string describe(Map<string, Any?> row)
+    {
+        string text = "";
+        for (const [key, value] of row) {
+            text = `${text}${key}=${this.named(value)};`;
+        }
+
+        return text;
+    }
+
+    public string each(List<Any?> list)
+    {
+        string text = "";
+        for (const value of list) {
+            text = `${text}${this.named(value)};`;
+        }
+
+        return text;
+    }
+
+    public string named(Any? value)
+    {
+        if (value is string) {
+            return "string";
+        }
+        if (value is int) {
+            return "int";
+        }
+
+        return value == null ? "null" : "other";
+    }
+
+    // Holds itself through the `Map`.
+    public void link()
+    {
+        string own = "own";
+        this.held[own] = this;
+    }
+
+    public int linked() => this.held.count();
+}
+SHARP
+"$sharp" debug native "$project/mixed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "mixed.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/mixed")"
+diff - mixed.out <<'OUTPUT'
+id=int;name=string;none=null;nested=other;price=other; id=int;name=string;none=null;nested=other;
+5 string;string;null;other;other; a=string;b=null;
+false false true true
+5
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 cycles through a \`Map<string, Any?>\` held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's collections of any values held $memory MB."
+
 # An `Any` holds a value of each type, releases the one it held, and reads as null or not.
 cd "$project"
 "$sharp" new console any-app
