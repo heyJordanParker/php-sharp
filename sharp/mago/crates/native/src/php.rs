@@ -2478,10 +2478,9 @@ impl<'program> Front<'program> {
         Ok((mir::Expression::Given(symbol, returns, passed), returns))
     }
 
-    /// A file the program includes while it runs, which the interpreter runs.
     /// The call that runs text: an interpreted script shares its scope itself, and a method hands its own over.
     fn text_run(
-        &mut self,
+        &self,
         body: &Body,
         node: &Expression<'_>,
         symbol: &'static str,
@@ -2493,6 +2492,7 @@ impl<'program> Front<'program> {
         self.in_scope(body, node, symbol, arguments)
     }
 
+    /// A file the program includes while it runs, which the interpreter runs.
     fn included(
         &mut self,
         body: &mut Body,
