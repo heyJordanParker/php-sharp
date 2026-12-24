@@ -291,6 +291,10 @@ enum Instruction {
     Null {
         to: Register,
     },
+    /// Writes a `string` to the output.
+    Echo {
+        from: Register,
+    },
     NewArray {
         to: Register,
     },
@@ -584,6 +588,12 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                     value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
+                Instruction::Echo { from } => {
+                    let Mixed::String(text) = &value!(from) else {
+                        return Err(Fault::Form);
+                    };
+                    output.write_all(text).map_err(|_| Fault::Output)?;
+                }
                 Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
