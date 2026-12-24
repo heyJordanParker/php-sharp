@@ -187,3 +187,19 @@ foreach (['short' => $record, 'long' => implode(',', array_fill(0, 100, $record)
     run('pathinfo', $size, 'pathinfo($path, PATHINFO_EXTENSION)', $given, $same);
     run('is_dir', $size, 'is_dir($path)', $given, $flag);
 }
+
+$lines = static function (string $text): int {
+    $file = tmpfile();
+    fwrite($file, $text);
+    rewind($file);
+    for ($read = 0; ($line = fgets($file)) !== false; $read += strlen($line)) {
+    }
+    fclose($file);
+
+    return $read;
+};
+foreach (['short' => 1, 'long' => 100] as $size => $count) {
+    $text = str_repeat("Hello, PHP# world!\n", $count);
+    run('fgets', $size, '$lines($text)', ['lines' => $lines, 'text' => $text], static fn (): string => $text);
+}
+run('proc_open', 'short', 'proc_close(proc_open(["true"], [["pipe", "r"], ["pipe", "w"]], $pipes))');
