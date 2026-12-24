@@ -1271,6 +1271,78 @@ SHARP
 done
 echo "The native web program ended each request at its timeout."
 
+# A request that takes the process past heap-hard-limit answers 500, and neither a catch nor a finally sees it end. The
+# first program holds a list of its own objects, and the second a list of text. Each request after it starts over, as
+# the last program shows: its two requests each hold under the limit, and twice that passes it.
+mkdir -p "$project/budget/app"
+cd "$project/budget"
+printf '[workspace]\nname = "app/budget"\nversion = "0.1.0"\nnamespace = "App"\n\n[server]\nheap-hard-limit = 67108864\n' > sharp.toml
+problem='{"type":"https://tools.ietf.org/html/rfc9110#section-15.6.1","title":"An error occurred while processing your request.","status":500}'
+for case in 'Node|new Node()|40000000|500' 'string|"x"|40000000|500' 'Node|new Node()|1800000|200'; do
+  IFS='|' read -r kind item count status <<< "$case"
+  rm -f app/Node.sharp
+  if [[ $kind == Node ]]; then
+    printf 'namespace App;\n\ninternal class Node\n{\n}\n' > app/Node.sharp
+  fi
+  cat > app/Web.sharp <<SHARP
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(
+        private Console console,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        try {
+            List<$kind> items = [];
+            while (items.count() < $count) {
+                items.add($item);
+            }
+            context.response.write("held");
+        } catch (Throwable failure) {
+            this.console.writeLine("caught");
+        }
+    }
+}
+SHARP
+  "$sharp" debug native "$project/held" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+  rm -f "$project/listening"
+  mkfifo "$project/listening"
+  "$project/held" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/held.log" &
+  server=$!
+  exec 3< "$project/listening"
+  read -r -t 30 _ _ _ address <&3
+  expected="held 200"
+  if [[ $status == 500 ]]; then
+    expected="$problem 500"
+  fi
+  for _ in first second; do
+    output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$address" || true)"
+    if [[ $output != "$expected" ]]; then
+      kill "$server"
+      echo "The native web program holding $count of $item answered: $output" >&2
+      exit 1
+    fi
+  done
+  kill "$server"
+  wait "$server"
+  written="$(cat <&3)"
+  exec 3<&-
+  if [[ -n $written ]]; then
+    echo "A catch of the request past the memory budget wrote: $written" >&2
+    exit 1
+  fi
+  if [[ $status == 500 ]]; then
+    grep -q 'Allowed memory size of 67108864 bytes exhausted' "$project/held.log"
+  fi
+done
+echo "The native web program ended each request past its memory budget."
+
 # A class that extends a class: its fields, constructors, overrides, `super` and a type argument's statics.
 cd "$project"
 "$sharp" new console inherit-app

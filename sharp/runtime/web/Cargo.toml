@@ -10,7 +10,7 @@ crate-type = ["staticlib"]
 
 [dependencies]
 serde_json = "1"
-sharp-runtime = { path = ".." }
+sharp-runtime = { path = "..", features = ["budget"] }
 # Built with --cfg tokio_unstable, as sapi/http builds it, so its caller sets RUSTFLAGS.
 sharp-server = { path = "../server" }
 
