@@ -116,6 +116,40 @@ if [[ $output != *"Undefined array key $processors"$'\n'* ]]; then
 fi
 echo "The native program of a native ran as expected."
 
+# A `List`'s `contains` compares each value as `==` does.
+(cd .. && "$sharp" new console lists)
+cat > ../lists/app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const numbers = [3, 9, 4];
+        const shares = [0.5, 0.25];
+        const names = ["ada", "b3"];
+        const wanted = `b${numbers.count()}`;
+        const other = `e${numbers.count()}`;
+        this.console.writeLine(`${numbers.contains(9)} ${numbers.contains(5)}`);
+        this.console.writeLine(`${shares.contains(0.25)} ${shares.contains(1.0)}`);
+        this.console.writeLine(`${names.contains(wanted)} ${names.contains(other)}`);
+    }
+}
+SHARP
+(cd ../lists && "$sharp" debug native "$project/lists.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
+output="$("$project/lists.out")"
+if [[ $output != $'true false\ntrue false\ntrue false' ]]; then
+  echo "The native program of lists printed: $output" >&2
+  exit 1
+fi
+echo "The native program of lists ran as expected."
+
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
