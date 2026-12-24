@@ -101,6 +101,8 @@ pub struct Unsupported {
     pub construct: &'static str,
 }
 
+impl std::error::Error for Unsupported {}
+
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{} at offset {}: {} is not compiled yet.", self.file, self.offset, self.construct)
