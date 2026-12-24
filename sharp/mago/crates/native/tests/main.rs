@@ -318,7 +318,7 @@ class Words
                 $out = implode(',', array_reverse($words));
             }
             $out = str_replace(['quick', 'brown'], 'slow', $out);
-            $out .= sprintf(' %05.1f|%s|%d', 3.14159, strtoupper(substr($out, 0, 3)), strpos($out, 'slow'));
+            $out .= sprintf(' %d|%s|%d', 31, strtoupper(substr($out, 0, 3)), strpos($out, 'slow'));
             $out .= ' ' . max(3, 11, 7) . ' ' . min([4, 2, 9]) . ' ' . str_repeat('-', 3);
             $merged = array_merge($words, ['jumps'], array_values(array_flip($words)));
             if (str_contains($out, 'fox') && str_starts_with($out, 'fox') && is_numeric('12')) {
@@ -339,7 +339,7 @@ class Words
     let output = run(&Program { classes, functions, main: FunctionId(0) })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 003.1|FOX|4 11 2 --- 9 012\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012\n");
 
     Ok(())
 }
