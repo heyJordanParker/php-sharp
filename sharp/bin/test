@@ -1388,11 +1388,9 @@ if ((${#named[@]} == 0)) && [[ -z $shard || $shard_index == 1 ]]; then
   add_unit 1 "php-http's own units, sapi/http/src" "php-http's unit tests" "$root" \
     env PHP_HTTP="$build_dir/install/bin/php-http" "$build_dir/sapi/http/php-http-unit-tests"
   ready_unit "$unit"
-  # One mode at a time: the tests share the database and Redis servers the environment names.
   for ((m = 0; m < ${#modes[@]}; m++)); do
     add_unit 20 "sharp test in sharp/language-tests, ${modes[m]}" '' "$root" \
       check_language_tests "$m"
-    hold_keys "$unit" language-tests
     ready_unit "$unit"
   done
 fi
@@ -1536,11 +1534,35 @@ check_library_tests() {
   fi
 }
 
+# Where the variable $1 names a server as "connection|user|password", creates the database $3 on it over PDO's driver $2,
+# and leaves the variable naming that database.
+own_database() {
+  local variable=$1 named=${!1:-}
+  if [[ -z $named ]]; then
+    return
+  fi
+  # shellcheck disable=SC2016 # The program is PHP's, whose $ the shell must not expand.
+  named=$("$php" -r '[, $named, $driver, $name] = $argv;
+    [$connection, $user, $password] = explode("|", $named);
+    $server = new PDO("$driver:$connection", $user, $password);
+    $server->exec("DROP DATABASE IF EXISTS $name");
+    $server->exec("CREATE DATABASE $name");
+    echo preg_replace("/dbname=[^;|]*/", "dbname=$name", $named);' -- "$named" "$2" "$3")
+  export "$variable=$named"
+}
+
 # PHP#'s own tests, sharp/language-tests, a PHP# project whose tests run the sharp under test, in mode $1, on a copy of
 # the project in a folder of its own. The engine reads the mode's settings from an ini folder, which every sharp a test
 # starts inherits. A test that fails or crashes the engine fails the run, and so does a leak the debug engine reports.
 check_language_tests() {
-  local mode=$1 scratch="$TMPDIR/language-tests-$1" install words output status=0 w
+  local mode=$1 scratch="$TMPDIR/language-tests-$1" install words output status=0 w server
+  # The modes run at the same time on the same servers, so each has a Redis database and a SQL database of its own.
+  if [[ -n ${SHARP_TEST_REDIS:-} ]]; then
+    export SHARP_TEST_REDIS="$SHARP_TEST_REDIS/$((mode + 1))"
+  fi
+  for server in POSTGRES:pgsql MYSQL:mysql; do
+    own_database "SHARP_TEST_${server%:*}" "${server#*:}" "sharp_language_tests_$mode"
+  done
   rm -rf "$scratch"
   mkdir -p "$scratch/ini"
   tar -C "$root/sharp" --exclude=.sharp -cf - language-tests | tar -C "$scratch" -xf -
