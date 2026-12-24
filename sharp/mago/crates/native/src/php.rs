@@ -288,6 +288,8 @@ struct Used<'program> {
     /// What each field of the object that holds a class's static properties starts as, for that object's class.
     statics: Option<Vec<i64>>,
     properties: Vec<Rc<Field<'program>>>,
+    /// Each method it takes from a class it extends that a call by name runs.
+    inherited: Vec<(Vec<u8>, mir::FunctionId)>,
 }
 
 /// The file of what PHP itself declares.
@@ -542,7 +544,8 @@ impl<'program> Front<'program> {
                     name.extend_from_slice(b"::");
                     let cases = vec![starts.clone()];
                     let properties = Vec::new();
-                    return mir::Class { name, fields, methods, cases, exception: None, cyclic: false, properties };
+                    let (exception, cyclic, inherited) = (None, false, Vec::new());
+                    return mir::Class { name, fields, methods, cases, exception, cyclic, properties, inherited };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
                 let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
@@ -561,7 +564,9 @@ impl<'program> Front<'program> {
                 });
                 let properties = properties.collect();
 
-                mir::Class { name, fields, methods, cases, exception, cyclic, properties }
+                let inherited = used.inherited.clone();
+
+                mir::Class { name, fields, methods, cases, exception, cyclic, properties, inherited }
             })
             .collect();
 
@@ -593,7 +598,11 @@ impl<'program> Front<'program> {
                 let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
                 let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
                 if !private && !abstracted && (self.runs_text || self.named.contains(&name.to_ascii_lowercase())) {
-                    self.function_of(held, name);
+                    let function = self.function_of(held, name);
+                    let inherited = &mut self.used[place].inherited;
+                    if held != declared && !inherited.iter().any(|(_, held)| *held == function) {
+                        inherited.push((name.to_vec(), function));
+                    }
                 }
             }
         }
@@ -830,7 +839,7 @@ impl<'program> Front<'program> {
         }
         let place = self.used.len();
         // A property may hold an object of its own class.
-        self.used.push(Used { declared, properties: Vec::new(), statics: None });
+        self.used.push(Used { declared, properties: Vec::new(), statics: None, inherited: Vec::new() });
         let outer = self.enter((declared, declared));
         let properties = self.properties(declared);
         self.enter(outer);
@@ -889,7 +898,7 @@ impl<'program> Front<'program> {
         fields.sort_by_key(|(start, _)| *start == 0);
         let starts = fields.iter().map(|(start, _)| *start).take_while(|start| *start != 0).collect();
         let properties = fields.into_iter().map(|(_, field)| field).collect();
-        self.used.push(Used { declared, properties, statics: Some(starts) });
+        self.used.push(Used { declared, properties, statics: Some(starts), inherited: Vec::new() });
 
         Ok(mir::ClassId(self.used.len() - 1))
     }
