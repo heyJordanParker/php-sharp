@@ -770,6 +770,8 @@ impl Tables {
                 cyclic: false,
                 properties: Vec::new(),
                 inherited: Vec::new(),
+                parent: Vec::new(),
+                restricted: Vec::new(),
             };
             holds.push(held.clone());
             if template.kind == Kind::Struct {
@@ -884,6 +886,8 @@ impl Tables {
                     cyclic: false,
                     properties: Vec::new(),
                     inherited: Vec::new(),
+                    parent: Vec::new(),
+                    restricted: Vec::new(),
                 });
                 info.statics = Some(Statics { class, function, constructor, fields });
             }
@@ -1041,6 +1045,8 @@ impl Tables {
                 cyclic,
                 properties: Vec::new(),
                 inherited: Vec::new(),
+                parent: Vec::new(),
+                restricted: Vec::new(),
             };
             added.classes.push(class);
             added.classes.len() - 1
