@@ -370,7 +370,7 @@ fn emit<'context>(
             let value = declared::declared(context, module, &wrapper.function);
             writer(value).write(&wrapper.function)?;
             let taken = &wrapper.function.locals[..wrapper.function.parameters];
-            methods.push((wrapper, declared::called(context, module, value, taken, runtime.uncaught)?));
+            methods.push((wrapper, declared::called(context, module, value, taken)?));
         }
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
@@ -1398,6 +1398,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     /// What a runtime function that gives a value gives.
+    /// Throws here what a call by name threw, which its result has no place for.
+    fn crossed(&self) -> Result<(), Failure> {
+        let function = self.module.get_function("sharp_thrown").unwrap_or_else(|| {
+            let signature = self.context.ptr_type(AddressSpace::default()).fn_type(&[], false);
+            self.module.add_function("sharp_thrown", signature, None)
+        });
+        let thrown = self.called(function, &[])?.into_pointer_value();
+        let (raises, goes_on) = (self.block("threw"), self.block("returned"));
+        let fine = self.builder.build_is_null(thrown, "")?;
+        self.builder.build_conditional_branch(fine, goes_on, raises)?;
+        self.builder.position_at_end(raises);
+        self.raise(thrown)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
     fn called(
         &self,
         function: FunctionValue<'context>,
@@ -2347,6 +2364,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.keep(value);
                 self.statements(after)?;
                 self.kept.truncate(mark);
+                // After the text's variables are read back, what it threw goes on from here.
+                self.crossed()?;
                 value
             }
             Expression::Given(symbol, returns, arguments) => {
@@ -2555,6 +2574,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let passed = [name.into(), held.into(), count.into(), from.into()];
         let result = self.called(function, &passed)?;
         self.release(name)?;
+        self.crossed()?;
 
         Ok(result)
     }

@@ -19,6 +19,7 @@ use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
 use crate::interpret::Prepared;
@@ -188,11 +189,9 @@ unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, 
     // SAFETY: the caller gives `count` values, and one holder of each.
     let given = unsafe { taken(arguments, count) };
     let arguments = std::iter::once(object.clone()).chain(given).collect();
-    if let Err(error) = maker.prepared.call(maker.constructor, arguments, &mut Console) {
-        panic!("{error}");
-    }
+    let constructed = maker.prepared.call(maker.constructor, arguments, &mut Console);
 
-    Words::new(object)
+    ended(constructed.map(|_| Words::new(object)).map_err(Into::into))
 }
 
 /// The values a caller gives up.
@@ -220,7 +219,7 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
     let arguments = unsafe { taken(arguments, count) };
     let returned = declared.prepared.call(declared.function, arguments, &mut Console);
 
-    Words::new(returned.unwrap_or_else(|error| panic!("{error}")))
+    ended(returned.map(Words::new).map_err(Into::into))
 }
 
 /// What an `eval` in compiled PHP calls. What the text prints goes where the program's own output goes.
@@ -244,7 +243,7 @@ pub unsafe extern "C" fn sharp_eval(text: Text, scope: *mut Words, this: Words, 
     let this = unsafe { this.take() };
     let returned = run_with(scope, |scope| run_in(&text, scope, this, &class, &mut Console));
 
-    Words::new(returned.unwrap_or_else(|error| panic!("{error}")))
+    ended(returned.map(Words::new))
 }
 
 /// What an `include` in compiled PHP calls, which gives `false` for a file that is not there. It takes what `sharp_eval`
@@ -270,7 +269,7 @@ pub unsafe extern "C" fn sharp_include(
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
 
-    Words::new(included_in(&path, once, scope, this, &class).unwrap_or(Mixed::Bool(false)))
+    ended(included_in(&path, once, scope, this, &class).map(|found| Words::new(found.unwrap_or(Mixed::Bool(false)))))
 }
 
 /// What a `require` in compiled PHP calls.
@@ -294,18 +293,27 @@ pub unsafe extern "C" fn sharp_require(
     drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = included_in(&path, once, scope, this, &class);
-
-    Words::new(returned.unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))))
-}
-
-fn included_in(path: &[u8], once: bool, scope: *mut Words, this: Mixed, class: &[u8]) -> Option<Mixed> {
-    let path = Path::new(OsStr::from_bytes(path));
-    let returned = run_with(scope, |scope| {
-        included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console))
+    let returned = included_in(&path, once, scope, this, &class).map(|found| {
+        Words::new(found.unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))))
     });
 
-    returned.unwrap_or_else(|error| panic!("{error}"))
+    ended(returned)
+}
+
+fn included_in(
+    path: &[u8],
+    once: bool,
+    scope: *mut Words,
+    this: Mixed,
+    class: &[u8],
+) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
+    let path = Path::new(OsStr::from_bytes(path));
+    run_with(scope, |scope| included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console)))
+}
+
+/// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives.
+fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
+    returned.unwrap_or_else(|error| if throw::throwing() { Words::default() } else { panic!("{error}") })
 }
 
 /// Runs with the array the caller's scope holds, and puts back what it holds afterwards.
