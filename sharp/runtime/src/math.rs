@@ -50,7 +50,7 @@ pub fn min(values: &[i64]) -> Result<i64, ValueError> {
 /// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
 /// on the one before it.
 #[inline]
-fn furthest(values: &[i64], pick: fn(i64, i64) -> i64) -> Option<i64> {
+fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
     let (rows, rest) = values.as_chunks::<8>();
     let Some((first, rows)) = rows.split_first() else {
         return rest.iter().copied().reduce(pick);
