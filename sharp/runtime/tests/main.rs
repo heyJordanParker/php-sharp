@@ -5,6 +5,7 @@ mod base64;
 mod bcmath;
 mod csv;
 mod date;
+mod file;
 mod filter;
 mod format;
 mod hash;

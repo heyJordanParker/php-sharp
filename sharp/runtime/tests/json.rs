@@ -2,6 +2,7 @@ use sharp_runtime::json;
 use sharp_runtime::json::JsonError;
 use sharp_runtime::json::json_decode;
 use sharp_runtime::json::json_encode;
+use sharp_runtime::json::json_validate;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 
@@ -128,4 +129,15 @@ fn json_encode_refuses_what_php_does() {
     for (value, error) in refused {
         assert_eq!(json_encode(&value, 0, json::DEPTH), Err(error));
     }
+}
+
+#[test]
+fn json_validate_takes_what_json_decode_takes() {
+    for valid in [r#"{"a":[1,2.5,"x\n",null]}"#, "12345678901234567890", r#""\ud83d\ude00""#] {
+        assert!(json_validate(valid.as_bytes(), 512), "{valid}");
+    }
+    for invalid in ["", "{", "[1,]", r#"{"a" 1}"#, "tru", "1 2", "\"\u{1}\""] {
+        assert!(!json_validate(invalid.as_bytes(), 512), "{invalid}");
+    }
+    assert!(!json_validate(b"[[1]]", 2) && json_validate(b"[[1]]", 3));
 }
