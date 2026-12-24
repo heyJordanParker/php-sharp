@@ -1557,6 +1557,8 @@ public class Commands
             holder.hold(`text ${made}`);
             holder.hold(new Item());
             holder.hold(made);
+            holder.hold([`listed ${made}`]);
+            holder.hold([`key ${made}`: [made]]);
             holder.hold(`kept ${made}`);
             made += 1;
         }
