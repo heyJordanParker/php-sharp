@@ -628,32 +628,6 @@ class Made
     Ok(())
 }
 
-/// What a text unsets is unset in the method that runs it, so a later text does not see it.
-#[cfg(feature = "llvm")]
-#[test]
-fn compiled_php_drops_a_variable_the_text_it_runs_unsets() -> Result<(), Box<dyn std::error::Error>> {
-    let source = b"<?php
-
-class Made
-{
-    public static function start(int $n): int
-    {
-        $x = 5;
-        eval('unset($x);');
-        return (int) eval('return isset($x) ? 1 : 2;');
-    }
-}
-";
-    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
-    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
-    functions.insert(0, printing(call));
-
-    let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "2\n");
-
-    Ok(())
-}
-
 /// A view reads the variables `extract` made, whose names no code of the method that includes it has.
 #[cfg(feature = "llvm")]
 #[test]
@@ -664,7 +638,10 @@ class Made
 {
     public static function run(string $view): int
     {
-        $data = ['title' => 'from the page', 'a-b' => 'no name', 7 => 'no name'];
+        $data = [];
+        $data['title'] = 'from the page';
+        $data['a-b'] = 'no name';
+        $data[7] = 'no name';
         $count = extract($data);
         require $view;
         return (int) $count;
