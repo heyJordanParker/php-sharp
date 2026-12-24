@@ -292,15 +292,22 @@ pub fn urlencode(text: &[u8]) -> Vec<u8> {
 fn push_form(encoded: &mut Vec<u8>, text: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
+    let mut end = encoded.len();
+    encoded.resize(end + text.len() * 3, 0);
     for &byte in text {
         if UNRESERVED[usize::from(byte)] && byte != b'~' {
-            encoded.push(byte);
+            encoded[end] = byte;
+            end += 1;
         } else if byte == b' ' {
-            encoded.push(b'+');
+            encoded[end] = b'+';
+            end += 1;
         } else {
-            encoded.extend_from_slice(&[b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]]);
+            let escaped = [b'%', DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 15)]];
+            encoded[end..end + 3].copy_from_slice(&escaped);
+            end += 3;
         }
     }
+    encoded.truncate(end);
 }
 
 /// PHP's `urldecode`: [`rawurldecode`], where `+` is a space.
@@ -433,17 +440,22 @@ pub fn parse_str(text: &[u8], warn: &mut Warn<'_>) -> Array {
         };
         let mut name = urldecode(name);
         name.truncate(memchr(0, &name).unwrap_or(name.len()));
-        register(&mut variables, &name, Mixed::text(&value));
+        register(&mut variables, name, Mixed::text(&value));
     }
 
     variables
 }
 
 /// `php_register_variable_ex`: puts `value` where a name such as `a[b][]` says.
-fn register(variables: &mut Array, name: &[u8], value: Mixed) {
+fn register(variables: &mut Array, mut name: Vec<u8>, value: Mixed) {
     let spaces = name.iter().take_while(|&&byte| byte == b' ').count();
-    let given = &name[spaces..];
-    let mut name = given.to_vec();
+    name.drain(..spaces);
+    // The name as it was given, as far as a forbidden prefix reaches.
+    let mut start_of_name = [0; 9];
+    for (kept, &byte) in start_of_name.iter_mut().zip(&name) {
+        *kept = byte;
+    }
+    let given = &start_of_name[..];
     let opening = memchr(b'[', &name);
     let length = opening.unwrap_or(name.len());
     for byte in &mut name[..length] {
@@ -469,7 +481,7 @@ fn register(variables: &mut Array, name: &[u8], value: Mixed) {
         }
         at += 1;
         let start = at;
-        if name.get(at).is_some_and(u8::is_ascii_whitespace) {
+        if name.get(at).is_some_and(|&byte| byte == b' ' || (9..=13).contains(&byte)) {
             at += 1;
         }
         if name.get(at) == Some(&b']') {

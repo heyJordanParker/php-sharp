@@ -810,12 +810,12 @@ impl Stripper<'_> {
         while at < text.len() {
             let byte = text[at];
             let before = |back: usize| if at >= back { text[at - back] } else { 0 };
-            let spaced = text.get(at + 1).is_some_and(|&next| next.is_ascii_whitespace() || next == 0x0B);
+            let spaced = || text.get(at + 1).is_some_and(|&next| next.is_ascii_whitespace() || next == 0x0B);
             match state {
                 State::Text => match byte {
                     0 => {}
                     b'<' if self.quote != 0 => {}
-                    b'<' if spaced => self.kept.push(byte),
+                    b'<' if spaced() => self.kept.push(byte),
                     b'<' => {
                         last = b'<';
                         state = State::Tag;
@@ -838,7 +838,7 @@ impl Stripper<'_> {
                 State::Tag => match byte {
                     0 => {}
                     b'<' if self.quote != 0 => {}
-                    b'<' if spaced => self.hold(byte),
+                    b'<' if spaced() => self.hold(byte),
                     b'<' => self.depth += 1,
                     b'>' if self.depth > 0 => self.depth -= 1,
                     b'>' if self.quote != 0 => {}
@@ -863,7 +863,12 @@ impl Stripper<'_> {
                         self.toggle_quote(byte, at);
                         self.hold(byte);
                     }
-                    _ => self.hold(byte),
+                    _ if self.allow.is_some() => self.hold(byte),
+                    // A run of bytes that change nothing in a tag nobody keeps.
+                    _ => {
+                        let plain = |&byte: &u8| !matches!(byte, 0 | b'<' | b'>' | b'"' | b'\'' | b'!' | b'?');
+                        at += text[at + 1..].iter().take_while(|byte| plain(byte)).count();
+                    }
                 },
                 State::Code => match byte {
                     b'(' if last != b'"' && last != b'\'' => {
