@@ -47,11 +47,16 @@ use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::LocalTarget;
+use mago_syntax::cst::MatchGuard;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::NamedValue;
 use mago_syntax::cst::Operator;
+use mago_syntax::cst::Pattern;
+use mago_syntax::cst::PatternMatch;
+use mago_syntax::cst::PatternMatchArm;
+use mago_syntax::cst::PatternMatchArmBody;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::PropertyHookBody;
@@ -61,6 +66,7 @@ use mago_syntax::cst::Statement;
 use mago_syntax::cst::StringPart;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::TypeParameterList;
+use mago_syntax::cst::TypePattern;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_word::word;
@@ -90,6 +96,9 @@ pub const PROGRAM: &str = "app/Commands.sharp";
 
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
+
+/// The field of an object of an enum with data that holds which case it is, its place in the enum.
+const TAG: usize = 0;
 
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
@@ -193,6 +202,8 @@ enum Kind {
     Struct,
     /// An enum's cases are one object each, so its `==` compares the objects.
     Enum,
+    /// An enum whose cases carry data, and each of its cases. Each object holds which case it is in [`TAG`].
+    Union,
 }
 
 /// A class, a struct or an enum, which all compile to counted objects.
@@ -390,6 +401,7 @@ impl Tables {
         let mut layouts = Vec::new();
         let mut signatures = HashMap::default();
         let mut structs = Vec::new();
+        let mut equality_functions = Vec::new();
         let mut start = None;
         let mut next = 0;
         let count = instances.len();
@@ -426,7 +438,13 @@ impl Tables {
                 ));
             }
             let fields = held.iter().map(Concrete::kind).collect();
-            let cases = template.cases.iter().map(|(_, value)| value.iter().copied().collect()).collect();
+            // A case that carries data is made by its constructor, so it is no static object.
+            let made = template.kind == Kind::Union && template.methods.iter().any(|method| method.name == CONSTRUCTOR);
+            let cases = if made {
+                Vec::new()
+            } else {
+                template.cases.iter().map(|(_, value)| value.iter().copied().collect()).collect()
+            };
             let mut layout = mir::Class {
                 name: template.name.clone(),
                 fields,
@@ -463,6 +481,9 @@ impl Tables {
                     let taken = signature(method, arguments, function).ok_or_else(|| unknown(&method.name))?;
                     if method.name == CONSTRUCTOR {
                         constructor = Some(function);
+                        if let (true, [(_, Some(tag))]) = (made, template.cases.as_slice()) {
+                            equality_functions.push((function, carry(id, &template.name, *tag, &taken.parameters)));
+                        }
                     }
                     if template.file == PROGRAM.as_bytes()
                         && method.name == PROGRAM_ENTRY.as_bytes()
@@ -519,7 +540,6 @@ impl Tables {
         layouts.append(&mut statics_layouts);
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
-        let mut equality_functions = Vec::new();
         // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
         for (instance, name, types) in signatures.keys() {
             if name == EQUALITY
@@ -607,6 +627,23 @@ impl Tables {
     }
 }
 
+/// The constructor of a case that carries data: it writes the case's tag, then each field from its parameter.
+fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir::Function {
+    let object = || Box::new(mir::Expression::Local(mir::Local(0)));
+    let write =
+        |index, value| mir::Statement::Evaluate(mir::Expression::SetField(object(), class, index, Box::new(value)));
+    let mut body = vec![write(TAG, mir::Expression::Int(tag))];
+    body.extend((1..=parameters.len()).map(|index| write(index, mir::Expression::Local(mir::Local(index)))));
+
+    mir::Function {
+        name: [name, b"::", CONSTRUCTOR].concat(),
+        parameters: parameters.len() + 1,
+        locals: [&[Type::Object], parameters].concat(),
+        returns: None,
+        body,
+    }
+}
+
 /// The function that runs the call of `main`, and gives what `main` gives.
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     let body = match returns {
@@ -651,8 +688,13 @@ pub fn declare(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Res
     let front = Front { checked, codebase, used: RefCell::default() };
 
     let statements = checked.program().statements.as_slice();
-    let mut declared =
-        front.classes(statements)?.into_iter().map(|class| front.declared(class)).collect::<Result<Vec<_>, _>>()?;
+    let mut declared = Vec::new();
+    for class in front.classes(statements)? {
+        if carries_data(class) {
+            declared.extend(front.declared_cases(class)?);
+        }
+        declared.push(front.declared(class)?);
+    }
     for interface in interfaces_of(statements) {
         declared.push(front.declared_interface(interface)?);
     }
@@ -1044,9 +1086,26 @@ impl<'program> Front<'program, '_> {
             return None;
         }
         let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        if let Some((found, template)) = self.data_case(body.tables, &class, case.value) {
+            return (!template.methods.iter().any(|method| method.name == CONSTRUCTOR))
+                .then_some(mir::Expression::Case(found.id, 0));
+        }
         let class = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?;
 
         class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
+    }
+
+    /// The class and the declaration of the case `case` of the enum with data `class`, a lowercase name.
+    fn data_case<'tables>(
+        &self,
+        tables: &'tables Tables,
+        class: &[u8],
+        case: &[u8],
+    ) -> Option<(&'tables Arc<ClassInfo>, &'tables Declared)> {
+        let class = [class, b"\\", &case.to_ascii_lowercase()].concat();
+        let template = tables.templates.get(&class).filter(|template| template.kind == Kind::Union)?;
+
+        Some((tables.classes.get(&Instance { class, arguments: Vec::new() })?, template))
     }
 
     /// The call that works out the computed property `access` reads, when it reads one.
@@ -1128,6 +1187,13 @@ impl<'program> Front<'program, '_> {
             Some(hint) => return self.refuse(hint, "An enum backed by other than `int`"),
             None => {}
         }
+        let union = carries_data(class);
+        if union {
+            if class.type_parameters.is_some() || class.inheritance.is_some() {
+                return self.refuse(class.name, "A generic enum with data, or one that names an interface,");
+            }
+            fields.push((b"#tag".to_vec(), Written::Value(Type::Int)));
+        }
         let type_parameters = names_of(class.type_parameters);
         let mut constructor = DeclaredMethod {
             type_parameters: Vec::new(),
@@ -1182,6 +1248,8 @@ impl<'program> Front<'program, '_> {
                     }
                 }
                 ClassLikeMember::Method(method) => methods.push(self.declared_method(method, &type_parameters)?),
+                // Each case of an enum with data is a class of its own.
+                ClassLikeMember::EnumCase(_) if union => {}
                 ClassLikeMember::EnumCase(case) => cases.push(self.case_declared(case)?),
                 // A law is proven when the program is checked, and a constant's value stands where it is read, so neither
                 // runs code.
@@ -1219,9 +1287,71 @@ impl<'program> Front<'program, '_> {
             implements,
             exception,
             is_interface: false,
-            kind: class.kind,
+            kind: if union { Kind::Union } else { class.kind },
             cases,
         })
+    }
+
+    /// The class of each case of an enum with data: its tag, then the fields it carries. A case that carries none is
+    /// one object.
+    fn declared_cases(&self, class: Item<'program>) -> Result<Vec<Declared>, Unsupported> {
+        let mut declared = Vec::new();
+        let cases = class.members.iter().filter_map(|member| match member {
+            ClassLikeMember::EnumCase(case) => Some(case),
+            _ => None,
+        });
+        for (tag, case) in (0..).zip(cases) {
+            if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
+                return self.refuse(case, "A case of a machine");
+            }
+            let mut fields = vec![(b"#tag".to_vec(), Written::Value(Type::Int))];
+            let mut methods = Vec::new();
+            let mut cases = Vec::new();
+            let name = match &case.item {
+                EnumCaseItem::Unit(item) => {
+                    cases.push((item.name.value.to_vec(), Some(tag)));
+                    item.name.value
+                }
+                EnumCaseItem::Data(item) => {
+                    let mut parameters = Vec::new();
+                    for parameter in &item.parameter_list.parameters {
+                        let written = self.parameter(parameter, &[])?;
+                        fields.push((variable_name(parameter.variable.name), written.clone()));
+                        parameters.push(written);
+                    }
+                    cases.push((item.name.value.to_vec(), Some(tag)));
+                    methods.push(DeclaredMethod {
+                        name: CONSTRUCTOR.to_vec(),
+                        type_parameters: Vec::new(),
+                        parameters,
+                        returns: None,
+                        is_static: false,
+                        computed: false,
+                        takes_console: false,
+                    });
+                    item.name.value
+                }
+                EnumCaseItem::Backed(_) => return self.refuse(case, "A case with a value beside one with data"),
+            };
+            let full = [self.checked.names().get(class.name), b"\\", name].concat();
+            declared.push(Declared {
+                file: self.checked.file().name.to_vec(),
+                key: full.to_ascii_lowercase(),
+                name: full.split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
+                type_parameters: Vec::new(),
+                fields,
+                statics: Vec::new(),
+                static_constructor: false,
+                methods,
+                implements: Vec::new(),
+                exception: None,
+                is_interface: false,
+                kind: Kind::Union,
+                cases,
+            });
+        }
+
+        Ok(declared)
     }
 
     fn case_declared(&self, case: &EnumCase<'_>) -> Result<(Vec<u8>, Option<i64>), Unsupported> {
@@ -1918,6 +2048,7 @@ impl<'program> Front<'program, '_> {
     ) -> Result<(), Unsupported> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
+            Statement::PatternMatch(found) => self.match_statement(body, found, written)?,
             Statement::LocalDeclaration(declaration) => written.push(self.declaration(body, declaration)?),
             Statement::Expression(statement) => written.push(self.effect(body, statement.expression)?),
             Statement::Return(r#return) => {
@@ -2817,6 +2948,7 @@ impl<'program> Front<'program, '_> {
                 let index = self.expression(body, access.index)?;
                 mir::Expression::Index(Box::new(list), Box::new(index), element)
             }
+            Expression::PatternMatch(found) => self.matched(body, expression, found)?,
             Expression::Call(Call::NullSafeMethod(call)) => self.safe_call(body, expression, call.object)?,
             // A `.` after a `?.` goes on only where the chain so far is not null, as `?.` does.
             Expression::Call(Call::Method(call)) if self.chains(body, call.object) => {
@@ -2828,6 +2960,288 @@ impl<'program> Front<'program, '_> {
             }
             _ => return self.refuse(expression, "This expression"),
         })
+    }
+
+    /// The `match` as a chain: each arm tests the subject, and the first that takes it gives the value.
+    fn matched(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        found: &PatternMatch<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = self.type_of(body, expression)?;
+        let (held, value, arms, last) = self.arms(body, found)?;
+        let mut chain = None;
+        for (test, arm) in arms.into_iter().rev() {
+            body.scopes.push(HashMap::default());
+            let (test, scope) = self.tested_arm(body, held, found, &test)?;
+            body.scopes.push(scope);
+            let PatternMatchArmBody::Expression(result) = arm else {
+                return self.refuse(expression, "A block in a `match` that gives a value");
+            };
+            let result = self.expression_as(body, result, Some(kind))?;
+            body.scopes.pop();
+            body.scopes.pop();
+            chain = Some(match chain {
+                Some(rest) => mir::Expression::Conditional(Box::new(test), Box::new(result), Box::new(rest)),
+                None if last => mir::Expression::Then(Box::new(test), Box::new(result)),
+                None => return self.refuse(expression, "A `match` whose arms may all miss"),
+            });
+        }
+        let Some(chain) = chain else {
+            return self.refuse(expression, "An empty `match`");
+        };
+
+        Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(value))), Box::new(chain)))
+    }
+
+    /// The `match` that starts a statement, as a chain of `if`s.
+    fn match_statement(
+        &self,
+        body: &mut Body<'_>,
+        found: &PatternMatch<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        let (held, value, arms, last) = self.arms(body, found)?;
+        let mut chain: Option<Vec<mir::Statement>> = None;
+        for (test, arm) in arms.into_iter().rev() {
+            body.scopes.push(HashMap::default());
+            let (test, scope) = self.tested_arm(body, held, found, &test)?;
+            body.scopes.push(scope);
+            let statements = match arm {
+                PatternMatchArmBody::Expression(result) => vec![self.effect(body, result)?],
+                PatternMatchArmBody::Block(block) => self.statements(body, block.statements.as_slice())?,
+            };
+            body.scopes.pop();
+            body.scopes.pop();
+            chain = Some(match chain {
+                Some(rest) => vec![mir::Statement::If { condition: test, then: statements, otherwise: rest }],
+                None if last => [vec![mir::Statement::Evaluate(test)], statements].concat(),
+                None => return self.refuse(found.expression, "A `match` whose arms may all miss"),
+            });
+        }
+        written.push(mir::Statement::Set(held, value));
+        written.extend(chain.unwrap_or_default());
+
+        Ok(())
+    }
+
+    /// The local that holds the subject, its value, each arm's pattern with its guard and body, a default last, and
+    /// whether the last arm takes whatever reaches it.
+    #[allow(clippy::type_complexity)]
+    fn arms<'arm>(
+        &self,
+        body: &mut Body<'_>,
+        found: &'arm PatternMatch<'arm>,
+    ) -> Result<(mir::Local, mir::Expression, Vec<(Tested<'arm>, &'arm PatternMatchArmBody<'arm>)>, bool), Unsupported>
+    {
+        if self.may_be_null(body, found.expression) {
+            return self.refuse(found.expression, "A `match` on a value that may be null");
+        }
+        let value = self.expression(body, found.expression)?;
+        let held = body.temporary(self.type_of(body, found.expression)?);
+        let mut arms = Vec::new();
+        let mut default = None;
+        for arm in &found.arms {
+            match arm {
+                PatternMatchArm::Pattern(arm) => arms.push((Some((arm.pattern, arm.guard.as_ref())), &arm.body)),
+                PatternMatchArm::Default(arm) => default = Some((None, &arm.body)),
+            }
+        }
+        // With no default, the checker proved the arms of an enum's `match` cover every case, so the last one is taken
+        // when those before it are not.
+        let covered = self.class_of(body, found.expression).is_some_and(|instance| {
+            body.tables
+                .templates
+                .get(&instance.class)
+                .is_some_and(|template| matches!(template.kind, Kind::Enum | Kind::Union))
+        }) && arms.last().is_some_and(|(tested, _)| matches!(tested, Some((_, None))));
+        let last = default.is_some() || covered;
+        arms.extend(default);
+
+        Ok((held, value, arms, last))
+    }
+
+    /// The test of an arm, and the names its pattern declares, which its body reads.
+    fn tested_arm(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        found: &PatternMatch<'_>,
+        tested: &Tested<'_>,
+    ) -> Result<(mir::Expression, HashMap<Vec<u8>, mir::Local>), Unsupported> {
+        let mut test = match tested {
+            Some((pattern, _)) => self.pattern(body, held, found.expression, pattern)?,
+            None => mir::Expression::Bool(true),
+        };
+        if let Some((_, Some(guard))) = tested {
+            let condition = self.expression(body, guard.condition)?;
+            test = mir::Expression::And(Box::new(test), Box::new(condition));
+        }
+
+        Ok((test, body.scopes.pop().unwrap_or_default()))
+    }
+
+    /// Whether the subject, which `held` holds, matches `pattern`.
+    fn pattern(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        subject: &Expression<'_>,
+        pattern: &Pattern<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = body.locals[held.0];
+        Ok(match pattern {
+            Pattern::Parenthesized(inner) => self.pattern(body, held, subject, inner.pattern)?,
+            Pattern::Not(not) => {
+                let test = self.pattern(body, held, subject, not.pattern)?;
+                mir::Expression::Unary(mir::Unary::Not, Box::new(test))
+            }
+            Pattern::Binary(binary) => {
+                let left = Box::new(self.pattern(body, held, subject, binary.left)?);
+                let right = Box::new(self.pattern(body, held, subject, binary.right)?);
+                if binary.operator.value.eq_ignore_ascii_case(b"and") {
+                    mir::Expression::And(left, right)
+                } else {
+                    mir::Expression::Or(left, right)
+                }
+            }
+            Pattern::Value(Expression::Access(Access::Property(access))) if self.case_named(body, access).is_some() => {
+                let Some((class, tag)) = self.case_named(body, access) else {
+                    return self.refuse(subject, "This case");
+                };
+                is_case(held, class, tag)
+            }
+            Pattern::Value(value) => {
+                let value = self.compared(body, value, kind)?;
+                mir::Expression::Binary(
+                    mir::Binary::Equal,
+                    kind,
+                    Box::new(mir::Expression::Local(held)),
+                    Box::new(value),
+                )
+            }
+            Pattern::Comparison(comparison) => {
+                let Some(operator) = operator_of(comparison.operator) else {
+                    return self.refuse(subject, "This comparison");
+                };
+                if !matches!(kind, Type::Int | Type::Float) {
+                    return self.refuse(subject, "A comparison pattern of other than a number");
+                }
+                let value = self.compared(body, comparison.value, kind)?;
+                mir::Expression::Binary(operator, kind, Box::new(mir::Expression::Local(held)), Box::new(value))
+            }
+            // `Enum.Case(…)` tests the case, then each field it carries.
+            Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable: None }) => {
+                let key = self.checked.names().get(name).to_ascii_lowercase();
+                let case = body
+                    .tables
+                    .templates
+                    .get(&key)
+                    .filter(|template| template.kind == Kind::Union)
+                    .zip(body.tables.classes.get(&Instance { class: key, arguments: Vec::new() }));
+                let Some((template, class)) = case else {
+                    return self.refuse(subject, "A pattern of a type that is no case of an enum with data");
+                };
+                let Some((_, Some(tag))) = template.cases.first() else {
+                    return self.refuse(subject, "A pattern of a whole enum");
+                };
+                let mut test = is_case(held, class.id, *tag);
+                let patterns = fields.iter().flat_map(|fields| fields.fields.iter());
+                for (index, (pattern, (_, written))) in (1..).zip(patterns.zip(template.fields.iter().skip(1))) {
+                    let Some(field) = written.with(&[]) else {
+                        return self.refuse(subject, "A case's field of this type");
+                    };
+                    let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class.id, index);
+                    let matched = self.field_pattern(body, subject, read, &field, pattern)?;
+                    test = mir::Expression::And(Box::new(test), Box::new(matched));
+                }
+
+                test
+            }
+            _ => return self.refuse(subject, "This pattern"),
+        })
+    }
+
+    /// Whether a case's field, which `read` gives, matches `pattern`.
+    fn field_pattern(
+        &self,
+        body: &mut Body<'_>,
+        subject: &Expression<'_>,
+        read: mir::Expression,
+        field: &Concrete,
+        pattern: &Pattern<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = field.kind();
+        Ok(match pattern {
+            Pattern::Type(TypePattern {
+                hint: Hint::Identifier(name),
+                fields: None,
+                properties: None,
+                variable: None,
+            }) if name.value() == b"_" => mir::Expression::Bool(true),
+            // A field's own type takes every value of it, so it only names the value.
+            Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) => {
+                let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+                if self.written(hint, &scope)?.with(body.arguments).as_ref() != Some(field) {
+                    return self.refuse(subject, "A type test of a case's field");
+                }
+                match variable {
+                    Some(variable) => {
+                        let local = body.declare(variable.value, kind);
+                        let named = mir::Expression::Assign(local, Box::new(read));
+                        mir::Expression::Then(Box::new(named), Box::new(mir::Expression::Bool(true)))
+                    }
+                    None => mir::Expression::Bool(true),
+                }
+            }
+            Pattern::Value(value) => {
+                let value = self.compared(body, value, kind)?;
+                mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read), Box::new(value))
+            }
+            _ => return self.refuse(subject, "This pattern of a case's field"),
+        })
+    }
+
+    /// The value a pattern compares the matched value of the type with.
+    fn compared(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'_>,
+        kind: Type,
+    ) -> Result<mir::Expression, Unsupported> {
+        // An enum's case is one object, which is what `==` compares unless the enum declares its own.
+        let case = match value {
+            Expression::Access(Access::Property(access)) => self.case(body, access).is_some(),
+            _ => false,
+        };
+        let comparable = match kind {
+            Type::Int | Type::Float | Type::Bool | Type::Text => true,
+            Type::Object => case && !self.has_equality(body, value),
+            _ => false,
+        };
+        if !comparable {
+            return self.refuse(value, "A pattern of this value");
+        }
+
+        self.expression_as(body, value, Some(kind))
+    }
+
+    /// The class and tag of the case of an enum with data that `access` names, when it names one.
+    fn case_named(&self, body: &Body<'_>, access: &PropertyAccess<'_>) -> Option<(mir::ClassId, i64)> {
+        let (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case)) =
+            (access.object, &access.property)
+        else {
+            return None;
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return None;
+        }
+        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        let (class, template) = self.data_case(body.tables, &class, case.value)?;
+        let (_, tag) = template.cases.first()?;
+
+        Some((class.id, (*tag)?))
     }
 
     /// A new `Map` or `Set` of the literal's entries.
@@ -3081,6 +3495,24 @@ impl<'program> Front<'program, '_> {
         };
         let tables = body.tables;
         let safely = receiver.is_some();
+        // `Enum.Case(…)` makes an object of the case's class.
+        if let Some(Expression::ConstantAccess(class)) = object
+            && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
+        {
+            let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+            if let Some((case, _)) = self.data_case(tables, &class, name.value) {
+                let instance = Instance {
+                    class: [class.as_slice(), b"\\", &name.value.to_ascii_lowercase()].concat(),
+                    arguments: Vec::new(),
+                };
+                let Some(constructor) = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new()) else {
+                    return self.refuse(expression, "This case");
+                };
+                let values = self.arguments(body, expression, arguments, &constructor.parameters)?;
+
+                return Ok(mir::Expression::New(case.id, constructor.id, values));
+            }
+        }
         if let Some(object) = object
             && let Some((key, value)) = self.table_of(body, object)?
         {
@@ -3420,6 +3852,25 @@ fn cannot_throw(value: &Expression<'_>) -> bool {
         }),
         _ => false,
     }
+}
+
+/// An arm's pattern and guard, or none for the default.
+type Tested<'arm> = Option<(&'arm Pattern<'arm>, Option<&'arm MatchGuard<'arm>>)>;
+
+/// Whether the object of an enum with data that `held` holds is the case with the tag. Every case's class holds its
+/// tag in the same place.
+fn is_case(held: mir::Local, class: mir::ClassId, tag: i64) -> mir::Expression {
+    let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, TAG);
+
+    mir::Expression::Binary(mir::Binary::Equal, Type::Int, Box::new(read), Box::new(mir::Expression::Int(tag)))
+}
+
+/// Whether a case of the enum `class` carries data.
+fn carries_data(class: Item<'_>) -> bool {
+    class
+        .members
+        .iter()
+        .any(|member| matches!(member, ClassLikeMember::EnumCase(case) if matches!(case.item, EnumCaseItem::Data(_))))
 }
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
