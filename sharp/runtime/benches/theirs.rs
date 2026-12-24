@@ -296,6 +296,84 @@ fn main() {
         answered!("trim", size, |v| v.to_vec(), trim(black_box(data)));
         answered!("rtrim", size, |v| v.to_vec(), rtrim(black_box(data)));
     }
+    for (size, data) in [("short", SHORT), ("long", long.as_slice())] {
+        let string = std::str::from_utf8(data).expect("the input is ASCII");
+        answered!("ltrim", size, |v| v.to_vec(), black_box(data).trim_ascii_start());
+        answered!("str_repeat", size, |v| v, black_box(data).repeat(4));
+        answered!("strcasecmp", size, |v| text(v as i8), {
+            let lowered = |data: &[u8]| black_box(data).to_ascii_lowercase();
+            lowered(data).cmp(&lowered(data))
+        });
+        answered!("strncmp", size, |v| text(v as i8), black_box(data).cmp(black_box(data)));
+        answered!(
+            "strspn",
+            size,
+            |v| text(v),
+            black_box(data).iter().take_while(|byte| b"Hello, PHP# wrd!".contains(byte)).count()
+        );
+        answered!("strcspn", size, |v| text(v), memchr::memchr2(b'\n', b'\r', black_box(data)).unwrap_or(data.len()));
+        answered!(
+            "stripos",
+            size,
+            |v| text(v.unwrap()),
+            memchr::memmem::find(&black_box(data).to_ascii_lowercase(), b"world")
+        );
+        answered!(
+            "strstr",
+            size,
+            |v| v.unwrap().to_vec(),
+            memchr::memmem::find(black_box(data), b"world").map(|at| &data[at..])
+        );
+        answered!("strtoupper", size, |v| v, black_box(data).to_ascii_uppercase());
+        answered!("substr_count", size, |v| text(v), memchr::memmem::find_iter(black_box(data), b"lo").count());
+        answered!("substr_replace", size, |v| v.into_bytes(), {
+            let mut replaced = black_box(string).to_owned();
+            replaced.replace_range(0..1, "J");
+            replaced
+        });
+        answered!("ucfirst", size, |v| v, {
+            let mut raised = black_box(data).to_vec();
+            raised[0].make_ascii_uppercase();
+            raised
+        });
+        answered!("ucwords", size, |v| v, {
+            let mut raised = black_box(data).to_vec();
+            let mut starts = true;
+            for byte in &mut raised {
+                if starts {
+                    byte.make_ascii_uppercase();
+                }
+                starts = byte.is_ascii_whitespace();
+            }
+            raised
+        });
+        answered!("preg_quote", size, |v| v, {
+            let mut quoted = Vec::with_capacity(data.len());
+            for &byte in black_box(data) {
+                if b".\\+*?[^]$(){}=!><|:-#".contains(&byte) {
+                    quoted.push(b'\\');
+                }
+                quoted.push(byte);
+            }
+            quoted
+        });
+    }
+    for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
+        answered!("basename", size, |v| v.unwrap(), {
+            Path::new(black_box(path)).file_name().map(|name| name.as_encoded_bytes().to_vec())
+        });
+        answered!("dirname", size, |v| v.unwrap(), {
+            Path::new(black_box(path)).parent().map(|folder| folder.as_os_str().as_encoded_bytes().to_vec())
+        });
+    }
+    for (size, one, two) in [("short", "8.5.1", "8.4.0"), ("long", "10.20.30.40-alpha1", "10.20.30.40-beta2")] {
+        answered!("version_compare", size, |v| text(v as i8), {
+            let parts = |version: &str| {
+                version.split(['.', '-']).map(|part| (part.parse::<u64>().ok(), part.to_owned())).collect::<Vec<_>>()
+            };
+            parts(black_box(one)).cmp(&parts(black_box(two)))
+        });
+    }
     for (size, list) in [("short", &[b"a".as_slice(), b"b", b"c"][..]), ("long", pieces.as_slice())] {
         answered!("implode", size, |v| v, black_box(list).join(&b','));
     }
