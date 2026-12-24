@@ -2346,7 +2346,10 @@ impl<'program> Front<'program> {
             let cases = (0..self.cases_of(class).len())
                 .map(|index| boxed(Type::Object, mir::Expression::Case(id, index)))
                 .collect();
-            return Ok((mir::Expression::ArrayOf(cases), Some((Type::Array, None))));
+            return Ok((
+                mir::Expression::ArrayOf(cases.into_iter().map(mir::Item::Next).collect()),
+                Some((Type::Array, None)),
+            ));
         }
         let Some((mut held, mut method)) = self.method_of(class, name.value) else {
             return self.refuse(expression, "A call of a method the class does not declare");
@@ -2554,7 +2557,7 @@ impl<'program> Front<'program> {
                 .iter()
                 .map(|argument| self.value_of(body, argument, Type::Mixed))
                 .collect::<Result<_, _>>()?;
-            passed.push(mir::Expression::ArrayOf(rest));
+            passed.push(mir::Expression::ArrayOf(rest.into_iter().map(mir::Item::Next).collect()));
             return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
         let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
@@ -2614,14 +2617,23 @@ impl<'program> Front<'program> {
         node: &Expression<'_>,
         elements: impl Iterator<Item = &'argument ArrayElement<'argument>>,
     ) -> Result<Value, Unsupported> {
-        let values = elements
-            .map(|element| match element {
-                ArrayElement::Value(element) => self.value_of(body, element.value, Type::Mixed),
-                _ => self.refuse(node, "An array written with keys or spreads"),
+        let items = elements
+            .map(|element| {
+                Ok(match element {
+                    ArrayElement::Value(element) => mir::Item::Next(self.value_of(body, element.value, Type::Mixed)?),
+                    ArrayElement::KeyValue(element) => {
+                        let key = self.value_of(body, element.key, Type::Mixed)?;
+                        mir::Item::At(key, self.value_of(body, element.value, Type::Mixed)?)
+                    }
+                    ArrayElement::Variadic(element) => {
+                        mir::Item::Spread(self.value_of(body, element.value, Type::Mixed)?)
+                    }
+                    ArrayElement::Missing(_) => return self.refuse(node, "An array with a place left empty"),
+                })
             })
             .collect::<Result<_, _>>()?;
 
-        Ok((mir::Expression::ArrayOf(values), Type::Array))
+        Ok((mir::Expression::ArrayOf(items), Type::Array))
     }
 
     fn cast(&mut self, body: &mut Body, operand: &Expression<'_>, kind: Type) -> Result<Value, Unsupported> {

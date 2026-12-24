@@ -192,7 +192,7 @@ impl Front<'_> {
         before.push(mir::Statement::Set(given, written));
         let held = boxed(Type::Array, mir::Expression::Local(scope.held));
         let new = boxed(Type::Array, mir::Expression::Local(given));
-        let merged = vec![mir::Expression::ArrayOf(vec![held, new])];
+        let merged = vec![mir::Expression::ArrayOf(vec![mir::Item::Next(held), mir::Item::Next(new)])];
         before.push(mir::Statement::Set(scope.held, mir::Expression::Given("sharp_array_merge", Type::Array, merged)));
         let count = mir::Expression::ArrayCount(Box::new(mir::Expression::Local(given)));
 
