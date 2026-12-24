@@ -3,7 +3,7 @@
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_void;
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 
 use memchr::memchr;
 
@@ -20,18 +20,16 @@ unsafe extern "C" {
 ///
 /// Returns PHP's `ValueError` for a text holding a NUL byte.
 pub fn inet_pton(text: &[u8]) -> Result<Option<Vec<u8>>, ValueError> {
-    // An address Rust reads, every C library reads as the same bytes, and Rust reads it sooner.
+    // An IPv4 address Rust reads, every C library reads as the same bytes, and Rust reads it sooner. An IPv6 one the C
+    // library reads sooner.
     let ascii = if text.is_ascii() {
         // SAFETY: ASCII is UTF-8, and an address is ASCII.
         unsafe { std::str::from_utf8_unchecked(text) }
     } else {
         ""
     };
-    if let Ok(read) = ascii.parse::<IpAddr>() {
-        return Ok(Some(match read {
-            IpAddr::V4(read) => read.octets().to_vec(),
-            IpAddr::V6(read) => read.octets().to_vec(),
-        }));
+    if let Ok(read) = ascii.parse::<Ipv4Addr>() {
+        return Ok(Some(read.octets().to_vec()));
     }
     if memchr(0, text).is_some() {
         return Err(ValueError("inet_pton(): Argument #1 ($ip) must not contain any null bytes"));

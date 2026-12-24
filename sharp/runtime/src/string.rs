@@ -1,6 +1,7 @@
 //! ext/standard/string.c and crc32.c.
 
 use std::borrow::Cow;
+use std::mem::MaybeUninit;
 
 use memchr::memchr;
 use memchr::memchr_iter;
@@ -347,12 +348,47 @@ fn replaced(
 /// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
 #[must_use]
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let pairs = from.len().min(to.len());
+    let (from, to) = (&from[..pairs], &to[..pairs]);
+    if pairs <= COMPARED_PAIRS && text.len() >= 64 {
+        return strtr_compared(text, from, to);
+    }
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
     for (&from, &to) in from.iter().zip(to) {
         table[usize::from(from)] = to;
     }
 
     text.iter().map(|&byte| table[usize::from(byte)]).collect()
+}
+
+/// The most pairs `strtr` compares with each byte, past which its table is faster.
+const COMPARED_PAIRS: usize = 8;
+
+/// `strtr` of a few pairs, which compares 16 bytes at a time with each. The compiler does that in vectors on every
+/// processor, where a table takes one byte at a time.
+#[inline(never)]
+fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let changed_byte =
+        |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
+    let mut changed = Vec::with_capacity(text.len());
+    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<16>();
+    let (blocks, rest) = text.as_chunks::<16>();
+    for (written, block) in written.iter_mut().zip(blocks) {
+        let mut bytes = *block;
+        for (&from, &to) in from.iter().zip(to) {
+            for (byte, &read) in bytes.iter_mut().zip(block) {
+                *byte = if read == from { to } else { *byte };
+            }
+        }
+        *written = bytes.map(MaybeUninit::new);
+    }
+    for (written, &byte) in tail.iter_mut().zip(rest) {
+        written.write(changed_byte(byte));
+    }
+    // SAFETY: the two loops wrote each of the first `text.len()` bytes.
+    unsafe { changed.set_len(text.len()) };
+
+    changed
 }
 
 /// PHP's `addcslashes`: a backslash before each byte of `characters`, which [`rtrim`] reads the same way. A byte that
