@@ -895,6 +895,8 @@ fn release(value: Slot) {
 /// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
 struct Fields {
     class: u32,
+    /// What the table of names knows the class by.
+    declared: u32,
     values: Vec<Cell<Slot>>,
 }
 
@@ -923,12 +925,12 @@ impl Drop for Fields {
 }
 
 impl Reference {
-    /// A new object of the class, whose fields are null.
+    /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
-    pub fn instance(class: u32, fields: usize) -> Self {
+    pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
         let header = Header { holders: Cell::new(1), table: &FIELDS };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
-        let object = Object { header, body: Fields { class, values } };
+        let object = Object { header, body: Fields { class, declared, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -942,6 +944,12 @@ impl Reference {
     #[must_use]
     pub fn class(&self) -> Option<u32> {
         self.fields().map(|fields| fields.class)
+    }
+
+    /// What the table of names knows the class of an object `instance` made by.
+    #[must_use]
+    pub fn declared(&self) -> Option<u32> {
+        self.fields().map(|fields| fields.declared)
     }
 
     /// The field of an object `instance` made.
