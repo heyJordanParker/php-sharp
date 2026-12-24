@@ -58,7 +58,7 @@ pub extern "C" fn sharp_is_type(word: u64, tag: u64, mask: i64) -> bool {
         Mixed::Int(_) => 4,
         Mixed::Float(_) => 8,
         Mixed::String(_) => 16,
-        Mixed::Array(_) => 32,
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => 32,
         Mixed::Object(_) => 64,
         Mixed::Resource(_) => 0,
     };
