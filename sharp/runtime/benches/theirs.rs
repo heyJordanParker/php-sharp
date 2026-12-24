@@ -654,6 +654,9 @@ fn main() {
         case("mb_scrub", size, None, || String::from_utf8_lossy(black_box(text.as_bytes())).into_owned());
         case("mb_ord", size, None, || black_box("世").chars().next());
         case("mb_chr", size, None, || char::from_u32(black_box(0x4E16)).map(String::from));
+        case("mb_convert_encoding", size, None, || {
+            black_box(&text).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()
+        });
     }
     for (size, count) in [("short", 3i64), ("long", 1000)] {
         let array: IndexMap<i64, i64> = (0..count).map(|n| (n, n)).collect();
