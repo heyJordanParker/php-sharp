@@ -233,3 +233,26 @@ greet('you');
 
     Ok(())
 }
+
+#[test]
+fn an_eval_writes_arrays_and_returns_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$list[] = 'a';
+$list[] = 'b';
+$list['c'] = 3;
+if (count($list) > 2) {
+    $last = $list['c'];
+}
+foreach ($list as $key => $value) {
+    echo $key, '=', $value, ';';
+}
+return $last * 2;
+";
+    let mut output = Vec::new();
+    let returned = mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "0=a;1=b;c=3;");
+    assert!(matches!(returned, sharp_runtime::mixed::Mixed::Int(6)));
+
+    Ok(())
+}
