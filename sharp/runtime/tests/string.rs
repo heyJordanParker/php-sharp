@@ -170,5 +170,8 @@ fn str_replace_strtr_and_addcslashes_rewrite_bytes() {
     assert_eq!(str_replace(&[b"a", b""], &[], b"banana"), b"bnn");
     assert_eq!(strtr(b"a+b/c", b"+/", b"-_"), b"a-b_c");
     assert_eq!(strtr(b"abc", b"abc", b"x"), b"xbc");
+    // A byte changes once, by the last pair that names it, in a text longer than one vector and with many pairs too.
+    assert_eq!(strtr(b"abab-abab-abab-abab-ab", b"abaa", b"bacz"), b"zaza-zaza-zaza-zaza-za");
+    assert_eq!(strtr(b"abcdefghij-abcdefghij", b"abcdefghij", b"bcdefghija"), b"bcdefghija-bcdefghija");
     assert_eq!(addcslashes(b"50%_\\a\n\x01", b"%_\\\n\x01", &mut |_| {}), b"50\\%\\_\\\\a\\n\\001");
 }

@@ -35,7 +35,7 @@ pub fn is_finite(value: f64) -> bool {
 ///
 /// Returns PHP's `ValueError` for an empty array.
 pub fn max(values: &[i64]) -> Result<i64, ValueError> {
-    values.iter().copied().max().ok_or(ValueError("max(): Argument #1 ($value) must contain at least one element"))
+    furthest(values, i64::max).ok_or(ValueError("max(): Argument #1 ($value) must contain at least one element"))
 }
 
 /// PHP's `min` of an array of ints.
@@ -44,5 +44,23 @@ pub fn max(values: &[i64]) -> Result<i64, ValueError> {
 ///
 /// Returns PHP's `ValueError` for an empty array.
 pub fn min(values: &[i64]) -> Result<i64, ValueError> {
-    values.iter().copied().min().ok_or(ValueError("min(): Argument #1 ($value) must contain at least one element"))
+    furthest(values, i64::min).ok_or(ValueError("min(): Argument #1 ($value) must contain at least one element"))
+}
+
+/// The one of `values` that `pick` keeps over every other. It keeps eight answers side by side, so no comparison waits
+/// on the one before it.
+#[inline]
+fn furthest(values: &[i64], pick: fn(i64, i64) -> i64) -> Option<i64> {
+    let (rows, rest) = values.as_chunks::<8>();
+    let Some((first, rows)) = rows.split_first() else {
+        return rest.iter().copied().reduce(pick);
+    };
+    let mut kept = *first;
+    for row in rows {
+        for (kept, &value) in kept.iter_mut().zip(row) {
+            *kept = pick(*kept, value);
+        }
+    }
+
+    kept.into_iter().chain(rest.iter().copied()).reduce(pick)
 }
