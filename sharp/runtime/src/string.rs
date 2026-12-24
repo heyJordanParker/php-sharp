@@ -827,10 +827,7 @@ impl Stripper<'_> {
                     b'>' if self.quote != 0 => {}
                     _ => {
                         // A run of plain text is copied whole.
-                        let run = text[at + 1..]
-                            .iter()
-                            .position(|&byte| matches!(byte, 0 | b'<' | b'>'))
-                            .unwrap_or(text.len() - at - 1);
+                        let run = memchr3(0, b'<', b'>', &text[at + 1..]).unwrap_or(text.len() - at - 1);
                         self.kept.extend_from_slice(&text[at..=at + run]);
                         at += run;
                     }
@@ -866,7 +863,7 @@ impl Stripper<'_> {
                     _ if self.allow.is_some() => self.hold(byte),
                     // A run of bytes that change nothing in a tag nobody keeps.
                     _ => {
-                        let plain = |&byte: &u8| !matches!(byte, 0 | b'<' | b'>' | b'"' | b'\'' | b'!' | b'?');
+                        let plain = |&byte: &u8| !matches!(byte, 0 | b'<' | b'>' | b'"' | b'\'');
                         at += text[at + 1..].iter().take_while(|byte| plain(byte)).count();
                     }
                 },
