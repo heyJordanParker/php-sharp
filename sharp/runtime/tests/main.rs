@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+mod any;
 mod array;
 mod base64;
 mod bcmath;
