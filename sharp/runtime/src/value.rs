@@ -12,8 +12,9 @@ use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr::NonNull;
-
-use hashbrown::HashTable;
+use std::sync::LazyLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use crate::cycles::Each;
 use crate::cycles::Visit;
@@ -43,7 +44,7 @@ impl Table {
 }
 
 /// What an object holds after its header.
-trait Body: 'static {
+pub(crate) trait Body: 'static {
     const VISIT: Option<Visit> = None;
 }
 
@@ -72,7 +73,7 @@ impl<T: Body> Object<T> {
 pub struct Reference(NonNull<Header>);
 
 impl Reference {
-    fn new<T>(body: T) -> Self
+    pub(crate) fn new<T>(body: T) -> Self
     where
         T: Body,
     {
@@ -102,9 +103,31 @@ impl Reference {
     /// # Safety
     ///
     /// The object starts its body with a `T`.
-    unsafe fn body<T>(&self) -> &T {
+    pub(crate) unsafe fn body<T>(&self) -> &T {
         // SAFETY: the caller's contract above, and the object lives while `self` holds it.
         unsafe { &self.0.cast::<Object<T>>().as_ref().body }
+    }
+
+    /// What follows the header, to write: an object with other holders becomes a copy first.
+    ///
+    /// # Safety
+    ///
+    /// The object starts its body with a `T`.
+    pub(crate) unsafe fn own<T>(&mut self) -> &mut T
+    where
+        T: Body + Clone,
+    {
+        if self.holders() > 1 {
+            // SAFETY: the caller's contract above.
+            *self = Self::new(unsafe { self.body::<T>() }.clone());
+        }
+        // SAFETY: the caller's contract above, and no other holder reads the object.
+        unsafe { &mut self.0.cast::<Object<T>>().as_mut().body }
+    }
+
+    /// Whether both are holders of one object.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.0 == other.0
     }
 }
 
@@ -130,6 +153,60 @@ impl Drop for Reference {
     }
 }
 
+/// What hashes a `string` key, seeded once for the process.
+static TEXT_HASHER: LazyLock<foldhash::fast::RandomState> = LazyLock::new(foldhash::fast::RandomState::default);
+
+const UTF8_VALID: u64 = 1 << 55;
+const UTF8_INVALID: u64 = 1 << 56;
+const UTF8_CHECKED: u64 = UTF8_VALID | UTF8_INVALID;
+
+pub trait Chars {
+    fn chars_bytes(&self) -> &[u8];
+
+    fn utf8(&self) -> Option<&str> {
+        std::str::from_utf8(self.chars_bytes()).ok()
+    }
+}
+
+impl Chars for [u8] {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl<const N: usize> Chars for [u8; N] {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Chars for Vec<u8> {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+impl Chars for Text {
+    fn chars_bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn utf8(&self) -> Option<&str> {
+        let kept = &self.bytes().hash;
+        match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
+            // SAFETY: the mark is set below, on these bytes, which never change.
+            UTF8_VALID => Some(unsafe { std::str::from_utf8_unchecked(self) }),
+            UTF8_INVALID => None,
+            _ => {
+                let checked = std::str::from_utf8(self).ok();
+                kept.fetch_or(if checked.is_some() { UTF8_VALID } else { UTF8_INVALID }, Ordering::Relaxed);
+
+                checked
+            }
+        }
+    }
+}
+
 /// A `string`: bytes in a buffer of its own, or a view into another's.
 #[repr(transparent)]
 #[derive(Clone, Debug)]
@@ -142,6 +219,9 @@ struct Bytes {
     length: usize,
     /// The text whose buffer this one views, and none for a text that owns its buffer.
     of: Option<Text>,
+    /// The hash the bytes have as a key, or 0 until one is asked for, as PHP's `zend_string` keeps it. Two of its bits
+    /// say whether the bytes are UTF-8, once that was asked.
+    hash: AtomicU64,
 }
 
 impl Body for Bytes {}
@@ -162,7 +242,7 @@ impl Text {
         let buffer = Box::leak(bytes.into_boxed_slice());
         let length = buffer.len();
 
-        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None }))
+        Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -175,7 +255,23 @@ impl Text {
         let part = &self[range];
         let of = self.bytes().of.clone().unwrap_or_else(|| self.clone());
 
-        Self(Reference::new(Bytes { start: NonNull::from(part).cast(), length: part.len(), of: Some(of) }))
+        let start = NonNull::from(part).cast();
+
+        Self(Reference::new(Bytes { start, length: part.len(), of: Some(of), hash: AtomicU64::new(0) }))
+    }
+
+    /// The hash of the bytes as a key, worked out once for each text.
+    #[inline]
+    fn key_hash(&self) -> u64 {
+        let kept = &self.bytes().hash;
+        let hash = kept.load(Ordering::Relaxed) & !UTF8_CHECKED;
+        if hash != 0 {
+            return hash;
+        }
+        let hash = TEXT_HASHER.hash_one(&**self) & !UTF8_CHECKED;
+        kept.fetch_or(hash, Ordering::Relaxed);
+
+        hash
     }
 
     /// How many hold the text.
@@ -457,8 +553,22 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => **left == **right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0 || **left == **right,
             _ => false,
+        }
+    }
+}
+
+impl Eq for Key {}
+
+impl std::hash::Hash for Key {
+    fn hash<H>(&self, state: &mut H)
+    where
+        H: std::hash::Hasher,
+    {
+        match self {
+            Key::Word(word) => word.hash(state),
+            Key::Text(text) => (**text).hash(state),
         }
     }
 }
@@ -467,25 +577,34 @@ impl PartialEq for Key {
 /// is there.
 pub type Slot = [u64; 2];
 
-/// One entry of a `Map`, or one element of a `Set`, whose slot is unused.
-#[derive(Debug)]
+/// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
+#[derive(Debug, Clone)]
 struct Entry {
+    /// An int key itself, or the hash of a `string` key.
     hash: u64,
     key: Key,
     value: Slot,
+    /// The entry after this one in its chain, or [`END`].
+    next: u32,
 }
 
-/// A `Map` or a `Set`: PHP's ordered hash table, which keeps its entries in the order they were added, and leaves a gap
-/// where one was removed until the gaps are half of them.
+/// The place that ends a chain.
+const END: u32 = u32::MAX;
+
+/// The fewest entries a table that has one makes room for, as zend_hash.c's `HT_MIN_SIZE`.
+const LEAST: usize = 8;
+
+/// A `Map` or a `Set`: PHP's ordered hash table, laid out as Zend/zend_hash.c lays its own. It keeps its entries in the
+/// order they were added, and leaves a gap where one was removed until it makes room again.
 #[derive(Debug)]
 #[repr(C)]
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
     listed: Vec<Option<Entry>>,
-    /// Where each key's entry is in `entries`.
-    places: HashTable<usize>,
-    hasher: foldhash::fast::RandomState,
+    /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
+    /// and none until the first entry.
+    heads: Vec<u32>,
     /// Whether each value is a counted object, or the null of a `T?` of one.
     counted: bool,
     /// Whether each slot holds a PHP value of any type, whose own tag says whether it is counted.
@@ -495,22 +614,37 @@ struct Entries {
 }
 
 impl Entries {
-    fn hash(&self, key: &Key) -> u64 {
+    #[inline]
+    fn hash(key: &Key) -> u64 {
         match key {
-            Key::Word(word) => self.hasher.hash_one(word),
-            Key::Text(text) => self.hasher.hash_one(&**text),
+            Key::Word(word) => word.cast_unsigned(),
+            Key::Text(text) => text.key_hash(),
         }
     }
 
-    fn place(&self, hash: u64, key: &Key) -> Option<usize> {
-        let held = |&place: &usize| self.listed[place].as_ref().is_some_and(|entry| entry.key == *key);
+    /// The chain a hash is in, when the table has any.
+    #[inline]
+    fn chain(&self, hash: u64) -> usize {
+        hash as usize & self.heads.len().wrapping_sub(1)
+    }
 
-        self.places.find(hash, held).copied()
+    #[inline]
+    fn place(&self, hash: u64, key: &Key) -> Option<usize> {
+        let mut place = *self.heads.get(self.chain(hash))?;
+        while place != END {
+            let entry = self.listed[place as usize].as_ref()?;
+            if entry.hash == hash && entry.key == *key {
+                return Some(place as usize);
+            }
+            place = entry.next;
+        }
+
+        None
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new. The table takes the key and the value.
     fn put(&mut self, key: Key, value: Slot) -> bool {
-        let hash = self.hash(&key);
+        let hash = Self::hash(&key);
         if let Some(place) = self.place(hash, &key) {
             if let Some(entry) = &mut self.listed[place] {
                 let held = std::mem::replace(&mut entry.value, value);
@@ -524,42 +658,76 @@ impl Entries {
         if let Key::Word(word) = key {
             self.next = self.next.max(word.saturating_add(1));
         }
+        if self.listed.len() == self.heads.len() {
+            self.make_room();
+        }
+        let chain = self.chain(hash);
         let place = self.listed.len();
-        self.listed.push(Some(Entry { hash, key, value }));
+        self.listed.push(Some(Entry { hash, key, value, next: self.heads[chain] }));
+        self.heads[chain] = place as u32;
         self.length += 1;
-        let listed = &self.listed;
-        self.places.insert_unique(hash, place, |&place| listed[place].as_ref().map_or(0, |entry| entry.hash));
 
         true
     }
 
+    /// Takes the gaps out when they are more than one entry in 32, and else doubles the room, as
+    /// `zend_hash_do_resize` does.
+    #[cold]
+    fn make_room(&mut self) {
+        if self.listed.len() > self.length + (self.length >> 5) {
+            self.listed.retain(Option::is_some);
+        } else {
+            let room = (self.heads.len() * 2).max(LEAST);
+            self.heads.resize(room, END);
+            self.listed.reserve_exact(room - self.listed.len());
+        }
+        self.heads.fill(END);
+        let mask = self.heads.len() - 1;
+        for (place, entry) in self.listed.iter_mut().enumerate() {
+            if let Some(entry) = entry {
+                let head = &mut self.heads[entry.hash as usize & mask];
+                entry.next = std::mem::replace(head, place as u32);
+            }
+        }
+    }
+
     fn remove(&mut self, key: &Key) -> bool {
-        let hash = self.hash(key);
-        let Some(place) = self.place(hash, key) else {
+        let hash = Self::hash(key);
+        let chain = self.chain(hash);
+        let Some(&first) = self.heads.get(chain) else {
             return false;
         };
-        if let Ok(found) = self.places.find_entry(hash, |&other| other == place) {
-            found.remove();
+        let (mut before, mut place) = (END, first);
+        while place != END {
+            let Some(entry) = &self.listed[place as usize] else {
+                return false;
+            };
+            if entry.hash == hash && entry.key == *key {
+                let after = entry.next;
+                match self.listed.get_mut(before as usize).and_then(Option::as_mut) {
+                    Some(before) => before.next = after,
+                    None => self.heads[chain] = after,
+                }
+                self.drop_at(place as usize);
+
+                return true;
+            }
+            (before, place) = (place, entry.next);
         }
+
+        false
+    }
+
+    /// Leaves a gap where the entry was, and takes off the gaps that then end the list.
+    fn drop_at(&mut self, place: usize) {
         if let Some(entry) = self.listed[place].take() {
             self.length -= 1;
             if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
         }
-        if self.length < self.listed.len() / 2 {
-            self.compact();
-        }
-
-        true
-    }
-
-    fn compact(&mut self) {
-        self.listed.retain(Option::is_some);
-        self.places.clear();
-        let listed = &self.listed;
-        for (place, entry) in listed.iter().flatten().enumerate() {
-            self.places.insert_unique(entry.hash, place, |&place| listed[place].as_ref().map_or(0, |entry| entry.hash));
+        while matches!(self.listed.last(), Some(None)) {
+            self.listed.pop();
         }
     }
 }
@@ -581,21 +749,16 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
 
 impl Clone for Entries {
     fn clone(&self) -> Self {
-        let listed = self.listed.iter().map(|entry| {
-            entry.as_ref().map(|entry| {
-                if counts(self.counted, self.mixed, entry.value) {
-                    retain(entry.value);
-                }
-
-                Entry { hash: entry.hash, key: entry.key.clone(), value: entry.value }
-            })
-        });
+        for entry in self.listed.iter().flatten() {
+            if counts(self.counted, self.mixed, entry.value) {
+                retain(entry.value);
+            }
+        }
 
         Self {
             length: self.length,
-            listed: listed.collect(),
-            places: self.places.clone(),
-            hasher: self.hasher.clone(),
+            listed: self.listed.clone(),
+            heads: self.heads.clone(),
             counted: self.counted,
             mixed: self.mixed,
             next: self.next,
@@ -615,6 +778,13 @@ impl Drop for Entries {
 
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
+
+/// Releases the holder a slot of a value of any type is.
+pub(crate) fn give_up(value: Slot) {
+    if counts(false, true, value) {
+        release(value);
+    }
+}
 
 fn counts(counted: bool, mixed: bool, value: Slot) -> bool {
     counted || (mixed && value[1] >= COUNTED_TAG)
@@ -645,11 +815,10 @@ impl Keyed {
         Self(Reference::new(Entries {
             length: 0,
             listed: Vec::new(),
-            places: HashTable::new(),
-            hasher: foldhash::fast::RandomState::default(),
+            heads: Vec::new(),
             counted,
             mixed: false,
-            next: 0,
+            next: i64::MIN,
         }))
     }
 
@@ -672,13 +841,35 @@ impl Keyed {
         self.len() == 0
     }
 
-    /// Whether both are holders of one table.
-    pub(crate) fn same(&self, other: &Self) -> bool {
-        self.0.0 == other.0.0
+    /// The int key past the largest there was, and 0 for a table that had none.
+    pub(crate) fn next_key(&self) -> i64 {
+        match self.entries().next {
+            i64::MIN => 0,
+            next => next,
+        }
     }
 
-    pub(crate) fn next_key(&self) -> i64 {
-        self.entries().next
+    pub(crate) fn set_next_key(&mut self, next: i64) {
+        self.own().next = next;
+    }
+
+    /// The first entry, or the last.
+    pub(crate) fn end(&self, last: bool) -> Option<(&Key, &Slot)> {
+        let mut entries = self.entries().listed.iter().flatten();
+        let entry = if last { entries.next_back() } else { entries.next() };
+
+        entry.map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// The first entry at or after `position`, and where it is.
+    #[inline]
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+        let listed = self.entries().listed.get(position..)?;
+
+        listed
+            .iter()
+            .enumerate()
+            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
     }
 
     fn entries(&self) -> &Entries {
@@ -688,18 +879,16 @@ impl Keyed {
 
     /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
     fn own(&mut self) -> &mut Entries {
-        if self.0.holders() > 1 {
-            *self = Self(Reference::new(self.entries().clone()));
-        }
-        // SAFETY: a `Keyed` refers to an object whose body is `Entries`, which no other holder reads.
-        unsafe { &mut self.0.0.cast::<Object<Entries>>().as_mut().body }
+        // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
+        unsafe { self.0.own() }
     }
 
     /// The value of the key, or none.
     #[must_use]
+    #[inline]
     pub fn find(&self, key: &Key) -> Option<&Slot> {
         let entries = self.entries();
-        let place = entries.place(entries.hash(key), key)?;
+        let place = entries.place(Entries::hash(key), key)?;
 
         entries.listed[place].as_ref().map(|entry| &entry.value)
     }
@@ -707,6 +896,14 @@ impl Keyed {
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// The value of the key, when the table has it. A table with other holders becomes a copy first.
+    pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
+        let entries = self.own();
+        let place = entries.place(Entries::hash(key), key)?;
+
+        entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.
