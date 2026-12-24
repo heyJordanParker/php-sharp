@@ -588,7 +588,7 @@ class Counter
     private function refuseNegative(int $value): void
     {
         if ($value < 0) {
-            throw new \RuntimeException('negative');
+            throw new \\RuntimeException('negative');
         }
     }
 
