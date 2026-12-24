@@ -9,9 +9,11 @@ use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::Try;
 use mago_syntax::parser::parse_file_content;
 
 use super::BUILT_IN;
@@ -41,6 +43,8 @@ pub struct Script {
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
     pub variables: Vec<(Vec<u8>, mir::Local)>,
+    /// The classes each `catch` names, which its types count.
+    pub caught: Vec<Vec<u8>>,
 }
 
 /// Whether the program that runs a text has a class of the name that the text can make objects of.
@@ -143,6 +147,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         foreign,
+        caught: Vec::new(),
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
@@ -162,9 +167,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         front.declare_class(class, &mut made, &mut methods)?;
     }
     let (classes, mut functions) = front.program(Vec::new())?;
+    let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods, variables })
+    Ok(Script { classes, functions, declared, made, methods, variables, caught })
 }
 
 impl Front<'_> {
@@ -243,6 +249,56 @@ impl Front<'_> {
         let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
 
         self.named_call(body, "sharp_new", &[class], &arguments).map(Some)
+    }
+
+    /// A script's `try`, whose `catch`es take an exception by its class's name while it runs.
+    pub(super) fn script_attempt(&mut self, body: &mut Body, attempt: &Try<'_>) -> Result<mir::Statement, Unsupported> {
+        let tried = self.statements(body, attempt.block.statements.as_slice())?;
+        let mut catches = Vec::new();
+        for clause in attempt.catch_clauses.iter() {
+            let mut named = Vec::new();
+            self.named_by(&clause.hint, &mut named)?;
+            // A `catch` of `Throwable` takes every exception, and names none.
+            let every = named.iter().any(|name| name.eq_ignore_ascii_case(b"Throwable"));
+            let mut types = Vec::new();
+            for name in named.into_iter().filter(|_| !every) {
+                types.push(self.caught.len() as u64);
+                self.caught.push(name);
+            }
+            let local = match &clause.variable {
+                Some(variable) => Some(self.store(body, clause, variable.name, (mir::Type::Mixed, None))?),
+                None => None,
+            };
+            let taken = self.statements(body, clause.block.statements.as_slice())?;
+            catches.push(mir::Catch { types, local, body: taken });
+        }
+        let finally = match &attempt.finally_clause {
+            Some(clause) => self.statements(body, clause.block.statements.as_slice())?,
+            None => Vec::new(),
+        };
+
+        Ok(mir::Statement::Try { body: tried, catches, finally })
+    }
+
+    /// The names of the classes a script's `catch` names.
+    fn named_by(&self, hint: &Hint<'_>, named: &mut Vec<Vec<u8>>) -> Result<(), Unsupported> {
+        match hint {
+            Hint::Parenthesized(inner) => self.named_by(inner.hint, named),
+            Hint::Union(union) => {
+                self.named_by(union.left, named)?;
+                self.named_by(union.right, named)
+            }
+            Hint::Identifier(name) => {
+                let unit = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit));
+                let Some(unit) = unit else {
+                    return self.refuse(hint, "A `catch` in no file");
+                };
+                named.push(full_name(unit, name).to_vec());
+
+                Ok(())
+            }
+            _ => self.refuse(hint, "A `catch` of this type"),
+        }
     }
 
     /// Writes the statements at a file's top, those in its namespaces among them.
