@@ -58,7 +58,7 @@ unsafe fn string(value: *const u8, shape: &[u8]) -> Option<ManuallyDrop<Text>> {
 /// # Safety
 ///
 /// `at` points at a `T`.
-unsafe fn read<T>(at: *const u8) -> T {
+pub(crate) unsafe fn read<T>(at: *const u8) -> T {
     // SAFETY: the caller's contract above.
     unsafe { at.cast::<T>().read_unaligned() }
 }
@@ -225,7 +225,7 @@ unsafe fn export_key(key: &Key, shape: &[u8], indent: usize, out: &mut Vec<u8>) 
 /// # Safety
 ///
 /// `value` points at a `List` of elements of the shape.
-unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, usize, usize) {
+pub(crate) unsafe fn elements(value: *const u8, element: &[u8]) -> (*const u8, usize, usize) {
     match element.first() {
         Some(b'b') => {
             // SAFETY: the caller's contract above.
