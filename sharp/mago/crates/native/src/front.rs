@@ -78,6 +78,8 @@ use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::TypePattern;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
+use mago_syntax::cst::Yield;
+use mago_syntax::cst::YieldValue;
 use mago_word::word;
 
 use crate::builtins;
@@ -120,6 +122,9 @@ const TAG: usize = 0;
 /// The names an indexer's `get` and `set` run under, which no method's name can be.
 const GET: &[u8] = b"[get]";
 const SET: &[u8] = b"[set]";
+
+/// The method a class that names `Iterable` gives its elements with.
+const ELEMENTS: &[u8] = b"elements";
 
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
@@ -247,6 +252,8 @@ enum Written {
     Parameter(Vec<u8>),
     /// An `Async` of the type, or of nothing.
     Async(Option<Box<Written>>),
+    /// An `Iterable` of the type.
+    Iterable(Box<Written>),
 }
 
 impl Written {
@@ -278,6 +285,7 @@ impl Written {
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
             Written::Async(Some(gives)) => Some(Concrete::Async(Some(Box::new(gives.with(arguments)?)))),
             Written::Async(None) => Some(Concrete::Async(None)),
+            Written::Iterable(element) => Some(Concrete::Iterable(Box::new(element.with(arguments)?))),
             Written::Parameter(name) => {
                 arguments.iter().rev().find(|(parameter, _)| parameter == name).map(|(_, argument)| argument.clone())
             }
@@ -296,6 +304,8 @@ enum Concrete {
     Function(Option<Box<Concrete>>, Vec<Concrete>),
     Nullable(Box<Concrete>),
     Async(Option<Box<Concrete>>),
+    /// An `Iterable`, which is held as the paused body that gives its elements.
+    Iterable(Box<Concrete>),
 }
 
 impl Concrete {
@@ -314,9 +324,33 @@ impl Concrete {
                 function_type((parameters, returns.as_ref().map(|returns| returns.kind())))
             }
             Concrete::Nullable(held) => held.kind().maybe(),
-            Concrete::Async(_) => Type::Async,
+            Concrete::Async(_) | Concrete::Iterable(_) => Type::Async,
         }
     }
+}
+
+fn yield_in(node: &Node<'_, '_>) -> Option<()> {
+    matches!(node, Node::Yield(_)).then_some(())
+}
+
+/// Reads each value of the paused body `source` gives, held in `each`, running `turn` for it. The body is let go once
+/// the loop is left, however it is left.
+fn read_all(each: mir::Local, source: mir::Expression, turn: Vec<mir::Statement>) -> Vec<mir::Statement> {
+    let read = mir::Statement::Loop {
+        condition: mir::Expression::Valid(each),
+        body: turn,
+        step: vec![mir::Statement::Resume(each)],
+        test_first: true,
+    };
+
+    vec![
+        mir::Statement::Set(each, source),
+        mir::Statement::Try {
+            body: vec![mir::Statement::Start(each), read],
+            catches: Vec::new(),
+            finally: vec![mir::Statement::Set(each, mir::Expression::Null(Type::Async))],
+        },
+    ]
 }
 
 /// The `T?` of `held`.
@@ -415,6 +449,8 @@ struct DeclaredMethod {
     /// Whether it is a computed property, which a read of its name runs.
     computed: bool,
     is_async: bool,
+    /// Whether its body holds a `yield`.
+    yields: bool,
     /// Whether its last parameter is `...`, whose `List` takes the arguments after the others.
     variadic: bool,
     /// The value of each of its last parameters that have one, which a call that leaves them out gives.
@@ -499,6 +535,8 @@ struct Signature {
     returns: Option<Type>,
     /// What an `async` method's body returns, which its `Async` gives. None for a method that is not `async`.
     gives: Option<Option<Type>>,
+    /// The type of the values a method with `yield` gives.
+    yields: Option<Type>,
     /// The type of each argument the last parameter takes, when it is `...`.
     variadic: Option<Type>,
     optional: Vec<Fallback>,
@@ -546,6 +584,10 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         Some(Concrete::Async(gives)) if method.is_async => Some(gives.as_deref().map(Concrete::kind)),
         _ => None,
     };
+    let yields = match &returns {
+        Some(Concrete::Iterable(element)) if method.yields => Some(element.kind()),
+        _ => None,
+    };
     let returns = returns.as_ref().map(Concrete::kind);
 
     Some(Signature {
@@ -553,6 +595,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         parameters,
         returns,
         gives,
+        yields,
         variadic,
         optional: method.optional.clone(),
         is_static: method.is_static,
@@ -860,7 +903,7 @@ impl Tables {
                     .iter()
                     .map(|field| match field {
                         Concrete::Value(kind) => Some((*kind, None)),
-                        Concrete::Async(_) => None,
+                        Concrete::Async(_) | Concrete::Iterable(_) => None,
                         // A collection's `==` compares its elements, which is not compiled yet.
                         Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Function(..) => None,
                         Concrete::Nullable(held) => match held.as_ref() {
@@ -956,6 +999,9 @@ impl Tables {
     /// list, then the member's argument of type `kind`, where the member has one. `given` is what a function argument
     /// gives, and the element's own type for a value argument.
     fn walk(&self, name: &[u8], element: Type, argument: Option<(Type, Type)>) -> Option<mir::FunctionId> {
+        if name == ELEMENTS {
+            return Some(self.elements_walk(element));
+        }
         let [list, taken, result, index, held, key, best] = [0, 1, 2, 3, 4, 5, 6].map(mir::Local);
         // A member with no argument numbers the same locals, so the list's copy takes the argument's place.
         let (kind, given) = argument.unwrap_or((Type::List(element.element()), element));
@@ -1190,11 +1236,48 @@ impl Tables {
                 locals: vec![Type::List(element.element()), kind, held_result, Type::Int, element, given, given],
                 returns: Some(returned_type),
                 asynchronous: false,
+                yields: None,
                 body,
             },
         );
 
         Some(number)
+    }
+
+    /// The function that gives each element of a `List` of `element`, as an `Iterable` of them does.
+    fn elements_walk(&self, element: Type) -> mir::FunctionId {
+        let [list, index] = [0, 1].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
+        let body = vec![
+            mir::Statement::Set(index, mir::Expression::Int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(
+                    mir::Binary::Less,
+                    Type::Int,
+                    read(index),
+                    Box::new(mir::Expression::Count(read(list))),
+                ),
+                body: vec![mir::Statement::Yield(mir::Expression::Index(read(list), read(index), element))],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+        ];
+        let number = self.number_function();
+        self.write_function(
+            number,
+            mir::Function {
+                name: [ELEMENTS, b"$", number.0.to_string().as_bytes()].concat(),
+                parameters: 1,
+                locals: vec![Type::List(element.element()), Type::Int],
+                returns: None,
+                asynchronous: false,
+                yields: Some(element),
+                body,
+            },
+        );
+
+        number
     }
 
     /// Numbers a lambda's function, which [`Self::write_function`] then gives.
@@ -1227,6 +1310,7 @@ fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir
         locals: [&[Type::Object], parameters].concat(),
         returns: None,
         asynchronous: false,
+        yields: None,
         body,
     }
 }
@@ -1311,6 +1395,7 @@ fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir:
         locals: vec![Type::Object],
         returns: Some(returns),
         asynchronous: false,
+        yields: None,
         body: vec![mir::Statement::Return(Some(read))],
     }
 }
@@ -1322,7 +1407,9 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
         None => vec![mir::Statement::Evaluate(call), mir::Statement::Return(None)],
     };
 
-    mir::Function { name: b"start".to_vec(), parameters: 0, locals: Vec::new(), returns, asynchronous: false, body }
+    let name = b"start".to_vec();
+
+    mir::Function { name, parameters: 0, locals: Vec::new(), returns, asynchronous: false, yields: None, body }
 }
 
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
@@ -1347,6 +1434,7 @@ fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::Funct
         locals: vec![Type::Object; 2],
         returns: Some(Type::Bool),
         asynchronous: false,
+        yields: None,
         body: vec![mir::Statement::Return(Some(equal))],
     }
 }
@@ -1516,6 +1604,8 @@ struct Body<'tables> {
     /// The locals that hold the object of a changing local, with its class and the type of its value.
     cells: HashMap<mir::Local, (mir::ClassId, Type)>,
     returns: Option<Type>,
+    /// The type of the values a `yield` in the body gives.
+    yields: Option<Type>,
 }
 
 impl Body<'_> {
@@ -1645,6 +1735,7 @@ impl<'program> Front<'program, '_> {
                         is_abstract: false,
                         computed: true,
                         is_async: false,
+                        yields: false,
                         variadic: false,
                         optional: Vec::new(),
                         takes_console: false,
@@ -1729,6 +1820,7 @@ impl<'program> Front<'program, '_> {
             is_static: property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
             computed: true,
             is_async: false,
+            yields: false,
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
@@ -1765,6 +1857,10 @@ impl<'program> Front<'program, '_> {
             is_static: is_static(method),
             computed: false,
             is_async,
+            yields: match &method.body {
+                MethodBody::Concrete(block) => !Node::Block(block).filter_map(yield_in).is_empty(),
+                _ => false,
+            },
             variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
             optional: self.optional(method)?,
             takes_console: false,
@@ -1792,6 +1888,7 @@ impl<'program> Front<'program, '_> {
             is_abstract,
             computed: false,
             is_async: false,
+            yields: false,
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
@@ -1869,6 +1966,7 @@ impl<'program> Front<'program, '_> {
             is_static: true,
             computed: false,
             is_async: false,
+            yields: false,
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
@@ -1891,6 +1989,9 @@ impl<'program> Front<'program, '_> {
         }
         if found.accepts_null() && !found.is_null() && !found.has_nullable_mixed() {
             return Some(nullable(Self::concrete(&found.to_non_nullable(), arguments)?));
+        }
+        if let [TAtomic::Iterable(iterable)] = found.types.as_ref() {
+            return Some(Concrete::Iterable(Box::new(Self::concrete(iterable.get_value_type(), arguments)?)));
         }
         if found.is_int() {
             return Some(Concrete::Value(Type::Int));
@@ -2222,6 +2323,7 @@ impl<'program> Front<'program, '_> {
             is_abstract: false,
             computed: false,
             is_async: false,
+            yields: false,
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
@@ -2366,6 +2468,7 @@ impl<'program> Front<'program, '_> {
                         is_abstract: false,
                         computed: false,
                         is_async: false,
+                        yields: false,
                         variadic: false,
                         optional: Vec::new(),
                         takes_console: false,
@@ -2549,6 +2652,10 @@ impl<'program> Front<'program, '_> {
             Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
                 Written::Class(self.checked.names().get(name).to_ascii_lowercase(), Vec::new())
             }
+            Hint::Generic(generic) if generic.is_iterable() => match generic.type_arguments.arguments.iter().next() {
+                Some(element) => Written::Iterable(Box::new(self.written(element, scope)?)),
+                None => return self.refuse(hint, "An `Iterable` with no element type"),
+            },
             Hint::Generic(generic) if generic.name.value == b"Async" && generic.type_arguments.arguments.len() == 1 => {
                 match generic.type_arguments.arguments.iter().next() {
                     Some(Hint::Void(_)) => Written::Async(None),
@@ -2723,6 +2830,7 @@ impl<'program> Front<'program, '_> {
                 locals: body.locals,
                 returns: None,
                 asynchronous: false,
+                yields: None,
                 body: statements,
             },
         ))
@@ -2745,6 +2853,7 @@ impl<'program> Front<'program, '_> {
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
             returns: Some(Type::Object),
+            yields: None,
         };
         let object = || Box::new(mir::Expression::Statics(statics.class));
         let read = |index| mir::Expression::Field(object(), statics.class, index);
@@ -2809,6 +2918,7 @@ impl<'program> Front<'program, '_> {
                 scopes: vec![HashMap::default()],
                 cells: HashMap::default(),
                 returns: None,
+                yields: None,
             };
             let MethodBody::Concrete(block) = &method.body else {
                 return self.refuse(method, "A static constructor with no body");
@@ -2822,6 +2932,7 @@ impl<'program> Front<'program, '_> {
                     locals: ran.locals,
                     returns: None,
                     asynchronous: false,
+                    yields: None,
                     body: statements,
                 },
             ));
@@ -2843,6 +2954,7 @@ impl<'program> Front<'program, '_> {
                 locals: body.locals,
                 returns: Some(Type::Object),
                 asynchronous: false,
+                yields: None,
                 body: vec![used, mir::Statement::Return(Some(mir::Expression::Statics(statics.class)))],
             },
         ));
@@ -2880,7 +2992,9 @@ impl<'program> Front<'program, '_> {
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
-            returns: signature.gives.unwrap_or(signature.returns),
+            // A body with `yield` gives its values as it goes, and returns none.
+            returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
+            yields: signature.yields,
         };
         if !signature.is_static {
             body.this = Some((body.temporary(Type::Object), instance.clone()));
@@ -2912,7 +3026,7 @@ impl<'program> Front<'program, '_> {
         }
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
-        let (returns, asynchronous) = (body.returns, signature.gives.is_some());
+        let (returns, asynchronous, yields) = (body.returns, signature.gives.is_some(), signature.yields);
         let code = match method.body {
             Code::Body(code) => code,
             Code::Value(value) => {
@@ -2923,7 +3037,15 @@ impl<'program> Front<'program, '_> {
 
                 return Ok((
                     signature.id,
-                    mir::Function { name, parameters, locals: body.locals, returns, asynchronous, body: shared },
+                    mir::Function {
+                        name,
+                        parameters,
+                        locals: body.locals,
+                        returns,
+                        asynchronous,
+                        yields,
+                        body: shared,
+                    },
                 ));
             }
         };
@@ -2939,7 +3061,9 @@ impl<'program> Front<'program, '_> {
         let name = [owner, b"::", method.name].concat();
         shared.extend(statements);
 
-        Ok((signature.id, mir::Function { name, parameters, locals: body.locals, returns, asynchronous, body: shared }))
+        let locals = body.locals;
+
+        Ok((signature.id, mir::Function { name, parameters, locals, returns, asynchronous, yields, body: shared }))
     }
 
     fn field_of_this(
@@ -3291,6 +3415,28 @@ impl<'program> Front<'program, '_> {
         if each.label.is_some() {
             return self.refuse(each.expression, "A loop with a label");
         }
+        if let Some((element, source)) = self.iterable(body, each.expression)? {
+            let ForOfTarget::Value(target) = &each.target else {
+                return self.refuse(each.expression, "A loop that unpacks its elements");
+            };
+            let kind = match target.hint {
+                Some(hint) => self.value_type(body, hint)?,
+                None => element,
+            };
+            if kind != element {
+                return self.refuse(each.expression, "A loop variable of another type than the elements");
+            }
+            body.scopes.push(HashMap::default());
+            let held = body.temporary(Type::Async);
+            let value = mir::Expression::Current(held, element);
+            let item = self.declare(body, target.name.value, target.name.span.start.offset, element, value);
+            let mut turn = vec![item];
+            turn.append(&mut self.statements(body, std::slice::from_ref(each.body))?);
+            body.scopes.pop();
+            written.append(&mut read_all(held, source, turn));
+
+            return Ok(());
+        }
         let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
         body.scopes.push(HashMap::default());
@@ -3355,6 +3501,58 @@ impl<'program> Front<'program, '_> {
         written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
         Ok(())
+    }
+
+    /// The type of the elements of the `Iterable` `expression` gives, and the paused body that gives them: itself, or
+    /// what its class's `elements` gives. None for a `List`, a `Set`, a `Map` or another value.
+    fn iterable(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<(Type, mir::Expression)>, Unsupported> {
+        if let Some(Concrete::Iterable(element)) = self.value_of(body, expression) {
+            return Ok(Some((element.kind(), self.expression(body, expression)?)));
+        }
+        let Some(instance) = self.class_of(body, expression) else {
+            return Ok(None);
+        };
+        let Some(element) = Self::elements_of(body.tables, &instance) else {
+            return Ok(None);
+        };
+        let Some((elements, ..)) = self.accessor(body.tables, &instance, ELEMENTS) else {
+            return self.refuse(expression, "A loop over this class");
+        };
+        let object = self.expression(body, expression)?;
+
+        Ok(Some((element, elements.call(vec![object]))))
+    }
+
+    /// The type of the elements a class's or an interface's `elements()` gives.
+    fn elements_of(tables: &Tables, instance: &Instance) -> Option<Type> {
+        let declared = tables.templates.get(&instance.class).or_else(|| tables.interfaces.get(&instance.class))?;
+        let method = declared.methods.iter().find(|method| method.name == ELEMENTS && method.parameters.is_empty())?;
+        let arguments = bound(&declared.type_parameters, &instance.arguments)?;
+        match method.returns.as_ref()?.with(&arguments)? {
+            Concrete::Iterable(element) => Some(element.kind()),
+            _ => None,
+        }
+    }
+
+    /// What the checker found `expression` to give, without its null.
+    fn value_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Concrete> {
+        // `this` and a class's name are checked by what they name.
+        if let Expression::ConstantAccess(name) = expression.unparenthesized()
+            && matches!(
+                self.checked.names().binding(&name.name),
+                Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })
+            )
+        {
+            return None;
+        }
+        match Self::concrete(self.checked.types().expression_type(expression), body.arguments)? {
+            Concrete::Nullable(held) => Some(*held),
+            found => Some(found),
+        }
     }
 
     /// The types of the keys and, for a `Map`, the values of the `Map` or `Set` `expression` gives, or none when it
@@ -3502,6 +3700,29 @@ impl<'program> Front<'program, '_> {
 
     /// A statement that runs `expression` for what it does.
     fn effect(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Statement, Unsupported> {
+        if let Expression::Yield(found) = expression.unparenthesized() {
+            let Some(element) = body.yields else {
+                return self.refuse(expression, "A `yield` outside a method that returns an `Iterable`");
+            };
+
+            return match found {
+                Yield::Value(YieldValue { value: Some(value), .. }) => {
+                    Ok(mir::Statement::Yield(self.expression_as(body, value, Some(element))?))
+                }
+                Yield::Spread(spread) => {
+                    let source = self.expression_as(body, spread.iterator, Some(Type::Async))?;
+                    let each = body.temporary(Type::Async);
+                    let turn = vec![mir::Statement::Yield(mir::Expression::Current(each, element))];
+
+                    Ok(mir::Statement::If {
+                        condition: mir::Expression::Bool(true),
+                        then: read_all(each, source, turn),
+                        otherwise: Vec::new(),
+                    })
+                }
+                _ => self.refuse(expression, "A `yield` with no value or with a key"),
+            };
+        }
         if let Expression::Call(Call::Method(call)) = expression.unparenthesized()
             && matches!(call.object, Expression::Access(Access::Property(_)))
             && self.writes_response(expression)
@@ -3888,6 +4109,25 @@ impl<'program> Front<'program, '_> {
         }
         if kind == Some(Type::Mixed) {
             return self.boxed(body, expression);
+        }
+        // An `Async` is its own object. A `List` and an object of a class that names `Iterable` give one.
+        if kind == Some(Type::Async) {
+            match self.value_of(body, expression) {
+                Some(Concrete::List(element)) => {
+                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None) else {
+                        return self.refuse(expression, "A `List` of these values read as an `Iterable`");
+                    };
+                    let list = self.expression(body, expression)?;
+
+                    return Ok(mir::Expression::Call(walk, vec![list]));
+                }
+                Some(Concrete::Object(_)) => {
+                    if let Some((_, source)) = self.iterable(body, expression)? {
+                        return Ok(source);
+                    }
+                }
+                _ => {}
+            }
         }
         let mut written = self.expression(body, expression)?;
         let Some(kind) = kind else {
@@ -5412,6 +5652,7 @@ impl<'program> Front<'program, '_> {
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
             returns,
+            yields: None,
         };
         let object = inner.temporary(Type::Object);
         let mut declared = Vec::new();
@@ -5452,6 +5693,7 @@ impl<'program> Front<'program, '_> {
                 locals: inner.locals,
                 returns,
                 asynchronous: false,
+                yields: None,
                 body: statements,
             },
         );
@@ -5609,7 +5851,11 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Float) => return Some(b"f".to_vec()),
         Concrete::Value(Type::Bool) => return Some(b"b".to_vec()),
         Concrete::Value(Type::Text) => return Some(b"s".to_vec()),
-        Concrete::Value(_) | Concrete::Object(_) | Concrete::Function(..) | Concrete::Async(_) => return None,
+        Concrete::Value(_)
+        | Concrete::Object(_)
+        | Concrete::Function(..)
+        | Concrete::Async(_)
+        | Concrete::Iterable(_) => return None,
         Concrete::List(element) => (b'L', element),
         Concrete::Set(element) => (b'S', element),
         Concrete::Map(key, value) => {
