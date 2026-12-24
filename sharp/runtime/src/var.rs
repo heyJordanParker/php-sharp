@@ -35,6 +35,8 @@ fn store(value: &Mixed, written: &mut Vec<u8>) {
         }
         Mixed::String(text) => store_text(text, written),
         Mixed::Array(array) => store_array(array, written),
+        Mixed::Map(table) => store_array(&Array::of_map(table), written),
+        Mixed::Set(table) => store_array(&Array::of_set(table), written),
         Mixed::Object(_) => panic!("an object's stored form needs its class"),
         Mixed::Resource(_) => written.extend_from_slice(b"i:0;"),
     }
@@ -112,27 +114,9 @@ fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
             written.extend_from_slice(text);
             written.push(b'"');
         }
-        Mixed::Array(array) => {
-            written.extend_from_slice(b"array(");
-            number(written, array.len() as i64);
-            written.extend_from_slice(b") {\n");
-            for (key, value) in array.entries() {
-                spaces(written, indent + 2);
-                written.push(b'[');
-                match &*key {
-                    Key::Word(key) => number(written, *key),
-                    Key::Text(key) => {
-                        written.push(b'"');
-                        written.extend_from_slice(key);
-                        written.push(b'"');
-                    }
-                }
-                written.extend_from_slice(b"]=>\n");
-                dump(&value, indent + 2, written);
-            }
-            spaces(written, indent);
-            written.push(b'}');
-        }
+        Mixed::Array(array) => dump_array(array, indent, written),
+        Mixed::Map(table) => dump_array(&Array::of_map(table), indent, written),
+        Mixed::Set(table) => dump_array(&Array::of_set(table), indent, written),
         Mixed::Object(_) => panic!("an object's form needs its class"),
         Mixed::Resource(resource) => {
             written.extend_from_slice(b"resource(");
@@ -141,6 +125,28 @@ fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
         }
     }
     written.push(b'\n');
+}
+
+fn dump_array(array: &Array, indent: usize, written: &mut Vec<u8>) {
+    written.extend_from_slice(b"array(");
+    number(written, array.len() as i64);
+    written.extend_from_slice(b") {\n");
+    for (key, value) in array.entries() {
+        spaces(written, indent + 2);
+        written.push(b'[');
+        match &*key {
+            Key::Word(key) => number(written, *key),
+            Key::Text(key) => {
+                written.push(b'"');
+                written.extend_from_slice(key);
+                written.push(b'"');
+            }
+        }
+        written.extend_from_slice(b"]=>\n");
+        dump(&value, indent + 2, written);
+    }
+    spaces(written, indent);
+    written.push(b'}');
 }
 
 /// PHP's `var_export`: the text when `returned`, and otherwise `None` with the text written to the output.
@@ -175,6 +181,8 @@ fn export(value: &Mixed, level: usize, written: &mut Vec<u8>) {
         }
         Mixed::String(text) => export_text(text, written),
         Mixed::Array(array) => export_array(array, level, written),
+        Mixed::Map(table) => export_array(&Array::of_map(table), level, written),
+        Mixed::Set(table) => export_array(&Array::of_set(table), level, written),
         Mixed::Object(_) => panic!("an object's form needs its class"),
         Mixed::Resource(_) => written.extend_from_slice(b"NULL"),
     }
