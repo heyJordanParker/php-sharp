@@ -4,6 +4,7 @@ use mago_allocator::LocalArena;
 use mago_database::file::FileId;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::Statement;
 use mago_syntax::parser::parse_file_content;
 
@@ -71,6 +72,13 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        functions: statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::Function(function) => Some(function),
+                _ => None,
+            })
+            .collect(),
         first: 1,
         slots: Vec::new(),
         made: HashSet::default(),
@@ -79,7 +87,7 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
     let mut written = Vec::new();
     for statement in statements {
         match statement {
-            Statement::OpeningTag(_) | Statement::Class(_) | Statement::Interface(_) => {}
+            Statement::OpeningTag(_) | Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
             _ => front.statement(&mut body, statement, &mut written)?,
         }
     }
@@ -96,4 +104,78 @@ pub fn lower_script(text: &[u8]) -> Result<(Vec<mir::Class>, Vec<mir::Function>)
     functions.insert(0, script);
 
     Ok((classes, functions))
+}
+
+impl Front<'_> {
+    /// A call of a function the script declares, or none where it declares no function of the name.
+    pub(super) fn script_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &[&Expression<'_>],
+    ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
+        let Some(function) = self.functions.iter().copied().find(|one| one.name.value.eq_ignore_ascii_case(name))
+        else {
+            return Ok(None);
+        };
+        let parameters = &function.parameter_list.parameters;
+        if arguments.len() > parameters.len() {
+            return self.refuse(expression, "A call with more arguments than parameters");
+        }
+        let mut passed = Vec::with_capacity(parameters.len());
+        for (place, parameter) in parameters.iter().enumerate() {
+            let argument = match (arguments.get(place), parameter.default_value.as_ref()) {
+                (Some(argument), _) => *argument,
+                (None, Some(default)) => default.value,
+                (None, None) => return self.refuse(expression, "A call with fewer arguments than parameters"),
+            };
+            passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+        }
+        let Some(top) = self.classes.iter().position(|declared| declared.name.is_empty()) else {
+            return self.refuse(expression, "A call outside a script");
+        };
+        let id = self.function_of(top, function.name.value);
+
+        Ok(Some((mir::Expression::Call(id, passed), mir::Type::Mixed)))
+    }
+
+    /// A function the script declares, whose parameters and result hold values of any type, each checked against the
+    /// type it declares.
+    pub(super) fn script_function(&mut self, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let Some(function) = self.functions.iter().copied().find(|one| one.name.value.eq_ignore_ascii_case(name))
+        else {
+            return Err(self.unsupported("A call of a function the script does not declare"));
+        };
+        let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
+        let mut statements = Vec::new();
+        for parameter in function.parameter_list.parameters.iter() {
+            if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+                return self.refuse(parameter, "A parameter by reference or variadic");
+            }
+            let local = self.store(&mut body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
+            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                statements.push(mir::Statement::Set(local, checked));
+            }
+        }
+        let parameters = body.locals.len();
+        body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        for statement in function.body.statements.iter() {
+            self.statement(&mut body, statement, &mut statements)?;
+        }
+        // PHP gives null from a function that ends with no `return`.
+        if !matches!(statements.last(), Some(mir::Statement::Return(_))) {
+            statements.push(mir::Statement::Return(Some(mir::Expression::Null(mir::Type::Mixed))));
+        }
+
+        Ok(mir::Function {
+            asynchronous: false,
+            name: name.to_vec(),
+            parameters,
+            locals: body.locals,
+            returns: Some(mir::Type::Mixed),
+            body: statements,
+        })
+    }
 }
