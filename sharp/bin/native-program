@@ -38,7 +38,7 @@ export SHARP_SYSTEM_LIBRARIES
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them.
 "$root/sharp/bin/build-mago" --bin --features mago/native
-"$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm
+"$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm,mago-native/interpret
 sharp="$build/mago-native/debug/sharp"
 
 # A web program links sharp/runtime/web, which holds the HTTP server.
