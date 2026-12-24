@@ -1062,3 +1062,123 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line: the text catches, runs each `finally` with a call that succeeds, and lets the last
+/// exception out to the method's `catch`.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_try_catch_and_finally_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function works(): string
+    {
+        return 'w';
+    }
+
+    public static function fail(string $why): void
+    {
+        throw new RuntimeException($why);
+    }
+
+    public static function run(string $view): int
+    {
+        $made = new Made();
+        $said = '';
+        try {
+            require $view;
+        } catch (Exception $caught) {
+            $said = $caught->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let text = "<?php
+try {
+    Made::fail('compiled');
+} catch (RuntimeException $e) {
+    echo $e->getMessage(), ';';
+} finally {
+    Made::works();
+    echo 'f1;';
+}
+try {
+    throw new LogicException('own');
+} catch (InvalidArgumentException | LogicException $e) {
+    echo $e->getMessage(), ';';
+}
+foreach ([1, 2, 3] as $i) {
+    try {
+        if ($i === 1) {
+            continue;
+        }
+        if ($i === 3) {
+            break;
+        }
+        echo 'body', $i, ';';
+    } finally {
+        echo 'f', Made::works(), $i, ';';
+    }
+}
+function out() {
+    try {
+        try {
+            throw new Exception('deep');
+        } finally {
+            Made::works();
+            echo 'inner;';
+        }
+    } catch (Exception $e) {
+        return $e->getMessage();
+    } finally {
+        echo 'outer;';
+    }
+}
+echo out(), ';';
+try {
+    try {
+        Made::fail('through');
+    } finally {
+        Made::works();
+        echo 'kept;';
+    }
+} catch (Throwable $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    intdiv(1, 0);
+} catch (DivisionByZeroError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    nope();
+} catch (Error $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    throw new Exception('left');
+} finally {
+    Made::works();
+    echo 'last;';
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "compiled;f1;own;fw1;body2;fw2;fw3;inner;outer;deep;kept;through;",
+        "Division by zero;Call to undefined function nope();last;left\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}

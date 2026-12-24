@@ -11,6 +11,7 @@ use crate::interpret::Register;
 use crate::interpret::Slot;
 use crate::interpret::Written;
 use crate::mir::Binary;
+use crate::mir::Catch;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -32,7 +33,7 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts })
+    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, caught: Vec::new() })
 }
 
 /// The register of the values file each of a function's locals is, for one that holds a value of any type.
@@ -84,11 +85,24 @@ struct Writer<'program> {
     most: [Register; 2],
     /// The jumps of each open loop's `break`s and `continue`s, which get their place once it is known.
     loops: Vec<(Vec<usize>, Vec<usize>)>,
+    /// The open `try`s, each with the `finally` leaving it runs, and how many are open around each loop.
+    guards: Vec<Vec<Statement>>,
+    around: Vec<usize>,
 }
 
 fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result<Code, String> {
     let (locals, next) = slots(function)?;
-    let mut writer = Writer { program, texts, locals, instructions: Vec::new(), next, most: next, loops: Vec::new() };
+    let mut writer = Writer {
+        program,
+        texts,
+        locals,
+        instructions: Vec::new(),
+        next,
+        most: next,
+        loops: Vec::new(),
+        guards: Vec::new(),
+        around: Vec::new(),
+    };
     writer.statements(&function.body)?;
     // A `void` function's last statement is no `return`.
     let nothing = writer.take(File::Word)?;
@@ -314,6 +328,8 @@ impl Writer<'_> {
                 | Instruction::JumpUnlessFloatLess { to, .. }
                 | Instruction::JumpUnlessFloatLessOrEqual { to, .. }
                 | Instruction::JumpIfIsset { to, .. }
+                | Instruction::Try { to, .. }
+                | Instruction::CatchIf { to, .. }
                 | Instruction::JumpUnlessIsset { to, .. }
                 | Instruction::IncrementSet { to, .. }
                 | Instruction::Next { to, .. },
@@ -328,6 +344,77 @@ impl Writer<'_> {
         self.instructions.push(instruction);
 
         self.instructions.len() - 1
+    }
+
+    /// Closes each open `try` past the first `kept`, running its `finally`, on the way out of them.
+    fn leave(&mut self, kept: usize) -> Result<(), String> {
+        let open = self.guards.clone();
+        for place in (kept..open.len()).rev() {
+            self.instructions.push(Instruction::EndTry);
+            self.guards.truncate(place);
+            let finally = open.get(place).ok_or("A `try` that is not open")?;
+            self.statements(finally)?;
+        }
+        self.guards = open;
+
+        Ok(())
+    }
+
+    fn attempt(&mut self, body: &[Statement], catches: &[Catch], finally: &[Statement]) -> Result<(), String> {
+        // A `finally` is a `try` around the rest, which runs it on each way out.
+        let around = if finally.is_empty() {
+            None
+        } else {
+            let exception = self.take(File::Value)?;
+            let thrown = self.jump(Instruction::Try { exception, to: 0 });
+            self.guards.push(finally.to_vec());
+            Some((exception, thrown))
+        };
+        if catches.is_empty() {
+            self.statements(body)?;
+        } else {
+            let exception = self.take(File::Value)?;
+            let thrown = self.jump(Instruction::Try { exception, to: 0 });
+            self.guards.push(Vec::new());
+            self.statements(body)?;
+            self.guards.pop();
+            self.instructions.push(Instruction::EndTry);
+            let mut done = vec![self.jump(Instruction::Jump { to: 0 })];
+            self.land(&[thrown], self.here());
+            for catch in catches {
+                let mut taken = Vec::new();
+                for &class in &catch.types {
+                    let name = u32::try_from(class).map_err(|_| "A `catch` of no class")?;
+                    taken.push(self.jump(Instruction::CatchIf { exception, name, to: 0 }));
+                }
+                // A `catch` of `Throwable` names no class, and takes every exception.
+                let next = (!taken.is_empty()).then(|| self.jump(Instruction::Jump { to: 0 }));
+                self.land(&taken, self.here());
+                if let Some(local) = catch.local {
+                    let into = self.local(local)?;
+                    self.copy(into, exception);
+                }
+                self.statements(&catch.body)?;
+                done.push(self.jump(Instruction::Jump { to: 0 }));
+                if let Some(next) = next {
+                    self.land(&[next], self.here());
+                }
+            }
+            self.instructions.push(Instruction::Throw { from: exception });
+            self.land(&done, self.here());
+        }
+        if let Some((exception, thrown)) = around {
+            self.guards.pop();
+            self.instructions.push(Instruction::EndTry);
+            self.statements(finally)?;
+            let done = self.jump(Instruction::Jump { to: 0 });
+            self.land(&[thrown], self.here());
+            self.statements(finally)?;
+            self.instructions.push(Instruction::Throw { from: exception });
+            self.land(&[done], self.here());
+        }
+
+        Ok(())
     }
 
     fn statements(&mut self, statements: &[Statement]) -> Result<(), String> {
@@ -399,8 +486,10 @@ impl Writer<'_> {
                 let enter = test_first.then(|| self.jump(Instruction::Jump { to: 0 }));
                 let top = self.here();
                 self.loops.push((Vec::new(), Vec::new()));
+                self.around.push(self.guards.len());
                 self.statements(body)?;
                 let (breaks, continues) = self.loops.pop().unwrap_or_default();
+                self.around.pop();
                 self.land(&continues, self.here());
                 self.statements(step)?;
                 if let Some(enter) = enter {
@@ -424,14 +513,17 @@ impl Writer<'_> {
                 let top = self.here();
                 let done = self.jump(Instruction::Next { array, position, key, value, to: 0 });
                 self.loops.push((Vec::new(), Vec::new()));
+                self.around.push(self.guards.len());
                 self.statements(body)?;
                 let (mut out, continues) = self.loops.pop().unwrap_or_default();
+                self.around.pop();
                 self.land(&continues, self.here());
                 self.instructions.push(Instruction::Jump { to: top });
                 out.push(done);
                 self.land(&out, self.here());
             }
             Statement::Break | Statement::Continue => {
+                self.leave(self.around.last().copied().unwrap_or_default())?;
                 let jump = self.jump(Instruction::Jump { to: 0 });
                 let (breaks, continues) = self.loops.last_mut().ok_or("A `break` in no loop")?;
                 if matches!(statement, Statement::Break) { breaks } else { continues }.push(jump);
@@ -445,17 +537,27 @@ impl Writer<'_> {
             }
             Statement::Return(Some(value)) => {
                 let file = self.file_of(value)?;
-                let value = self.operand(value)?;
+                let value = if self.guards.is_empty() {
+                    self.operand(value)?
+                } else {
+                    // A `finally` may set what the value was read from.
+                    let at = self.take(file)?;
+                    self.write_to(value, Slot { file, at })?;
+                    self.leave(0)?;
+                    at
+                };
                 self.instructions.push(match file {
                     File::Word => Instruction::Return { value },
                     File::Value => Instruction::ReturnValue { value },
                 });
             }
             Statement::Return(None) => {
+                self.leave(0)?;
                 let value = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: value, word: 0 });
                 self.instructions.push(Instruction::Return { value });
             }
+            Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
             Statement::ArraySet(Place::Local(array), key, value) => {
                 let array = self.local(*array)?.at;
                 let key = self.first_operand(key, value)?;
