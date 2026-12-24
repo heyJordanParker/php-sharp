@@ -74,6 +74,69 @@ fn store_array(array: &Array, written: &mut Vec<u8>) {
     written.push(b'}');
 }
 
+/// PHP's `var_dump` of one value, written to the output.
+///
+/// # Panics
+///
+/// Panics for an object, whose form its class gives.
+pub fn var_dump(value: &Mixed) {
+    let mut written = Vec::new();
+    dump(value, 0, &mut written);
+    console::write(|output| output.write_all(&written));
+}
+
+fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
+    let spaces = |written: &mut Vec<u8>, count: usize| written.resize(written.len() + count, b' ');
+    let number = |written: &mut Vec<u8>, value: i64| {
+        written.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    };
+    spaces(written, indent);
+    match value {
+        Mixed::Null => written.extend_from_slice(b"NULL"),
+        Mixed::Bool(value) => written.extend_from_slice(if *value { b"bool(true)" } else { b"bool(false)" }),
+        Mixed::Int(value) => {
+            written.extend_from_slice(b"int(");
+            number(written, *value);
+            written.push(b')');
+        }
+        Mixed::Float(value) => {
+            written.extend_from_slice(b"float(");
+            written.extend_from_slice(&float_text(*value, None));
+            written.push(b')');
+        }
+        Mixed::String(text) => {
+            written.extend_from_slice(b"string(");
+            number(written, text.len() as i64);
+            written.extend_from_slice(b") \"");
+            written.extend_from_slice(text);
+            written.push(b'"');
+        }
+        Mixed::Array(array) => {
+            written.extend_from_slice(b"array(");
+            number(written, array.len() as i64);
+            written.extend_from_slice(b") {\n");
+            for (key, value) in array.entries() {
+                spaces(written, indent + 2);
+                written.push(b'[');
+                match &*key {
+                    Key::Word(key) => number(written, *key),
+                    Key::Text(key) => {
+                        written.push(b'"');
+                        written.extend_from_slice(key);
+                        written.push(b'"');
+                    }
+                }
+                written.extend_from_slice(b"]=>\n");
+                dump(&value, indent + 2, written);
+            }
+            spaces(written, indent);
+            written.push(b'}');
+        }
+        Mixed::Object(_) => panic!("an object's form needs its class"),
+    }
+    written.push(b'\n');
+}
+
 /// PHP's `var_export`: the text when `returned`, and otherwise `None` with the text written to the output.
 ///
 /// # Panics
