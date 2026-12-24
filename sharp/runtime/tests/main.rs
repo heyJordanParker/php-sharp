@@ -12,7 +12,6 @@ mod filter;
 mod format;
 mod hash;
 mod html;
-mod html;
 mod ini;
 mod json;
 mod math;
