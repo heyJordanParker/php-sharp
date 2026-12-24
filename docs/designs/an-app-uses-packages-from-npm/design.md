@@ -33,9 +33,9 @@ The language owner, 12-24:
 
 - npm is one more registry.
 
-> Okay so Bun isn't particularly useful. And imports work. The big picture makes sense.
+> No SSR for them then.
 
-- PHP#'s own code never touches Bun. Only npm packages run in it.
+- React, Svelte and Vue components are drawn in the browser only. Bun runs on the server only for a package that server code calls.
 
 ## Related requests
 
@@ -44,7 +44,6 @@ The language owner, 12-24:
 - **12-12:** "we should support frontend frameworks". React, Svelte and Vue components, and custom elements, are tags.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# reads TypeScript's types and compiles no TypeScript.
 - **12-23**, on C: "This needs to work, not stop all mistakes." Nothing inside a package is checked.
-- **12-24:** "we will wait for the native build for sure".
 
 ## Problem
 
@@ -64,14 +63,14 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. On the server it runs in a second program beside the app, one for each processor core, which also draws the tags of a first page.
+`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. When server code calls a package, it runs in Bun beside the app.
 
 ## User's perspective
 
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** pictures, fonts and scripts from a server that `sharp.toml` doesn't list, on every page, once the app lists an npm package. They also give up what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
+- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. They also give up pictures, fonts and scripts from a server that `sharp.toml` doesn't list, on every page, once the app lists an npm package. And they give up what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
 
 ## UX
 
@@ -97,13 +96,13 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
                           |
                           +-> packs for the browser -> one file per page that needs it
                           |      called from app.wasm, in the same page
-                          +-> packs for the server  -> npm, programs beside the app
-                                 called over a pipe, one per processor core
+                          +-> packs for the server  -> only when server code calls it:
+                                 Bun beside the app, over a pipe, one per processor core
 ```
 
 - **It is the importer of `packages-in-other-languages` with a fourth reader.** npm adds the TypeScript reader and the two places a package runs.
-- **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job, a `[Query]` or a `[Command]` calls it on the server.
-- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. A React, a Svelte and a Vue component were taken over this way in a simulated page.
+- **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job or a service calls it on the server. A part of a view that shows a package's answer is drawn in the browser too, so the first HTML never needs Bun.
+- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. A tag behaves as Astro's `client:only`: the browser draws it.
 - **The server runs one package program for each processor core,** as Node's `cluster` runs an app. A request's first call takes an idle one, and another starts when none is.
 - **Each program makes the app's startup calls first.** So `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
 - **A request stays in its program, and has it alone until it awaits.** Then other requests may use it, as in Node, where other code runs only at an `await`. So `locale("bg")` holds for the date that the next line formats, and an object a request made is there.
@@ -112,10 +111,9 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
 Time and load, on a Mac under a load of 120:
 
 - In the page, a call takes 5 ns with numbers, 0.4 µs with a short text, and 1.5 µs with an object of two fields.
-- On the server, Zod checks a small form in 0.6 µs. Going there and back takes about 75 µs, as the two processes wake each other. So one program answers 13,000 single calls a second.
-- On a busy Mac with 20 cores, one program drew 364 calendars a second, 4 drew 858 and 8 drew 1,093. A Zod check sent behind ten calendars took 19 ms with one, 2.3 ms with 4 and 1.4 ms with 8.
+- On the server, Zod checks a small form in 0.6 µs. Going there and back takes about 75 µs, so one program answers 13,000 calls a second.
 - A program starts in 40 to 90 ms, with its startup calls.
-- React is 58 KB of a page with a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac.
+- React is 58 KB of a page with a React tag. A Bun program takes 39 MB of memory with Zod. Its file is 89 MB on a Mac.
 
 The five questions:
 
@@ -124,8 +122,6 @@ The five questions:
 3. The facts are the package's version and its types, each held by the package.
 4. Today's Architecture supports it once the browser runs PHP#.
 5. A package has one line and one import, wherever it runs.
-
-Decisions: none new. `106-the-browser-runs-webassembly.md` already says that packages are used as they are.
 
 ## sharp, `sharp/mago`
 
@@ -270,7 +266,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- A component's attributes are its props, under the package's own names.
 +- Content between the tags is `children`. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
 +- A prop that is a function which draws, as a table's `cell`, takes a function that returns `Html`, as `(Cell cell) => new OrderCell(cell: cell).render()`.
-+- A tag whose package can't draw on the server, because it needs a browser, leaves its place empty until the browser has drawn it. The log names it once.
++- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
 +- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
 +- Tags of one framework inside each other are one tree, so two packages that share data find each other.
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
@@ -281,7 +277,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 
 ### Depends on
 
-- What it uses today, and Bun, which `sharp restore` downloads for a project with an npm package.
+- What it uses today, and Bun. `sharp restore` downloads it for a project with an npm package, to install and pack it. A published app holds it only when its server code calls a package.
 
 ## Related work
 
@@ -302,7 +298,7 @@ Designs:
 
 1. The npm line, the install, and the TypeScript reader.
 2. Calls in the browser, then tags for React, Svelte, Vue and custom elements.
-3. Calls on the server, and tags in the first page.
+3. Calls on the server.
 
 The release turns it on once all three hold.
 
@@ -310,7 +306,7 @@ The release turns it on once all three hold.
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
 - **Tags:** the React, Svelte and Vue pages of `## Architecture` run in a headless Chrome, and a day crosses in six time zones for 800 days.
-- **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns. Eight programs draw at least 2.5 times the calendars of one.
+- **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns.
 
 ## Done when
 
@@ -318,8 +314,10 @@ The release turns it on once all three hold.
 - The two mistakes there stop the build with those messages.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
+- An app that only shows components starts no Bun process, by the list of its processes under load, and its published files hold no Bun.
 
 ## Revisions
 
+- 8: components are drawn in the browser only.
 - 7: every package command takes an npm package.
 - 1 to 6: the first, Bun's weight, days, one program a core, one list of servers.
