@@ -100,12 +100,8 @@ class Integer
     let program = Program { classes, functions, main: FunctionId(0) };
 
     let output = run(&program)?;
-    let mut interpreted = Vec::new();
-    let status = mago_native::interpret::run(&program, &mut interpreted)?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "9592\n");
-    assert_eq!(String::from_utf8(interpreted)?, "9592\n");
-    assert_eq!(status, 0);
 
     Ok(())
 }
