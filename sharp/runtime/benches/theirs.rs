@@ -516,6 +516,33 @@ fn main() {
         }
         out
     });
+    for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
+        case("sqrt", size, None, || black_box(value).sqrt());
+        case("sin", size, None, || black_box(value).sin());
+        case("log", size, None, || black_box(value).ln());
+        answered!("round", size, |v| format!("{v:.6}").into_bytes(), (black_box(value) * 100.0).round() / 100.0);
+        case("random_int", size, None, || rand::Rng::random_range(&mut rand::rng(), black_box(1)..=1_000_000));
+    }
+    for (size, value) in [("short", 255i64), ("long", i64::MAX)] {
+        answered!("intdiv", size, |v| text(v), black_box(value).checked_div(7).unwrap_or_default());
+        answered!("dechex", size, |v| v, format!("{:x}", black_box(value)).into_bytes());
+    }
+    for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
+        answered!("hexdec", size, |v| text(v), i64::from_str_radix(black_box(value), 16).unwrap_or_default());
+        answered!("base_convert", size, |v| v, {
+            let mut left = u64::from_str_radix(black_box(value), 16).unwrap_or_default();
+            let mut written = Vec::new();
+            loop {
+                written.push(std::char::from_digit((left % 36) as u32, 36).unwrap_or('0') as u8);
+                left /= 36;
+                if left == 0 {
+                    break;
+                }
+            }
+            written.reverse();
+            written
+        });
+    }
     answered!("abs", "short", |v| text(v), black_box(-5i64).abs());
     answered!("abs", "long", |v| text(v), black_box(-5.5f64).abs());
     for (size, value) in [("short", 3.7f64), ("long", -1e15 + 0.5)] {

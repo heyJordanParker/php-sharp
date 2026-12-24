@@ -59,5 +59,8 @@ fn the_process_answers_for_itself() {
     assert!(process::posix_kill(process::getmypid(), 0));
     assert!(!process::posix_kill(1 << 40, 0));
     assert_eq!(process::usleep(1), Ok(()));
-    assert!(process::usleep(-1).is_err());
+    assert_eq!(
+        process::usleep(-1),
+        Err(ValueError("usleep(): Argument #1 ($microseconds) must be between 0 and 4294967295"))
+    );
 }
