@@ -392,7 +392,7 @@ impl Array {
     }
 
     /// Whether both are holders of one array.
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         self.0.same(&other.0)
     }
 

@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::ffi::c_char;
@@ -14,7 +16,9 @@ use memchr::memmem;
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::text_of;
 use crate::value::Key;
+use crate::value::Text;
 
 /// PHP's `ValueError` of this extension, whose message names what it was given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +112,7 @@ unsafe extern "C" {
     fn sharp_mb_buf_append(buffer: *mut c_void, bytes: *const u8, length: usize);
     fn sharp_mb_buf_finish(buffer: *mut c_void) -> *mut ZendString;
     fn sharp_mb_width(codes: *const u32, count: usize) -> usize;
+    fn sharp_mb_demerits(codes: *const u32, count: usize, strict: bool, demerits: *mut u64) -> bool;
 }
 
 /// What a program may set, which PHP keeps for each request.
@@ -258,9 +263,9 @@ fn printed(name: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(&name[..memchr::memchr(0, name).unwrap_or(name.len())])
 }
 
-fn unknown(function: &str, argument: u32, name: &[u8]) -> ValueError {
+fn unknown(function: &str, argument: u32, parameter: &str, name: &[u8]) -> ValueError {
     ValueError(format!(
-        "{function}(): Argument #{argument} ($encoding) must be a valid encoding, \"{}\" given",
+        "{function}(): Argument #{argument} (${parameter}) must be a valid encoding, \"{}\" given",
         printed(name)
     ))
 }
@@ -275,8 +280,30 @@ fn encoding_of(
     let Some(name) = name else {
         return Ok(settings().internal.unwrap_or_else(utf8));
     };
+
+    named(name, function, argument, "encoding", warn)
+}
+
+/// The deprecated encoding named last, which PHP does not warn of twice in a row.
+#[derive(Clone, Copy)]
+struct Warned {
+    name: [u8; 24],
+    length: usize,
+}
+
+thread_local! {
+    static WARNED: Cell<Warned> = const { Cell::new(Warned { name: [0; 24], length: 0 }) };
+}
+
+fn named(
+    name: &[u8],
+    function: &str,
+    argument: u32,
+    parameter: &str,
+    warn: &mut Warn<'_>,
+) -> Result<&'static Encoding, ValueError> {
     let Some(encoding) = lookup(name) else {
-        return Err(unknown(function, argument, name));
+        return Err(unknown(function, argument, parameter, name));
     };
     if encoding.number <= 5 {
         let instead = match constant(encoding.name) {
@@ -292,9 +319,17 @@ fn encoding_of(
             _ => "",
         };
         if !instead.is_empty() {
-            warn(&format!("{function}(): Handling {instead} instead"));
+            let last = WARNED.get();
+            if !last.name[..last.length].eq_ignore_ascii_case(name) {
+                warn(&format!("{function}(): Handling {instead} instead"));
+            }
+            let mut warned = Warned { name: [0; 24], length: name.len().min(24) };
+            warned.name[..warned.length].copy_from_slice(&name[..warned.length]);
+            WARNED.set(warned);
+            return Ok(encoding);
         }
     }
+    WARNED.set(Warned { name: [0; 24], length: 0 });
 
     Ok(encoding)
 }
@@ -1229,7 +1264,7 @@ pub fn mb_internal_encoding() -> &'static [u8] {
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
 pub fn mb_set_internal_encoding(name: &[u8]) -> Result<(), ValueError> {
     let Some(encoding) = lookup(name) else {
-        return Err(unknown("mb_internal_encoding", 1, name));
+        return Err(unknown("mb_internal_encoding", 1, "encoding", name));
     };
     SETTINGS.set(Settings { internal: Some(encoding), ..settings() });
 
@@ -1282,7 +1317,7 @@ pub fn mb_set_substitute_character(substitute: &Mixed) -> Result<(), ValueError>
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
 pub fn mb_preferred_mime_name(name: &[u8], warn: &mut Warn<'_>) -> Result<Option<&'static [u8]>, ValueError> {
     let Some(encoding) = lookup(name) else {
-        return Err(unknown("mb_preferred_mime_name", 1, name));
+        return Err(unknown("mb_preferred_mime_name", 1, "encoding", name));
     };
     let mime = (!encoding.mime_name.is_null()).then(|| constant(encoding.mime_name)).filter(|mime| !mime.is_empty());
     if mime.is_none() {
@@ -1292,9 +1327,17 @@ pub fn mb_preferred_mime_name(name: &[u8], warn: &mut Warn<'_>) -> Result<Option
     Ok(mime)
 }
 
-/// PHP's `mb_list_encodings`.
+/// PHP's `mb_list_encodings`, one array for each thread, which `mb_detect_encoding` knows again.
 #[must_use]
 pub fn mb_list_encodings() -> Array {
+    thread_local! {
+        static ALL: OnceCell<Array> = const { OnceCell::new() };
+    }
+
+    ALL.with(|all| all.get_or_init(supported).clone())
+}
+
+fn supported() -> Array {
     let mut names = Array::new();
     // SAFETY: libmbfl's list ends with a null.
     let mut entry = unsafe { mbfl_get_supported_encodings() };
@@ -1332,4 +1375,266 @@ pub fn mb_encoding_aliases(name: &[u8], warn: &mut Warn<'_>) -> Result<Array, Va
     }
 
     Ok(aliases)
+}
+
+/// The most bytes of an encoding below which PHP takes it for no text, `8bit` and those before it.
+const LAST_OF_BYTES: c_int = 8;
+
+thread_local! {
+    static DETECT_ORDER: RefCell<Option<Vec<&'static Encoding>>> = const { RefCell::new(None) };
+}
+
+/// What PHP tries for `auto`, and by default, in the neutral language.
+fn automatic() -> Vec<&'static Encoding> {
+    [&b"ASCII"[..], b"UTF-8"].into_iter().filter_map(lookup).collect()
+}
+
+fn detect_order() -> Vec<&'static Encoding> {
+    DETECT_ORDER.with_borrow(Clone::clone).unwrap_or_else(automatic)
+}
+
+/// `php_mb_parse_encoding_list` and `php_mb_parse_encoding_array`: the encodings an argument names, a `string` with
+/// commas or an array.
+fn encodings_of(
+    list: &Mixed,
+    function: &str,
+    argument: u32,
+    parameter: &str,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<&'static Encoding>, ValueError> {
+    let mut names = Vec::new();
+    match list {
+        Mixed::Array(array) => {
+            for (_, value) in array.iter() {
+                names.push(text_of(&value, warn).to_vec());
+            }
+        }
+        value => {
+            let text = text_of(value, warn);
+            let mut text: &[u8] = &text;
+            if text.len() > 2 && text.first() == Some(&b'"') && text.last() == Some(&b'"') {
+                text = &text[1..text.len() - 1];
+            }
+            if !text.is_empty() {
+                let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+                for name in text.split(|&byte| byte == b',') {
+                    let start = name.iter().position(|byte| !blank(byte)).unwrap_or(name.len());
+                    let end = name.iter().rposition(|byte| !blank(byte)).map_or(start, |at| at + 1);
+                    names.push(name[start..end].to_vec());
+                }
+            }
+        }
+    }
+    let spaced = !matches!(list, Mixed::Array(_));
+    let mut encodings = Vec::new();
+    let mut automatic_taken = false;
+    for name in &names {
+        if name.eq_ignore_ascii_case(b"auto") {
+            if !automatic_taken {
+                automatic_taken = true;
+                encodings.extend(automatic());
+            }
+            continue;
+        }
+        // A `string`'s name is read whole, and an array's to its first NUL.
+        let Some(encoding) = lookup(name).filter(|_| !spaced || !name.contains(&0)) else {
+            return Err(ValueError(format!(
+                "{function}(): Argument #{argument} (${parameter}) contains invalid encoding \"{}\"",
+                printed(name)
+            )));
+        };
+        encodings.push(encoding);
+    }
+
+    Ok(encodings)
+}
+
+/// How unlikely the text is in an encoding, `None` where `strict` rules the encoding out.
+fn demerits(text: &[u8], encoding: &Encoding, strict: bool) -> Option<u64> {
+    let mut demerits = 0;
+    if let Some(check) = encoding.check {
+        let ended = [text, b"\0"].concat();
+        // SAFETY: the check reads the text.
+        if !unsafe { check(ended.as_ptr(), text.len()) } {
+            if strict {
+                return None;
+            }
+            demerits += 500;
+        }
+    }
+    let marked = match constant(encoding.name) {
+        b"UTF-8" => &b"\xEF\xBB\xBF"[..],
+        b"UTF-16BE" => b"\xFE\xFF",
+        b"UTF-16LE" => b"\xFF\xFE",
+        _ => b"",
+    };
+    let mut possible = true;
+    encoding.decode(text.strip_prefix(marked).unwrap_or(text), |codes, _| {
+        // SAFETY: the function reads the codes and its table, and adds to the count.
+        possible = unsafe { sharp_mb_demerits(codes.as_ptr(), codes.len(), strict, &raw mut demerits) };
+        possible
+    });
+
+    possible.then_some(demerits)
+}
+
+/// `mb_guess_encoding`: the likeliest of the encodings, the earlier one of two as likely.
+#[allow(clippy::float_arithmetic, reason = "PHP weighs each encoding by its place in a `float`")]
+fn guess(text: &[u8], encodings: &[&'static Encoding], strict: bool, ordered: bool) -> Option<&'static Encoding> {
+    let &first = encodings.first()?;
+    if encodings.len() == 1 {
+        return (!strict || valid(text, first)).then_some(first);
+    }
+    if text.is_empty() {
+        return Some(first);
+    }
+    let mut best: Option<(u64, &'static Encoding)> = None;
+    for (at, &encoding) in encodings.iter().enumerate() {
+        let Some(count) = demerits(text, encoding, strict) else {
+            continue;
+        };
+        let weight = if ordered { f64::from((1.0 + 0.3 * at as f64 / encodings.len() as f64) as f32) } else { 1.0 };
+        let weighed = (count as f64 * weight) as u64;
+        if best.is_none_or(|(least, _)| weighed < least) {
+            best = Some((weighed, encoding));
+        }
+    }
+
+    best.map(|(_, encoding)| encoding)
+}
+
+/// PHP's `mb_detect_encoding`, `None` where it returns false.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for no encoding, or one PHP does not know.
+pub fn mb_detect_encoding(
+    text: &[u8],
+    encodings: Option<&Mixed>,
+    strict: bool,
+    warn: &mut Warn<'_>,
+) -> Result<Option<&'static [u8]>, ValueError> {
+    let mut list = match encodings {
+        None | Some(Mixed::Null) => detect_order(),
+        Some(list) => encodings_of(list, "mb_detect_encoding", 2, "encodings", warn)?,
+    };
+    if list.is_empty() {
+        return Err(ValueError(
+            "mb_detect_encoding(): Argument #2 ($encodings) must specify at least one encoding".to_owned(),
+        ));
+    }
+    list.retain(|encoding| encoding.number > LAST_OF_BYTES);
+
+    // PHP does not weigh the order of the list of every encoding.
+    let ordered = !matches!(encodings, Some(Mixed::Array(given)) if given.same(&mb_list_encodings()));
+
+    Ok(guess(text, &list, strict, ordered).map(|encoding| constant(encoding.name)))
+}
+
+/// PHP's `mb_detect_order` with no argument.
+#[must_use]
+pub fn mb_detect_order() -> Array {
+    let mut names = Array::new();
+    for encoding in detect_order() {
+        names.push(Mixed::text(constant(encoding.name)));
+    }
+
+    names
+}
+
+/// PHP's `mb_detect_order` with a `string` or an array, which sets it.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for no encoding, or one PHP does not know.
+pub fn mb_set_detect_order(order: &Mixed, warn: &mut Warn<'_>) -> Result<(), ValueError> {
+    let list = encodings_of(order, "mb_detect_order", 1, "encoding", warn)?;
+    if list.is_empty() {
+        return Err(ValueError(
+            "mb_detect_order(): Argument #1 ($encoding) must specify at least one encoding".to_owned(),
+        ));
+    }
+    DETECT_ORDER.set(Some(list));
+
+    Ok(())
+}
+
+/// `php_mb_convert_encoding`, `None` where no encoding of several fits.
+fn converted(text: &[u8], to: &Encoding, from: &[&'static Encoding], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    let source = match from {
+        &[one] => Some(one),
+        several => guess(text, several, false, true),
+    };
+    let Some(source) = source else {
+        warn("mb_convert_encoding(): Unable to detect character encoding");
+        return None;
+    };
+    let settings = settings();
+
+    Some(convert(text, source, to, settings.mode, settings.substitute).0)
+}
+
+/// `php_mb_convert_encoding_recursive`: every string key and value, in arrays within arrays too.
+fn converted_all(array: &Array, to: &Encoding, from: &[&'static Encoding], warn: &mut Warn<'_>) -> Array {
+    let mut all = Array::new();
+    for (key, value) in array.iter() {
+        let key = match key {
+            Key::Text(text) => match converted(&text, to, from, warn) {
+                Some(text) => Key::Text(Text::new(text)),
+                None => continue,
+            },
+            word @ Key::Word(_) => word,
+        };
+        let value = match value {
+            Mixed::String(text) => match converted(&text, to, from, warn) {
+                Some(text) => Mixed::String(Text::new(text)),
+                None => continue,
+            },
+            Mixed::Array(deeper) => Mixed::Array(converted_all(&deeper, to, from, warn)),
+            Mixed::Object(_) => {
+                warn("mb_convert_encoding(): Object is not supported");
+                continue;
+            }
+            other => other,
+        };
+        if all.get(&key).is_none() {
+            all.insert(key, value);
+        }
+    }
+
+    all
+}
+
+/// PHP's `mb_convert_encoding` of a `string` or an array, `None` where it returns false.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for no encoding, or one PHP does not know.
+pub fn mb_convert_encoding(
+    input: &Mixed,
+    to_encoding: &[u8],
+    from_encoding: Option<&Mixed>,
+    warn: &mut Warn<'_>,
+) -> Result<Option<Mixed>, ValueError> {
+    let to = named(to_encoding, "mb_convert_encoding", 2, "to_encoding", warn)?;
+    let mut from = match from_encoding {
+        None | Some(Mixed::Null) => vec![settings().internal.unwrap_or_else(utf8)],
+        Some(list) => encodings_of(list, "mb_convert_encoding", 3, "from_encoding", warn)?,
+    };
+    if from.len() > 1 {
+        from.retain(|encoding| encoding.number > LAST_OF_BYTES);
+    }
+    if from.is_empty() {
+        return Err(ValueError(
+            "mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding".to_owned(),
+        ));
+    }
+
+    Ok(match input {
+        Mixed::Array(array) => Some(Mixed::Array(converted_all(array, to, &from, warn))),
+        value => {
+            let text = text_of(value, warn);
+            converted(&text, to, &from, warn).map(|text| Mixed::String(Text::new(text)))
+        }
+    })
 }
