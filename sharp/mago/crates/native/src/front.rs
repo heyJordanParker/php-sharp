@@ -4565,7 +4565,6 @@ impl<'program> Front<'program, '_> {
                         | Type::Table { .. }
                         | Type::Function(_)
                         | Type::Tuple(_)
-                        | Type::Mixed
                         | Type::MaybeInt
                         | Type::MaybeFloat
                         | Type::MaybeBool => {
@@ -5630,9 +5629,13 @@ impl<'program> Front<'program, '_> {
                     | mir::Binary::GreaterOrEqual
             ),
             Type::Bool | Type::Object => matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual),
-            Type::List(_) | Type::Table { .. } | Type::Function(_) | Type::Tuple(_) | Type::Async | Type::Mixed => {
-                false
-            }
+            Type::List(_)
+            | Type::Table { .. }
+            | Type::Function(_)
+            | Type::Tuple(_)
+            | Type::Async
+            | Type::Array
+            | Type::Mixed => false,
             Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
                 matches!(operator, mir::Binary::Equal | mir::Binary::NotEqual)
             }
