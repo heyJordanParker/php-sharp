@@ -23,7 +23,7 @@ The language owner, 12-24:
 
 > I'm not sold on running everything server rendered. Or having zero support for actual javascript packages
 
-- Every package works as its author wrote it. None is rebuilt.
+- Every package works as its author wrote it.
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
@@ -39,13 +39,12 @@ The language owner, 12-24:
 - **12-19:** "if a dependency is SUPPORTED, it's just a depedency". An npm package is a line of `[dependencies]`, beside a crate and a C library.
 - **12-12:** "we should support frontend frameworks". React, Svelte and Vue components, and custom elements, are tags.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# reads TypeScript's types and compiles no TypeScript.
-- **12-05:** "we most certainly want to cache 3rd party shit so we don't recompile". A package's types are read once per version.
 - **12-23**, on C: "This needs to work, not stop all mistakes." Nothing inside a package is checked.
 - **12-24:** "we will wait for the native build for sure".
 
 ## Problem
 
-A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue in JavaScript by hand, and nothing checks it. PHP#'s own framework replaces no such package.
+A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue in JavaScript by hand, and nothing checks it. 
 
 ## Why
 
@@ -68,17 +67,18 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
+- **They give up** pictures, fonts and scripts from a server that `sharp.toml` doesn't list, on every page, once the app lists an npm package. They also give up what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
 
 ## UX
 
 The case from the Problem, on `prototype/app.md`:
 
-1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9 and 3 packages it needs." and "It has a stylesheet. Add `@import "react-day-picker/style.css";` to app/Web.css."
+1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9 and 3 packages it needs." and "It has a stylesheet. Add `@import "react-day-picker/style.css";` to app/Web.css." The first npm package also prints "Pages now load only from this app and from [browser] servers."
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo in an attribute is a compile error with the name that fits.
 3. They save, and the calendar stands in the open page, with its look.
 4. A click on a day calls `pick` with a `Date`, the day that was clicked in every time zone.
 5. In a handler, `DateFns.addBusinessDays(paid, 5)` gives the same day as in the page.
+6. A map stays empty on its first try, and `sharp run` prints "mapbox-gl was refused api.mapbox.com. Add it to [browser] servers in sharp.toml." They add it, and the map draws.
 
 He saw the tag, the calls and the table under `### API`, and wrote "imports work".
 
@@ -100,18 +100,18 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
 - **It is the importer of `packages-in-other-languages` with a fourth reader.** npm adds the TypeScript reader and the two places a package runs.
 - **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job, a `[Query]` or a `[Command]` calls it on the server.
 - **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. A React, a Svelte and a Vue component were taken over this way in a simulated page.
-- **The server runs one package program for each processor core,** as Node's `cluster` runs an app. A request's first call takes an idle one, and another starts when none is. So no request waits while a program is free.
+- **The server runs one package program for each processor core,** as Node's `cluster` runs an app. A request's first call takes an idle one, and another starts when none is.
 - **Each program makes the app's startup calls first.** So `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
 - **A request stays in its program, and has it alone until it awaits.** Then other requests may use it, as in Node, where other code runs only at an `await`. So `locale("bg")` holds for the date that the next line formats, and an object a request made is there.
 - **They stand outside the app** because packages expect all of Node, which only Bun and Node have, and a crash then doesn't end the app.
 
 Time and load, on a Mac under a load of 120:
 
-- In the page, a call takes 5 ns with numbers, 0.4 µs with a text of 20 letters, and 1.5 µs with an object of two fields.
-- On the server, Zod checks a small form in 0.6 µs. Going to the other program and back takes about 75 µs, which is the two processes waking each other. So one program answers 13,000 single calls a second.
+- In the page, a call takes 5 ns with numbers, 0.4 µs with a short text, and 1.5 µs with an object of two fields.
+- On the server, Zod checks a small form in 0.6 µs. Going there and back takes about 75 µs, as the two processes wake each other. So one program answers 13,000 single calls a second.
 - On a busy Mac with 20 cores, one program drew 364 calendars a second, 4 drew 858 and 8 drew 1,093. A Zod check sent behind ten calendars took 19 ms with one, 2.3 ms with 4 and 1.4 ms with 8.
 - A program starts in 40 to 90 ms, with its startup calls.
-- React is 58 KB of a page with a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac with Bun 1.4.
+- React is 58 KB of a page with a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac.
 
 The five questions:
 
@@ -270,7 +270,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No install script of a package runs, which is Bun's default.
-+- A page with an npm package talks only to the app's own server, and to those the package's line lists, as `servers = ["api.stripe.com"]`. The page's Content-Security-Policy holds the list, so the browser blocks any other, and the app's log names it.
++- `[browser] servers = ["images.shop.com", "api.stripe.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy. An address in a view or in `app/Web.css` that it lacks is a compile error. One that only shows while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
 ```
 
 ### Depends on
@@ -315,7 +315,8 @@ The release turns it on once all three hold.
 
 ## Revisions
 
-- 5: a request stays in one program, and a page's servers.
+- 6: one list of servers for the app.
+- 5: a request stays in one program.
 - 4: a program for each core.
 - 3: days and styles.
 - 2: Bun's weight.
