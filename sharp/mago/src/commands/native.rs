@@ -13,6 +13,7 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::resolver::NameResolver;
 use mago_native::front;
@@ -22,6 +23,7 @@ use mago_server::Server;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Program;
 use mago_syntax::parser::parse_file;
 
 use crate::commands::analyze::decode_prelude;
@@ -142,21 +144,7 @@ fn compile_library(database: &mut Database<'_>) {
             }
         });
         called.extend(classes);
-        // What a class names after `:`, whose interfaces the program compiles too.
-        let heritage = Node::Program(program).filter_map(|node| match node {
-            Node::Inheritance(inheritance) => Some(
-                inheritance
-                    .types
-                    .iter()
-                    .filter_map(|hint| match hint {
-                        Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        });
-        named.extend(heritage.into_iter().flatten());
+        named.extend(heritage(program, &names));
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         if Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).len() > 0 {
@@ -176,24 +164,55 @@ fn compile_library(database: &mut Database<'_>) {
             })
             .collect()
     };
-    let (called, named) = (paths(&called), paths(&named));
-    let library: Vec<File> = database
-        .files()
-        .filter(|file| file.is_standard_library)
-        .filter(|file| {
-            let name = file.name.to_ascii_lowercase();
-            called.iter().any(|path| name.ends_with(path))
-                || named.iter().any(|path| name.ends_with(path)) && declares_an_interface(file)
-        })
-        .map(|file| {
-            let mut file = (*file).clone();
-            file.file_type = FileType::Host;
-            file
-        })
-        .collect();
-    for file in library {
-        database.add(file);
+    let (mut called, mut named) = (paths(&called), paths(&named));
+    // Each round takes the interfaces the files of the round before name after `:`.
+    while !called.is_empty() || !named.is_empty() {
+        let library: Vec<File> = database
+            .files()
+            .filter(|file| file.is_standard_library && file.file_type != FileType::Host)
+            .filter(|file| {
+                let name = file.name.to_ascii_lowercase();
+                called.iter().any(|path| name.ends_with(path))
+                    || named.iter().any(|path| name.ends_with(path)) && declares_an_interface(file)
+            })
+            .map(|file| {
+                let mut file = (*file).clone();
+                file.file_type = FileType::Host;
+                file
+            })
+            .collect();
+        let mut inherited = BTreeSet::new();
+        for file in &library {
+            let arena = LocalArena::new();
+            let program = parse_file(&arena, file);
+            inherited.extend(heritage(program, &NameResolver::new(&arena).resolve(program)));
+        }
+        (called, named) = (Vec::new(), paths(&inherited));
+        for file in library {
+            database.add(file);
+        }
     }
+}
+
+/// What a file's classes name after `:`, whose interfaces the program compiles too.
+fn heritage<'arena>(program: &'arena Program<'arena>, names: &ResolvedNames<'arena>) -> Vec<Vec<u8>> {
+    Node::Program(program)
+        .filter_map(|node| match node {
+            Node::Inheritance(inheritance) => Some(
+                inheritance
+                    .types
+                    .iter()
+                    .filter_map(|hint| match hint {
+                        Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn declares_an_interface(file: &File) -> bool {
