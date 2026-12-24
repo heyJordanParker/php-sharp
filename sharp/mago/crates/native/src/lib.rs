@@ -4,6 +4,7 @@
 //! The `llvm` feature holds everything that needs LLVM, so a build without it needs none.
 
 pub mod front;
+pub mod interpret;
 pub mod mir;
 pub mod php;
 
