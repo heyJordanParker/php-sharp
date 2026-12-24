@@ -16,6 +16,34 @@ use crate::Warn;
 use crate::ctype::is_alnum;
 use crate::ctype::is_space;
 
+/// GCC's `__clear_cache`, which PCRE2's JIT calls once it has written code. No library a native program links on
+/// aarch64 Linux holds it, so this is compiler-rt's.
+///
+/// # Safety
+///
+/// `start` to `end` is memory the caller owns.
+#[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __clear_cache(start: *const u8, end: *const u8) {
+    let kind: u64;
+    // SAFETY: Linux lets a program read `ctr_el0`.
+    unsafe { std::arch::asm!("mrs {}, ctr_el0", out(reg) kind) };
+    let data = 4_usize << ((kind >> 16) & 0xf);
+    let instructions = 4_usize << (kind & 0xf);
+    for line in (start.addr() & !(data - 1)..end.addr()).step_by(data) {
+        // SAFETY: cleaning a line of the caller's memory changes nothing it holds.
+        unsafe { std::arch::asm!("dc cvau, {}", in(reg) line) };
+    }
+    // SAFETY: a barrier.
+    unsafe { std::arch::asm!("dsb ish") };
+    for line in (start.addr() & !(instructions - 1)..end.addr()).step_by(instructions) {
+        // SAFETY: as above.
+        unsafe { std::arch::asm!("ic ivau, {}", in(reg) line) };
+    }
+    // SAFETY: barriers.
+    unsafe { std::arch::asm!("dsb ish", "isb") };
+}
+
 /// What `preg_last_error()` answers after a `preg_match` that returned false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PregError {

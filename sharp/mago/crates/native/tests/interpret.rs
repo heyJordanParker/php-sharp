@@ -1327,7 +1327,7 @@ class Made
     mago_native::llvm::write_web_object(&program, settings, &object)?;
     mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &system, &executable)?;
 
-    let mut server = Command::new(&executable).stdout(Stdio::piped()).spawn()?;
+    let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
     let mut listening = String::new();
     said.read_line(&mut listening)?;
