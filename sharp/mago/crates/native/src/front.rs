@@ -28,6 +28,7 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Array;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
@@ -48,6 +49,8 @@ use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
+use mago_syntax::cst::Indexer;
+use mago_syntax::cst::IndexerAccessor;
 use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Literal;
@@ -118,6 +121,10 @@ const EQUALITY: &[u8] = b"op_Equality";
 
 /// The field of an object of an enum with data that holds which case it is, its place in the enum.
 const TAG: usize = 0;
+
+/// The names an indexer's `get` and `set` run under, which no method's name can be.
+const GET: &[u8] = b"[get]";
+const SET: &[u8] = b"[set]";
 
 /// The name the constructor of a class goes by among its methods, which no method can have.
 const CONSTRUCTOR: &[u8] = b"__construct";
@@ -2024,6 +2031,25 @@ enum Target {
     Field(mir::Expression, mir::ClassId, usize),
     /// The element of the list the place holds, at the index.
     Element(mir::Place, mir::Expression),
+    /// An indexer's `set`, the object and the index it takes, and the local that keeps the value it is given.
+    Indexed(Accessor, Vec<mir::Expression>, mir::Local),
+}
+
+/// How an indexer's accessor is called.
+#[derive(Debug, Clone, Copy)]
+enum Accessor {
+    Method(mir::FunctionId),
+    /// Its slot, when a class below may override it.
+    Slot(usize, Option<Type>),
+}
+
+impl Accessor {
+    fn call(self, values: Vec<mir::Expression>) -> mir::Expression {
+        match self {
+            Accessor::Method(function) => mir::Expression::Call(function, values),
+            Accessor::Slot(index, returns) => mir::Expression::Invoke(index, returns, values),
+        }
+    }
 }
 
 /// The locals of the function being written, and which of them each name in scope reads.
@@ -2324,6 +2350,76 @@ impl<'program> Front<'program, '_> {
         }
 
         Ok(declared)
+    }
+
+    /// An indexer is a method for each of its accessors: [`GET`] takes its parameters, and [`SET`] the value after
+    /// them.
+    fn declared_indexer(&self, indexer: &Indexer<'_>, scope: &[Vec<u8>]) -> Result<Vec<DeclaredMethod>, Unsupported> {
+        let parameters = indexer
+            .parameter_list
+            .parameters
+            .iter()
+            .map(|parameter| self.parameter(parameter, scope))
+            .collect::<Result<Vec<_>, _>>()?;
+        let kind = self.written(&indexer.hint, scope)?;
+        let (is_virtual, is_abstract) = inheritance::dispatch(&indexer.modifiers);
+        let accessor = |name: &[u8], parameters, returns| DeclaredMethod {
+            name: name.to_vec(),
+            type_parameters: Vec::new(),
+            parameters,
+            returns,
+            is_static: false,
+            is_virtual,
+            is_abstract,
+            computed: false,
+            when_used: false,
+            receives: false,
+            is_async: false,
+            variadic: false,
+            optional: Vec::new(),
+            takes_console: false,
+        };
+        let mut methods = Vec::new();
+        if indexer.get().is_some() {
+            methods.push(accessor(GET, parameters.clone(), Some(kind.clone())));
+        }
+        if indexer.set().is_some() {
+            methods.push(accessor(SET, [parameters, vec![kind]].concat(), None));
+        }
+
+        Ok(methods)
+    }
+
+    /// The accessor `name` of the indexer of the objects of `instance`, as a call, and what it takes and gives.
+    fn accessor(&self, tables: &Tables, instance: &Instance, name: &[u8]) -> Option<(Accessor, Arc<Signature>)> {
+        let signature = self.method_of(tables, instance, name, Vec::new())?;
+        let called = match inheritance::virtual_slot(tables, &instance.class, name) {
+            Some(slot) => Accessor::Slot(slot.index, slot.returns),
+            None => Accessor::Method(signature.id),
+        };
+
+        Some((called, signature))
+    }
+
+    /// The read `access` of an indexer of the object of `instance`.
+    fn indexed(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        access: &ArrayAccess<'_>,
+        instance: &Instance,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Some((get, signature)) = self.accessor(body.tables, instance, GET) else {
+            return self.refuse(expression, "A read of this index");
+        };
+        let object = self.expression(body, access.array)?;
+        let index = self.expression_as(body, access.index, signature.parameters.first().copied())?;
+        let called = get.call(vec![object, index]);
+
+        Ok(match signature.returns {
+            Some(returns) => self.narrowed(body, expression, returns, called),
+            None => called,
+        })
     }
 
     /// An operator is the static method it runs as, such as `op_Equality`.
@@ -2827,6 +2923,9 @@ impl<'program> Front<'program, '_> {
                 }
                 ClassLikeMember::Operator(operator) => {
                     methods.push(self.declared_operator(operator, &type_parameters)?)
+                }
+                ClassLikeMember::Indexer(indexer) => {
+                    methods.extend(self.declared_indexer(indexer, &type_parameters)?);
                 }
                 _ => return self.refuse(member, "A member that is not a field, a case, a method or an operator"),
             }
@@ -3557,6 +3656,10 @@ impl<'program> Front<'program, '_> {
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, *kind);
             declared.push((name, parameter.variable.span.start.offset, local));
+        }
+        if let (Some(offset), Some(kind)) = (method.assigned, signature.parameters.last()) {
+            let local = body.declare(b"value", *kind);
+            declared.push((b"value".to_vec(), offset, local));
         }
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
@@ -5157,6 +5260,12 @@ impl<'program> Front<'program, '_> {
                 let index = self.expression_as(body, access.index, Some(key))?;
                 mir::Expression::Lookup(Box::new(map), Box::new(index), key, value)
             }
+            Expression::ArrayAccess(access) if self.class_of(body, access.array).is_some() => {
+                let Some(instance) = self.class_of(body, access.array) else {
+                    return self.refuse(expression, "A read of this index");
+                };
+                self.indexed(body, expression, access, &instance)?
+            }
             Expression::ArrayAccess(access) => {
                 let element = self.element_of(body, access.array)?;
                 let list = self.expression(body, access.array)?;
@@ -5653,6 +5762,32 @@ impl<'program> Front<'program, '_> {
                 let object = mir::Expression::Assign(kept, Box::new(object));
 
                 Ok((Target::Field(object, class, index), kind, read))
+            }
+            Expression::ArrayAccess(access) if self.class_of(body, access.array).is_some() => {
+                let Some((instance, (set, signature))) = self
+                    .class_of(body, access.array)
+                    .and_then(|instance| Some((instance.clone(), self.accessor(body.tables, &instance, SET)?)))
+                else {
+                    return self.refuse(target, "A write of an indexer with no `set`");
+                };
+                let [index_type, kind] = signature.parameters[..] else {
+                    return self.refuse(target, "An indexer of other than one parameter");
+                };
+                // The object and the index are worked out once, for the read and for the write.
+                let (object_kept, index_kept) = (body.temporary(Type::Object), body.temporary(index_type));
+                let object = self.expression(body, access.array)?;
+                let index = self.expression_as(body, access.index, Some(index_type))?;
+                let kept = vec![mir::Expression::Local(object_kept), mir::Expression::Local(index_kept)];
+                let read = match self.accessor(body.tables, &instance, GET) {
+                    Some((get, _)) => get.call(kept),
+                    None => mir::Expression::Local(index_kept),
+                };
+                let values = vec![
+                    mir::Expression::Assign(object_kept, Box::new(object)),
+                    mir::Expression::Assign(index_kept, Box::new(index)),
+                ];
+
+                Ok((Target::Indexed(set, values, body.temporary(kind)), kind, read))
             }
             Expression::ArrayAccess(access) => {
                 if self.table_of(body, access.array)?.is_some() {
@@ -7050,6 +7185,8 @@ struct Runs<'program> {
     receiver: Option<&'program FunctionLikeParameter<'program>>,
     parameters: Option<&'program FunctionLikeParameterList<'program>>,
     body: Code<'program>,
+    /// Where an indexer's `set` is written, which takes the value it writes as `value` after its parameters.
+    assigned: Option<u32>,
 }
 
 /// What a function runs: a method's body, or the value of a computed property.
@@ -7155,9 +7292,23 @@ fn runs_of<'program>(
                         receiver,
                         parameters: Some(&method.parameter_list),
                         body: Code::Body(&method.body),
+                        assigned: None,
                     })
                 })
                 .collect(),
+            ClassLikeMember::Indexer(indexer) => {
+                let runs = |name, accessor: &'program IndexerAccessor<'program>, assigned| Runs {
+                    name,
+                    receiver: None,
+                    parameters: Some(&indexer.parameter_list),
+                    body: Code::Body(&accessor.body),
+                    assigned,
+                };
+                let get = indexer.get().map(|get| runs(GET, get, None));
+                let set = indexer.set().map(|set| runs(SET, set, Some(set.name.span.start.offset)));
+
+                get.into_iter().chain(set).collect()
+            }
             member => runs(member, owner).into_iter().collect(),
         }
     })
@@ -7171,18 +7322,21 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             receiver: None,
             parameters: Some(&method.parameter_list),
             body: Code::Body(&method.body),
+            assigned: None,
         }),
         ClassLikeMember::Operator(operator) => Some(Runs {
             name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
             receiver: None,
             parameters: Some(&operator.parameter_list),
             body: Code::Body(&operator.body),
+            assigned: None,
         }),
         ClassLikeMember::Property(Property::Computed(property)) => Some(Runs {
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
             receiver: None,
             parameters: None,
             body: Code::Value(property.body.expression),
+            assigned: None,
         }),
         _ => None,
     }
@@ -7197,6 +7351,11 @@ fn write(target: Target, value: mir::Expression) -> mir::Expression {
     match target {
         Target::Local(local) => mir::Expression::Assign(local, Box::new(value)),
         Target::Element(place, index) => mir::Expression::SetElement(Box::new(place), Box::new(index), Box::new(value)),
+        Target::Indexed(set, mut values, kept) => {
+            values.push(mir::Expression::Assign(kept, Box::new(value)));
+
+            mir::Expression::Then(Box::new(set.call(values)), Box::new(mir::Expression::Local(kept)))
+        }
         Target::Field(object, class, index) => {
             mir::Expression::SetField(Box::new(object), class, index, Box::new(value))
         }
