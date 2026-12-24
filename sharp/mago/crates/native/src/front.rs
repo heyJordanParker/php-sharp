@@ -6651,11 +6651,20 @@ impl<'program> Front<'program, '_> {
     ) -> Result<Vec<mir::Expression>, Unsupported> {
         let fixed = parameters.len() - usize::from(variadic.is_some());
         let mut given = Vec::with_capacity(arguments.arguments.len());
+        // Each named argument with the parameter it fills, in the order written.
+        let mut named = Vec::new();
         for argument in &arguments.arguments {
-            let Argument::Positional(argument) = argument else {
-                return self.refuse(expression, "A named argument");
-            };
-            given.push((argument.ellipsis.is_some(), argument.value));
+            match argument {
+                Argument::Positional(argument) => given.push((argument.ellipsis.is_some(), argument.value)),
+                Argument::Named(argument) => {
+                    let span = argument.span();
+                    let filled = self.checked.types().named_arguments.get(&(span.start.offset, span.end.offset));
+                    let Some(&parameter) = filled.filter(|&&parameter| parameter < fixed) else {
+                        return self.refuse(expression, "A named argument that fills no parameter of its own");
+                    };
+                    named.push((parameter, argument.value));
+                }
+            }
         }
         let spread_early = given.iter().take(fixed).any(|(spread, _)| *spread);
         let spread_extra = variadic.is_none() && given.iter().any(|(spread, _)| *spread);
@@ -6663,21 +6672,40 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A `...` argument that fills a parameter which is not `...`");
         }
         let required = fixed.saturating_sub(optional.len());
-        if given.len() < required || variadic.is_none() && given.len() > fixed {
+        if given.len() + named.len() < required || variadic.is_none() && given.len() > fixed {
             return self.refuse(expression, "A call that leaves arguments out");
         }
         let rest = given.split_off(fixed.min(given.len()));
-        let left_out = given.len()..fixed;
-        let mut values = Vec::with_capacity(parameters.len());
-        for ((_, value), kind) in given.into_iter().zip(parameters) {
-            values.push(self.expression_as(body, value, Some(*kind))?);
+        let mut filled: Vec<Option<mir::Expression>> = parameters.iter().take(fixed).map(|_| None).collect();
+        // Arguments run in the order written. Those written out of their parameters' order run first, into locals.
+        let ordered = named.is_sorted_by_key(|(parameter, _)| *parameter);
+        let mut before = Vec::new();
+        for (parameter, value) in given.into_iter().map(|(_, value)| value).enumerate().chain(named) {
+            let kind = parameters[parameter];
+            let value = self.expression_as(body, value, Some(kind))?;
+            filled[parameter] = Some(if ordered {
+                value
+            } else {
+                let held = body.temporary(kind);
+                before.push(mir::Expression::Assign(held, Box::new(value)));
+                mir::Expression::Local(held)
+            });
         }
-        for index in left_out {
-            let Some(value) = optional.get(index - required).and_then(|fallback| fallback.value(parameters[index]))
-            else {
+        let mut values = Vec::with_capacity(parameters.len());
+        for (index, value) in filled.into_iter().enumerate() {
+            let fallback = || {
+                let fallback = optional.get(index.checked_sub(required)?)?;
+
+                fallback.value(parameters[index])
+            };
+            let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
             };
             values.push(value);
+        }
+        if let Some(first) = values.first_mut() {
+            let run = before.into_iter().rev();
+            *first = run.fold(first.clone(), |then, step| mir::Expression::Then(Box::new(step), Box::new(then)));
         }
         if let Some(element) = variadic {
             values.push(self.listed(body, expression, element, &rest)?);
