@@ -2948,5 +2948,35 @@ c3 2
 OUTPUT
 echo "The native program's list of cases ran as expected."
 
+# A library class a program only makes with `new`.
+cd "$project"
+"$sharp" new console library-app
+cd library-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Jobs.JobId;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const job = new JobId(7);
+        this.console.writeLine(`job ${job.value}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/library" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/library" > library.out
+diff - library.out <<'OUTPUT'
+job 7
+OUTPUT
+echo "The native program's library classes ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
