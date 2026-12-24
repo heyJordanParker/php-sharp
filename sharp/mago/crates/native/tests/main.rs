@@ -173,9 +173,9 @@ class Money
 {
     public function __construct(private int $cents) {}
 
-    public function add(Money $other): Money
+    public function add(Money $other, int $fee = 0): Money
     {
-        return new Money($this->cents + $other->cents);
+        return new Money($this->cents + $other->cents + $fee);
     }
 
     public function cents(): int

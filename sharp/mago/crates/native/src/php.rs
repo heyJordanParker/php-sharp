@@ -236,8 +236,8 @@ impl<'program> Front<'program> {
             .parameters
             .iter()
             .map(|parameter| {
-                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() || parameter.default_value.is_some() {
-                    return self.refuse(parameter, "A parameter by reference, variadic or with a default");
+                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+                    return self.refuse(parameter, "A parameter by reference or variadic");
                 }
 
                 self.kind(parameter, parameter.hint.as_ref())
@@ -994,26 +994,48 @@ impl<'program> Front<'program> {
             return self.refuse(expression, "A method PHP lets no other class call");
         }
         let (parameters, returns) = self.signature(class, method)?;
-        let arguments = self.passed(body, expression, list.arguments.as_slice(), &parameters)?;
+        let arguments = self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((class, method)))?;
         let function = self.function_of(class, name.value);
         let arguments = receiver.into_iter().chain(arguments).collect();
 
         Ok((mir::Expression::Call(function, arguments), returns))
     }
 
+    /// The arguments of a call, then the default of each parameter the call leaves out.
     fn passed(
         &mut self,
         body: &mut Body,
         node: &Expression<'_>,
         arguments: &[Argument<'_>],
         parameters: &[Kind],
+        method: Option<(usize, &Method<'_>)>,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
         let arguments = self.arguments(arguments)?;
-        if arguments.len() != parameters.len() {
-            return self.refuse(node, "A call with another count of arguments");
+        if arguments.len() > parameters.len() {
+            return self.refuse(node, "A call with more arguments than parameters");
+        }
+        let given = arguments.len();
+        let mut values = arguments
+            .into_iter()
+            .zip(parameters)
+            .map(|(argument, kind)| self.value_as(body, argument, *kind))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (position, kind) in parameters.iter().enumerate().skip(given) {
+            let found = method.and_then(|(class, method)| {
+                let parameter = method.parameter_list.parameters.iter().nth(position)?;
+                Some((class, parameter.default_value.as_ref()?.value))
+            });
+            let Some((class, default)) = found else {
+                return self.refuse(node, "A call with fewer arguments than parameters");
+            };
+            // The default reads the names of the method's own class.
+            let outer = std::mem::replace(&mut self.class, class);
+            let value = self.value_as(&mut Body::default(), default, *kind);
+            self.class = outer;
+            values.push(value?);
         }
 
-        arguments.into_iter().zip(parameters).map(|(argument, kind)| self.value_as(body, argument, *kind)).collect()
+        Ok(values)
     }
 
     fn instantiation(
@@ -1024,12 +1046,13 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         let class = self.class_of_name(new.class)?;
         let id = self.use_class(class)?;
-        let parameters = match self.find_method(class, CONSTRUCTOR) {
+        let method = self.find_method(class, CONSTRUCTOR);
+        let parameters = match method {
             Some(method) => self.signature(class, method)?.0,
             None => Vec::new(),
         };
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-        let arguments = self.passed(body, expression, written, &parameters)?;
+        let arguments = self.passed(body, expression, written, &parameters, method.map(|method| (class, method)))?;
         let constructor = self.function_of(class, CONSTRUCTOR);
 
         Ok((mir::Expression::New(id, constructor, arguments), Type::Object))
