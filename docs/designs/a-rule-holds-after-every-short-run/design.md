@@ -14,7 +14,7 @@ The four other ideas have a thread each. This design holds only this one.
 
 > And make sure the research was sufficient & deep enough. (& that we're not just loooking for easy wins)
 
-This one finds 10 of the 15 call-order bugs under Problem, and the four other ideas find none of them.
+This one can reach 10 of the 15 call-order bugs under Problem, and a model of one of them was found. The four other ideas reach none.
 
 ## Related requests
 
@@ -128,7 +128,7 @@ The five questions:
 4. The runner makes new services for each test today, so a run is one more use of that.
 5. One action, `sharp test`, with no flag.
 
-**Speed.** A test with new services and a SQLite database of its own takes 0.16 ms for each start on 0.24.170, measured over 1,000 starts under a load of 40. So 2,000 runs take about 0.35 s. A class whose code did not change is skipped, as each test is.
+**Speed.** A test with new services and a SQLite database of its own takes 0.16 ms for each start on 0.24.170, measured over 1,000 starts under a load of 40. So 2,000 starts take about 0.35 s, and `## Done when` limits the whole class. A class whose code did not change is skipped, as each test is.
 
 Decision, new: **A test makes every short run, and no random ones.** Hypothesis and tear pick runs at random and then shorten what fails. PHP# makes them all, the shortest first, so two machines give the same answer and the first failure is a shortest one. A bug that needs more calls than the limit reaches stays unseen, and the output says how far it got.
 
@@ -181,6 +181,7 @@ Decision, new: **A test makes every short run, and no random ones.** Hypothesis 
   - A PHP# developer can state what a method or a constructor takes.
   - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
   - A PHP# developer can have a project's laws proven.
+  - A PHP# developer can see the smallest value tried that breaks a law. (not built)
   - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
   - A PHP# developer can compile a project.
   - A PHP# developer can write checks of their own, which run in every build.
@@ -314,5 +315,6 @@ It starts when `sharp test` runs in the native build.
 
 ## Revisions
 
+- 3: two sentences made exact.
 - 2: no stops, results handed on, a limit taken from real bugs, and one place for each mistake.
 - 1: the first.
