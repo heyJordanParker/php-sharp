@@ -12,6 +12,7 @@ use sharp_runtime::array;
 use sharp_runtime::base64;
 use sharp_runtime::bcmath;
 use sharp_runtime::clock;
+use sharp_runtime::date;
 use sharp_runtime::file;
 use sharp_runtime::filter;
 use sharp_runtime::format;
@@ -67,7 +68,16 @@ fn json_cases() {
     }
 }
 
+/// An HTTP cookie's date, and that date in 20 other formats.
+fn date_cases() {
+    let long = "D, d M Y H:i:s|".repeat(20);
+    for (size, format) in [("short", r"D, d M Y H:i:s \G\M\T"), ("long", long.as_str())] {
+        answered!("gmdate", size, |v| v, date::gmdate(black_box(format.as_bytes()), black_box(1_798_113_600)));
+    }
+}
+
 fn main() {
+    date_cases();
     json_cases();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
