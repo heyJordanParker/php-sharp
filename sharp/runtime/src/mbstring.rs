@@ -1425,11 +1425,12 @@ fn all_valid(array: &Array, encoding: &Encoding) -> bool {
         (match &key {
             Key::Text(text) => valid(text, encoding),
             Key::Word(_) => true,
-        }) && match &value {
+        }) && match &value.received() {
             Mixed::String(text) => valid(text, encoding),
             Mixed::Array(deeper) => all_valid(deeper, encoding),
             Mixed::Object(_) | Mixed::Resource(_) => false,
             Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => true,
+            Mixed::Map(_) | Mixed::Set(_) => unreachable!("the value is as plain PHP receives it"),
         }
     })
 }
@@ -1442,7 +1443,7 @@ fn all_valid(array: &Array, encoding: &Encoding) -> bool {
 pub fn mb_check_encoding(value: &Mixed, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<bool, ValueError> {
     let encoding = encoding_of(encoding, "mb_check_encoding", 2, warn)?;
 
-    Ok(match value {
+    Ok(match &value.clone().received() {
         Mixed::String(text) => valid(text, encoding),
         Mixed::Array(array) => all_valid(array, encoding),
         _ => false,
@@ -1783,7 +1784,7 @@ fn converted_all(array: &Array, to: &Encoding, from: &[&'static Encoding], warn:
             },
             word @ Key::Word(_) => word,
         };
-        let value = match value {
+        let value = match value.received() {
             Mixed::String(text) => match converted(&text, to, from, warn) {
                 Some(text) => Mixed::String(Text::new(text)),
                 None => continue,

@@ -394,6 +394,7 @@ impl Query<'_, '_> {
     /// Writes each entry, its name inside `prefix`, which ends in an encoded `[`.
     fn fields(&mut self, data: &Array, numeric_prefix: &[u8], prefix: Option<&[u8]>) {
         for (key, value) in data.iter() {
+            let value = value.received();
             match value {
                 Mixed::Null | Mixed::Resource(_) => continue,
                 Mixed::Object(_) => panic!("http_build_query() of an object needs its class"),
