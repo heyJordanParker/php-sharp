@@ -418,6 +418,98 @@ class Shapes
     Ok(())
 }
 
+#[test]
+fn a_package_s_classes_that_extend_another_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+abstract class Animal
+{
+    protected int $legs = 0;
+    private string $sound = 'none';
+
+    public function __construct(protected string $name) {}
+
+    abstract protected function kind(): string;
+
+    public function describe(): string
+    {
+        return $this->name . ' the ' . $this->kind() . ' ' . $this->legs . ' ' . $this->noise();
+    }
+
+    public function noise(): string
+    {
+        return $this->sound;
+    }
+}
+
+class Dog extends Animal
+{
+    public function __construct(string $name, private int $tricks = 2)
+    {
+        parent::__construct($name);
+        $this->legs = 4;
+    }
+
+    protected function kind(): string
+    {
+        return 'dog';
+    }
+
+    public function noise(): string
+    {
+        return 'woof ' . parent::noise() . ' ' . $this->tricks;
+    }
+}
+
+final class Puppy extends Dog
+{
+    protected function kind(): string
+    {
+        return 'puppy';
+    }
+}
+
+class Fish extends Animal
+{
+    protected function kind(): string
+    {
+        return 'fish';
+    }
+}
+
+class Zoo
+{
+    private static function read(Animal $animal): string
+    {
+        return $animal->describe();
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = self::read(new Dog('rex')) . ',' . self::read(new Puppy('bo', 7)) . ',' . self::read(new Fish('al'));
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Zoo.php", &source[..])], b"Zoo", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    let expected = "rex the dog 4 woof none 2,bo the puppy 4 woof none 7,al the fish 0 none\n";
+    assert_eq!(String::from_utf8(output.stdout)?, expected);
+
+    Ok(())
+}
+
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
