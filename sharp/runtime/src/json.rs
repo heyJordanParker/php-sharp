@@ -99,6 +99,9 @@ struct DescribedField {
     omits_null: u64,
 }
 
+// SAFETY: each is a constant of the program, which every thread only reads.
+unsafe impl Sync for Described {}
+
 /// Bytes compiled code holds for as long as the program.
 #[repr(C)]
 struct Words {
