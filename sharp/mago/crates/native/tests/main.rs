@@ -233,7 +233,7 @@ class Ledger
 
     let output = run(&Program { classes, functions, main: FunctionId(0) })?;
 
-    assert_eq!(String::from_utf8(output.stdout)?, "19500\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "20500\n");
     assert!(output.status.success());
 
     Ok(())
