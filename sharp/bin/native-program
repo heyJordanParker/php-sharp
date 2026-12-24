@@ -2698,6 +2698,87 @@ null
 OUTPUT
 echo "The native program's JSON of objects ran as expected."
 
+# `Json.encode` of a case of an enum with data.
+mkdir -p "$project/cases/app"
+cd "$project/cases"
+printf '[workspace]\nname = "app/cases"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[DynamicallyAccessed]
+[Attribute(Attribute.TARGET_CLASS)]
+internal final class Kept {}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public enum Shape
+{
+    case Circle(float radius, string? name);
+    case Dot;
+}
+SHARP
+cat > app/Event.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+import Sharp.Tag;
+
+[Kept]
+[Tag("type")]
+public enum Event
+{
+    [Key("paid")]
+    case Paid(string id, int cents);
+    [Key("pending")]
+    case Pending;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(Shape.Circle(1.5, null)));
+        this.console.writeLine(Json.encode(Shape.Dot));
+        this.console.writeLine(Json.encode(Event.Paid("a1", 250)));
+        this.console.writeLine(Json.encode(Event.Pending));
+        List<Event> events = [];
+        events.add(Event.Paid("b2", 1));
+        events.add(Event.Pending);
+        this.console.writeLine(Json.encode(events));
+        this.console.writeLine(Json.encode([Shape.Circle(2.0, "o")], false, false, true, 2));
+    }
+}
+SHARP
+"$sharp" --colors never debug native cases --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./cases > cases.out
+diff - cases.out <<'OUTPUT'
+{"radius":1.5,"name":null}
+{}
+{"type":"paid","id":"a1","cents":250}
+{"type":"pending"}
+[{"type":"paid","id":"b2","cents":1},{"type":"pending"}]
+[
+  {
+    "radius": 2.0,
+    "name": "o"
+  }
+]
+OUTPUT
+echo "The native program's JSON of enum cases ran as expected."
+
 # Each set of type arguments of a generic class has statics of its own.
 cd "$project"
 "$sharp" new console gstat-app
