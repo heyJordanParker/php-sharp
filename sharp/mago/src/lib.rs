@@ -282,6 +282,7 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
         SharpCommand::Publish(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Convert(cmd) => cmd.execute(configuration, arguments.colors).map(|outcome| outcome.exit_code),
         SharpCommand::Move(cmd) => cmd.execute(configuration, arguments.colors),
+        SharpCommand::Show(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Test(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Run(cmd) => cmd.execute(configuration, arguments.colors),
         SharpCommand::Task(cmd) => Ok(cmd.execute(&configuration.source.workspace)),

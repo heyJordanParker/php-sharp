@@ -635,6 +635,13 @@ pub fn resolve_instance_properties<'ctx, 'ast, 'arena>(
             }
 
             if let Some(declaring_class_id) = resolved_property.declaring_class_id {
+                artifacts.record_call_target(
+                    property_selector.span(),
+                    CallTarget::Member {
+                        class: context.codebase.class_key(declaring_class_id),
+                        member: resolved_property.property_name,
+                    },
+                );
                 if for_assignment {
                     artifacts.symbol_references.add_reference_for_property_write(
                         context.codebase,
