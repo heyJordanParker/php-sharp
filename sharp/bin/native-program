@@ -57,6 +57,35 @@ if [[ $output != "Hello from cli." ]]; then
 fi
 echo "The native program printed: $output"
 
+# The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Math;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(
+            `root ${(int) Math.sqrt(1764.0)}, power ${(int) Math.pow(2.0, 10.0)}, angle ${(int) (Math.atan2(1.0, 1.0) * 1000.0)}`,
+        );
+    }
+}
+SHARP
+"$sharp" debug native "$project/program" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$("$project/program")"
+if [[ $output != "root 42, power 1024, angle 785" ]]; then
+  echo "The native program of the standard library printed: $output" >&2
+  exit 1
+fi
+echo "The native program of the standard library ran as expected."
+
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
