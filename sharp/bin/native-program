@@ -148,6 +148,7 @@ public class Commands
         this.operators();
         this.statics();
         this.payments();
+        this.wares();
         this.console.writeLine(`${this.divide(1, 0)}`);
     }
 
@@ -265,6 +266,18 @@ public class Commands
         this.console.writeLine(`${Money.SCALE} ${Money.UNIT} ${Money.EXACT}`);
         this.console.writeLine(`${three.label} ${Money.twice}`);
     }
+
+    private void wares()
+    {
+        Book book = new Book(900);
+        Pen pen = new Pen();
+        this.console.writeLine(this.ware(book));
+        this.console.writeLine(this.ware(pen));
+        Printed printed = book;
+        this.console.writeLine(`${printed.label} ${printed.describe()} ${book.label} ${pen.describe()}`);
+    }
+
+    private string ware(Priced item) => `${item.cents} ${item.label} ${item.describe()}`;
 
     private void payments()
     {
@@ -471,6 +484,52 @@ internal enum Payment
     case Paid(string id, int cents);
     case Declined(string reason);
     case Pending;
+}
+SHARP
+cat > app/Priced.sharp <<'SHARP'
+namespace App;
+
+internal interface Priced
+{
+    int cents { get; }
+
+    string label => `${this.cents} cents`;
+
+    string describe()
+    {
+        return `costs ${this.label}`;
+    }
+}
+SHARP
+cat > app/Printed.sharp <<'SHARP'
+namespace App;
+
+internal interface Printed : Priced
+{
+    override string label => `printed, ${this.cents}`;
+}
+SHARP
+cat > app/Book.sharp <<'SHARP'
+namespace App;
+
+internal class Book : Printed
+{
+    public int cents { get; }
+
+    public Book(int cents)
+    {
+        this.cents = cents;
+    }
+}
+SHARP
+cat > app/Pen.sharp <<'SHARP'
+namespace App;
+
+internal class Pen : Priced
+{
+    public int cents => 120;
+
+    public override string describe() => "a pen";
 }
 SHARP
 cat > app/Ledger.sharp <<'SHARP'
@@ -720,6 +779,9 @@ card expired
 pending
 declined, lost
 none few many
+900 printed, 900 costs printed, 900
+120 120 cents a pen
+printed, 900 costs printed, 900 printed, 900 a pen
 OUTPUT
 diff - numbers.err <<ERROR
 error: DivideByZeroException: Division by zero
