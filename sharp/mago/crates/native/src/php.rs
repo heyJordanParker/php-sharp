@@ -1013,7 +1013,7 @@ impl<'program> Front<'program> {
         let mut after = (!ends(&tried)).then(|| body.set.clone());
         let mut catches = Vec::new();
         for clause in attempt.catch_clauses.iter() {
-            body.set = before.clone();
+            body.set.clone_from(&before);
             let mut named = Vec::new();
             self.caught(&clause.hint, &mut named)?;
             let mut types = Vec::new();
