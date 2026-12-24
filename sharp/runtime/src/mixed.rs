@@ -1,5 +1,6 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
@@ -525,8 +526,26 @@ impl Array {
     }
 
     /// The entries, in the order they were added, each read in place.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Key, ManuallyDrop<Mixed>)> {
-        self.0.iter().map(|(key, slot)| (key, Mixed::in_slot(slot)))
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (Cow<'_, Key>, ManuallyDrop<Mixed>)> {
+        let (list, table) = match self.store() {
+            Store::List(values) => (Some(values), None),
+            Store::Table(table) => (None, Some(table)),
+        };
+        let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| {
+            // SAFETY: the copy is never dropped, so the list stays the value's one holder.
+            (Cow::Owned(Key::Word(at)), ManuallyDrop::new(unsafe { std::ptr::read(value) }))
+        });
+        let slots = table.into_iter().flat_map(Keyed::iter);
+
+        listed.chain(slots.map(|(key, slot)| (Cow::Borrowed(key), Mixed::in_slot(slot))))
+    }
+
+    pub(crate) fn listed(&self) -> Option<&[Mixed]> {
+        match self.store() {
+            Store::List(values) => Some(values),
+            Store::Table(_) => None,
+        }
+    }
     }
 
     /// The key `$array[] =` takes next, which a sort keeps.
