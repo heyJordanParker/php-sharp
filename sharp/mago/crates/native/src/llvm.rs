@@ -2176,7 +2176,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let mut given = Vec::with_capacity(arguments.len());
                 for &argument in &arguments {
                     given.push(if is_mixed(argument) {
-                        self.parts(argument.get_type(), &[argument])?.into()
+                        self.array(argument.get_type(), &[argument])?.into()
                     } else {
                         argument
                     });
