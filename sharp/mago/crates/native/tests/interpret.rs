@@ -507,3 +507,25 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn a_text_reads_and_sets_the_variables_of_the_code_that_runs_it() -> Result<(), Box<dyn std::error::Error>> {
+    use sharp_runtime::mixed::Array;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::value::Text;
+
+    let key = |name: &str| Key::Text(Text::new(name.as_bytes().to_vec()));
+    let mut scope = Array::new();
+    scope.insert(key("x"), Mixed::Int(5));
+    scope.insert(key("untouched"), Mixed::Int(1));
+    let mut output = Vec::new();
+    mago_native::eval::run_in(b"$y = $x + 2; $x = 9; echo $unset;", &mut scope, Mixed::Null, &mut output)?;
+
+    assert!(matches!(scope.get(&key("x")), Some(Mixed::Int(9))));
+    assert!(matches!(scope.get(&key("y")), Some(Mixed::Int(7))));
+    assert!(matches!(scope.get(&key("untouched")), Some(Mixed::Int(1))));
+    assert!(scope.get(&key("unset")).is_none());
+
+    Ok(())
+}

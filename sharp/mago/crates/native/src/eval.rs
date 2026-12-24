@@ -14,6 +14,7 @@ use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use sharp_runtime::console;
+use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Words;
@@ -36,10 +37,28 @@ pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::e
     Ok(script_run(script, output)?.1)
 }
 
+/// Runs `text` as PHP's `eval` does where a method calls it: the text reads and sets the variables `scope` holds by name,
+/// and `this` is the method's object, or null.
+///
+/// # Errors
+///
+/// As `run`.
+pub fn run_in(
+    text: &[u8],
+    scope: &mut Array,
+    this: Mixed,
+    output: &mut impl Write,
+) -> Result<Mixed, Box<dyn std::error::Error>> {
+    let prepared = prepare(php::lower_script(text)?)?;
+
+    Ok(prepared.evaluate_in(scope, this, output)?)
+}
+
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    let Script { classes, functions, declared, made, methods } = script;
+    let Script { classes, functions, declared, made, methods, variables } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
+    prepared.binds(&program, variables)?;
     let mut identities = vec![u32::MAX; program.classes.len()];
     for (class, _) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
