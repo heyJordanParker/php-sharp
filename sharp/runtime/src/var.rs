@@ -214,3 +214,45 @@ fn export_array(array: &Array, level: usize, written: &mut Vec<u8>) {
     }
     written.push(b')');
 }
+
+/// PHP's `is_bool`.
+#[must_use]
+pub fn is_bool(value: &Mixed) -> bool {
+    matches!(value, Mixed::Bool(_))
+}
+
+/// PHP's `is_int`.
+#[must_use]
+pub fn is_int(value: &Mixed) -> bool {
+    matches!(value, Mixed::Int(_))
+}
+
+/// PHP's `is_float`.
+#[must_use]
+pub fn is_float(value: &Mixed) -> bool {
+    matches!(value, Mixed::Float(_))
+}
+
+/// PHP's `is_string`.
+#[must_use]
+pub fn is_string(value: &Mixed) -> bool {
+    matches!(value, Mixed::String(_))
+}
+
+/// PHP's `is_array`.
+#[must_use]
+pub fn is_array(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_))
+}
+
+/// PHP's `is_object`.
+#[must_use]
+pub fn is_object(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(_))
+}
+
+/// PHP's `is_scalar`, which null is not.
+#[must_use]
+pub fn is_scalar(value: &Mixed) -> bool {
+    matches!(value, Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_))
+}

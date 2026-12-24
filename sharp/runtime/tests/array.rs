@@ -247,3 +247,52 @@ fn array_key_first_is_null_for_an_empty_array() {
     assert!(matches!(array_key_first(&Array::new()), Mixed::Null));
     assert!(matches!(array_key_first(&Array::list([Mixed::Int(5)])), Mixed::Int(0)));
 }
+
+#[test]
+fn keys_and_intersections_answer_as_phps_do() {
+    use sharp_runtime::array::array_column;
+    use sharp_runtime::array::array_diff_assoc;
+    use sharp_runtime::array::array_intersect;
+    use sharp_runtime::array::array_key_exists;
+    use sharp_runtime::array::array_key_last;
+    use sharp_runtime::mixed::Array;
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::mixed::key_of;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::value::Text;
+    use sharp_runtime::var::var_export;
+
+    let mut warnings = Vec::new();
+    let mut warn = |warning: &str| warnings.push(warning.to_owned());
+    let text = |value: &[u8]| Mixed::text(value);
+    let export = |array: Array| var_export(&Mixed::Array(array), true);
+    let list = |values: &[i64]| Array::list(values.iter().copied().map(Mixed::Int));
+
+    let first = Array::list([text(b"1"), Mixed::Int(2), Mixed::Int(3), Mixed::Int(2)]);
+    let kept = array_intersect(&first, &[list(&[1, 2]), list(&[2, 1])], &mut warn);
+    assert_eq!(export(kept), Some(b"array (\n  0 => '1',\n  1 => 2,\n  3 => 2,\n)".to_vec()));
+    let kept = array_diff_assoc(&list(&[1, 2]), &[Array::list([text(b"1"), Mixed::Int(3)])], &mut warn);
+    assert_eq!(export(kept), Some(b"array (\n  1 => 2,\n)".to_vec()));
+    assert!(array_key_exists(&text(b"1"), &list(&[0, 0]), &mut warn));
+    assert!(array_key_exists(&Mixed::Bool(true), &list(&[0, 0]), &mut warn));
+    assert!(matches!(array_key_last(&Array::new()), Mixed::Null));
+
+    let id = key_of(&Text::new(b"id".to_vec()));
+    let name = key_of(&Text::new(b"n".to_vec()));
+    let row = |entries: &[(&Key, Mixed)]| {
+        let mut row = Array::new();
+        for (key, value) in entries {
+            row.insert((*key).clone(), value.clone());
+        }
+        Mixed::Array(row)
+    };
+    let rows = Array::list([
+        row(&[(&id, Mixed::Int(1)), (&name, text(b"a"))]),
+        row(&[(&id, Mixed::Int(2))]),
+        Mixed::Int(5),
+        row(&[(&id, text(b"x")), (&name, text(b"c"))]),
+    ]);
+    let column = array_column(&rows, Some(&name), Some(&id), &mut warn);
+    assert_eq!(export(column), Some(b"array (\n  1 => 'a',\n  'x' => 'c',\n)".to_vec()));
+    assert_eq!(warnings, Vec::<String>::new());
+}
