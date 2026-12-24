@@ -107,40 +107,26 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
         return Walked::default();
     }
     let graph = ReferenceGraph::new(codebase, parts);
-    let tests: Vec<(&ClassLikeMetadata, Word, &FunctionLikeMetadata)> = classes
-        .into_iter()
-        .flat_map(|class| {
-            class.declaring_method_ids.iter().filter_map(move |(method, declaring)| {
-                let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
-                let marked = metadata
-                    .attributes
-                    .iter()
-                    .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
-
-                marked.then_some((class, *method, metadata))
-            })
-        })
-        .collect();
-    // Each test is walked on its own, and every build walks them all, so the walks share the threads.
-    let each: Vec<(TestHash, Vec<Issue>)> = tests
+    // Each class is walked on its own, and every build walks them all, so the walks share the threads. A class's
+    // tests stand in one file, so they share its services.
+    let each: Vec<(TestHash, Vec<Issue>)> = classes
         .into_par_iter()
-        .map(|(class, method, metadata)| {
-            let declared = metadata.original_name;
-            let reach = graph.reach(codebase.class_key(class.name), method);
-            let real = reach
-                .created
+        .flat_map_iter(|class| {
+            let services = TestServices::new(codebase, Some(class.span.file_id));
+            let graph = &graph;
+            class
+                .declaring_method_ids
                 .iter()
-                .filter_map(|created| codebase.get_class_like(*created))
-                .any(|created| real_effect(codebase, created).is_some())
-                || reach.symbols.iter().any(|(class, member)| may_have_any_effect(codebase, *class, *member));
-            let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
-                let test = format!("{}.{declared}", short_name(class.original_name));
+                .filter_map(|(method, declaring)| {
+                    let metadata = codebase.get_method(declaring.get_class_name(), declaring.get_method_name())?;
+                    let marked = metadata
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
 
-                reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
-            });
-            let hash = (!real).then(|| graph.fingerprint(&reach));
-
-            (TestHash { name: format!("{}::{declared}", class.original_name), hash }, refusals)
+                    marked.then(|| test_of(graph, &services, class, *method, metadata))
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     let mut walked = Walked::default();
@@ -152,6 +138,33 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     walked.refusals.sort_by(|left, right| left.message.cmp(&right.message));
 
     walked
+}
+
+/// The test `method` of `class`, which `metadata` declares, with the hash of what it reaches and its refusals.
+fn test_of<'codebase>(
+    graph: &ReferenceGraph<'codebase>,
+    services: &TestServices<'codebase>,
+    class: &ClassLikeMetadata,
+    method: Word,
+    metadata: &FunctionLikeMetadata,
+) -> (TestHash, Vec<Issue>) {
+    let codebase = graph.codebase;
+    let declared = metadata.original_name;
+    let reach = graph.walk(services, codebase.class_key(class.name), method);
+    let real = reach
+        .created
+        .iter()
+        .filter_map(|created| codebase.get_class_like(*created))
+        .any(|created| real_effect(codebase, created).is_some())
+        || reach.symbols.iter().any(|(class, member)| may_have_any_effect(codebase, *class, *member));
+    let refusals = metadata.name_span.map_or_else(Vec::new, |at| {
+        let test = format!("{}.{declared}", short_name(class.original_name));
+
+        reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
+    });
+    let hash = (!real).then(|| graph.fingerprint(&reach));
+
+    (TestHash { name: format!("{}::{declared}", class.original_name), hash }, refusals)
 }
 
 /// The error that refuses `test`, declared at `at`, for reaching `unbound`.
@@ -258,9 +271,15 @@ impl<'codebase> ReferenceGraph<'codebase> {
     #[must_use]
     pub fn reach(&self, class: Word, method: Word) -> Reach {
         let file = self.codebase.get_class_like(class).map(|class| class.span.file_id);
+
+        self.walk(&TestServices::new(self.codebase, file), class, method)
+    }
+
+    /// [`Self::reach`] with the services of the class's file.
+    fn walk(&self, services: &TestServices<'codebase>, class: Word, method: Word) -> Reach {
         let mut walk = Walk {
             graph: self,
-            services: TestServices::new(self.codebase, file),
+            services,
             reach: Reach::default(),
             pending: Vec::new(),
             called: WordMap::default(),
@@ -279,7 +298,7 @@ impl<'codebase> ReferenceGraph<'codebase> {
 
 struct Walk<'graph, 'codebase> {
     graph: &'graph ReferenceGraph<'codebase>,
-    services: TestServices<'codebase>,
+    services: &'graph TestServices<'codebase>,
     reach: Reach,
     pending: Vec<SymbolIdentifier>,
     /// The methods called on each class-like, so a class created later runs its own.
