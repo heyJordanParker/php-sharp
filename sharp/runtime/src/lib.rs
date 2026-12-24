@@ -35,6 +35,7 @@ pub mod process;
 pub mod random;
 pub mod record;
 pub mod stream;
+pub mod sort;
 pub mod string;
 pub mod throw;
 pub mod url;
