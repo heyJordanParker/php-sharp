@@ -131,7 +131,7 @@ impl Mixed {
     }
 
     /// The value a slot holds, read in place: the slot stays its holder.
-    pub(crate) fn in_slot(&[value, tag]: &Slot) -> ManuallyDrop<Self> {
+    fn in_slot(&[value, tag]: &Slot) -> ManuallyDrop<Self> {
         ManuallyDrop::new(match tag {
             // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
             STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),

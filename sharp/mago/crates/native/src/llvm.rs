@@ -291,7 +291,7 @@ fn emit<'context>(
     let literal = literal_table(context, module)?;
     for (class, layout) in program.classes.iter().zip(&mut classes) {
         let json = match &class.json {
-            Some(json) => any::described(context, module, layout, json, &counting, &functions)?,
+            Some(json) => any::described(context, module, layout, json)?,
             None => pointer.const_null(),
         };
         let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json];

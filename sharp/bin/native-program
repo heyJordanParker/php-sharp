@@ -2140,7 +2140,7 @@ internal struct Cents : int
 
     public int value => this.units * 100;
 
-    internal static Result<Cents, ParseError> parse(Any? value) => Result.Ok(new Cents(1, "read"));
+    public static Result<Cents, ParseError> parse(Any? value) => Result.Ok(new Cents(1, "read"));
 }
 SHARP
 cat > app/Commands.sharp <<'SHARP'
@@ -2697,89 +2697,6 @@ diff - objects.out <<'OUTPUT'
 null
 OUTPUT
 echo "The native program's JSON of objects ran as expected."
-
-# `Json.encode` of a case of an enum with data, and of a backed struct that computes its value.
-mkdir -p "$project/cases/app"
-cd "$project/cases"
-printf '[workspace]\nname = "app/cases"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
-cat > app/Kept.sharp <<'SHARP'
-namespace App;
-
-import Attribute;
-import Sharp.DynamicallyAccessed;
-
-[DynamicallyAccessed]
-[Attribute(Attribute.TARGET_CLASS)]
-internal final class Kept {}
-SHARP
-cat > app/Shape.sharp <<'SHARP'
-namespace App;
-
-[Kept]
-public enum Shape
-{
-    case Circle(float radius, string? name);
-    case Dot;
-}
-SHARP
-cat > app/Event.sharp <<'SHARP'
-namespace App;
-
-import Sharp.Key;
-import Sharp.Tag;
-
-[Kept]
-[Tag("type")]
-public enum Event
-{
-    [Key("paid")]
-    case Paid(string id, int cents);
-    [Key("pending")]
-    case Pending;
-}
-SHARP
-cat > app/Cents.sharp <<'SHARP'
-namespace App;
-
-[Kept]
-public struct Cents : int
-{
-    public Cents(public int units { get; }, public string label { get; }) {}
-
-    public int value => this.units > 0 ? this.units * 100 : throw new ArgumentException(`no cents of ${this.units}`);
-
-    internal static Result<Cents, ParseError> parse(Any? value) => Result.Ok(new Cents(1, "read"));
-}
-SHARP
-cat > app/Commands.sharp <<'SHARP'
-namespace App;
-
-import Sharp.Encoding.Json;
-import Sharp.IO.Console;
-
-public class Commands
-{
-    public Commands(private Console console) {}
-
-    public void main()
-    {
-        this.console.writeLine(Json.encode(Shape.Circle(1.5, null)));
-        this.console.writeLine(Json.encode(Shape.Dot));
-        this.console.writeLine(Json.encode(Event.Paid("a1", 250)));
-        this.console.writeLine(Json.encode(Event.Pending));
-        this.console.writeLine(Json.encode([Event.Paid("b2", 1), Event.Pending]));
-        this.console.writeLine(Json.encode([Shape.Circle(2.0, "o")], false, false, true, 2));
-        this.console.writeLine(Json.encode(new Cents(3, "a")));
-        this.console.writeLine(Json.encode(["price": new Cents(4, "b")]));
-        try {
-            this.console.writeLine(Json.encode([new Cents(0, "c")]));
-        } catch (ArgumentException failure) {
-            this.console.writeLine(failure.getMessage());
-        }
-    }
-}
-SHARP
-"$sharp" --colors never debug native cases --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 
 # Each set of type arguments of a generic class has statics of its own.
 cd "$project"

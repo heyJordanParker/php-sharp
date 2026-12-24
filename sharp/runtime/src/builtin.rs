@@ -135,7 +135,6 @@ of_two_strings! {
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
     use std::cell::Cell;
-    use std::ffi::c_void;
     use std::mem::ManuallyDrop;
 
     use crate::Warn;
@@ -175,12 +174,6 @@ mod text {
                 None
             }
         }
-    }
-
-    /// The exception a method threw while `sharp_json_encode` wrote, which the caller takes and throws, or null.
-    #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_json_thrown() -> *const c_void {
-        json::thrown()
     }
 
     /// Why `sharp_json_encode` gave none.
