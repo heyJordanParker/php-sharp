@@ -1776,6 +1776,10 @@ impl<'program> Front<'program, '_> {
         if let [TAtomic::GenericParameter(parameter)] = found.types.as_ref() {
             return Written::Parameter(parameter.parameter_name.as_bytes().to_vec()).with(arguments);
         }
+        // `Any` holds null already, so `Any?` is no wider.
+        if found.is_mixed() {
+            return Some(Concrete::Value(Type::Mixed));
+        }
         if found.accepts_null() && !found.is_null() && !found.has_nullable_mixed() {
             return Some(nullable(Self::concrete(&found.to_non_nullable(), arguments)?));
         }
