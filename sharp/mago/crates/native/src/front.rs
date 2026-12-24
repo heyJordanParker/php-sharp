@@ -325,6 +325,8 @@ struct DeclaredMethod {
     is_async: bool,
     /// Whether its last parameter is `...`, whose `List` takes the arguments after the others.
     variadic: bool,
+    /// The value of each of its last parameters that have one, which a call that leaves them out gives.
+    optional: Vec<Fallback>,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
 }
@@ -407,6 +409,7 @@ struct Signature {
     gives: Option<Option<Type>>,
     /// The type of each argument the last parameter takes, when it is `...`.
     variadic: Option<Type>,
+    optional: Vec<Fallback>,
     is_static: bool,
     takes_console: bool,
     /// The type of each type parameter of the class, then of the method.
@@ -459,6 +462,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         returns,
         gives,
         variadic,
+        optional: method.optional.clone(),
         is_static: method.is_static,
         takes_console: method.takes_console,
         arguments,
@@ -1286,6 +1290,7 @@ impl<'program> Front<'program, '_> {
                         computed: true,
                         is_async: false,
                         variadic: false,
+                        optional: Vec::new(),
                         takes_console: false,
                     });
                 }
@@ -1362,6 +1367,7 @@ impl<'program> Front<'program, '_> {
             computed: true,
             is_async: false,
             variadic: false,
+            optional: Vec::new(),
             takes_console: false,
         })
     }
@@ -1397,6 +1403,7 @@ impl<'program> Front<'program, '_> {
             computed: false,
             is_async,
             variadic: method.parameter_list.parameters.iter().any(|parameter| parameter.ellipsis.is_some()),
+            optional: self.optional(method)?,
             takes_console: false,
         })
     }
@@ -1424,6 +1431,7 @@ impl<'program> Front<'program, '_> {
             computed: false,
             is_async: false,
             variadic: false,
+            optional: Vec::new(),
             takes_console: false,
         })
     }
@@ -1772,6 +1780,7 @@ impl<'program> Front<'program, '_> {
             computed: false,
             is_async: false,
             variadic: false,
+            optional: Vec::new(),
             takes_console: false,
         };
         let mut constructs = false;
@@ -1796,6 +1805,7 @@ impl<'program> Front<'program, '_> {
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value => {
                     constructs = true;
+                    constructor.optional = self.optional(method)?;
                     for parameter in &method.parameter_list.parameters {
                         if self.is_console(parameter) {
                             constructor.takes_console = true;
@@ -1911,6 +1921,7 @@ impl<'program> Front<'program, '_> {
                         computed: false,
                         is_async: false,
                         variadic: false,
+                        optional: Vec::new(),
                         takes_console: false,
                     });
                     item.name.value
@@ -2006,14 +2017,45 @@ impl<'program> Front<'program, '_> {
     }
 
     fn parameter(&self, parameter: &FunctionLikeParameter<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
-        if parameter.default_value.is_some() || parameter.behaviors.is_some() {
-            return self.refuse(parameter, "A parameter with a default value or a behavior");
+        if parameter.behaviors.is_some() {
+            return self.refuse(parameter, "A parameter with a behavior");
         }
         match &parameter.hint {
             Some(hint) if parameter.ellipsis.is_some() => Ok(Written::List(Box::new(self.written(hint, scope)?))),
             Some(hint) => self.written(hint, scope),
             None => self.refuse(parameter, "A parameter with no type"),
         }
+    }
+
+    /// The value of each parameter of `method` that has one.
+    fn optional(&self, method: &Method<'_>) -> Result<Vec<Fallback>, Unsupported> {
+        let mut optional = Vec::new();
+        for parameter in &method.parameter_list.parameters {
+            let Some(default) = &parameter.default_value else {
+                if !optional.is_empty() && parameter.ellipsis.is_none() {
+                    return self.refuse(parameter, "A parameter with no default value after one with one");
+                }
+                continue;
+            };
+            optional.push(match default.value {
+                Expression::Literal(Literal::Null(_)) => Fallback::Null,
+                Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
+                Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
+                Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
+                    Some(Ok(value)) => Fallback::Int(value),
+                    _ => return self.refuse(parameter, "A default value past `int`'s range"),
+                },
+                Expression::Literal(Literal::Float(float)) => Fallback::Float(float.value.into_inner()),
+                Expression::Literal(Literal::String(text)) => match text.value {
+                    Some(value) => Fallback::Text(value.to_vec()),
+                    None => return self.refuse(parameter, "This default value"),
+                },
+                Expression::Array(array) if array.elements.is_empty() && array.colon.is_none() => Fallback::EmptyList,
+                _ => return self.refuse(parameter, "A default value other than a written one"),
+            });
+        }
+
+        Ok(optional)
     }
 
     fn is_console(&self, parameter: &FunctionLikeParameter<'_>) -> bool {
@@ -3509,9 +3551,14 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A `new` of a class that takes a `Console`");
                 }
                 let values = match &instantiation.argument_list {
-                    Some(arguments) => {
-                        self.arguments(body, expression, arguments, &constructor.parameters, constructor.variadic)?
-                    }
+                    Some(arguments) => self.arguments(
+                        body,
+                        expression,
+                        arguments,
+                        &constructor.parameters,
+                        constructor.variadic,
+                        &constructor.optional,
+                    )?,
                     None if constructor.parameters.is_empty() => Vec::new(),
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
@@ -4304,7 +4351,7 @@ impl<'program> Front<'program, '_> {
             let Some(builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
-            let values = self.arguments(body, expression, arguments, builtin.parameters, None)?;
+            let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
 
             return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
         }
@@ -4321,8 +4368,14 @@ impl<'program> Front<'program, '_> {
                 let Some(constructor) = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new()) else {
                     return self.refuse(expression, "This case");
                 };
-                let values =
-                    self.arguments(body, expression, arguments, &constructor.parameters, constructor.variadic)?;
+                let values = self.arguments(
+                    body,
+                    expression,
+                    arguments,
+                    &constructor.parameters,
+                    constructor.variadic,
+                    &constructor.optional,
+                )?;
 
                 return Ok(mir::Expression::New(case.id, constructor.id, values));
             }
@@ -4336,7 +4389,14 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(expression, "A call of a base method");
             };
             let mut values = if taken.is_static { Vec::new() } else { vec![this] };
-            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters, taken.variadic)?);
+            values.append(&mut self.arguments(
+                body,
+                expression,
+                arguments,
+                &taken.parameters,
+                taken.variadic,
+                &taken.optional,
+            )?);
 
             return Ok(mir::Expression::Call(taken.id, values));
         }
@@ -4350,7 +4410,7 @@ impl<'program> Front<'program, '_> {
                 return self.refuse(expression, "A call of a base method");
             };
             let mut values = vec![mir::Expression::Local(mir::Local(0))];
-            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters, None)?);
+            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters, None, &[])?);
 
             return Ok(mir::Expression::Call(taken.id, values));
         }
@@ -4482,7 +4542,7 @@ impl<'program> Front<'program, '_> {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
             }];
-            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters, None)?);
+            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters, None, &[])?);
             let called = mir::Expression::Invoke(slot.index, slot.returns, values);
 
             return Ok(match slot.returns {
@@ -4554,7 +4614,14 @@ impl<'program> Front<'program, '_> {
             }
             _ => {}
         }
-        values.append(&mut self.arguments(body, expression, arguments, &signature.parameters, signature.variadic)?);
+        values.append(&mut self.arguments(
+            body,
+            expression,
+            arguments,
+            &signature.parameters,
+            signature.variadic,
+            &signature.optional,
+        )?);
         let called = mir::Expression::Call(signature.id, values);
 
         // A `?.` call's own type holds the null of its object, so its caller wraps what the method gives.
@@ -4584,7 +4651,7 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A call of a value that is no function");
         };
         let mut values = vec![callee];
-        values.append(&mut self.arguments(body, expression, arguments, &parameters, None)?);
+        values.append(&mut self.arguments(body, expression, arguments, &parameters, None, &[])?);
 
         Ok(mir::Expression::Invoke(0, returns, values))
     }
@@ -4744,6 +4811,7 @@ impl<'program> Front<'program, '_> {
         arguments: &ArgumentList<'_>,
         parameters: &[Type],
         variadic: Option<Type>,
+        optional: &[Fallback],
     ) -> Result<Vec<mir::Expression>, Unsupported> {
         let fixed = parameters.len() - usize::from(variadic.is_some());
         let mut given = Vec::with_capacity(arguments.arguments.len());
@@ -4758,13 +4826,22 @@ impl<'program> Front<'program, '_> {
         if spread_early || spread_extra {
             return self.refuse(expression, "A `...` argument that fills a parameter which is not `...`");
         }
-        if given.len() < fixed || variadic.is_none() && given.len() != fixed {
+        let required = fixed.saturating_sub(optional.len());
+        if given.len() < required || variadic.is_none() && given.len() > fixed {
             return self.refuse(expression, "A call that leaves arguments out");
         }
-        let rest = given.split_off(fixed);
+        let rest = given.split_off(fixed.min(given.len()));
+        let left_out = given.len()..fixed;
         let mut values = Vec::with_capacity(parameters.len());
         for ((_, value), kind) in given.into_iter().zip(parameters) {
             values.push(self.expression_as(body, value, Some(*kind))?);
+        }
+        for index in left_out {
+            let Some(value) = optional.get(index - required).and_then(|fallback| fallback.value(parameters[index]))
+            else {
+                return self.refuse(expression, "A call that leaves out an argument of this default value");
+            };
+            values.push(value);
         }
         if let Some(element) = variadic {
             values.push(self.listed(body, expression, element, &rest)?);
@@ -4858,6 +4935,40 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
     shape.insert(0, prefix);
 
     Some(shape)
+}
+
+/// A parameter's default value, as the source writes it.
+#[derive(Debug, Clone)]
+enum Fallback {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(Vec<u8>),
+    EmptyList,
+}
+
+impl Fallback {
+    /// The value in a parameter of the type, or none for one it does not stand in as written.
+    fn value(&self, kind: Type) -> Option<mir::Expression> {
+        let written = match (self, kind) {
+            (Fallback::Null, _) => return Some(mir::Expression::Null(kind)),
+            (Fallback::Bool(value), Type::Bool | Type::MaybeBool) => mir::Expression::Bool(*value),
+            (Fallback::Int(value), Type::Int | Type::MaybeInt) => mir::Expression::Int(*value),
+            (Fallback::Int(value), Type::Float | Type::MaybeFloat) => {
+                mir::Expression::IntToFloat(Box::new(mir::Expression::Int(*value)))
+            }
+            (Fallback::Float(value), Type::Float | Type::MaybeFloat) => mir::Expression::Float(*value),
+            (Fallback::Text(value), Type::Text) => mir::Expression::Text(value.clone()),
+            (Fallback::EmptyList, Type::List(element)) => mir::Expression::List(element, Vec::new()),
+            _ => return None,
+        };
+
+        Some(match kind {
+            Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Some(Box::new(written)),
+            _ => written,
+        })
+    }
 }
 
 /// The value of `global.M_PI` or `global.M_E`, which `Math` gives its constants, to the last bit of a `float`.
