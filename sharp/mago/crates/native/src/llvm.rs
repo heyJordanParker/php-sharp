@@ -196,6 +196,9 @@ fn emit<'context>(
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
     });
+    // A web program counts what it holds against its heap-hard-limit.
+    let (calloc, free) =
+        if settings.is_some() { ("sharp_budget_calloc", "sharp_budget_free") } else { ("calloc", "free") };
     let runtime = Runtime {
         sets,
         lists,
@@ -215,8 +218,8 @@ fn emit<'context>(
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
-        allocate: module.add_function("calloc", pointer.fn_type(&[integer.into(), integer.into()], false), None),
-        free: module.add_function("free", nothing.fn_type(&[pointer.into()], false), None),
+        allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
+        free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
         join: module.add_function("sharp_text_join", pointer.fn_type(&text, false), None),
         int_to_text: module.add_function("sharp_text_int", pointer.fn_type(&[integer.into()], false), None),
         exception_class: module.add_function("sharp_exception_class", pointer.fn_type(&[pointer.into()], false), None),
