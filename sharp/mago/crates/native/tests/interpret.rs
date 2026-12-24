@@ -312,3 +312,18 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn an_eval_declares_an_enum_and_a_trait_and_prints() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+trait Greets { public function greet(): string { return 'hi'; } }
+enum Suit: string { case Hearts = 'h'; }
+print 'hi';
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "hi");
+
+    Ok(())
+}
