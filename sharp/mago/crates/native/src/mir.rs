@@ -68,10 +68,10 @@ pub enum Type {
     /// A counted reference to a `List`, as sharp/runtime holds it.
     List(Element),
     /// A counted reference to a `Map` or a `Set`, as sharp/runtime holds it, whose keys are `string`s when `text` is set,
-    /// and whose values are counted when `counted` is.
+    /// and whose values are held as `values` says.
     Table {
         text: bool,
-        counted: bool,
+        values: Element,
     },
     /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
     /// object whose one slot runs it, on the object itself and then the arguments.
@@ -98,6 +98,8 @@ pub enum Element {
     Byte,
     /// A counted reference.
     Counted,
+    /// A value of any type, in its two words.
+    Mixed,
 }
 
 impl Type {
@@ -153,8 +155,7 @@ impl Type {
             | Type::Function(_)
             | Type::Tuple(_)
             | Type::Async => Element::Counted,
-            // The front refuses a collection of values of any type, whose elements would take two words.
-            Type::Mixed => Element::Counted,
+            Type::Mixed => Element::Mixed,
         }
     }
 }
@@ -385,7 +386,7 @@ pub enum Expression {
     /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.
     Table {
         key: Type,
-        counted: bool,
+        values: Element,
         entries: Vec<(Expression, Option<Expression>)>,
     },
     /// The value of the key, of the first type, in the `Map`, as a `T?` of the second type.

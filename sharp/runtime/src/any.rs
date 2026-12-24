@@ -15,7 +15,7 @@ use crate::value::Text;
 
 /// Writes the value of any type the value of the shape is, which takes no holder of it.
 ///
-/// A shape is `i`, `f`, `b` or `s`, `o` for an object, `L` then the elements' shape, `S` then the elements' shape, `M` then the keys' shape
+/// A shape is `i`, `f`, `b` or `s`, `o` for an object, `a` for a value of any type, `L` then the elements' shape, `S` then the elements' shape, `M` then the keys' shape
 /// and the values', or `?` then the shape of the `T`.
 ///
 /// # Safety
@@ -66,6 +66,8 @@ pub unsafe fn boxed(value: *const u8, shape: &[u8]) -> Mixed {
         [b'b', ..] => Mixed::Bool(unsafe { read::<u8>(value) } != 0),
         // SAFETY: a `string` is a `Text`.
         [b's', ..] => Mixed::String(Text::clone(&*unsafe { read::<ManuallyDrop<Text>>(value) })),
+        // SAFETY: a value of any type is its two words.
+        [b'a', ..] => Mixed::of_slot(&unsafe { read::<Slot>(value) }),
         // SAFETY: an object is a `Reference`.
         [b'o', ..] => Mixed::Object(Reference::clone(&*unsafe { read::<ManuallyDrop<Reference>>(value) })),
         [b'L', element @ ..] => {
