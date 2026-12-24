@@ -26,6 +26,9 @@ use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Construct;
+use mago_syntax::cst::Enum;
+use mago_syntax::cst::EnumCase;
+use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
@@ -133,7 +136,9 @@ pub fn lower(
             // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
             let exception = front.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
 
-            mir::Class { name, fields, methods, cases: Vec::new(), exception, cyclic }
+            let cases = vec![Vec::new(); front.cases_of(used.declared).len()];
+
+            mir::Class { name, fields, methods, cases, exception, cyclic }
         })
         .collect();
 
@@ -156,6 +161,8 @@ struct Declared<'program> {
     implements: Vec<&'program [u8]>,
     /// The class's node, none for an interface.
     class: Option<&'program Class<'program>>,
+    /// The enum's node, none for a class and an interface.
+    enumeration: Option<&'program Enum<'program>>,
     /// The class it extends.
     parent: Option<&'program [u8]>,
 }
@@ -179,6 +186,7 @@ fn find<'program>(
     found: &mut Vec<Declared<'program>>,
 ) {
     for statement in statements {
+        let mut enumeration = None;
         let (name, members, class, parent, implements) = match statement {
             Statement::Namespace(namespace) => {
                 find(namespace.statements().as_slice(), unit, found);
@@ -196,6 +204,12 @@ fn find<'program>(
                 let extends: Vec<_> = extends.map(|name| full_name(unit.names, name)).collect();
                 (&node.name, node.members.as_slice(), None, None, extends)
             }
+            Statement::Enum(node) => {
+                enumeration = Some(node);
+                let implements = node.implements.iter().flat_map(|list| list.types.iter());
+                let implements: Vec<_> = implements.map(|name| full_name(unit.names, name)).collect();
+                (&node.name, node.members.as_slice(), None, None, implements)
+            }
             _ => continue,
         };
         found.push(Declared {
@@ -207,6 +221,7 @@ fn find<'program>(
             members,
             implements,
             class,
+            enumeration,
             parent,
         });
     }
@@ -283,6 +298,9 @@ struct Used<'program> {
 /// The file of what PHP itself declares.
 const BUILT_IN: &str = "PHP";
 const THROWABLE: &[u8] = include_bytes!("php/throwable.php");
+/// The functions that give an enum case's `value` and `name`. No method has these names.
+const VALUE_OF_CASE: &[u8] = b"->value";
+const NAME_OF_CASE: &[u8] = b"->name";
 const CONSTRUCTOR: &[u8] = b"__construct";
 /// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
 const NEW: &[u8] = b"new object";
@@ -644,6 +662,9 @@ impl<'program> Front<'program> {
         let outer = std::mem::replace(&mut self.class, declared);
         let properties = self.properties(declared);
         self.class = outer;
+        if self.classes[declared].enumeration.is_some() {
+            self.made.insert(declared);
+        }
         self.used[place].properties = properties?;
 
         Ok(mir::ClassId(place))
@@ -699,6 +720,96 @@ impl<'program> Front<'program> {
         Ok(mir::ClassId(self.used.len() - 1))
     }
 
+    fn is_interface(&self, declared: usize) -> bool {
+        self.classes[declared].class.is_none() && self.classes[declared].enumeration.is_none()
+    }
+
+    /// The cases of an enum, none for a class and an interface.
+    fn cases_of(&self, declared: usize) -> Vec<&'program EnumCase<'program>> {
+        let Some(node) = self.classes[declared].enumeration else {
+            return Vec::new();
+        };
+
+        node.members
+            .iter()
+            .filter_map(|member| match member {
+                ClassLikeMember::EnumCase(case) => Some(case),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The function that gives a case's `value` or `name`, which picks by which case the object is.
+    fn case_word(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let mut body = Body::default();
+        let this = body.temporary((Type::Object, Some(class)));
+        let mut words = Vec::new();
+        let mut returns = Type::Text;
+        for case in self.cases_of(class) {
+            let word = match (&case.item, name) {
+                (item, NAME_OF_CASE) => mir::Expression::Text(item.name().value.to_vec()),
+                (EnumCaseItem::Backed(item), _) => {
+                    let (value, kind) = self.value(&mut Body::default(), item.value)?;
+                    returns = kind;
+                    value
+                }
+                _ => return Err(self.unsupported("The value of a case that has none")),
+            };
+            words.push(word);
+        }
+        let Some(last) = words.pop() else {
+            return Err(self.unsupported("An enum with no case"));
+        };
+        let mut statements: Vec<_> = words
+            .into_iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let case = boxed(Type::Object, mir::Expression::Case(id, index));
+                let this = boxed(Type::Object, mir::Expression::Local(this));
+                let same = mir::Expression::Mixed(MixedOperator::Identical, Box::new(this), Box::new(case));
+
+                mir::Statement::If {
+                    condition: same,
+                    then: vec![mir::Statement::Return(Some(word))],
+                    otherwise: Vec::new(),
+                }
+            })
+            .collect();
+        statements.push(mir::Statement::Return(Some(last)));
+
+        Ok(self.written(class, name, 1, body, Some((returns, None)), statements))
+    }
+
+    /// The `value` or the `name` of an enum's case, or none when the access reads neither.
+    fn case_read(&mut self, body: &mut Body, access: &Access<'_>) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(access) = access else {
+            return Ok(None);
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let word = match name.value {
+            b"value" => VALUE_OF_CASE,
+            b"name" => NAME_OF_CASE,
+            _ => return Ok(None),
+        };
+        let (object, class) = self.object(body, access.object)?;
+        if self.classes[class].enumeration.is_none() {
+            return Ok(None);
+        }
+        let backed = self.cases_of(class).first().map(|case| &case.item);
+        let kind = match backed {
+            Some(EnumCaseItem::Backed(item)) if word == VALUE_OF_CASE => {
+                self.value(&mut Body::default(), item.value)?.1
+            }
+            _ => Type::Text,
+        };
+        let function = self.function_of(class, word);
+
+        Ok(Some((mir::Expression::Call(function, vec![object]), kind)))
+    }
+
     /// The value of a class's constant, written where it is read.
     fn class_constant(
         &mut self,
@@ -721,6 +832,11 @@ impl<'program> Front<'program> {
         if name.value.eq_ignore_ascii_case(b"class") {
             return Ok((mir::Expression::Text(self.classes[class].full.to_vec()), Type::Text));
         }
+        let case = self.cases_of(class).iter().position(|case| case.item.name().value == name.value);
+        if let Some(index) = case {
+            let id = self.use_class(class)?;
+            return Ok((mir::Expression::Case(id, index), Type::Object));
+        }
         let found = self.closure(class).into_iter().find_map(|held| {
             self.classes[held].members.iter().find_map(|member| {
                 let ClassLikeMember::Constant(constant) = member else {
@@ -741,6 +857,10 @@ impl<'program> Front<'program> {
     }
 
     fn properties(&self, declared: usize) -> Result<Vec<Rc<Field<'program>>>, Unsupported> {
+        // An enum's cases hold nothing: a function gives each one's value.
+        if self.classes[declared].enumeration.is_some() {
+            return Ok(Vec::new());
+        }
         let Some(node) = self.classes[declared].class else {
             return Err(self.unsupported("An object of an interface"));
         };
@@ -825,6 +945,9 @@ impl<'program> Front<'program> {
         self.class = class;
         if name == NEW {
             return self.new_object(class);
+        }
+        if name == VALUE_OF_CASE || name == NAME_OF_CASE {
+            return self.case_word(class, name);
         }
         let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
         let Some(method) = self.find_method(class, name) else {
@@ -1258,7 +1381,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
-            mir::Expression::New(class, ..) => Some(self.used.get(class.0)?.declared),
+            mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
                 let (interface, name) = self.slots.get(*slot)?.clone();
                 let (held, method) = self.method_of(interface, &name)?;
@@ -1713,6 +1836,9 @@ impl<'program> Front<'program> {
             }
             Expression::Access(Access::ClassConstant(access)) => self.class_constant(expression, access),
             Expression::Access(access) => {
+                if let Some(read) = self.case_read(body, access)? {
+                    return Ok(read);
+                }
                 let (object, class, index, property) = self.property(body, access)?;
                 if body.unset.contains(&index) {
                     return self.refuse(expression, "A property read before it is set");
@@ -1759,6 +1885,13 @@ impl<'program> Front<'program> {
         let ClassLikeMemberSelector::Identifier(name) = selector else {
             return self.refuse(expression, "A call of a computed method");
         };
+        if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
+            let id = self.use_class(class)?;
+            let cases = (0..self.cases_of(class).len())
+                .map(|index| boxed(Type::Object, mir::Expression::Case(id, index)))
+                .collect();
+            return Ok((mir::Expression::ArrayOf(cases), Some((Type::Array, None))));
+        }
         let Some((mut held, mut method)) = self.method_of(class, name.value) else {
             return self.refuse(expression, "A call of a method the class does not declare");
         };
@@ -1794,7 +1927,7 @@ impl<'program> Front<'program> {
         let by_object = receiver.is_some()
             && !above
             && !is_private(method)
-            && (self.classes[held].class.is_none() || method.is_abstract() || self.overridden(class, name.value));
+            && (self.is_interface(held) || method.is_abstract() || self.overridden(class, name.value));
         // A method called on `$this` while a property is unset must not read `$this`, or it could read that property.
         if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
             && !body.unset.is_empty()
