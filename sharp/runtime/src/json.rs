@@ -60,10 +60,33 @@ impl JsonError {
 /// Panics for an object, which needs its class's properties.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
-    let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0 };
+    let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
     encoder.value(value)?;
 
     Ok(encoder.out)
+}
+
+/// What `Sharp.Encoding.Json.encode` writes: `json_encode` with `flags`, a NaN or infinite float as null, and each
+/// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
+pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
+    if holds_object(value) {
+        return Err(JsonError::UnsupportedType);
+    }
+    let out = Vec::with_capacity(128);
+    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true };
+    encoder.value(value)?;
+
+    Ok(encoder.out)
+}
+
+/// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
+fn holds_object(value: &Mixed) -> bool {
+    match value {
+        Mixed::Object(_) => true,
+        Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
+        Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
+        _ => false,
+    }
 }
 
 struct Encoder {
@@ -72,6 +95,7 @@ struct Encoder {
     indent: usize,
     depth: usize,
     level: usize,
+    nonfinite_null: bool,
 }
 
 impl Encoder {
@@ -106,6 +130,12 @@ impl Encoder {
 
     fn float(&mut self, float: f64) -> Result<(), JsonError> {
         if !float.is_finite() {
+            if self.nonfinite_null {
+                self.out.extend_from_slice(b"null");
+
+                return Ok(());
+            }
+
             return Err(JsonError::InfOrNan);
         }
         // In this range the shortest digits are the plain decimal PHP writes.
