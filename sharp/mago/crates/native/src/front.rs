@@ -87,6 +87,7 @@ mod any;
 mod awaits;
 mod cycles;
 mod inheritance;
+mod type_of;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
@@ -4542,12 +4543,7 @@ impl<'program> Front<'program, '_> {
             }
             // A class value is its class's name as PHP writes it. A class with type arguments, and a type that is no
             // class, have another text.
-            Expression::TypeOf(type_of) => match &type_of.r#type {
-                Hint::Identifier(name) if self.checked.names().resolve(name).is_some() => {
-                    mir::Expression::Text(self.checked.names().get(name).to_vec())
-                }
-                _ => return self.refuse(expression, "A `typeof` of other than a class without type arguments"),
-            },
+            Expression::TypeOf(type_of) => self.type_of_value(body, expression, type_of)?,
             Expression::Is(test) => {
                 let Some(value) = self.raw(body, test.value)? else {
                     return self.refuse(expression, "An `is` of other than an `Any`");
