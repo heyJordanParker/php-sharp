@@ -872,7 +872,7 @@ class Basket
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             foreach ($items as $item) {
-                $out = $item->label(3);
+                $out = (string) $item->label(3);
             }
         }
 

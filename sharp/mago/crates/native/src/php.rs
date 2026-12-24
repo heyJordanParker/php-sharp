@@ -573,14 +573,20 @@ impl<'program> Front<'program> {
         if self.script || (self.named.is_empty() && !self.runs_text) {
             return;
         }
-        let used = self.used.iter().filter(|used| used.statics.is_none()).map(|used| used.declared);
-        for declared in used.collect::<Vec<_>>() {
-            let held = self.closure(declared).into_iter().flat_map(|held| self.members_of(held));
-            let names = held.filter_map(|(_, member)| match member {
-                ClassLikeMember::Method(method) => Some(method.name.value),
-                _ => None,
-            });
-            for name in names.collect::<Vec<_>>() {
+        for place in 0..self.used.len() {
+            if self.used[place].statics.is_some() {
+                continue;
+            }
+            let declared = self.used[place].declared;
+            let mut names = Vec::new();
+            for held in self.closure(declared) {
+                for (_, member) in self.members_of(held) {
+                    if let ClassLikeMember::Method(method) = member {
+                        names.push(method.name.value);
+                    }
+                }
+            }
+            for name in names {
                 let Some((held, method)) = self.method_of(declared, name) else {
                     continue;
                 };
