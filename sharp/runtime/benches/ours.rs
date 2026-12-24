@@ -11,6 +11,7 @@ use sharp_runtime::Scalar;
 use sharp_runtime::array;
 use sharp_runtime::base64;
 use sharp_runtime::bcmath;
+use sharp_runtime::child;
 use sharp_runtime::clock;
 use sharp_runtime::csv;
 use sharp_runtime::date;
@@ -27,6 +28,7 @@ use sharp_runtime::number;
 use sharp_runtime::pack;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
+use sharp_runtime::stream;
 use sharp_runtime::string;
 use sharp_runtime::url;
 use sharp_runtime::version;
@@ -96,7 +98,31 @@ fn text_cases() {
     }
 }
 
+/// A temporary file of one line and of 100, written and read back by line, and a program run to its end.
+fn stream_cases() {
+    for (size, lines) in [("short", 1), ("long", 100)] {
+        let text = b"Hello, PHP# world!\n".repeat(lines);
+        case("fgets", size, Some(&text), || {
+            let Some(mut file) = stream::tmpfile() else {
+                return 0;
+            };
+            file.fwrite(black_box(&text));
+            file.rewind();
+
+            std::iter::from_fn(|| file.fgets()).map(|line| line.len()).sum::<usize>()
+        });
+    }
+    let Some(errors) = stream::tmpfile() else {
+        return;
+    };
+    case("proc_open", "short", None, || {
+        let command: [&[u8]; 1] = [b"true"];
+        child::proc_open(black_box(&command), &errors, false, &mut |_| {}).map(|opened| opened.child.proc_close())
+    });
+}
+
 fn main() {
+    stream_cases();
     text_cases();
     date_cases();
     json_cases();
