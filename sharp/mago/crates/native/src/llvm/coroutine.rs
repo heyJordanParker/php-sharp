@@ -9,8 +9,9 @@
 //! and the collector writes over it.
 //!
 //! A method with `yield` gives the same object, which holds the value it stands at where an `Async` holds the value it
-//! gave, and after it every local of the method, so the collector visits them while the body is paused. Releasing the
-//! object while the body is paused at a `yield` runs each `finally` around it, and releases its locals.
+//! gave, and after it every local of the method, so the collector visits them while the body is paused. Closing the
+//! body, as the object's release does, runs each `finally` around the `yield` it stands at, and releases its locals.
+//! It runs once: the object holds no frame after.
 
 use std::ffi::CStr;
 
@@ -61,9 +62,6 @@ const VALUE: u32 = 5;
 const AT_FIRST: u64 = 1;
 const PAST_FIRST: u64 = 2;
 const RUNNING: u64 = 4;
-/// Paused at a `yield` inside a `try` with a `finally`, which releasing the object runs. The collector leaves such an
-/// object and what it holds alone, since it frees what a cycle holds before the object.
-const FINALLY_OPEN: u64 = 8;
 
 /// The coroutine being written.
 #[derive(Clone, Copy)]
@@ -82,6 +80,8 @@ pub(super) struct Frame<'context> {
     handle: LLVMValueRef,
     /// Whether the method has a `yield`.
     generator: bool,
+    /// What closes the body of a method with `yield`.
+    close: Option<FunctionValue<'context>>,
 }
 
 impl Frame<'_> {
@@ -185,12 +185,14 @@ impl<'context> Writer<'context, '_, '_> {
             _ => self.table_of_asyncs(gives, taken)?,
         };
         self.builder.build_store(table, entries)?;
+        let close = gives.and_then(|gives| self.module.get_function(&format!("close.generator.{gives:?}.{taken:?}")));
+        let close = close.filter(|_| generator);
         let frame = self.builder.build_struct_gep(layout, object, FRAME, "")?;
         // SAFETY: `llvm.coro.begin` gives a pointer.
         self.builder.build_store(frame, unsafe { PointerValue::new(handle) })?;
         let (finishes, frees, suspends) = (self.block("finishes"), self.block("frees"), self.block("suspends"));
 
-        Ok(Frame { gives, object, layout, finishes, frees, suspends, id, handle, generator })
+        Ok(Frame { gives, object, layout, finishes, frees, suspends, id, handle, generator, close })
     }
 
     /// Stops a method with `yield` before its body, which the first read runs. One nobody reads runs none of it, and
@@ -206,6 +208,43 @@ impl<'context> Writer<'context, '_, '_> {
         Ok(())
     }
 
+    /// Runs each `finally` around the `yield` a body being closed stands at, the innermost first. What one throws is
+    /// kept for the program to take on, and the others still run.
+    fn run_open_finally(&mut self) -> Result<(), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let entry = self.function.get_first_basic_block().ok_or(Failure::new("a function has no block"))?;
+        let slots = self.context.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => slots.position_before(&first),
+            None => slots.position_at_end(entry),
+        }
+        let slot = slots.build_alloca(pointer, "closing")?;
+        let scopes = std::mem::take(&mut self.scopes);
+        self.closing = true;
+        for scope in scopes.iter().rev() {
+            let Scope::Try { finally, .. } = *scope else {
+                continue;
+            };
+            if finally.is_empty() {
+                continue;
+            }
+            let (throws, after) = (self.block("throws"), self.block("after"));
+            self.scopes = vec![Scope::Try { handler: throws, thrown: slot, kept: self.kept.len(), finally: &[] }];
+            if self.statements(finally)? {
+                self.builder.build_unconditional_branch(after)?;
+            }
+            self.builder.position_at_end(throws);
+            let raised = self.builder.build_load(pointer, slot, "")?;
+            self.builder.build_call(self.runtime.pending_throw, &[raised.into()], "")?;
+            self.builder.build_unconditional_branch(after)?;
+            self.builder.position_at_end(after);
+        }
+        self.closing = false;
+        self.scopes = scopes;
+
+        Ok(())
+    }
+
     fn state(
         &self,
         layout: StructType<'context>,
@@ -215,25 +254,6 @@ impl<'context> Writer<'context, '_, '_> {
         let held = self.builder.build_load(self.context.i8_type(), slot, "")?.into_int_value();
 
         Ok((slot, held))
-    }
-
-    fn mark_state(
-        &self,
-        layout: StructType<'context>,
-        object: PointerValue<'context>,
-        bit: u64,
-        set: bool,
-    ) -> Result<(), Failure> {
-        let (slot, held) = self.state(layout, object)?;
-        let byte = self.context.i8_type();
-        let held = if set {
-            self.builder.build_or(held, byte.const_int(bit, false), "")?
-        } else {
-            self.builder.build_and(held, byte.const_int(!bit & 0xff, false), "")?
-        };
-        self.builder.build_store(slot, held)?;
-
-        Ok(())
     }
 
     /// Whether any of the bits of the state is set.
@@ -253,11 +273,21 @@ impl<'context> Writer<'context, '_, '_> {
         let object = self.builder.build_load(pointer, self.locals[local.0], "")?.into_pointer_value();
         let frame = self.builder.build_struct_gep(layout(self.context, None, &[]), object, FRAME, "")?;
         let frame = self.builder.build_load(pointer, frame, "")?;
+        let (held, after) = (self.block("held"), self.block("asked"));
+        let before = self.current()?;
+        let closed = self.builder.build_is_null(frame.into_pointer_value(), "")?;
+        self.builder.build_conditional_branch(closed, after, held)?;
+        self.builder.position_at_end(held);
         let done = intrinsic(&self.builder, self.module, c"llvm.coro.done", &mut [], &mut [frame.as_value_ref()])?;
         // SAFETY: `llvm.coro.done` gives an `i1`.
         let done = unsafe { IntValue::new(done) };
+        self.builder.build_unconditional_branch(after)?;
+        self.builder.position_at_end(after);
+        let boolean = self.context.bool_type();
+        let ran = self.builder.build_phi(boolean, "")?;
+        ran.add_incoming(&[(&boolean.const_int(1, false), before), (&done, held)]);
 
-        Ok((object, frame, done))
+        Ok((object, frame, ran.as_basic_value().into_int_value()))
     }
 
     pub(super) fn start_reading(&self, local: Local) -> Result<(), Failure> {
@@ -298,11 +328,7 @@ impl<'context> Writer<'context, '_, '_> {
         let fresh = self.builder.build_int_compare(IntPredicate::EQ, held, byte.const_zero(), "")?;
         let read =
             self.builder.build_select(fresh, byte.const_int(AT_FIRST, false), byte.const_int(PAST_FIRST, false), "")?;
-        // The body keeps [`FINALLY_OPEN`] up to date as it stops.
-        let (_, now) = self.state(layout, object)?;
-        let open = self.builder.build_and(now, byte.const_int(FINALLY_OPEN, false), "")?;
-        let next = self.builder.build_or(open, read.into_int_value(), "")?;
-        self.builder.build_store(slot, next)?;
+        self.builder.build_store(slot, read)?;
         // What the body threw is thrown on at the loop that read it.
         let pointer = self.context.ptr_type(AddressSpace::default());
         let thrown = self.builder.build_struct_gep(layout, object, THROWN, "")?;
@@ -346,9 +372,24 @@ impl<'context> Writer<'context, '_, '_> {
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
         let layout = layout(self.context, Some(gives), locals);
-        let frame = builder.build_struct_gep(layout, held, FRAME, "")?;
-        let frame = builder.build_load(pointer, frame, "")?;
-        intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
+        let close = self.module.add_function(&format!("close.generator.{kind}"), signature, Some(Linkage::Internal));
+        let closing = self.context.create_builder();
+        let entry = self.context.append_basic_block(close, "entry");
+        let (runs, returns) =
+            (self.context.append_basic_block(close, "runs"), self.context.append_basic_block(close, "returns"));
+        closing.position_at_end(entry);
+        let object = close.get_nth_param(0).ok_or(Failure::new("a close takes no object"))?.into_pointer_value();
+        let slot = closing.build_struct_gep(layout, object, FRAME, "")?;
+        let frame = closing.build_load(pointer, slot, "")?;
+        let none = closing.build_is_null(frame.into_pointer_value(), "")?;
+        closing.build_conditional_branch(none, returns, runs)?;
+        closing.position_at_end(runs);
+        closing.build_store(slot, pointer.const_null())?;
+        intrinsic(&closing, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
+        closing.build_unconditional_branch(returns)?;
+        closing.position_at_end(returns);
+        closing.build_return(None)?;
+        builder.build_call(close, &[held.into()], "")?;
         let value = gives.is_counted().then_some(VALUE);
         for slot in value.into_iter().chain([THROWN]) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
@@ -358,8 +399,7 @@ impl<'context> Writer<'context, '_, '_> {
         let fields: Vec<Type> = [Type::Object, gives].into_iter().chain(locals.iter().copied()).collect();
         let visit = if fields[1..].iter().copied().any(Type::may_hold_objects) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
-            let visits = self.counting.visit(&format!("generator.{kind}"), layout, THROWN, &fields)?;
-            self.unless_finally_open(&kind, layout, visits)?
+            self.counting.visit(&format!("generator.{kind}"), layout, THROWN, &fields)?
         } else {
             pointer.const_null()
         };
@@ -372,39 +412,6 @@ impl<'context> Writer<'context, '_, '_> {
         table.set_linkage(Linkage::Private);
 
         Ok(table.as_pointer_value())
-    }
-
-    /// A visit that runs `visits` unless releasing the object would run a `finally`.
-    fn unless_finally_open(
-        &self,
-        kind: &str,
-        layout: StructType<'context>,
-        visits: PointerValue<'context>,
-    ) -> Result<PointerValue<'context>, Failure> {
-        let pointer = self.context.ptr_type(AddressSpace::default());
-        let signature = self.context.void_type().fn_type(&[pointer.into(), pointer.into(), pointer.into()], false);
-        let name = format!("visit.paused.{kind}");
-        let visit = self.module.add_function(&name, signature, Some(Linkage::Internal));
-        let builder = self.context.create_builder();
-        let entry = self.context.append_basic_block(visit, "entry");
-        let runs = self.context.append_basic_block(visit, "runs");
-        let leaves = self.context.append_basic_block(visit, "leaves");
-        builder.position_at_end(entry);
-        let parameters: Vec<_> = visit.get_param_iter().map(Into::into).collect();
-        let held = visit.get_nth_param(0).ok_or(Failure::new("a visit takes three pointers"))?.into_pointer_value();
-        let slot = builder.build_struct_gep(layout, held, RAN, "")?;
-        let byte = self.context.i8_type();
-        let state = builder.build_load(byte, slot, "")?.into_int_value();
-        let open = builder.build_and(state, byte.const_int(FINALLY_OPEN, false), "")?;
-        let none = builder.build_int_compare(IntPredicate::EQ, open, byte.const_zero(), "")?;
-        builder.build_conditional_branch(none, runs, leaves)?;
-        builder.position_at_end(runs);
-        builder.build_indirect_call(signature, visits, &parameters, "")?;
-        builder.build_return(None)?;
-        builder.position_at_end(leaves);
-        builder.build_return(None)?;
-
-        Ok(visit.as_global_value().as_pointer_value())
     }
 
     /// Stops the coroutine before its body, which the first `await` resumes. The counted values the call gave, which
@@ -550,18 +557,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.store(slot, value)?;
         let open = self.scopes.iter().any(|scope| matches!(scope, Scope::Try { finally, .. } if !finally.is_empty()));
         if open {
-            self.mark_state(frame.layout, frame.object, FINALLY_OPEN, true)?;
+            let close = frame.close.ok_or(Failure::new("a paused body has no close"))?;
+            let close = close.as_global_value().as_pointer_value();
+            self.builder.build_call(self.runtime.paused, &[frame.object.into(), close.into()], "")?;
         }
         let (resumed, closes) = (self.block("resumed"), self.block("closes"));
         self.suspend(frame, false, resumed, closes)?;
         self.builder.position_at_end(closes);
-        if self.leave(0)? {
-            self.release_locals()?;
-            self.builder.build_unconditional_branch(frame.frees)?;
+        if open {
+            self.builder.build_call(self.runtime.resumed, &[frame.object.into()], "")?;
+            self.run_open_finally()?;
         }
+        self.release_locals()?;
+        self.builder.build_unconditional_branch(frame.frees)?;
         self.builder.position_at_end(resumed);
         if open {
-            self.mark_state(frame.layout, frame.object, FINALLY_OPEN, false)?;
+            self.builder.build_call(self.runtime.resumed, &[frame.object.into()], "")?;
         }
 
         Ok(())
