@@ -8,11 +8,37 @@ use inkwell::values::IntValue;
 use super::COUNTED_TAG;
 use super::Failure;
 use super::Writer;
+use super::value_type;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Type;
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
+    /// The collection of the shape as a value of any type, which holds a copy of it and releases it.
+    pub(super) fn collected(
+        &mut self,
+        shape: &[u8],
+        value: &'body Expression,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let integer = self.context.i64_type();
+        let value = self.value(value)?;
+        let read = self.array(value.get_type(), &[value])?;
+        let mixed = value_type(self.context, Type::Mixed);
+        let written = self.array(mixed, &[mixed.const_zero()])?;
+        let [shape, length] = self.text(shape);
+        let signature =
+            self.context.void_type().fn_type(&[pointer.into(), pointer.into(), integer.into(), pointer.into()], false);
+        let boxes = self
+            .module
+            .get_function("sharp_box")
+            .unwrap_or_else(|| self.module.add_function("sharp_box", signature, None));
+        self.builder.build_call(boxes, &[read.into(), shape, length, written.into()], "")?;
+        self.release(value)?;
+
+        Ok(self.builder.build_load(mixed, written, "")?)
+    }
+
     /// Whether the value of any type is of the type, which releases the value.
     pub(super) fn is_kind(&mut self, kind: Type, value: &'body Expression) -> Result<IntValue<'context>, Failure> {
         let tag = match kind {
