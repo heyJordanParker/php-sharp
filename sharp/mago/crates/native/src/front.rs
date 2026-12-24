@@ -220,6 +220,18 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
+/// The function of `global` that `expression` calls, when it is one.
+fn builtin_of(expression: &Expression<'_>) -> Option<builtins::Builtin> {
+    let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+        return None;
+    };
+
+    names_global(call.object).then(|| builtins::function(name.value, call.argument_list.arguments.len())).flatten()
+}
+
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
 fn sorting(element: Type, key: Type) -> Option<&'static str> {
     let [words, bytes, references] = match key {
@@ -3592,6 +3604,10 @@ impl<'program> Front<'program, '_> {
 
     /// The type the checker found `expression` to have.
     fn type_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Result<Type, Unsupported> {
+        // The checker gives a PHP function's `false` beside its value, which compiled code holds as null.
+        if let Some(builtin) = builtin_of(expression) {
+            return Ok(builtin.kind());
+        }
         match Self::concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
             None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
@@ -4573,13 +4589,16 @@ impl<'program> Front<'program, '_> {
             },
             Expression::Is(test) => {
                 let Some(value) = self.raw(body, test.value)? else {
-                    return self.refuse(expression, "An `is` of other than an `Any`");
+                    return self.present(body, expression, test.value, test.pattern);
                 };
                 let held = body.temporary(Type::Mixed);
                 let tested = self.pattern(body, held, test.value, test.pattern)?;
                 let assigned = mir::Expression::Assign(held, Box::new(value));
 
                 mir::Expression::Then(Box::new(assigned), Box::new(tested))
+            }
+            Expression::As(converted) if builtin_of(converted.value).is_some() => {
+                self.expression(body, converted.value)?
             }
             Expression::As(converted) => self.converted(body, converted.value, converted.hint)?,
             Expression::Literal(Literal::String(text)) => match text.value {
@@ -5047,6 +5066,47 @@ impl<'program> Front<'program, '_> {
         Ok((test, body.scopes.pop().unwrap_or_default()))
     }
 
+    /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
+    fn present(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        value: &Expression<'_>,
+        pattern: &Pattern<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let kind = self.type_of(body, value)?;
+        let Pattern::Type(TypePattern {
+            hint: Hint::Integer(_) | Hint::String(_),
+            fields: None,
+            properties: None,
+            variable,
+        }) = pattern
+        else {
+            return self.refuse(expression, "An `is` of other than an `Any`");
+        };
+        if !kind.is_maybe() && !(kind.is_counted() && (builtin_of(value).is_some() || self.may_be_null(body, value))) {
+            return self.refuse(expression, "An `is` of other than an `Any`");
+        }
+        let held = body.temporary(kind);
+        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
+        let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
+        if let Some(variable) = variable {
+            let name = variable_name(variable.name);
+            if kind.is_maybe() {
+                let bound = body.declare(&name, Type::Int);
+                let read = mir::Expression::Unwrap(Box::new(mir::Expression::Local(held)));
+                let bind = mir::Expression::Assign(bound, Box::new(read));
+                let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
+                found = mir::Expression::And(Box::new(found), Box::new(bind));
+            } else if let Some(scope) = body.scopes.last_mut() {
+                scope.insert(name, held);
+            }
+        }
+
+        Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
+    }
+
     /// Whether the subject, which `held` holds, matches `pattern`.
     fn pattern(
         &self,
@@ -5502,14 +5562,36 @@ impl<'program> Front<'program, '_> {
         if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
         {
-            let builtin =
-                if names_global(object) { builtins::function(name.value) } else { builtins::internal(name.value) };
+            let builtin = if names_global(object) {
+                builtins::function(name.value, arguments.arguments.len())
+            } else {
+                builtins::internal(name.value)
+            };
             let Some(builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
             let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
 
-            return Ok(mir::Expression::Runtime(builtin.symbol, builtin.returns, values));
+            let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+
+            return Ok(if builtin.missing {
+                let held = body.temporary(builtin.returns);
+                let none = mir::Expression::Binary(
+                    mir::Binary::Less,
+                    builtin.returns,
+                    Box::new(mir::Expression::Assign(held, Box::new(called))),
+                    Box::new(mir::Expression::Int(0)),
+                );
+                let found = mir::Expression::Some(Box::new(mir::Expression::Local(held)));
+
+                mir::Expression::Conditional(
+                    Box::new(none),
+                    Box::new(mir::Expression::Null(builtin.kind())),
+                    Box::new(found),
+                )
+            } else {
+                called
+            });
         }
         // `Enum.Case(…)` makes an object of the case's class.
         if let Some(Expression::ConstantAccess(class)) = object
@@ -6054,6 +6136,7 @@ impl<'program> Front<'program, '_> {
                         | b"chunked"
                         | b"all"
                         | b"fold"
+                        | b"toCsv"
                 )
         })
     }
