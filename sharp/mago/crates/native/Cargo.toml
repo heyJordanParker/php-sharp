@@ -30,7 +30,9 @@ inkwell = { version = "0.11", default-features = false, features = [
     "target-x86",
     "target-aarch64",
 ], optional = true }
+mago-allocator = { workspace = true }
 mago-codex = { workspace = true }
+mago-database = { workspace = true }
 mago-hash = { workspace = true }
 mago-names = { workspace = true }
 mago-sharp-bridge = { workspace = true }
@@ -43,5 +45,4 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 cc = { workspace = true, optional = true }
 
 [dev-dependencies]
-mago-database = { workspace = true }
 tempfile = { workspace = true }
