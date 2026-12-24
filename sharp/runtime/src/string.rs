@@ -350,7 +350,7 @@ fn replaced(
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs = from.len().min(to.len());
     let (from, to) = (&from[..pairs], &to[..pairs]);
-    if pairs <= COMPARED_PAIRS && text.len() >= 16 {
+    if pairs <= COMPARED_PAIRS && text.len() >= 64 {
         return strtr_compared(text, from, to);
     }
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);

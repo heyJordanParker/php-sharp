@@ -51,10 +51,12 @@ pub fn min(values: &[i64]) -> Result<i64, ValueError> {
 /// on the one before it.
 #[inline]
 fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64> {
+    // A few values are compared one by one, which the groups of eight only delay.
+    if values.len() < 16 {
+        return values.iter().copied().reduce(pick);
+    }
     let (rows, rest) = values.as_chunks::<8>();
-    let Some((first, rows)) = rows.split_first() else {
-        return rest.iter().copied().reduce(pick);
-    };
+    let (first, rows) = rows.split_first()?;
     let mut kept = *first;
     for row in rows {
         for (kept, &value) in kept.iter_mut().zip(row) {
