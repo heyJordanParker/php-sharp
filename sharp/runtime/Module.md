@@ -6,7 +6,7 @@ The library every native PHP# executable links. No released sharp links one yet.
 - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `hash`, `url`, `clock`, `file`, `network` and `random`.
 - The values compiled code and these functions pass each other: `value` holds a `string`, a `List` and a closure, each one pointer to a counted object.
 - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, `console` writes a line to standard output, `record` writes the values a checked spec example claims, and `throw` ends the program on an exception no code catches, or when it has no memory left.
-- The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it.
+- The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
 
 ## Depends on
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.

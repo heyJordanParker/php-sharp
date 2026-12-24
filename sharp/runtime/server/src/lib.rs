@@ -31,6 +31,10 @@
 //! accepts no new connection, closes each connection that waits for a request, lets each request in flight finish
 //! within `[server] shutdown-timeout`, 30 s by default, then exits 0, or 1 when one was cut.
 
+mod replace;
+
+pub use replace::run_replaceable;
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,8 +43,9 @@ use std::io::{Read, Write};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::Range;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -596,7 +601,10 @@ static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 /// Whether a stop signal arrived, after which each connection ends once its request does.
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
-/// Ends the accept loop once a stop signal arrives.
+/// Whether a worker of a newer file took this process's place, after which its connections end once each has answered.
+static RETIRING: AtomicBool = AtomicBool::new(false);
+
+/// Ends the server's wait once a stop signal arrives, or a newer worker takes this one's place.
 static STOP: Notify = Notify::const_new();
 
 /// Wakes a stop's wait as a connection ends, which the mutex orders after the wait's last read of the connections.
@@ -622,7 +630,7 @@ impl Drop for Connected {
         if left == 0 && self.0.retiring.load(Ordering::SeqCst) {
             self.0.idle.notify_one();
         }
-        if STOPPING.load(Ordering::SeqCst) {
+        if STOPPING.load(Ordering::SeqCst) || RETIRING.load(Ordering::SeqCst) {
             let _ordered = ended();
             ENDED.1.notify_all();
         }
@@ -1687,18 +1695,33 @@ fn listener(address: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
-/// Accepts connections on its own thread, outside the runtime, until a stop signal arrives, then drops the listener,
+/// Waits until `listener` has a connection to accept, or `wake` a byte.
+fn await_connection(listener: &std::net::TcpListener, wake: &UnixStream) {
+    let mut descriptors =
+        [listener.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+    // SAFETY: poll reads and writes the two descriptors of the array, which are open.
+    unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
+}
+
+/// Accepts connections on its own thread, outside the runtime, until a byte arrives on `wake`, then drops the listener,
 /// which refuses every later one. Each connection is spawned through the current generation's runtime, from outside it, so it
 /// goes on that runtime's shared queue, where any idle thread of it takes it. With `tls`, each connection is HTTPS.
-fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>) {
+fn accept(listener: std::net::TcpListener, tls: Option<Arc<rustls::ServerConfig>>, wake: &UnixStream) {
     let port = listener.local_addr().map_or(0, |address| address.port());
     let server_port: Arc<CStr> = Arc::from(text(&port.to_string()).as_c_str());
     loop {
-        let accepted = listener.accept();
-        if STOPPING.load(Ordering::SeqCst) {
+        if STOPPING.load(Ordering::SeqCst) || RETIRING.load(Ordering::SeqCst) {
             return;
         }
-        let Ok((stream, peer)) = accepted else { continue };
+        let (stream, peer) = match listener.accept() {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    await_connection(&listener, wake);
+                }
+                continue;
+            }
+        };
         let _ = stream.set_nodelay(true);
         if stream.set_nonblocking(true).is_err() {
             continue;
@@ -2334,27 +2357,28 @@ fn finish_in_flight(stop: Instant, shutdown_timeout: Duration) -> i32 {
 /// Blocks SIGTERM and SIGINT on this thread, so every thread started after it blocks them too, and starts the one
 /// thread that waits for either, which stops the server. The caller runs it before any other thread starts.
 pub fn stop_on_signal() -> std::io::Result<()> {
-    // SAFETY: sigemptyset initializes the set before sigaddset and pthread_sigmask read it.
-    let signals = unsafe {
-        let mut signals: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut signals);
-        libc::sigaddset(&raw mut signals, libc::SIGTERM);
-        libc::sigaddset(&raw mut signals, libc::SIGINT);
-        let blocked = libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut());
-        if blocked != 0 {
-            return Err(std::io::Error::from_raw_os_error(blocked));
-        }
-        signals
-    };
+    let signals = replace::signals();
+    // SAFETY: the set is initialized.
+    let blocked = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut()) };
+    if blocked != 0 {
+        return Err(std::io::Error::from_raw_os_error(blocked));
+    }
     std::thread::Builder::new().name("php-http-signal".to_owned()).spawn(move || {
         let mut signal = 0;
-        // SAFETY: the set holds the two signals every thread blocks, which sigwait takes off the pending set.
+        // SAFETY: the set holds the signals every thread blocks, which sigwait takes off the pending set.
         while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
-        STOPPING.store(true, Ordering::SeqCst);
-        for generation in lock(&GENERATIONS).iter() {
-            generation.close();
+        loop {
+            let retired = signal == libc::SIGUSR1;
+            if retired { &RETIRING } else { &STOPPING }.store(true, Ordering::SeqCst);
+            for generation in lock(&GENERATIONS).iter() {
+                generation.retiring.fetch_or(retired, Ordering::SeqCst);
+                generation.close();
+            }
+            STOP.notify_one();
+            // A process that retires still stops at a stop signal.
+            // SAFETY: as above.
+            while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         }
-        STOP.notify_one();
     })?;
     Ok(())
 }
@@ -2377,6 +2401,19 @@ pub struct Serving {
 /// Serves `app` with `settings` until a signal [`stop_on_signal`] waits for, then exits the process: 0 once every request
 /// in flight finished, 1 when one was cut. Returns only when it can't serve.
 pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> ExitCode {
+    run_on(served, settings, serving, Inherited { listener: None, ready: None, announce: true })
+}
+
+/// What a worker gets from the process that started it.
+struct Inherited {
+    listener: Option<std::net::TcpListener>,
+    /// The pipe it writes to once it listens.
+    ready: Option<OwnedFd>,
+    /// Whether it prints its address, which the first worker alone does.
+    announce: bool,
+}
+
+fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inherited: Inherited) -> ExitCode {
     let Serving { listen, public, builds } = serving;
     APP.get_or_init(|| served);
     let settings = SETTINGS.get_or_init(|| settings);
@@ -2396,7 +2433,7 @@ pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> Ex
         }
     };
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let listener = match listener(address) {
+    let listener = match inherited.listener.map_or_else(|| listener(address), Ok) {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("php-http: {address}: {error}");
@@ -2436,15 +2473,19 @@ pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> Ex
         return ExitCode::FAILURE;
     }
     drop(first);
-    let local = match listener.set_nonblocking(false).and_then(|()| listener.local_addr()) {
-        Ok(local) => local,
+    let woken = UnixStream::pair().and_then(|pair| Ok((listener.local_addr()?, pair)));
+    let (local, (mut wake, woken)) = match woken {
+        Ok(woken) => woken,
         Err(error) => {
             eprintln!("php-http: {address}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    println!("Now listening on: {scheme}://{local}");
-    let accepting = std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || accept(listener, tls));
+    if inherited.announce {
+        println!("Now listening on: {scheme}://{local}");
+    }
+    let accepting =
+        std::thread::Builder::new().name("php-http-accept".to_owned()).spawn(move || accept(listener, tls, &woken));
     let accepting = match accepting {
         Ok(accepting) => accepting,
         Err(error) => {
@@ -2452,6 +2493,9 @@ pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> Ex
             return ExitCode::FAILURE;
         }
     };
+    if let Some(ready) = inherited.ready {
+        replace::tell_ready(ready);
+    }
     // The follower and the wait for a stop run on the main thread, outside every generation, so retiring one never stops
     // them.
     control.block_on(async move {
@@ -2461,12 +2505,7 @@ pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> Ex
         }
         STOP.notified().await;
     });
-    let wake = match local.ip() {
-        ip if ip.is_unspecified() && local.is_ipv4() => SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, local.port())),
-        ip if ip.is_unspecified() => SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, local.port())),
-        _ => local,
-    };
-    let _ = std::net::TcpStream::connect(wake);
+    let _ = wake.write_all(&[1]);
     let _ = accepting.join();
     // A stop that let every request finish shuts the app down. A stop that cut a request exits at once. Either way
     // the log records the app's logger queued for OTLP go first, within what is left of `shutdown-timeout`, 10 s at
@@ -2640,6 +2679,130 @@ mod tests {
             assert!(reply.ends_with("\r\n\r\nPOST /hi?n=1 body"), "{reply}");
             assert!(!closed);
         });
+    }
+
+    /// Set on the process `a_replaced_file_keeps_every_request` starts, whose workers and first process inherit it.
+    const REPLACEABLE: &str = "SHARP_TEST_REPLACEABLE";
+
+    fn processes(_: &Request<'_>) -> Response {
+        // SAFETY: getppid only reads.
+        let parent = unsafe { libc::getppid() };
+        let body = format!("{} {parent}", std::process::id()).into_bytes();
+        Response { status: 200, headers: Vec::new(), body }
+    }
+
+    /// Not a test of its own: the app `a_replaced_file_keeps_every_request` runs from a copy of this binary.
+    #[test]
+    fn serves_as_a_replaceable_app() {
+        if std::env::var_os(REPLACEABLE).is_some() {
+            let settings = serde_json::from_str(
+                &DEFAULTS.replace("\"min-request-body-data-rate\": 240", "\"min-request-body-data-rate\": 1"),
+            );
+            let serving = Serving { listen: Some("127.0.0.1:0".to_owned()), public: None, builds: None };
+            run_replaceable(&processes, settings.expect("the settings"), serving);
+        }
+    }
+
+    /// A GET on a connection of its own: its status line, and the worker and first process that answered.
+    fn answered(mut client: std::net::TcpStream) -> (String, u32, u32) {
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).expect("the whole reply");
+        let body = reply.split_once("\r\n\r\n").unwrap_or_default().1;
+        let mut ids = body.split(' ').map(|id| id.parse().unwrap_or(0));
+        (status_line(&reply).to_owned(), ids.next().unwrap_or(0), ids.next().unwrap_or(0))
+    }
+
+    /// Opens a connection and sends `bytes`.
+    fn sent(address: &str, bytes: &[u8]) -> std::net::TcpStream {
+        let mut client = std::net::TcpStream::connect(address).expect("the server accepts the connection");
+        client.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
+        client.write_all(bytes).expect("the request is sent");
+        client
+    }
+
+    fn get(address: &str) -> (String, u32, u32) {
+        answered(sent(address, b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"))
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_every_request() {
+        // 1,000 connections are past the 256 files macOS lets a process open by default, which its children inherit.
+        // SAFETY: getrlimit and setrlimit read and write the struct alone.
+        unsafe {
+            let mut files: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut files);
+            files.rlim_cur = files.rlim_max.min(4096);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const files);
+        }
+        let folder = std::env::temp_dir().join(format!("sharp-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("the app's folder");
+        let file = folder.join("app");
+        let binary = std::env::current_exe().expect("this binary");
+        std::fs::copy(&binary, &file).expect("the app's file");
+        let mut command = std::process::Command::new(&file);
+        command
+            .args(["--exact", "tests::serves_as_a_replaceable_app", "--nocapture", "--test-threads", "1"])
+            .env(REPLACEABLE, "1")
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: pthread_sigmask is safe to call between fork and exec.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+                let signals = replace::signals();
+                libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, null_mut());
+                Ok(())
+            });
+        }
+        let mut app = command.spawn().expect("the app starts");
+        let mut output = std::io::BufReader::new(app.stdout.take().expect("the app's standard output"));
+        let address = loop {
+            let mut line = String::new();
+            assert_ne!(std::io::BufRead::read_line(&mut output, &mut line).expect("a line"), 0, "the app listens");
+            if let Some((_, url)) = line.split_once("Now listening on: http://") {
+                break url.trim_end().to_owned();
+            }
+        };
+        let (status, before, first) = get(&address);
+        assert_eq!((status.as_str(), first), ("HTTP/1.1 200 OK", app.id()));
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 2004\r\n\r\n{}",
+            "x".repeat(2000)
+        );
+        let open: Vec<_> = (0..1000).map(|_| sent(&address, head.as_bytes())).collect();
+        // The kernel hands connections out in order, so once this one is answered the worker holds all 1,000.
+        assert_eq!(get(&address).1, before);
+
+        std::fs::copy(&binary, folder.join("new")).expect("the new file");
+        std::fs::rename(folder.join("new"), &file).expect("the file is replaced");
+        let ceiling = Instant::now() + Duration::from_secs(30);
+        let after = loop {
+            let (status, worker, parent) = get(&address);
+            assert_eq!((status.as_str(), parent), ("HTTP/1.1 200 OK", app.id()));
+            if worker != before {
+                break worker;
+            }
+            assert!(Instant::now() < ceiling, "a worker of the new file serves within 30 s");
+        };
+        let replies: Vec<_> = open
+            .into_iter()
+            .map(|mut client| {
+                client.write_all(b"body").expect("the rest of the request is sent");
+                let (status, worker, _) = answered(client);
+                (status, worker)
+            })
+            .collect();
+
+        assert_eq!(replies, vec![("HTTP/1.1 200 OK".to_owned(), before); 1000]);
+        let old = libc::pid_t::try_from(before).expect("a process ID");
+        // SAFETY: signal 0 sends nothing, and asks only whether the process is there.
+        while unsafe { libc::kill(old, 0) } == 0 {
+            assert!(Instant::now() < ceiling, "the old worker ends once it answered its requests");
+            std::thread::park_timeout(Duration::from_millis(10));
+        }
+        assert_eq!(get(&address).1, after);
+        // SAFETY: the first process is this test's child, which nothing has waited for.
+        unsafe { libc::kill(libc::pid_t::try_from(app.id()).expect("a process ID"), libc::SIGTERM) };
+        assert!(app.wait().expect("the first process ends").success());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
