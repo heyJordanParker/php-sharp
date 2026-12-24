@@ -80,6 +80,8 @@ SHA-256 是归档的,而非解压后的二进制的。如果你只保留了二�
 composer require --dev "heyjordanparker/mago-sharp:^0.8"
 ```
 
+PHP# 项目同样用 `--dev` 引入该包。它的构建阶段运行 `vendor/bin/sharp publish`,随后 `composer install --no-dev` 移除该包。
+
 Composer 包是一个轻量封装。第一次调用 `vendor/bin/mago` 会从 GitHub 发布下载对应的预构建二进制并缓存。后续调用复用缓存,不再发起任何网络请求。每个包版本都带有其发布构建的每个归档的 SHA-256,封装会拒绝解压 SHA-256 不一致的下载,因此你要求的版本锁定了确切的二进制。
 
 如果 GitHub 的匿名速率限制阻止了首次下载(在共享 CI runner 上很常见),为该次调用设置 `GITHUB_TOKEN` 或 `GH_TOKEN` 即可。在 GitHub Actions 中 token 不会自动导出,需要显式传入:
