@@ -1287,6 +1287,10 @@ impl<'program> Front<'program, '_> {
 
     /// The type `found` is, where `arguments` gives each type parameter its type.
     fn concrete(found: &TUnion, arguments: &[(Vec<u8>, Concrete)]) -> Option<Concrete> {
+        // Before the test for null, which an unconstrained type parameter passes.
+        if let [TAtomic::GenericParameter(parameter)] = found.types.as_ref() {
+            return Written::Parameter(parameter.parameter_name.as_bytes().to_vec()).with(arguments);
+        }
         if found.accepts_null() && !found.is_null() && !found.has_nullable_mixed() {
             return Some(nullable(Self::concrete(&found.to_non_nullable(), arguments)?));
         }
@@ -1371,9 +1375,6 @@ impl<'program> Front<'program, '_> {
             let class = object.name.as_bytes().to_ascii_lowercase();
 
             return Some(Concrete::Object(Instance { class, arguments: types }));
-        }
-        if let [TAtomic::GenericParameter(parameter)] = found.types.as_ref() {
-            return Written::Parameter(parameter.parameter_name.as_bytes().to_vec()).with(arguments);
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
