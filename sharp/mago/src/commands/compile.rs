@@ -1936,7 +1936,7 @@ fn status_path(path: &Path) -> &Path {
 }
 
 /// The status of the file at `path`, or none when it can't be read.
-fn status_of(path: &Path) -> Option<Status> {
+pub(crate) fn status_of(path: &Path) -> Option<Status> {
     std::fs::metadata(path).ok().map(|metadata| Status::of(&metadata))
 }
 

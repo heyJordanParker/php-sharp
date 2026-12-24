@@ -1,6 +1,7 @@
 //! What starts the next build of `sharp build --watch` and `sharp watch`, as `dotnet watch` takes its files from the
 //! project's evaluation: the paths the last build read, which its records hold, and each new source file.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
@@ -20,6 +21,7 @@ use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
+use mago_database::loader::Status;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_database::process;
@@ -27,11 +29,13 @@ use mago_database::watcher::start_watcher;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::read_by_the_last_build;
+use crate::commands::compile::status_of;
 use crate::commands::compile::whole_workspace;
 use crate::commands::packages;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::extensions::is_code_file;
+use crate::utils::temp_file_in;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_millis(30);
@@ -67,25 +71,6 @@ fn watch(
     Ok(start_watcher(handler, paths, POLL_INTERVAL, walked)?)
 }
 
-pub(crate) fn build() -> Result<bool, Error> {
-    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let command_at = arguments.iter().position(|argument| argument == "build" || argument == "watch");
-    let (options, rest) = arguments.split_at(command_at.unwrap_or(arguments.len()));
-    let sharp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sharp"));
-    let run = |error| DatabaseError::io(IOAction::ReadFile, &sharp, error);
-    let mut command = Command::new(&sharp);
-    command.args(options).arg("build");
-    if rest.first().is_some_and(|command| command == "build") {
-        command.args(rest.iter().skip(1).filter(|argument| *argument != "--watch"));
-    }
-    let mut child = process::spawn(&mut command).map_err(run)?;
-    BUILDING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
-    let status = child.wait();
-    BUILDING.store(0, Ordering::SeqCst);
-
-    Ok(status.map_err(run)?.success())
-}
-
 /// What starts the next build: a change to a path the last build read, or a new source file.
 pub(crate) struct Changes {
     root: PathBuf,
@@ -101,6 +86,10 @@ pub(crate) struct Changes {
     hosts_read: BTreeSet<PathBuf>,
     hosts_code: Vec<PathBuf>,
     outside: BTreeSet<PathBuf>,
+    /// Each path of the last save, with its status before the build of it started.
+    saved: BTreeMap<PathBuf, Option<Status>>,
+    /// The modification time of a file made when the last build started.
+    started: Option<i64>,
     outside_watch: Option<Box<dyn notify::Watcher + Send>>,
     sender: mpsc::Sender<notify::Result<notify::Event>>,
     events: mpsc::Receiver<notify::Result<notify::Event>>,
@@ -138,6 +127,8 @@ impl Changes {
             hosts_read: BTreeSet::new(),
             hosts_code: Vec::new(),
             outside: BTreeSet::new(),
+            saved: BTreeMap::new(),
+            started: None,
             configuration: configuration.clone(),
             settings,
             root,
@@ -147,6 +138,26 @@ impl Changes {
             events,
             _project_watch: project_watch,
         })
+    }
+
+    pub(crate) fn build(&mut self) -> Result<bool, Error> {
+        self.started = now(&self.root);
+        let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let command_at = arguments.iter().position(|argument| argument == "build" || argument == "watch");
+        let (options, rest) = arguments.split_at(command_at.unwrap_or(arguments.len()));
+        let sharp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sharp"));
+        let run = |error| DatabaseError::io(IOAction::ReadFile, &sharp, error);
+        let mut command = Command::new(&sharp);
+        command.args(options).arg("build");
+        if rest.first().is_some_and(|command| command == "build") {
+            command.args(rest.iter().skip(1).filter(|argument| *argument != "--watch"));
+        }
+        let mut child = process::spawn(&mut command).map_err(run)?;
+        BUILDING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
+        let status = child.wait();
+        BUILDING.store(0, Ordering::SeqCst);
+
+        Ok(status.map_err(run)?.success())
     }
 
     /// Reads what the build that just ended read, from its record. A build that left no record leaves the last one's
@@ -207,15 +218,29 @@ impl Changes {
                 break path;
             }
         };
+        let mut saved = vec![changed.clone()];
         let clock = SystemClock;
         let mut settled = clock.now() + SETTLE;
         while let Some(left) = settled.checked_duration_since(clock.now()) {
             match self.events.recv_timeout(left) {
-                Ok(Ok(event)) if self.changed(&event).is_some() => settled = clock.now() + SETTLE,
-                Ok(_) => {}
+                Ok(Ok(event)) => {
+                    if let Some(path) = self.changed(&event) {
+                        saved.push(path);
+                        settled = clock.now() + SETTLE;
+                    }
+                }
+                Ok(Err(_)) => {}
                 Err(_) => break,
             }
         }
+        self.saved = saved
+            .into_iter()
+            .map(|path| {
+                let status = status_of(&path);
+
+                (path, status)
+            })
+            .collect();
 
         Ok(match changed.strip_prefix(&self.root) {
             Ok(path) if path.as_os_str().is_empty() => self.root.file_name().map_or_else(PathBuf::new, PathBuf::from),
@@ -253,9 +278,25 @@ impl Changes {
                         || self.hosts_code.iter().any(|code| path.starts_with(code) && is_code_file(path))
                         || (entries && path.parent().is_some_and(|folder| self.hosts_read.contains(folder)))
                         || self.sources.classify(path, &folders).is_some())
+                    && !self.saved.get(*path).is_some_and(|kept| brings_nothing(*kept, status_of(path), self.started))
             })
             .cloned()
     }
+}
+
+/// The modification time of a file made now in the compiled folder of `root`, which tells the files written before
+/// this moment from the ones written after it, on the file system's own clock.
+fn now(root: &Path) -> Option<i64> {
+    let folder = root.join(unit::COMPILED_FOLDER);
+    std::fs::create_dir_all(&folder).ok()?;
+    let marker = temp_file_in(&folder).ok()?;
+
+    Some(Status::of(&marker.as_file().metadata().ok()?).1)
+}
+
+/// Whether an event on a path of the last save brings nothing that the build which began at `started` didn't read.
+fn brings_nothing(kept: Option<Status>, found: Option<Status>, started: Option<i64>) -> bool {
+    kept == found && started.is_some_and(|started| found.is_none_or(|found| found.is_older_than(started)))
 }
 
 /// Each file that sets the project at `root`, with what it holds.
@@ -282,4 +323,22 @@ fn real(path: &Path) -> PathBuf {
         (Some(folder), Some(name)) => real(folder).join(name),
         _ => path.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_event_brings_nothing_only_when_the_file_is_as_the_build_began_with_it() {
+        let saved = Some(Status(1, 10, 1, 1));
+
+        assert!(brings_nothing(saved, saved, Some(11)));
+        assert!(brings_nothing(None, None, Some(11)));
+        assert!(!brings_nothing(saved, saved, Some(10)));
+        assert!(!brings_nothing(saved, saved, None));
+        assert!(!brings_nothing(saved, Some(Status(1, 10, 2, 1)), Some(11)));
+        assert!(!brings_nothing(saved, None, Some(11)));
+        assert!(!brings_nothing(None, saved, Some(11)));
+    }
 }

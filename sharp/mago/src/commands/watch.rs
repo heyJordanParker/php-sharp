@@ -9,7 +9,6 @@ use clap::Parser;
 
 use mago_database::process;
 
-use crate::commands::changes;
 use crate::commands::changes::Changes;
 use crate::commands::changes::RUNNING;
 use crate::commands::run::App;
@@ -44,7 +43,7 @@ impl WatchCommand {
         let mut changes = Changes::of(&configuration, &["public"])?;
         let mut running: Option<Child> = None;
         loop {
-            if changes::build()? {
+            if changes.build()? {
                 stop(&mut running);
                 running = match process::spawn(&mut app.command()) {
                     Ok(child) => {

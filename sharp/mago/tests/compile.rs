@@ -2733,6 +2733,44 @@ fn a_watch_prints_what_a_build_prints_for_each_kind_of_error() {
 }
 
 #[test]
+fn a_watch_builds_once_for_a_save_and_again_for_each_change_after_it() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    let reports = tempfile::NamedTempFile::new().unwrap();
+    let watch = build_watch(root, &reports);
+    assert!(finished(&watch, 1), "{}", watch.log());
+
+    let class = |name: &str, value: &str| {
+        format!("namespace App;\n\npublic class {name}\n{{\n    public static int no() => {value};\n}}\n")
+    };
+    let path = root.join("app/Wrong.sharp");
+    let reported = std::fs::read_to_string(reports.path()).unwrap().len();
+    write(root, "app/Wrong.sharp", &class("Wrong", "\"x\""));
+    assert!(finished(&watch, 2), "{}", watch.log());
+    let built = compile(root);
+    let seen = std::fs::read_to_string(reports.path()).unwrap();
+    assert_eq!(seen[reported..], String::from_utf8_lossy(&built.stdout));
+    // A second event of that save, which changes neither its text nor its modification time.
+    std::fs::set_permissions(&path, std::fs::metadata(&path).unwrap().permissions()).unwrap();
+    write(root, "app/Next.sharp", &class("Next", "1"));
+    assert!(finished(&watch, 3), "{}", watch.log());
+    assert_eq!(watch.log().matches("app/Wrong.sharp changed.").count(), 1, "{}", watch.log());
+
+    write(root, "app/Wrong.sharp", &class("Wrong", "1"));
+    assert!(finished(&watch, 4), "{}", watch.log());
+    write(root, "app/Wrong.sharp", &class("Wrong", "\"x\""));
+    assert!(finished(&watch, 5), "{}", watch.log());
+
+    let older = root.join("older.txt");
+    std::fs::write(&older, class("Wrong", "3")).unwrap();
+    let file = std::fs::File::options().write(true).open(&older).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+    std::fs::rename(&older, &path).unwrap();
+    assert!(finished(&watch, 6), "{}", watch.log());
+    assert_eq!(watch.log().matches("app/Wrong.sharp changed.").count(), 4, "{}", watch.log());
+}
+
+#[test]
 fn a_watch_builds_on_a_change_to_anything_the_build_reads_and_not_on_a_log() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
