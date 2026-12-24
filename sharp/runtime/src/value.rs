@@ -892,6 +892,78 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
+struct Fields {
+    class: u32,
+    values: Vec<Cell<Slot>>,
+}
+
+static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields) };
+
+/// Visits each field that holds a counted value.
+unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only an object of `Fields` has this visit in its table.
+    let fields = unsafe { &object.cast::<Object<Fields>>().as_ref().body };
+    for value in fields.values.iter().filter(|value| counts(false, true, value.get())) {
+        // SAFETY: the first word of a counted value's slot is its object or null.
+        unsafe { each(value.as_ptr().cast::<*mut Header>(), context) };
+    }
+}
+
+impl Body for Fields {
+    const VISIT: Option<Visit> = Some(visit_fields);
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
+            release(value);
+        }
+    }
+}
+
+impl Reference {
+    /// A new object of the class, whose fields are null.
+    #[must_use]
+    pub fn instance(class: u32, fields: usize) -> Self {
+        let header = Header { holders: Cell::new(1), table: &FIELDS };
+        let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
+        let object = Object { header, body: Fields { class, values } };
+
+        Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    fn fields(&self) -> Option<&Fields> {
+        // SAFETY: only an object of `Fields` has this table.
+        std::ptr::eq(self.header().table, &raw const FIELDS).then(|| unsafe { self.body::<Fields>() })
+    }
+
+    /// The class of an object `instance` made.
+    #[must_use]
+    pub fn class(&self) -> Option<u32> {
+        self.fields().map(|fields| fields.class)
+    }
+
+    /// The field of an object `instance` made.
+    #[must_use]
+    pub fn field(&self, at: usize) -> Option<Mixed> {
+        let slot = self.fields()?.values.get(at)?.get();
+
+        Some(Mixed::clone(&crate::mixed::borrowed(&slot)))
+    }
+
+    /// Writes the field of an object `instance` made, which every holder of the object reads from now on.
+    #[must_use]
+    pub fn set_field(&self, at: usize, value: Mixed) -> Option<()> {
+        let old = self.fields()?.values.get(at)?.replace(value.into_slot());
+        if counts(false, true, old) {
+            release(old);
+        }
+
+        Some(())
+    }
+}
+
 /// A `Map` or a `Set`, one pointer as a `List` is, whose keys and values compiled code knows the types of.
 #[repr(transparent)]
 #[derive(Debug, Clone)]
