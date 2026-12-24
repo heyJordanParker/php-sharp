@@ -1561,7 +1561,60 @@ public class Commands
             made += 1;
         }
         this.console.writeLine(`${holder.holds()} ${new Holder().holds()}`);
+        Reader reader = new Reader();
+        int read = 0;
+        while (read < 1000000) {
+            reader.named(new Special());
+            reader.kind(`text ${read}`);
+            read += 1;
+        }
+        this.console.writeLine(`${reader.kind(7)}, ${reader.kind("a")}, ${reader.kind(new Item())}`);
+        this.console.writeLine(`${reader.kind(new Special())}, ${reader.kind(true)}, ${reader.kind(null)}`);
+        this.console.writeLine(`${reader.twice(21)} ${reader.twice("21")}`);
+        this.console.writeLine(`${reader.named(new Special())} ${reader.named(3)} ${reader.whole(4) ?? 0}`);
     }
+}
+SHARP
+cat > app/Reader.sharp <<'SHARP'
+namespace App;
+
+internal class Reader
+{
+    public string kind(Any? value) => match (value) {
+        int n => `int ${n}`,
+        string s => `string ${s}`,
+        Item item => item.name,
+        null => "null",
+        default => "other",
+    };
+
+    public int twice(Any? value)
+    {
+        if (value is int) {
+            return value * 2;
+        }
+
+        return 0;
+    }
+
+    public string named(Any? value)
+    {
+        if (value is Item item) {
+            return item.name;
+        }
+
+        return "none";
+    }
+
+    public int? whole(Any? value) => value as int;
+}
+SHARP
+cat > app/Special.sharp <<'SHARP'
+namespace App;
+
+internal class Special : Item
+{
+    public Special() : super("special") {}
 }
 SHARP
 cat > app/Holder.sharp <<'SHARP'
@@ -1582,7 +1635,10 @@ SHARP
 cat > app/Item.sharp <<'SHARP'
 namespace App;
 
-internal class Item {}
+internal class Item
+{
+    public Item(public string name { get; } = "item") {}
+}
 SHARP
 "$sharp" debug native "$project/any" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
@@ -1594,6 +1650,10 @@ echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 10
 ' "$project/any")"
 diff - any.out <<'OUTPUT'
 true false
+int 7, string a, item
+special, other, null
+42 0
+special none 4
 OUTPUT
 if ((memory > 32)); then
   echo "The native program's 1,000,000 values of any type held $memory MB." >&2
