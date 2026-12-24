@@ -511,8 +511,8 @@ class Made
 #[test]
 fn a_text_reads_and_sets_the_variables_of_the_code_that_runs_it() -> Result<(), Box<dyn std::error::Error>> {
     use sharp_runtime::mixed::Array;
-    use sharp_runtime::value::Key;
     use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::value::Key;
     use sharp_runtime::value::Text;
 
     let key = |name: &str| Key::Text(Text::new(name.as_bytes().to_vec()));
@@ -546,9 +546,8 @@ fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dy
     let mut scope = Words::new(Mixed::Array(variables));
     let code = text("$sum = $this->seven() + $x; return $sum;");
     // SAFETY: `scope` holds an array.
-    let returned = unsafe {
-        mago_native::eval::sharp_eval(code, &raw mut scope, Words::new(this), text("Held"), text("Held"))
-    };
+    let returned =
+        unsafe { mago_native::eval::sharp_eval(code, &raw mut scope, Words::new(this), text("Held"), text("Held")) };
     // SAFETY: the call gives one holder of its result.
     assert!(matches!(unsafe { returned.take() }, Mixed::Int(12)));
     // SAFETY: the call puts an array back.
@@ -556,6 +555,75 @@ fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dy
         return Err("the scope is no array".into());
     };
     assert!(matches!(variables.get(&Key::Text(text("sum"))), Some(Mixed::Int(12))));
+
+    Ok(())
+}
+
+/// The program PHP prints 12 for: the text calls a private method and reads a variable of the method that evals it.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_an_eval_in_the_scope_of_its_method() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private $n = 7;
+
+    private function hidden()
+    {
+        return $this->n;
+    }
+
+    public function run($code)
+    {
+        $x = 5;
+        return eval($code);
+    }
+
+    public static function start(int $n): int
+    {
+        return (int) (new Made())->run('return $this->hidden() + $x;');
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "12\n");
+
+    Ok(())
+}
+
+/// A file written after the build reads and sets the variables of the method that includes it.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_shares_its_variables_with_a_file_it_includes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        $greeting = 'hello';
+        $count = 1;
+        require $view;
+        require $view;
+        return (int) $count;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, "<?php echo $greeting, ' ', $count, PHP_EOL; $greeting = 'bye'; $count += 4;")?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "hello 1\nbye 5\n9\n");
 
     Ok(())
 }
