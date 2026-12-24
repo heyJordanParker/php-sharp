@@ -82,6 +82,7 @@ use crate::mir::Type;
 
 mod awaits;
 mod cycles;
+mod inheritance;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
@@ -293,6 +294,10 @@ pub struct Declared {
     defaults: Vec<Vec<u8>>,
     /// The interfaces the declaration names after `:`, with the type arguments it writes.
     implements: Heritage,
+    /// The class of the program it extends.
+    base: Option<Vec<u8>>,
+    /// Whether it declares a constructor.
+    constructs: bool,
     /// The exception type of `Sharp` the class extends.
     exception: Option<mir::Exception>,
     is_interface: bool,
@@ -308,6 +313,9 @@ struct DeclaredMethod {
     parameters: Vec<Written>,
     returns: Option<Written>,
     is_static: bool,
+    /// Whether it is `virtual`, `abstract` or `override`.
+    is_virtual: bool,
+    is_abstract: bool,
     /// Whether it is a computed property, which a read of its name runs.
     computed: bool,
     is_async: bool,
@@ -459,8 +467,9 @@ impl Tables {
             declared.into_iter().partition(|class| class.is_interface);
         let interfaces: HashMap<Vec<u8>, Declared> =
             interfaces.into_iter().map(|interface| (interface.key.clone(), interface)).collect();
-        let templates: HashMap<Vec<u8>, Declared> =
+        let mut templates: HashMap<Vec<u8>, Declared> =
             declared.into_iter().map(|class| (class.key.clone(), class)).collect();
+        inheritance::flatten(&mut templates)?;
         let mut instances: BTreeSet<Instance> = templates
             .values()
             .filter(|template| template.type_parameters.is_empty())
@@ -508,6 +517,10 @@ impl Tables {
                 slots.insert((instance.clone(), method.name.clone()), slot);
             }
         }
+        inheritance::slots(&templates, &mut slots)?;
+        // A class's table holds the methods of those above it, so those are numbered first.
+        let mut instances: Vec<Instance> = instances.into_iter().collect();
+        instances.sort_by_key(|instance| inheritance::lineage(&templates, &instance.class).len());
 
         let mut classes = HashMap::default();
         let mut layouts = Vec::new();
@@ -593,6 +606,9 @@ impl Tables {
             let mut constructor = None;
             let mut main = None;
             for method in methods {
+                if method.is_abstract {
+                    continue;
+                }
                 let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() {
                     vec![Vec::new()]
                 } else {
@@ -638,16 +654,19 @@ impl Tables {
             }
             let implemented = closure(&interfaces, &template.implements, &arguments);
             for ((interface, name), slot) in &ordered {
-                if !implemented.contains(interface) {
+                if !implemented.contains(interface) && !inheritance::is_a(&templates, &template.key, &interface.class) {
                     continue;
                 }
-                let function = if let Some(method) = signatures.get(&(instance.clone(), name.clone(), Vec::new())) {
+                let found = inheritance::implementation(&templates, &signatures, &instance, name);
+                let function = if let Some(method) = found {
                     method.id
                 } else if let (Some((field, _)), Some(returns)) = (info.fields.get(name), slot.returns) {
                     let function = mir::FunctionId(next);
                     next += 1;
                     equality_functions.push((function, getter(id, &template.name, *field, returns)));
                     function
+                } else if inheritance::leaves_abstract(&templates, &template.key, name) {
+                    continue;
                 } else {
                     let body = given_body(&interfaces, &signatures, &implemented, name);
                     let Some(body) = body else {
@@ -688,10 +707,12 @@ impl Tables {
         }
         let made = |held: &Instance| {
             let implements = |instance: &Instance| {
-                templates.get(&instance.class).is_some_and(|template| {
-                    bound(&template.type_parameters, &instance.arguments)
-                        .is_some_and(|arguments| closure(&interfaces, &template.implements, &arguments).contains(held))
-                })
+                inheritance::is_a(&templates, &instance.class, &held.class) && held.arguments.is_empty()
+                    || templates.get(&instance.class).is_some_and(|template| {
+                        bound(&template.type_parameters, &instance.arguments).is_some_and(|arguments| {
+                            closure(&interfaces, &template.implements, &arguments).contains(held)
+                        })
+                    })
             };
             classes
                 .keys()
@@ -706,11 +727,8 @@ impl Tables {
         // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
-        for (instance, name, types) in signatures.keys() {
-            if name == EQUALITY
-                && types.is_empty()
-                && let Some(signature) = signatures.get(&(instance.clone(), name.clone(), Vec::new()))
-            {
+        for instance in classes.keys() {
+            if let Some(signature) = inheritance::implementation(&templates, &signatures, instance, EQUALITY) {
                 equalities.insert(instance.clone(), signature.id);
             }
         }
@@ -1242,6 +1260,8 @@ impl<'program> Front<'program, '_> {
                         parameters: Vec::new(),
                         returns: Some(self.written(hint, &type_parameters)?),
                         is_static: false,
+                        is_virtual: false,
+                        is_abstract: false,
                         computed: true,
                         is_async: false,
                         takes_console: false,
@@ -1265,6 +1285,8 @@ impl<'program> Front<'program, '_> {
             methods,
             defaults,
             implements,
+            base: None,
+            constructs: false,
             exception: None,
             is_interface: true,
             kind: Kind::Class,
@@ -1304,7 +1326,11 @@ impl<'program> Front<'program, '_> {
             return self.refuse(property, "A property with no type");
         };
 
+        let (is_virtual, is_abstract) = inheritance::dispatch(&property.modifiers);
+
         Ok(DeclaredMethod {
+            is_virtual,
+            is_abstract,
             name: variable_name(property.variable.name),
             type_parameters: Vec::new(),
             parameters: Vec::new(),
@@ -1333,7 +1359,11 @@ impl<'program> Front<'program, '_> {
         let is_async = method.modifiers.contains_async();
         let returns = if is_async { Some(Written::Async(returns.map(Box::new))) } else { returns };
 
+        let (is_virtual, is_abstract) = inheritance::dispatch(&method.modifiers);
+
         Ok(DeclaredMethod {
+            is_virtual,
+            is_abstract,
             name: method.name.value.to_vec(),
             type_parameters,
             parameters,
@@ -1358,6 +1388,8 @@ impl<'program> Front<'program, '_> {
         };
 
         Ok(DeclaredMethod {
+            is_virtual: false,
+            is_abstract: false,
             type_parameters: Vec::new(),
             name: name.to_vec(),
             parameters,
@@ -1483,7 +1515,7 @@ impl<'program> Front<'program, '_> {
         }
         // A class's name is no value, so the checker gives it no type.
         if let Expression::ConstantAccess(name) = expression.unparenthesized()
-            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class | Binding::TypeParameter { .. }))
         {
             return None;
         }
@@ -1525,7 +1557,14 @@ impl<'program> Front<'program, '_> {
         }
         let mut arguments = self.info(tables, instance)?.arguments.clone();
         let template = tables.templates.get(&instance.class)?;
-        let method = template.methods.iter().find(|method| method.name == name)?;
+        let Some(method) = template.methods.iter().find(|method| method.name == name) else {
+            let base = Instance { class: template.base.clone()?, arguments: Vec::new() };
+
+            return self.method_of(tables, &base, name, key.2);
+        };
+        if method.is_abstract {
+            return None;
+        }
         arguments.extend(bound(&method.type_parameters, &key.2)?);
         let signature = signature(method, arguments, mir::FunctionId(0))?;
         if !method.type_parameters.is_empty() {
@@ -1587,23 +1626,26 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return Ok(None);
         };
-        let named = match access.object {
-            Expression::ConstantAccess(class)
-                if matches!(self.checked.names().binding(&class.name), Some(Binding::Class)) =>
-            {
-                let class = self.checked.names().get(&class.name).to_ascii_lowercase();
-
-                Some(Instance { class, arguments: Vec::new() })
-            }
-            _ => None,
-        };
+        let named = self.named_class(body, access.object);
         let on_a_class = named.is_some();
         let Some(instance) = named.or_else(|| self.class_of(body, access.object)) else {
             return Ok(None);
         };
         let template = body.tables.templates.get(&instance.class);
-        let computed = template
-            .is_some_and(|template| template.methods.iter().any(|method| method.computed && method.name == name.value));
+        let computed = inheritance::declaration(&body.tables.templates, &instance.class, name.value)
+            .is_some_and(|(_, method)| method.computed);
+        if computed
+            && !on_a_class
+            && let Some(slot) = inheritance::virtual_slot(body.tables, &instance.class, name.value)
+        {
+            let object = self.expression(body, access.object)?;
+            let called = mir::Expression::Invoke(slot.index, slot.returns, vec![object]);
+
+            return Ok(Some(match slot.returns {
+                Some(returns) => self.narrowed(body, expression, returns, called),
+                None => called,
+            }));
+        }
         if !computed {
             // What a class holds in a field is read from it. Anything else an interface states runs through its slot.
             let held = template.is_some_and(|template| template.fields.iter().any(|(field, _)| field == name.value));
@@ -1683,10 +1725,13 @@ impl<'program> Front<'program, '_> {
             parameters: Vec::new(),
             returns: None,
             is_static: false,
+            is_virtual: false,
+            is_abstract: false,
             computed: false,
             is_async: false,
             takes_console: false,
         };
+        let mut constructs = false;
         for member in class.members {
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) => {
@@ -1707,6 +1752,7 @@ impl<'program> Front<'program, '_> {
                     static_constructor = true;
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value => {
+                    constructs = true;
                     for parameter in &method.parameter_list.parameters {
                         if self.is_console(parameter) {
                             constructor.takes_console = true;
@@ -1753,6 +1799,8 @@ impl<'program> Front<'program, '_> {
             methods,
             defaults: Vec::new(),
             implements,
+            base: None,
+            constructs,
             exception,
             is_interface: false,
             kind: if union { Kind::Union } else { class.kind },
@@ -1795,6 +1843,8 @@ impl<'program> Front<'program, '_> {
                         parameters,
                         returns: None,
                         is_static: false,
+                        is_virtual: false,
+                        is_abstract: false,
                         computed: false,
                         is_async: false,
                         takes_console: false,
@@ -1815,6 +1865,8 @@ impl<'program> Front<'program, '_> {
                 methods,
                 defaults: Vec::new(),
                 implements: Vec::new(),
+                base: None,
+                constructs: false,
                 exception: None,
                 is_interface: false,
                 kind: Kind::Union,
@@ -2032,6 +2084,13 @@ impl<'program> Front<'program, '_> {
                 promoted.push((parameter, name, local));
             }
         }
+        // A class that declares no constructor takes its base's parameters and passes them on.
+        let extends = tables.templates.get(&instance.class).is_some_and(|template| template.base.is_some());
+        let passed: Vec<mir::Local> = if declared.is_none() && extends {
+            signature.parameters.iter().map(|kind| body.temporary(*kind)).collect()
+        } else {
+            Vec::new()
+        };
         let parameter_count = body.locals.len();
         let mut statements = self.shared_parameters(&mut body, &declared_locals);
         for member in class.members {
@@ -2072,8 +2131,16 @@ impl<'program> Front<'program, '_> {
                 let message = self.message(&mut body, &initializer.argument_list, class.name)?;
                 statements.push(mir::Statement::Message(object, message));
             }
-            Some(initializer) => return self.refuse(&initializer.argument_list, "A `super(…)` or a `this(…)`"),
+            Some(initializer) => {
+                statements.push(self.base_constructor(
+                    &mut body,
+                    Some(initializer),
+                    &[],
+                    &initializer.argument_list,
+                )?);
+            }
             None if thrown => return self.refuse(class.name, "An exception class with no `super(…)`"),
+            None if extends => statements.push(self.base_constructor(&mut body, None, &passed, class.name)?),
             None => {}
         }
         if let Some(method) = declared {
@@ -2225,17 +2292,17 @@ impl<'program> Front<'program, '_> {
         body: &Body<'_>,
         access: &PropertyAccess<'_>,
     ) -> Option<(mir::Expression, mir::ClassId, usize, Type)> {
-        let (Expression::ConstantAccess(class), ClassLikeMemberSelector::Identifier(name)) =
-            (access.object, &access.property)
-        else {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return None;
         };
-        if !matches!(self.checked.names().binding(&class.name), Some(Binding::Class)) {
-            return None;
-        }
-        let class = self.checked.names().get(&class.name).to_ascii_lowercase();
-        let statics = body.tables.classes.get(&Instance { class, arguments: Vec::new() })?.statics.as_ref()?;
-        let (index, kind) = statics.fields.get(name.value).copied()?;
+        let named = self.named_class(body, access.object)?;
+        let (statics, (index, kind)) =
+            inheritance::lineage(&body.tables.templates, &named.class).into_iter().find_map(|class| {
+                let instance = Instance { class: class.key.clone(), arguments: Vec::new() };
+                let statics = body.tables.classes.get(&instance)?.statics.as_ref()?;
+
+                Some((statics, statics.fields.get(name.value).copied()?))
+            })?;
 
         Some((mir::Expression::Call(statics.function, Vec::new()), statics.class, index, kind))
     }
@@ -2440,10 +2507,10 @@ impl<'program> Front<'program, '_> {
     /// Whether `object` is a `?.` chain that may be null. The checker refuses a `.` on any other `T?`.
     fn chains(&self, body: &Body<'_>, object: &Expression<'_>) -> bool {
         let names = matches!(object, Expression::ConstantAccess(name)
-            if matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class)));
+            if matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })));
 
         // `super<Interface>` is this object, which the analysis gives no type.
-        !names && !matches!(object, Expression::SuperOf(_)) && self.may_be_null(body, object)
+        !names && !matches!(object, Expression::SuperOf(_) | Expression::Parent(_)) && self.may_be_null(body, object)
     }
 
     /// The call at `expression`, which runs only when `object` is not null.
@@ -2730,7 +2797,10 @@ impl<'program> Front<'program, '_> {
     ) -> Result<Option<(Type, Option<Type>)>, Unsupported> {
         // `this` and a class's name are no collection, and the checker gives a class's name no type.
         if let Expression::ConstantAccess(name) = expression.unparenthesized()
-            && matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class))
+            && matches!(
+                self.checked.names().binding(&name.name),
+                Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })
+            )
         {
             return Ok(None);
         }
@@ -2793,7 +2863,10 @@ impl<'program> Front<'program, '_> {
     fn element_of(&self, body: &Body<'_>, expression: &Expression<'_>) -> Result<Type, Unsupported> {
         // `this` and a class's name are no list, and the checker gives a class's name no type.
         if let Expression::ConstantAccess(name) = expression.unparenthesized()
-            && matches!(self.checked.names().binding(&name.name), Some(Binding::This | Binding::Class))
+            && matches!(
+                self.checked.names().binding(&name.name),
+                Some(Binding::This | Binding::Class | Binding::TypeParameter { .. })
+            )
         {
             return self.refuse(expression, "A collection other than a `List`");
         }
@@ -4118,6 +4191,19 @@ impl<'program> Front<'program, '_> {
                 return Ok(mir::Expression::New(case.id, constructor.id, values));
             }
         }
+        // `super.name(…)` runs the method of the class above, on this object.
+        if let Some(Expression::Parent(_)) = object {
+            let Some((this, base)) = self.base_of(body) else {
+                return self.refuse(expression, "A call of a base method");
+            };
+            let Some(taken) = self.method_of(tables, &base, name.value, Vec::new()) else {
+                return self.refuse(expression, "A call of a base method");
+            };
+            let mut values = if taken.is_static { Vec::new() } else { vec![this] };
+            values.append(&mut self.arguments(body, expression, arguments, &taken.parameters)?);
+
+            return Ok(mir::Expression::Call(taken.id, values));
+        }
         // `super<Interface>.name(…)` runs the body the interface gives, on this object.
         if let Some(Expression::SuperOf(of)) = object {
             let interface = self.checked.names().get(&of.interface).to_ascii_lowercase();
@@ -4251,13 +4337,7 @@ impl<'program> Front<'program, '_> {
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
-        let slot = target.as_ref().filter(|class| tables.interfaces.contains_key(*class)).and_then(|class| {
-            let of = self.class_of(body, object?)?;
-            let interface =
-                Self::implemented_by(tables, &of).into_iter().find(|interface| interface.class == *class)?;
-
-            self.slot(tables, &interface, name.value)
-        });
+        let slot = target.as_ref().and_then(|class| self.called_slot(body, class, object, name.value));
         if let Some(slot) = slot {
             let Some(object) = object else {
                 return self.refuse(expression, "A call of a method with no object");
@@ -4282,7 +4362,15 @@ impl<'program> Front<'program, '_> {
             .iter()
             .map(|found| Self::concrete(found, body.arguments))
             .collect::<Option<Vec<_>>>();
+        let type_argument = object.filter(|object| {
+            matches!(object, Expression::ConstantAccess(name)
+                if matches!(self.checked.names().binding(&name.name), Some(Binding::TypeParameter { .. })))
+        });
+        let type_argument = type_argument.and_then(|object| self.named_class(body, object));
         let instance = target.and_then(|class| {
+            if type_argument.is_some() {
+                return type_argument;
+            }
             let object = object.and_then(|object| self.class_of(body, object));
             match object {
                 Some(instance) if instance.class == class => Some(instance),
@@ -4309,7 +4397,8 @@ impl<'program> Front<'program, '_> {
         };
         let names_a_class = |object: &Expression<'_>| {
             matches!(object, Expression::ConstantAccess(name)
-                if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)))
+                if matches!(self.checked.names().binding(&name.name),
+                    Some(Binding::Class | Binding::TypeParameter { .. })))
         };
         let names_this = |object: &Expression<'_>| {
             matches!(object, Expression::ConstantAccess(name)

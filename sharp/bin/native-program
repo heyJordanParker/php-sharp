@@ -1004,5 +1004,185 @@ if ((memory > 32)); then
 fi
 echo "The native program's 1,000,000 cycles held $memory MB."
 
+# A class that extends a class: its fields, constructors, overrides, `super` and a type argument's statics.
+cd "$project"
+"$sharp" new console inherit-app
+cd inherit-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private List<Shape> shapes = [];
+
+    public void main()
+    {
+        this.shapes.add(new Square(3));
+        this.shapes.add(new Circle(2));
+        this.shapes.add(new Ring(5));
+        for (const shape of this.shapes) {
+            this.console.writeLine(`${shape.describe()} ${shape.sides} ${shape.title()} ${shape.id} ${shape.twice()}`);
+        }
+        Named named = new Circle(7);
+        Circle round = new Circle(1);
+        this.console.writeLine(`${named.title()} ${named.short()} ${round.short()}`);
+        Ring ring = new Ring(1);
+        this.console.writeLine(`${ring.describe()} ${ring.id} ${ring.sides} ${ring.radius} ${ring.inner()}`);
+        Token token = new Token("abc");
+        this.console.writeLine(`${token.text} ${token.doubled()}`);
+        Mold<Fancy> fancy = new Mold<Fancy>();
+        Mold<Maker> plain = new Mold<Maker>();
+        this.console.writeLine(`${fancy.build()} ${plain.build()}`);
+        this.console.writeLine(`${fancy.size()} ${Fancy.make()} ${Maker.make()} ${Fancy.size}`);
+        List<Fancy> makers = [new Fancy(), new Fancy()];
+        this.console.writeLine(`${makers.count()}`);
+    }
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+    string title();
+    string short() => `a ${this.title()}`;
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Shape : Named
+{
+    public int id { get; }
+    protected int made = 100;
+
+    public Shape(int id)
+    {
+        this.id = id;
+    }
+
+    public abstract string title();
+
+    public virtual string sides => "none";
+
+    public virtual string describe() => `shape ${this.id} of ${this.made}`;
+
+    public string twice() => this.describe() + ", " + this.title();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square : Shape
+{
+    public Square(int id) : super(id) {}
+
+    public override string title() => "square";
+
+    public override string sides => "four";
+}
+SHARP
+cat > app/Circle.sharp <<'SHARP'
+namespace App;
+
+internal class Circle : Shape
+{
+    public int radius { get; }
+
+    public Circle(int radius) : super(radius * 10)
+    {
+        this.radius = radius;
+    }
+
+    public override string title() => "circle";
+
+    public override string describe() => super.describe() + ` round ${this.radius}`;
+}
+SHARP
+cat > app/Ring.sharp <<'SHARP'
+namespace App;
+
+internal class Ring : Circle
+{
+    private string hole = "hole";
+
+    public Ring(int radius) : super(radius + 1) {}
+
+    public override string describe() => super.describe() + ` with a ${this.hole}`;
+
+    public override string sides => "inside";
+
+    public string inner() => this.title() + " " + this.hole;
+}
+SHARP
+cat > app/Text.sharp <<'SHARP'
+namespace App;
+
+internal class Text
+{
+    public string text { get; }
+
+    public Text(string text)
+    {
+        this.text = text;
+    }
+
+    public string doubled() => this.text + this.text;
+}
+SHARP
+cat > app/Token.sharp <<'SHARP'
+namespace App;
+
+internal class Token : Text
+{
+}
+SHARP
+cat > app/Maker.sharp <<'SHARP'
+namespace App;
+
+internal class Maker
+{
+    public static virtual string make() => "maker";
+    public static string size { get; } = "maker size";
+}
+SHARP
+cat > app/Fancy.sharp <<'SHARP'
+namespace App;
+
+internal class Fancy : Maker
+{
+    public static override string make() => "fancy";
+}
+SHARP
+cat > app/Mold.sharp <<'SHARP'
+namespace App;
+
+internal class Mold<TItem : Maker>
+{
+    public string build() => TItem.make();
+    public string size() => TItem.size;
+}
+SHARP
+"$sharp" debug native "$project/inherit" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/inherit" > inherit.out
+diff - inherit.out <<'OUTPUT'
+shape 3 of 100 four square 3 shape 3 of 100, square
+shape 20 of 100 round 2 none circle 20 shape 20 of 100 round 2, circle
+shape 60 of 100 round 6 with a hole inside circle 60 shape 60 of 100 round 6 with a hole, circle
+circle a circle a circle
+shape 20 of 100 round 2 with a hole 20 inside 2 circle hole
+abc abcabc
+fancy maker
+maker size fancy maker maker size
+2
+OUTPUT
+echo "The native program's inherited classes ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
