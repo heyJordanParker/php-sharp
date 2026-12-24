@@ -6,7 +6,7 @@ The language owner, 12-24:
 
 > Using arbitrary JS/TS packages
 
-- An entry in `sharp.toml` and an `import` are all it takes. `prototype/app.md` uses three packages in one app.
+- A line in `sharp.toml` and an `import` are all it takes. `prototype/app.md` uses three packages in one app.
 
 > like how would I use react if I were to import it? how would I make components?
 
@@ -23,7 +23,7 @@ The language owner, 12-24:
 
 > I'm not sold on running everything server rendered. Or having zero support for actual javascript packages
 
-- Every package keeps working as its author wrote it. None is rebuilt.
+- Every package works as its author wrote it. None is rebuilt.
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
@@ -46,7 +46,7 @@ The language owner, 12-24:
 
 ## Problem
 
-A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue in JavaScript by hand, and nothing checks it. PHP#'s own framework replaces no such package, so every app meets this once it needs one.
+A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue in JavaScript by hand, and nothing checks it. PHP#'s own framework replaces no such package.
 
 ## Why
 
@@ -62,14 +62,14 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. On the server it runs in one second program beside the app, which also draws the tags of a first page.
+`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. On the server it runs in a second program beside the app, one for each processor core, which also draws the tags of a first page.
 
 ## User's perspective
 
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder.
+- **They give up** on what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests, as a cache, keeps it for each processor core apart, as in Node.
 
 ## UX
 
@@ -81,7 +81,7 @@ The case from the Problem, on `prototype/app.md`:
 4. A click on a day calls `pick` with a `Date`, the day that was clicked in every time zone.
 5. In a handler, `DateFns.addBusinessDays(paid, 5)` gives the same day as in the page.
 
-He saw the tag, the calls and the table under `### API` in the discussion, and wrote "imports work". The Proposal shows them again with the app whole.
+He saw the tag, the calls and the table under `### API`, and wrote "imports work".
 
 UX.md: none, because the Module's User meets text and code only.
 
@@ -94,22 +94,25 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
                           |
                           +-> packs for the browser -> one file per page that needs it
                           |      called from app.wasm, in the same page
-                          +-> packs for the server  -> npm, a program beside the app
+                          +-> packs for the server  -> npm, programs beside the app
                                  called over a pipe, one per processor core
 ```
 
 - **It is the importer of `packages-in-other-languages` with a fourth reader.** The mapping, the declarations and the list of what stays out are its own. npm adds the TypeScript reader and the two places a package runs.
 - **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job, a `[Query]` or a `[Command]` calls it on the server.
-- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. In a simulated page, `react-day-picker`, a Svelte and a Vue component were taken over this way. A click worked in each, and the content put inside kept its element.
-- **The server has one program for packages,** as a Node app is one program. So a setting such as `dayjs.extend(utc)` holds for every call, and an object with methods has one home. PHP# holds a number that names it, and lets it go with the PHP# object.
-- **It is a second program** because packages expect all of Node, which only Bun and Node have. One that crashes then doesn't end the app.
+- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. The server draws the tag, and the browser takes over the same elements. In a simulated page, a React, a Svelte and a Vue component were taken over this way, and a click worked in each.
+- **The server runs one package program for each processor core,** as Node's `cluster` runs an app. Another starts when a call finds none idle. A call waits in the app for the next idle one, so nobody waits behind a slow call while a program is free.
+- **Each program makes the app's startup calls first.** So a setting such as `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
+- **An object made during a request lives in one program.** That request's calls on objects go there, and it is let go with its PHP# object.
+- **They stand outside the app** because packages expect all of Node, which only Bun and Node have, and a crash then doesn't end the app.
 
 Time and load, on a Mac under a load of 120:
 
 - In the page, a call takes 5 ns with numbers, 0.4 µs with a text of 20 letters, and 1.5 µs with an object of two fields.
 - On the server, Zod checks a small form in 0.6 µs. Going to the other program and back takes about 75 µs, which is the two processes waking each other. Calls that wait at the same time go together, and at 64 each takes 16 µs.
-- The server draws one calendar in 5 to 6 ms.
-- React is 58 KB of a page that shows a React tag. The second program takes 39 MB of memory with Zod. Its file is 89 MB on a Mac with Bun 1.4. The 19 MB in the discussion is Bun's own number for Linux with 1.5.
+- On a busy Mac with 20 cores, one program drew 364 calendars a second, 4 drew 858 and 8 drew 1,093. A Zod check sent behind ten calendars took 19 ms with one, 2.3 ms with 4 and 1.4 ms with 8.
+- A program starts in 40 to 90 ms, with its startup calls.
+- React is 58 KB of a page that shows a React tag. A program takes 39 MB of memory with Zod, and 110 MB after thousands of calendars. Its file is 89 MB on a Mac with Bun 1.4.
 
 The five questions:
 
@@ -202,6 +205,7 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
  - A PHP# developer can make an outside service fail in a test. (not built)
+ - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
  - A PHP# developer can run a list's map or filter on every core.
  - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
  - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
@@ -252,7 +256,9 @@ Decisions: none new. `106-the-browser-runs-webassembly.md` already says that pac
 +- `null` and `undefined`: `null`.
 +- A set of fixed texts, as `"single" | "multiple"`: each is checked at build.
 +- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data. So rules built in five calls and used once cross once.
-+- After the server's program crashed or was restarted, a call on an object it held throws a `PackageException` that says so. A call that never returns ends with the caller's `Clock.timeout`, and a program that answers nobody for 30 seconds is restarted.
++- After a program crashed or was restarted, a call on an object a request made there throws a `PackageException` that says so. The app's startup objects are in the new one.
++- A call that never returns ends with the caller's `Clock.timeout`, and its program is restarted then, or after 30 seconds. The others go on answering.
++- A call that takes objects of two programs throws a `PackageException` that says to make the kept one when the app starts.
 +- A function: a function value, in both directions. A promise: an `await`.
 +- An error it throws: a `PackageException` with the package's name and message.
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
@@ -298,7 +304,7 @@ The release turns it on once all three hold.
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
 - **Tags:** the React, Svelte and Vue pages of `## Architecture` run in a headless Chrome, and a day crosses in six time zones for 800 days.
-- **Server:** 64 clients call Zod at once and each gets its own answer, also while the program is ended.
+- **Server:** 64 clients call Zod at once and each gets its own answer, also while one program is ended and another never returns. Eight programs draw at least 2.5 times the calendars of one.
 
 ## Done when
 
@@ -309,6 +315,7 @@ The release turns it on once all three hold.
 
 ## Revisions
 
-- 3: days, a package's look and content, the developer's own folder, tags drawn by the server, and one program with one state.
-- 2: what Bun's program weighs on each system.
+- 4: a package program for each core.
+- 3: days, styles, and tags drawn by the server.
+- 2: Bun's weight.
 - 1: the first.
