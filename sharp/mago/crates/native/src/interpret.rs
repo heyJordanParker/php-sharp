@@ -12,9 +12,9 @@ use std::io::Write;
 
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
-use sharp_runtime::value::Key;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
@@ -79,12 +79,7 @@ impl Prepared {
 
     /// Runs the first function in the scope of the code that runs it: each variable starts as `scope` holds it, and
     /// `scope` holds it as the text left it, also when the text ends early. `this` is the object of that code, or null.
-    pub(crate) fn evaluate_in(
-        &self,
-        scope: &mut Array,
-        this: Mixed,
-        output: &mut impl Write,
-    ) -> Result<Mixed, String> {
+    pub(crate) fn evaluate_in(&self, scope: &mut Array, this: Mixed, output: &mut impl Write) -> Result<Mixed, String> {
         let key = |name: &[u8]| Key::Text(Text::new(name.to_vec()));
         let mut held: Vec<_> = self
             .variables
@@ -577,7 +572,8 @@ fn execute(
     }
     let returned = run_frames(written, main, arguments, &mut values, output);
     for (register, value) in scope {
-        *value = values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
+        *value =
+            values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
     }
 
     returned
