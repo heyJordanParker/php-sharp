@@ -24,12 +24,12 @@ pub const SORT_FLAG_CASE: i64 = 8;
 
 /// PHP's `sort`.
 pub fn sort(array: &mut Array, flags: i64, warn: &mut Warn<'_>) {
-    renumber(array, |one, two| data(flags, &one.1, &two.1, warn));
+    renumber(array, |one, two| data(flags, one, two, warn));
 }
 
 /// PHP's `rsort`.
 pub fn rsort(array: &mut Array, flags: i64, warn: &mut Warn<'_>) {
-    renumber(array, |one, two| data(flags, &one.1, &two.1, warn).reverse());
+    renumber(array, |one, two| data(flags, one, two, warn).reverse());
 }
 
 /// PHP's `asort`.
@@ -54,7 +54,7 @@ pub fn krsort(array: &mut Array, flags: i64, warn: &mut Warn<'_>) {
 
 /// PHP's `usort`.
 pub fn usort(array: &mut Array, callback: &mut Callback<'_>) {
-    renumber(array, |one, two| answered(callback, &one.1, &two.1));
+    renumber(array, |one, two| answered(callback, one, two));
 }
 
 /// PHP's `uasort`.
@@ -99,21 +99,22 @@ fn long(value: &Mixed) -> i64 {
 
 type Entry = (Key, Mixed);
 
-/// Sorts the entries, those that compare the same in the order they were.
-fn sorted(array: &Array, mut compare: impl FnMut(&Entry, &Entry) -> Ordering) -> Vec<Entry> {
-    let entries: Vec<Entry> = array.iter().collect();
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    zend_sort(&mut order, &mut |one, two| {
-        compare(&entries[one], &entries[two]).then_with(|| one.cmp(&two)) == Ordering::Greater
+/// Sorts the items, those that compare the same in the order they were. Each carries its place beside it.
+fn sorted<T>(items: impl Iterator<Item = T>, mut compare: impl FnMut(&T, &T) -> Ordering) -> Vec<(u32, T)> {
+    let mut placed: Vec<(u32, T)> = (0..).zip(items).collect();
+    zend_sort(&mut placed, &mut |one: &(u32, T), two: &(u32, T)| {
+        compare(&one.1, &two.1).then_with(|| one.0.cmp(&two.0)) == Ordering::Greater
     });
-    let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
 
-    order.iter().filter_map(|&at| entries[at].take()).collect()
+    placed
 }
 
 /// Sorts into a list, which loses the keys.
-fn renumber(array: &mut Array, compare: impl FnMut(&Entry, &Entry) -> Ordering) {
-    let values: Vec<Mixed> = sorted(array, compare).into_iter().map(|(_, value)| value).collect();
+fn renumber(array: &mut Array, compare: impl FnMut(&Mixed, &Mixed) -> Ordering) {
+    let values: Vec<Mixed> = match array.as_list() {
+        Some(values) => sorted(values.iter().cloned(), compare).into_iter().map(|(_, value)| value).collect(),
+        None => sorted(array.iter().map(|(_, value)| value), compare).into_iter().map(|(_, value)| value).collect(),
+    };
     *array = if values.is_empty() { Array::emptied() } else { Array::from(values) };
 }
 
@@ -121,7 +122,7 @@ fn renumber(array: &mut Array, compare: impl FnMut(&Entry, &Entry) -> Ordering) 
 fn reorder(array: &mut Array, compare: impl FnMut(&Entry, &Entry) -> Ordering) {
     let next = array.next_key();
     let mut reordered = Array::new();
-    for (key, value) in sorted(array, compare) {
+    for (_, (key, value)) in sorted(array.iter(), compare) {
         reordered.insert(key, value);
     }
     if let Some(next) = next {
@@ -132,6 +133,12 @@ fn reorder(array: &mut Array, compare: impl FnMut(&Entry, &Entry) -> Ordering) {
 
 /// How two values compare under `flags`.
 fn data(flags: i64, one: &Mixed, two: &Mixed, warn: &mut Warn<'_>) -> Ordering {
+    // Two ints are the sort most arrays take.
+    if flags == SORT_REGULAR
+        && let (Mixed::Int(one), Mixed::Int(two)) = (one, two)
+    {
+        return one.cmp(two);
+    }
     let case = flags & SORT_FLAG_CASE != 0;
     match flags & !SORT_FLAG_CASE {
         SORT_NUMERIC => double(one).partial_cmp(&double(two)).unwrap_or(Ordering::Greater),
@@ -145,7 +152,7 @@ fn data(flags: i64, one: &Mixed, two: &Mixed, warn: &mut Warn<'_>) -> Ordering {
 /// How two keys compare under `flags`. Two ints never compare the same.
 fn keys(flags: i64, one: &Key, two: &Key, warn: &mut Warn<'_>) -> Ordering {
     match (flags & !SORT_FLAG_CASE, one, two) {
-        (SORT_NUMERIC, Key::Word(one), Key::Word(two)) => one.cmp(two),
+        (SORT_NUMERIC | SORT_REGULAR, Key::Word(one), Key::Word(two)) => one.cmp(two),
         _ => data(flags, &key_value(one), &key_value(two), warn),
     }
 }
@@ -265,23 +272,20 @@ fn natural(one: &[u8], two: &[u8], ignore_case: bool) -> Ordering {
     }
 }
 
-/// Whether the first of two entries goes after the second.
-type After<'call> = dyn FnMut(usize, usize) -> bool + 'call;
-
 /// Swaps the entries at `a` and `b` of `order` when they are the wrong way round.
-fn two(order: &mut [usize], a: usize, b: usize, after: &mut After<'_>) {
-    if after(order[a], order[b]) {
+fn two<T>(order: &mut [T], a: usize, b: usize, after: &mut impl FnMut(&T, &T) -> bool) {
+    if after(&order[a], &order[b]) {
         order.swap(a, b);
     }
 }
 
-fn three(order: &mut [usize], [a, b, c]: [usize; 3], after: &mut After<'_>) {
-    if !after(order[a], order[b]) {
-        if after(order[b], order[c]) {
+fn three<T>(order: &mut [T], [a, b, c]: [usize; 3], after: &mut impl FnMut(&T, &T) -> bool) {
+    if !after(&order[a], &order[b]) {
+        if after(&order[b], &order[c]) {
             order.swap(b, c);
             two(order, a, b, after);
         }
-    } else if !after(order[c], order[b]) {
+    } else if !after(&order[c], &order[b]) {
         order.swap(a, c);
     } else {
         order.swap(a, b);
@@ -289,24 +293,24 @@ fn three(order: &mut [usize], [a, b, c]: [usize; 3], after: &mut After<'_>) {
     }
 }
 
-fn four(order: &mut [usize], [a, b, c, d]: [usize; 4], after: &mut After<'_>) {
+fn four<T>(order: &mut [T], [a, b, c, d]: [usize; 4], after: &mut impl FnMut(&T, &T) -> bool) {
     three(order, [a, b, c], after);
-    if after(order[c], order[d]) {
+    if after(&order[c], &order[d]) {
         order.swap(c, d);
-        if after(order[b], order[c]) {
+        if after(&order[b], &order[c]) {
             order.swap(b, c);
             two(order, a, b, after);
         }
     }
 }
 
-fn five(order: &mut [usize], [a, b, c, d, e]: [usize; 5], after: &mut After<'_>) {
+fn five<T>(order: &mut [T], [a, b, c, d, e]: [usize; 5], after: &mut impl FnMut(&T, &T) -> bool) {
     four(order, [a, b, c, d], after);
-    if after(order[d], order[e]) {
+    if after(&order[d], &order[e]) {
         order.swap(d, e);
-        if after(order[c], order[d]) {
+        if after(&order[c], &order[d]) {
             order.swap(c, d);
-            if after(order[b], order[c]) {
+            if after(&order[b], &order[c]) {
                 order.swap(b, c);
                 two(order, a, b, after);
             }
@@ -315,12 +319,12 @@ fn five(order: &mut [usize], [a, b, c, d, e]: [usize; 5], after: &mut After<'_>)
 }
 
 /// Moves the entry at `from` down to `to`, one swap at a time.
-fn insert(order: &mut [usize], from: usize, to: usize) {
+fn insert<T>(order: &mut [T], from: usize, to: usize) {
     order[to..=from].rotate_right(1);
 }
 
 /// `zend_insert_sort`, for 16 entries or fewer.
-fn insertion_sort(order: &mut [usize], after: &mut After<'_>) {
+fn insertion_sort<T>(order: &mut [T], after: &mut impl FnMut(&T, &T) -> bool) {
     match order.len() {
         0 | 1 => {}
         2 => two(order, 0, 1, after),
@@ -330,12 +334,12 @@ fn insertion_sort(order: &mut [usize], after: &mut After<'_>) {
         length => {
             for i in 1..6 {
                 let mut j = i - 1;
-                if !after(order[j], order[i]) {
+                if !after(&order[j], &order[i]) {
                     continue;
                 }
                 while j != 0 {
                     j -= 1;
-                    if !after(order[j], order[i]) {
+                    if !after(&order[j], &order[i]) {
                         j += 1;
                         break;
                     }
@@ -344,14 +348,14 @@ fn insertion_sort(order: &mut [usize], after: &mut After<'_>) {
             }
             for i in 6..length {
                 let mut j = i - 1;
-                if !after(order[j], order[i]) {
+                if !after(&order[j], &order[i]) {
                     continue;
                 }
                 loop {
                     j -= 2;
-                    if !after(order[j], order[i]) {
+                    if !after(&order[j], &order[i]) {
                         j += 1;
-                        if !after(order[j], order[i]) {
+                        if !after(&order[j], &order[i]) {
                             j += 1;
                         }
                         break;
@@ -361,7 +365,7 @@ fn insertion_sort(order: &mut [usize], after: &mut After<'_>) {
                     }
                     if j == 1 {
                         j -= 1;
-                        if after(order[i], order[j]) {
+                        if after(&order[i], &order[j]) {
                             j += 1;
                         }
                         break;
@@ -374,7 +378,7 @@ fn insertion_sort(order: &mut [usize], after: &mut After<'_>) {
 }
 
 /// `zend_sort`: a quicksort that leaves 16 entries or fewer to [`insertion_sort`].
-fn zend_sort(mut order: &mut [usize], after: &mut After<'_>) {
+fn zend_sort<T>(mut order: &mut [T], after: &mut impl FnMut(&T, &T) -> bool) {
     loop {
         let length = order.len();
         if length <= 16 {
@@ -392,7 +396,7 @@ fn zend_sort(mut order: &mut [usize], after: &mut After<'_>) {
         let pivot = 1;
         let (mut i, mut j) = (pivot + 1, end - 1);
         'partition: loop {
-            while after(order[pivot], order[i]) {
+            while after(&order[pivot], &order[i]) {
                 i += 1;
                 if i == j {
                     break 'partition;
@@ -402,7 +406,7 @@ fn zend_sort(mut order: &mut [usize], after: &mut After<'_>) {
             if j == i {
                 break;
             }
-            while after(order[j], order[pivot]) {
+            while after(&order[j], &order[pivot]) {
                 j -= 1;
                 if j == i {
                     break 'partition;
