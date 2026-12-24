@@ -558,7 +558,7 @@ impl<'program> Front<'program> {
                 let mut name = self.classes[used.declared].full.to_vec();
                 if let Some(starts) = &used.statics {
                     name.extend_from_slice(b"::");
-                    let cases = vec![starts.clone()];
+                    let cases = vec![starts.iter().copied().map(mir::CaseValue::Int).collect()];
                     let properties = Vec::new();
                     let (exception, cyclic, inherited) = (None, false, Vec::new());
                     let (parent, restricted) = (Vec::new(), Vec::new());
