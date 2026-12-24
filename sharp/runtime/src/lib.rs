@@ -14,6 +14,7 @@ pub mod budget;
 pub mod builtin;
 pub mod child;
 pub mod clock;
+pub mod compiled;
 pub mod console;
 pub mod csv;
 pub mod ctype;
