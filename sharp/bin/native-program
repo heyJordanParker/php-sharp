@@ -2546,8 +2546,8 @@ namespace App;
 
 public enum Level : int
 {
-    case Low = 1,
-    case High = 2,
+    case Low = 1;
+    case High = 2;
 }
 SHARP
 cat > app/PaymentMethod.sharp <<'SHARP'
