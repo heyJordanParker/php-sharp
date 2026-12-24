@@ -25,6 +25,18 @@ use crate::mir::Unary;
 ///
 /// Returns the exception that ends the program, or the first construct that is not interpreted yet.
 pub fn run(program: &Program, output: &mut impl Write) -> Result<i64, String> {
+    match evaluate(program, output)? {
+        Mixed::Int(exit) => Ok(exit),
+        _ => Ok(0),
+    }
+}
+
+/// Runs the program, and gives what its main function returns.
+///
+/// # Errors
+///
+/// Returns the first construct that is not interpreted yet, or what ended the program early.
+pub fn evaluate(program: &Program, output: &mut impl Write) -> Result<Mixed, String> {
     let written = write::program(program)?;
 
     execute(&written, program.main.0, output).map_err(Fault::message)
@@ -398,7 +410,7 @@ struct Frame {
     to: Slot,
 }
 
-fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i64, Fault> {
+fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<Mixed, Fault> {
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
@@ -533,7 +545,7 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                     let value = word!(value);
                     v[..code.values].fill(Mixed::Null);
                     let Some(frame) = frames.pop() else {
-                        return Ok(value);
+                        return Ok(Mixed::Int(value));
                     };
                     (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
                     code = written.functions.get(function).ok_or(Fault::Form)?;
@@ -543,7 +555,9 @@ fn execute(written: &Written, main: usize, output: &mut impl Write) -> Result<i6
                 Instruction::ReturnValue { value } => {
                     let value = std::mem::replace(&mut value!(value), Mixed::Null);
                     v[..code.values].fill(Mixed::Null);
-                    let frame = frames.pop().ok_or(Fault::Form)?;
+                    let Some(frame) = frames.pop() else {
+                        return Ok(value);
+                    };
                     (function, at, base, value_base) = (frame.function, frame.at, frame.words, frame.values);
                     code = written.functions.get(function).ok_or(Fault::Form)?;
                     values[value_base + frame.to.at as usize] = value;
@@ -668,6 +682,10 @@ fn array_of(value: &Mixed) -> Result<&Array, Fault> {
 
 #[inline]
 fn array_mut(value: &mut Mixed) -> Result<&mut Array, Fault> {
+    // PHP makes an array of a null variable that is written into.
+    if matches!(value, Mixed::Null) {
+        *value = Mixed::Array(Array::new());
+    }
     match value {
         Mixed::Array(array) => Ok(array),
         _ => Err(Fault::Form),
