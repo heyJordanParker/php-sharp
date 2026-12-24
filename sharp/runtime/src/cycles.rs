@@ -9,12 +9,18 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::time::Duration;
+use std::time::Instant;
 
 use hashbrown::HashMap;
 use hashbrown::HashSet;
 
+use crate::mixed::Array;
+use crate::mixed::Mixed;
 use crate::value::Header;
+use crate::value::Key;
 use crate::value::Table;
+use crate::value::Text;
 
 /// How many roots PHP collects at.
 const ROOTS_COLLECTED_AT: usize = 10_000;
@@ -38,6 +44,26 @@ enum Color {
 thread_local! {
     static ROOTS: RefCell<HashSet<NonNull<Header>>> = RefCell::new(HashSet::new());
     static COLLECTING: Cell<bool> = const { Cell::new(false) };
+    static DISABLED: Cell<bool> = const { Cell::new(false) };
+    static RUNS: Cell<i64> = const { Cell::new(0) };
+    static COLLECTED: Cell<i64> = const { Cell::new(0) };
+    static SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    static STARTED: Instant = Instant::now();
+    static STATUS_KEYS: [Text; 12] = [
+        "running",
+        "protected",
+        "full",
+        "runs",
+        "collected",
+        "threshold",
+        "buffer_size",
+        "roots",
+        "application_time",
+        "collector_time",
+        "destructor_time",
+        "free_time",
+    ]
+    .map(|name| Text::new(name.as_bytes().to_vec()));
 }
 
 /// Keeps `object`, which lost a holder and has others left, to look at later.
@@ -51,12 +77,70 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
         roots.insert(object);
         roots.len()
     });
-    if roots >= ROOTS_COLLECTED_AT && !COLLECTING.get() {
-        COLLECTING.set(true);
-        // SAFETY: each root is live, since an object that dies is forgotten.
-        unsafe { collect(&ROOTS.take()) };
-        COLLECTING.set(false);
+    if roots >= ROOTS_COLLECTED_AT && !DISABLED.get() {
+        gc_collect_cycles();
     }
+}
+
+/// PHP's `gc_collect_cycles`: how many objects it freed.
+pub fn gc_collect_cycles() -> i64 {
+    if COLLECTING.get() || ROOTS.with_borrow(HashSet::is_empty) {
+        return 0;
+    }
+    COLLECTING.set(true);
+    let started = Instant::now();
+    // SAFETY: each root is live, since an object that dies is forgotten.
+    let freed = unsafe { collect(&ROOTS.take()) } as i64;
+    COLLECTING.set(false);
+    SPENT.set(SPENT.get() + started.elapsed());
+    RUNS.set(RUNS.get() + 1);
+    COLLECTED.set(COLLECTED.get() + freed);
+
+    freed
+}
+
+/// PHP's `gc_enable`.
+pub fn gc_enable() {
+    DISABLED.set(false);
+}
+
+/// PHP's `gc_disable`, after which only `gc_collect_cycles` collects.
+pub fn gc_disable() {
+    DISABLED.set(true);
+}
+
+/// PHP's `gc_enabled`.
+#[must_use]
+pub fn gc_enabled() -> bool {
+    !DISABLED.get()
+}
+
+/// PHP's `gc_status`.
+#[must_use]
+pub fn gc_status() -> Array {
+    let seconds = |spent: Duration| Mixed::Float(spent.as_secs_f64());
+    let values = [
+        Mixed::Bool(COLLECTING.get()),
+        Mixed::Bool(false),
+        Mixed::Bool(false),
+        Mixed::Int(RUNS.get()),
+        Mixed::Int(COLLECTED.get()),
+        Mixed::Int(ROOTS_COLLECTED_AT as i64 + 1),
+        Mixed::Int(16 * 1024),
+        Mixed::Int(ROOTS.with_borrow(HashSet::len) as i64),
+        seconds(STARTED.with(Instant::elapsed)),
+        seconds(SPENT.get()),
+        seconds(Duration::ZERO),
+        seconds(Duration::ZERO),
+    ];
+    let mut status = Array::new();
+    STATUS_KEYS.with(|keys| {
+        for (key, value) in keys.iter().zip(values) {
+            status.insert(Key::Text(key.clone()), value);
+        }
+    });
+
+    status
 }
 
 /// Forgets `object`, which is about to be freed.
@@ -70,7 +154,7 @@ pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>) {
+unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
     let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
@@ -117,12 +201,15 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) {
             unsafe { slot.write(std::ptr::from_ref(&nothing).cast_mut()) };
         }
     }
+    let freed = garbage.len();
     for object in garbage {
         // SAFETY: the object is live until its own table frees it, and no live object holds it.
         let free = unsafe { object.as_ref() }.table.free;
         // SAFETY: as above.
         unsafe { free(object) };
     }
+
+    freed
 }
 
 /// Gives `object` and what it reaches their holders back, since something outside holds it.
