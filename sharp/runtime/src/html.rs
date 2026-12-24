@@ -390,7 +390,8 @@ fn escape(text: &[u8], all: bool, flags: i64, charset: Charset, double_encode: b
     let mut at = 0;
     while at < text.len() {
         // A run of bytes that stand for themselves is copied whole.
-        if !checked && !all {
+        // HTML 5 alone names ASCII bytes beyond the five.
+        if !checked && (!all || document != ENT_HTML5) {
             let run = text[at..].iter().position(|&byte| !plain(byte)).unwrap_or(text.len() - at);
             escaped.extend_from_slice(&text[at..at + run]);
             at += run;
