@@ -100,6 +100,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression) -> Result<Scrip
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        scoped: false,
         functions: statements
             .iter()
             .filter_map(|statement| match statement {
