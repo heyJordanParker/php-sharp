@@ -792,11 +792,7 @@ impl Array {
         }
     }
 
-    pub(crate) fn listed(&self) -> Option<&[Mixed]> {
-        match self.store() {
-            Store::List(values) => Some(values),
-            Store::Table(_) => None,
-        }
+        listed.chain(slots.map(|(key, slot)| (Cow::Borrowed(key), Mixed::in_slot(slot))))
     }
 
     /// The key `$array[] =` takes next, which a sort keeps.
