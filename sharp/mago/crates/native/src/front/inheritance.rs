@@ -210,6 +210,19 @@ pub(super) fn declaration<'templates>(
 impl<'program> Front<'program, '_> {
     /// The class `expression` names: a class by its name, or a type parameter by the one it is compiled for.
     pub(super) fn named_class(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Instance> {
+        // `Counter<Order>`, which names a generic class with its type arguments.
+        if let Expression::GenericClass(generic) = expression {
+            let named = self.named_class(body, generic.class)?;
+            let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(parameter, _)| parameter.clone()).collect();
+            let arguments = generic
+                .type_arguments
+                .arguments
+                .iter()
+                .map(|hint| self.written(hint, &scope).ok()?.with(body.arguments))
+                .collect::<Option<_>>()?;
+
+            return Some(Instance { class: named.class, arguments });
+        }
         let Expression::ConstantAccess(name) = expression else {
             return None;
         };
