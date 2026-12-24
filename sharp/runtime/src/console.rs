@@ -36,7 +36,7 @@ thread_local! {
 }
 
 /// Writes to the innermost output buffer, or to standard output when there is none.
-pub(crate) fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
+pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
     let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {
         Some(buffer) => written(buffer),
         None => written(&mut std::io::stdout().lock()),
