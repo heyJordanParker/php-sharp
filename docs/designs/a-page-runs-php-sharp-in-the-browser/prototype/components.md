@@ -6,7 +6,8 @@ What differs:
 
 - `className` is `class`, as HTML and a PHP# view write it.
 - A part named `...Portal` or `...Overlay` is gone, because the browser's own `<dialog>` and popover do its work.
-- `asChild` is gone. A trigger draws its own button and takes `Button`'s `variant` and `size`.
+- `asChild` is gone. A part that has it draws a link when it is given an `href`, as `<Button href="/help">` and `<SidebarMenuButton href="/orders">`, and a button when it isn't. shadcn-svelte's `Button` does the same. A trigger draws its own button and takes `Button`'s `variant` and `size`.
+- An icon is a component of the app, which `sharp add icon` writes, in place of an import from `lucide-react`.
 - `form` is gone, because it ties React's form library to the inputs. A PHP# form checks itself, and `field` draws the messages.
 - `direction` is gone, because HTML's `dir` does it.
 
