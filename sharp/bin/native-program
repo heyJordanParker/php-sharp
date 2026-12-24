@@ -2529,6 +2529,175 @@ Json.encode: indent is -1, and it must be 0 or more
 OUTPUT
 echo "The native program's JSON ran as expected."
 
+# `Json.encode` of the objects of a program's own classes and structs, alone and in a collection.
+mkdir -p "$project/objects/app"
+cd "$project/objects"
+printf '[workspace]\nname = "app/objects"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[DynamicallyAccessed]
+[Attribute(Attribute.TARGET_CLASS)]
+internal final class Kept {}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public struct Email : string
+{
+    public Email(string value) {}
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public enum Level : int
+{
+    case Low = 1;
+    case High = 2;
+}
+SHARP
+cat > app/PaymentMethod.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Kept]
+[Tag("type")]
+public sealed interface PaymentMethod { }
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Kept]
+[Key("card")]
+public struct Card : PaymentMethod
+{
+    public Card(public string last4 { get; }) { }
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public class Line
+{
+    public Line(public string name { get; }, public float price { get; }) { }
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Kept]
+public class Order
+{
+    public Order(
+        [Key("order_id")] public int id { get; },
+        public Email email { get; },
+        public Level level { get; },
+        public List<Line> lines { get; },
+        public Map<string, Line> named { get; },
+        public PaymentMethod method { get; },
+        public int? quantity { get; },
+        public bool? paid { get; },
+        public Line? extra { get; },
+        [Key(omitNull: true)] public string? coupon { get; },
+        [Key(omitNull: true)] public string? note { get; },
+    ) { }
+
+    public string state { get; private set; } = "new";
+
+    public int size => this.lines.count();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const line = new Line("é/<a>", 2.0);
+        const order = new Order(
+            7,
+            new Email("a@b.c"),
+            Level.High,
+            [line, new Line("b", 0.5)],
+            ["first": line],
+            new Card("4242"),
+            null,
+            true,
+            null,
+            "x",
+            null,
+        );
+        this.console.writeLine(Json.encode(order));
+        this.console.writeLine(Json.encode(order, false, false, true, 2));
+        this.console.writeLine(Json.encode([line]));
+        this.console.writeLine(Json.encode(["a": new Card("1")]));
+        this.console.writeLine(Json.encode(new Email("d@e.f")));
+        this.console.writeLine(Json.encode(Level.Low));
+        string? none = null;
+        this.console.writeLine(Json.encode(none));
+    }
+}
+SHARP
+"$sharp" --colors never debug native objects --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./objects > objects.out
+diff - objects.out <<'OUTPUT'
+{"order_id":7,"email":"a@b.c","level":2,"lines":[{"name":"é/\u003Ca\u003E","price":2.0},{"name":"b","price":0.5}],"named":{"first":{"name":"é/\u003Ca\u003E","price":2.0}},"method":{"type":"card","last4":"4242"},"quantity":null,"paid":true,"extra":null,"coupon":"x","state":"new"}
+{
+  "order_id": 7,
+  "email": "a@b.c",
+  "level": 2,
+  "lines": [
+    {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    },
+    {
+      "name": "b",
+      "price": 0.5
+    }
+  ],
+  "named": {
+    "first": {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    }
+  },
+  "method": {
+    "type": "card",
+    "last4": "4242"
+  },
+  "quantity": null,
+  "paid": true,
+  "extra": null,
+  "coupon": "x",
+  "state": "new"
+}
+[{"name":"é/\u003Ca\u003E","price":2.0}]
+{"a":{"type":"card","last4":"1"}}
+"d@e.f"
+1
+null
+OUTPUT
+echo "The native program's JSON of objects ran as expected."
+
 # Each set of type arguments of a generic class has statics of its own.
 cd "$project"
 "$sharp" new console gstat-app
