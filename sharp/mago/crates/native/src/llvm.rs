@@ -58,6 +58,7 @@ use crate::mir::Unary;
 mod any;
 mod coroutine;
 mod cycles;
+mod declared;
 mod layouts;
 mod web;
 
@@ -272,6 +273,7 @@ fn emit<'context>(
             None,
         ),
     };
+    let wrappers = declared::wrappers(program);
     let counting = Counting::new(context, module, &runtime)?;
     let mut classes = program
         .classes
@@ -332,28 +334,49 @@ fn emit<'context>(
         }
     }
     let exception = ExceptionLayout::new(context, module, &counting)?;
+    let writer = |value| Writer {
+        context,
+        module,
+        builder: context.create_builder(),
+        function: value,
+        runtime,
+        functions: &functions,
+        counting: &counting,
+        classes: &classes,
+        declared: &program.classes,
+        objects: Vec::new(),
+        locals: Vec::new(),
+        scopes: Vec::new(),
+        kept: Vec::new(),
+        site: None,
+        exception: &exception,
+        literal,
+        coroutine: None,
+        served: settings.is_some(),
+    };
     for (function, value) in program.functions.iter().zip(&functions) {
-        let writer = Writer {
-            context,
-            module,
-            builder: context.create_builder(),
-            function: *value,
-            runtime,
-            functions: &functions,
-            counting: &counting,
-            classes: &classes,
-            declared: &program.classes,
-            objects: Vec::new(),
-            locals: Vec::new(),
-            scopes: Vec::new(),
-            kept: Vec::new(),
-            site: None,
-            exception: &exception,
-            literal,
-            coroutine: None,
-            served: settings.is_some(),
-        };
-        writer.write(function)?;
+        writer(*value).write(function)?;
+    }
+    // Only a program that runs text is called by name.
+    if ["sharp_eval", "sharp_include", "sharp_require"].iter().any(|name| module.get_function(name).is_some()) {
+        let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
+        let text = [pointer.into(), pointer.into(), pointer.into(), pointer.into()];
+        let declare = module.add_function("sharp_declare_method", nothing.fn_type(&text, false), None);
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        for wrapper in &wrappers {
+            let value = declared::declared(context, module, wrapper);
+            writer(value).write(&wrapper.function)?;
+            let parameters = u32::try_from(wrapper.function.parameters)
+                .map_err(|_| Failure::new("a function takes too many values"))?;
+            let called = declared::called(context, module, value, parameters, runtime.uncaught)?;
+            let names = writer(constructor);
+            let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
+            let arguments = [class.into(), method.into(), called.into(), pointer.const_null().into()];
+            builder.build_call(declare, &arguments, "")?;
+        }
+        builder.build_return(None)?;
+        declared::register(context, module, constructor);
     }
 
     if let Some(settings) = settings {
