@@ -50,6 +50,7 @@ use crate::mir::Type;
 use crate::mir::Unary;
 
 mod coroutine;
+mod cycles;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
 struct Failure(String);
@@ -129,6 +130,8 @@ struct Runtime<'context> {
     write: FunctionValue<'context>,
     write_int: FunctionValue<'context>,
     end_line: FunctionValue<'context>,
+    cycle_root: FunctionValue<'context>,
+    cycle_forget: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
@@ -183,6 +186,8 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
+        cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
+        cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function("calloc", pointer.fn_type(&[integer.into(), integer.into()], false), None),
@@ -202,7 +207,7 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
         .iter()
         .map(|class| {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER };
-            counting.class(&String::from_utf8_lossy(&class.name), header, &class.fields)
+            counting.class(&String::from_utf8_lossy(&class.name), header, &class.fields, class.cyclic)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let functions: Vec<_> = program
@@ -222,9 +227,10 @@ fn emit<'context>(context: &'context Context, module: &Module<'context>, program
             declared
         })
         .collect();
-    // A class's table holds the function that frees an object, then the method of each interface slot.
+    // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
+    // part in no cycle, then the method of each interface slot.
     for (class, layout) in program.classes.iter().zip(&mut classes) {
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value()];
+        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit];
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -370,7 +376,7 @@ impl<'context> ExceptionLayout<'context> {
         builder.build_call(counting.release, &[message.into()], "")?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value()]);
+        let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -391,7 +397,7 @@ fn literal_table<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(drop, "entry"));
     builder.build_return(None)?;
-    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value()]);
+    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
     table.set_constant(true);
@@ -457,6 +463,8 @@ struct Layout<'context> {
     header: u32,
     fields: Vec<Type>,
     drop: FunctionValue<'context>,
+    /// The function that visits what an object holds, or null for a class that takes part in no cycle.
+    visit: PointerValue<'context>,
     table: PointerValue<'context>,
     cases: Vec<PointerValue<'context>>,
 }
@@ -468,6 +476,7 @@ struct Counting<'context, 'module> {
     retain: FunctionValue<'context>,
     release: FunctionValue<'context>,
     free: FunctionValue<'context>,
+    forget: FunctionValue<'context>,
 }
 
 impl<'context, 'module> Counting<'context, 'module> {
@@ -497,24 +506,37 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.build_store(object, count)?;
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
+                let lives = context.append_basic_block(function, "lives");
+                let roots = context.append_basic_block(function, "roots");
+                let entries = context.struct_type(&[pointer.into(), pointer.into()], false);
                 let last = builder.build_int_compare(IntPredicate::EQ, count, integer.const_zero(), "")?;
-                builder.build_conditional_branch(last, dies, done)?;
+                builder.build_conditional_branch(last, dies, lives)?;
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
                 let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
                 let drop = builder.build_load(pointer, table, "")?.into_pointer_value();
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
+                builder.build_unconditional_branch(done)?;
+                builder.position_at_end(lives);
+                let slot = builder.build_struct_gep(header, object, 1, "")?;
+                let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
+                let entry = builder.build_struct_gep(entries, table, 1, "")?;
+                let visit = builder.build_load(pointer, entry, "")?.into_pointer_value();
+                let alone = builder.build_is_null(visit, "")?;
+                builder.build_conditional_branch(alone, done, roots)?;
+                builder.position_at_end(roots);
+                builder.build_call(runtime.cycle_root, &[object.into()], "")?;
             }
             builder.build_unconditional_branch(done)?;
             builder.position_at_end(done);
             builder.build_return(None)?;
         }
 
-        Ok(Self { context, module, retain, release, free: runtime.free })
+        Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget })
     }
 
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
-    fn class(&self, name: &str, before: u32, fields: &[Type]) -> Result<Layout<'context>, Failure> {
+    fn class(&self, name: &str, before: u32, fields: &[Type], cyclic: bool) -> Result<Layout<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
         let header = if before == EXCEPTION_HEADER {
             exception_slots(self.context)
@@ -530,6 +552,12 @@ impl<'context, 'module> Counting<'context, 'module> {
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
         let message = (before == EXCEPTION_HEADER).then_some((ExceptionLayout::MESSAGE, Type::Text));
+        let visit = if cyclic {
+            builder.build_call(self.forget, &[held.into()], "")?;
+            self.visit(name, object, before, fields)?
+        } else {
+            pointer.const_null()
+        };
         for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
             if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
@@ -545,6 +573,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             header: before,
             fields: fields.to_vec(),
             drop,
+            visit,
             table: pointer.const_null(),
             cases: Vec::new(),
         })
@@ -2031,8 +2060,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = self.context.struct_type(&[self.context.i64_type().into(), pointer.into()], false);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // The table's first entry frees an object, so the slots start after it.
-        let position = self.context.i64_type().const_int(slot as u64 + 1, false);
+        // The table's first two entries free and visit an object, so the slots start after them.
+        let position = self.context.i64_type().const_int(slot as u64 + 2, false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
