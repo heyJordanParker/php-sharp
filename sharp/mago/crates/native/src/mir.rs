@@ -434,6 +434,8 @@ pub enum Binary {
     GreaterOrEqual,
     /// `<=>` of two `int`s: -1, 0 or 1.
     Compare,
+    /// `**` of two `int`s.
+    Power,
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
