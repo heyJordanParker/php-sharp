@@ -56,22 +56,32 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         if function.asynchronous || !gives || !accepted {
             return None;
         }
+        let (class, method) = (&function.name[..at], &function.name[at + 2..]);
+        // What makes an object is called by name with the constructor's arguments, so the wrapper makes the object.
+        let taken = if method == MAKES { &taken[1..] } else { taken };
         let arguments = taken.iter().enumerate().map(|(index, kind)| {
             let held = Expression::Local(Local(index));
             if matches!(kind, Type::Mixed | Type::Object) { held } else { Expression::Cast(*kind, Box::new(held)) }
         });
-        let call = Expression::Call(FunctionId(place), arguments.collect());
-        let body = match function.returns {
-            Some(kind) => vec![Statement::Return(Some(boxed(kind, call)))],
-            None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
+        let arguments = arguments.collect();
+        let body = if method == MAKES {
+            let id = ClassId(program.classes.iter().position(|held| held.name == class)?);
+            let new = Expression::New(id, FunctionId(place), arguments);
+            vec![Statement::Return(Some(boxed(Type::Object, new)))]
+        } else {
+            let call = Expression::Call(FunctionId(place), arguments);
+            match function.returns {
+                Some(kind) => vec![Statement::Return(Some(boxed(kind, call)))],
+                None => vec![Statement::Evaluate(call), Statement::Return(Some(Expression::Null(Type::Mixed)))],
+            }
         };
 
         Some(Wrapper {
-            class: function.name[..at].to_vec(),
-            method: function.name[at + 2..].to_vec(),
+            class: class.to_vec(),
+            method: method.to_vec(),
             function: Function {
                 name: [b"named.", function.name.as_slice()].concat(),
-                parameters: function.parameters,
+                parameters: taken.len(),
                 locals: taken.iter().map(|kind| given(*kind)).collect(),
                 returns: Some(Type::Mixed),
                 asynchronous: false,
