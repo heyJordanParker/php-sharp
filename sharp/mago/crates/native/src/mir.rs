@@ -314,6 +314,8 @@ pub enum Expression {
     Statics(ClassId),
     /// A new `List` of the values, each held as the element says.
     List(Element, Vec<Expression>),
+    /// A new `List` of the elements of the first list, then of the second.
+    ListJoin(Element, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
     Index(Box<Expression>, Box<Expression>, Type),
     /// Replaces the element of the list the place holds at the index, and gives the new value. Throws for an index the
