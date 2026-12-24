@@ -1,6 +1,8 @@
 //! What compiled PHP calls on an array and on a value of any type. A value is its two words, the second of which says
 //! what the first one is.
 
+#![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
+
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
@@ -114,12 +116,13 @@ pub extern "C" fn sharp_mixed_int(word: u64, tag: u64) -> i64 {
         Mixed::Bool(value) => i64::from(value),
         Mixed::Int(value) => value,
         Mixed::Float(value) => value as i64,
-        Mixed::String(text) => crate::number::numeric_prefix(&text)
-            .and_then(|(written, float)| match float {
-                false => written.parse().ok(),
-                true => written.parse::<f64>().ok().map(|value| value as i64),
-            })
-            .unwrap_or(0),
+        Mixed::String(text) => {
+            crate::number::numeric_prefix(&text)
+                .and_then(|(written, float)| {
+                    if float { written.parse::<f64>().ok().map(|value| value as i64) } else { written.parse().ok() }
+                })
+                .unwrap_or(0)
+        }
         Mixed::Array(array) => i64::from(!array.is_empty()),
         Mixed::Object(_) => 1,
     }
