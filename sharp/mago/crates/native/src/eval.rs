@@ -35,7 +35,7 @@ use crate::php::Script;
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the text early.
 pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let script = php::lower_script(text)?;
+    let script = php::lower_script(text, names::makes)?;
 
     Ok(script_run(script, output)?.1)
 }
@@ -55,7 +55,7 @@ pub fn run_in(
     class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let prepared = prepare(php::lower_script(text)?)?;
+    let prepared = prepare(php::lower_script(text, names::makes)?)?;
 
     Ok(prepared.evaluate_in(scope, this, class, output)?)
 }
@@ -144,7 +144,7 @@ fn included(
     let prepared = match kept {
         Some(prepared) => prepared,
         None => {
-            let script = php::lower_file(&full.to_string_lossy(), &std::fs::read(&full)?)?;
+            let script = php::lower_file(&full.to_string_lossy(), &std::fs::read(&full)?, names::makes)?;
             let prepared = prepare(script)?;
             FILES.with_borrow_mut(|files| files.insert(full, (changed, Rc::clone(&prepared))));
 
