@@ -262,6 +262,7 @@ public class Commands
         this.console.writeLine(`${three.cents} ${back.cents} ${(three - one).cents} ${one == two} ${one != two}`);
         this.console.writeLine(`${one < two} ${one >= two} ${two > one} ${one <= one} ${one <=> two}`);
         this.console.writeLine(`${Money.SCALE} ${Money.UNIT} ${Money.EXACT}`);
+        this.console.writeLine(`${three.label} ${Money.twice}`);
     }
 
     private void statics()
@@ -588,6 +589,9 @@ internal class Money
     public const string UNIT = "cents";
     public const bool EXACT = true;
 
+    public string label => `${this.cents} ${Money.UNIT}`;
+    public static int twice => Money.SCALE * 2;
+
     public int cents { get; }
 
     public Money(int cents)
@@ -668,6 +672,7 @@ true 3000
 350 -350 250 false true
 true false true true -1
 100 cents true
+350 cents 200
 USD 5 2 100
 2 4
 offline
