@@ -1,5 +1,8 @@
 use sharp_runtime::pcre::PregError;
+use sharp_runtime::pcre::preg_grep;
+use sharp_runtime::pcre::preg_last_error_msg;
 use sharp_runtime::pcre::preg_match;
+use sharp_runtime::pcre::preg_match_all;
 use sharp_runtime::pcre::preg_quote;
 use sharp_runtime::pcre::preg_replace;
 use sharp_runtime::pcre::preg_split;
@@ -146,4 +149,51 @@ fn preg_quote_escapes_what_a_pattern_reads() {
     assert_eq!(preg_quote(b"a.b#c\0", None), b"a\\.b\\#c\\000");
     assert_eq!(preg_quote(b"a/b", Some(b"/")), b"a\\/b");
     assert_eq!(preg_quote(b"a/b", None), b"a/b");
+}
+
+/// Each set `preg_match_all` answers, its groups joined by `,` and its mark after a `:`.
+fn all(pattern: &[u8], subject: &[u8]) -> Result<Vec<String>, PregError> {
+    let sets = preg_match_all(pattern, subject, &mut |_| {})?;
+
+    Ok(sets
+        .into_iter()
+        .map(|set| {
+            let groups: Vec<_> =
+                set.groups.iter().map(|group| String::from_utf8_lossy(group.value.unwrap_or_default())).collect();
+            let mark = set.mark.map(|mark| format!(":{}", String::from_utf8_lossy(&mark))).unwrap_or_default();
+
+            format!("{}{mark}", groups.join(","))
+        })
+        .collect())
+}
+
+#[test]
+fn preg_match_all_answers_every_match_and_its_groups() {
+    assert_eq!(all(br"/(?<k>\w)=(\d)?/", b"a=1 b= c=3"), Ok(vec!["a=1,a,1".into(), "b=,b".into(), "c=3,c,3".into()]));
+    assert_eq!(all(b"/x*/", b"axb"), Ok(vec![String::new(), "x".into(), String::new(), String::new()]));
+    assert_eq!(all(b"/(*MARK:A)a|(*MARK:B)b/", b"ab"), Ok(vec!["a:A".into(), "b:B".into()]));
+    assert_eq!(all(b"/./u", b"\xc3\xa9\xff"), Err(PregError::BadUtf8));
+}
+
+#[test]
+fn preg_grep_keeps_the_subjects_that_match_until_one_fails() {
+    let mut warnings = Vec::new();
+    let mut warn = |warning: &str| warnings.push(warning.to_owned());
+
+    let digits = preg_grep(br"/^\d+$/", &[b"1", b"a", b"22"], &mut warn);
+    assert_eq!(digits, Ok((vec![&b"1"[..], b"22"], None)));
+    let broken = preg_grep(b"/a/u", &[b"a", b"\xff", b"a"], &mut warn);
+    assert_eq!(broken, Ok((vec![&b"a"[..]], Some(PregError::BadUtf8))));
+    assert_eq!(preg_grep(b"/(/", &[b"a"], &mut warn), Err(PregError::Internal));
+    assert_eq!(warnings, ["preg_grep(): Compilation failed: missing closing parenthesis at offset 1"]);
+}
+
+#[test]
+fn preg_last_error_msg_names_each_error() {
+    assert_eq!(preg_last_error_msg(None), "No error");
+    assert_eq!(preg_last_error_msg(Some(PregError::Internal)), "Internal error");
+    assert_eq!(
+        preg_last_error_msg(Some(PregError::BadUtf8)),
+        "Malformed UTF-8 characters, possibly incorrectly encoded"
+    );
 }

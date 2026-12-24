@@ -106,6 +106,19 @@ fn main() {
             |v| flag(v.unwrap()).to_vec(),
             pcre::preg_test(br"/(w\w+)!/", black_box(data), &mut |_| {})
         );
+        answered!(
+            "preg_match_all",
+            size,
+            |v| joined(&v.unwrap().iter().map(|set| set.groups[1].value.unwrap()).collect::<Vec<_>>()),
+            pcre::preg_match_all(br"/(\w+)!/", black_box(data), &mut |_| {})
+        );
+        let words: Vec<&[u8]> = data.split(|&byte| byte == b' ').collect();
+        answered!(
+            "preg_grep",
+            size,
+            |v| joined(&v.unwrap().0),
+            pcre::preg_grep(br"/!\z/", black_box(&words), &mut |_| {})
+        );
         let matched = pcre::preg_match(br"/(w\w+)!/", data, &mut warn).is_ok_and(|found| found.is_some());
         case("preg_match", size, Some(flag(matched)), || {
             pcre::preg_match(br"/(w\w+)!/", black_box(data), &mut |_| {}).is_ok_and(|found| found.is_some())
