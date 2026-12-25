@@ -47,9 +47,10 @@ jobs:
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    # 3 times its longest green run among the last 50 land runs, 35 s, 105 s, so a step that never ends fails the job
-    # in 2 minutes where GitHub's default of 360 held #531's land run in it for an hour and every job after it.
-    timeout-minutes: 2
+    # A land that changes sharp/docker builds and pushes its images here, which took 1,042 s on base-images.yml's
+    # dispatched run, and one that doesn't ends the job in about 35 s. So a step that never ends fails the job in 30
+    # minutes, where GitHub's default of 360 held #531's land run in it for an hour and every job after it.
+    timeout-minutes: 30
     permissions:
       actions: read
       checks: read
