@@ -320,8 +320,7 @@ impl Front<'_> {
     pub(super) fn sited(&self, node: &impl HasSpan, made: mir::Expression) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
         let line = mir::Expression::Int(i64::from(self.line_of(node)));
-        let passed =
-            vec![made, super::boxed(mir::Type::Text, file), super::boxed(mir::Type::Int, line)];
+        let passed = vec![made, super::boxed(mir::Type::Text, file), super::boxed(mir::Type::Int, line)];
 
         mir::Expression::Runtime("sharp_sited", mir::Type::Mixed, passed)
     }
