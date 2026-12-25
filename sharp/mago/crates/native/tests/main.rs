@@ -1410,6 +1410,96 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_stacks_queues_and_linked_lists_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Stacks
+    {
+        private static function walked(\SplDoublyLinkedList $list): string
+        {
+            $seen = '';
+            foreach ($list as $key => $value) {
+                $seen .= $key . $value;
+            }
+            for ($list->rewind(); $list->valid(); $list->next()) {
+                $seen .= $list->current() . $list->key();
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            $stack = new \SplStack();
+            $queue = new \SplQueue();
+            for ($i = 0; $i < $turns; $i++) {
+                $stack = new \SplStack();
+                $queue = new \SplQueue();
+                foreach (['a', 'b', 'c'] as $letter) {
+                    $stack->push($letter);
+                    $queue->enqueue($letter);
+                }
+                $seen = self::walked($stack) . ';' . self::walked($queue) . ';' . $stack->top() . $stack->bottom()
+                    . $stack[0] . $queue[0] . ';' . $stack->pop() . $queue->dequeue() . count($stack) . $queue->count();
+            }
+            $list = new \SplDoublyLinkedList();
+            $list[] = 'x';
+            $list->unshift('w');
+            $list->add(2, 'z');
+            $list->add(2, 'y');
+            unset($list[0]);
+            $list[0] = 'X';
+            $seen .= ';' . self::walked($list) . ';' . $list->shift() . count($list) . ($list->isEmpty() ? 'e' : 'n')
+                . (isset($list[1]) ? 'y' : 'n') . (isset($list[9]) ? 'y' : 'n')
+                . ($stack instanceof \SplDoublyLinkedList ? ' list' : '')
+                . ($queue instanceof \Countable ? ' countable' : '')
+                . ($queue instanceof \Traversable ? ' traversable' : '') . ';';
+            $empty = new \SplStack();
+            try {
+                $empty->pop();
+            } catch (\RuntimeException $none) {
+                $seen .= $none->getMessage() . ';';
+            }
+            try {
+                $empty->top();
+            } catch (\RuntimeException $none) {
+                $seen .= $none->getMessage() . ';';
+            }
+            try {
+                $seen .= $empty[3];
+            } catch (\OutOfRangeException $none) {
+                $seen .= $none->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "2c1b0ac2b1a0;0a1b2ca0b1c2;caca;ca22;0X1y2zX0y1z2;X2nyn list countable traversable;\
+         Can't pop from an empty datastructure;Can't peek at an empty datastructure;\
+         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
