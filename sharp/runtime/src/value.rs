@@ -29,6 +29,8 @@ use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
+use crate::mixed::counted_slot;
+use crate::shared::SHARED;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -44,6 +46,8 @@ pub(crate) struct Table {
     pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
     /// None for an object that takes part in no cycle.
     pub(crate) visit: Option<Visit>,
+    /// 1 where each object holds its `Number` after its header, and 0 where none has one.
+    pub(crate) numbered: usize,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
@@ -53,7 +57,7 @@ pub(crate) struct Table {
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, json: None, value: 0 };
+    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0 };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -66,7 +70,13 @@ pub const HEADER: Layout = Layout {
 
 pub const TABLE: Layout = Layout {
     name: "table",
-    offsets: &[offset_of!(Table, free), offset_of!(Table, visit), offset_of!(Table, json), offset_of!(Table, value)],
+    offsets: &[
+        offset_of!(Table, free),
+        offset_of!(Table, visit),
+        offset_of!(Table, numbered),
+        offset_of!(Table, json),
+        offset_of!(Table, value),
+    ],
     size: Some(size_of::<Table>()),
 };
 
@@ -87,9 +97,9 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, json: None, value: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), json: None, value: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, json: None, value: 0 },
+            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0, json: None, value: 0 },
+            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0, json: None, value: 0 },
+            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0, json: None, value: 0 },
         }
     }
 
@@ -148,7 +158,7 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, json: None, value: 0 };
+    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0 };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -985,12 +995,12 @@ pub const SLOT: Layout = Layout { name: "Map value's slot", offsets: &[], size: 
 /// A value of any type, as compiled code holds it and `Held` does: its two words.
 pub const ANY: Layout = Layout { name: "Any", offsets: &[0, size_of::<u64>()], size: Some(size_of::<Held>()) };
 
-/// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
-#[derive(Debug, Clone)]
-struct Entry {
-    /// An int key itself, or the hash of a `string` key.
-    hash: u64,
-    key: Key,
+/// One entry of a `Map`, a `Set` or an array that is no list: zend_hash.c's `Bucket`, 32 bytes as PHP's. Compiled code
+/// reads it where it lies, so its places are fixed.
+#[derive(Debug)]
+#[repr(C)]
+pub(crate) struct Entry {
+    /// The value's slot, which a `Set` leaves unused.
     value: Slot,
     /// An int key itself, or the object of a `string` key.
     word: u64,
@@ -1317,8 +1327,16 @@ impl Drop for Entries {
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
 
+/// Makes another holder of what a slot of a value of any type holds, for a copy of its two words.
+#[inline]
+pub(crate) fn hold(value: Slot) {
+    if counts(false, true, value) {
+        retain(value);
+    }
+}
+
 /// Releases the holder a slot of a value of any type is.
-pub(crate) fn give_up(value: Slot) {
+pub fn give_up(value: Slot) {
     if counts(false, true, value) {
         release(value);
     }
@@ -1437,9 +1455,9 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
+static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
-static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
+static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1491,7 +1509,7 @@ impl Drop for Own {
     }
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1 };
+static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1, json: None, value: 0 };
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
@@ -1741,17 +1759,6 @@ impl Keyed {
         &self.entries().listed
     }
 
-    /// The first entry at or after `position`, and where it is.
-    #[inline]
-    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
-        let listed = self.entries().listed.get(position..)?;
-
-        listed
-            .iter()
-            .enumerate()
-            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
-    }
-
     fn entries(&self) -> &Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.body() }
@@ -1824,14 +1831,6 @@ impl Keyed {
         let place = entries.place(Entries::hash(key), key)?;
 
         Some(&mut entries.listed[place].value)
-    }
-
-    /// The value of the key, when the table has it. A table with other holders becomes a copy first.
-    pub(crate) fn find_mut(&mut self, key: &Key) -> Option<&mut Slot> {
-        let entries = self.own();
-        let place = entries.place(Entries::hash(key), key)?;
-
-        entries.listed[place].as_mut().map(|entry| &mut entry.value)
     }
 
     /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table

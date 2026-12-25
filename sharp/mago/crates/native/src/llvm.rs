@@ -60,6 +60,7 @@ use crate::mir::Unary;
 mod any;
 mod coroutine;
 mod cycles;
+mod declared;
 mod facts;
 mod layouts;
 mod parse;
@@ -152,7 +153,8 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         | Type::Table { .. }
         | Type::Function(_)
         | Type::Tuple(_)
-        | Type::Async => context.ptr_type(AddressSpace::default()).into(),
+        | Type::Async
+        | Type::Array => context.ptr_type(AddressSpace::default()).into(),
         Type::Mixed => layouts::any(context).into(),
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
@@ -197,6 +199,7 @@ struct Runtime<'context> {
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
+    shutdown: FunctionValue<'context>,
     paused: FunctionValue<'context>,
     resumed: FunctionValue<'context>,
     pending_throw: FunctionValue<'context>,
@@ -276,6 +279,7 @@ fn emit<'context>(
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
+        shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
         paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
         resumed: module.add_function("sharp_resumed", nothing.fn_type(&[pointer.into()], false), None),
         pending_throw: module.add_function("sharp_pending_throw", nothing.fn_type(&[pointer.into()], false), None),
@@ -342,7 +346,10 @@ fn emit<'context>(
             .value
             .as_ref()
             .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json, value];
+        let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
+        let drop_entry = layout.drop.as_global_value().as_pointer_value();
+        let mut entries = vec![drop_entry, layout.visit, numbered, json, value];
+
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -372,33 +379,72 @@ fn emit<'context>(
             layout.cases.push(case.as_pointer_value());
         }
     }
-    let exception = ExceptionLayout::new(context, module, &counting)?;
+    let numbered = program.classes.iter().any(|class| class.numbered);
+    let exception = ExceptionLayout::new(context, module, &counting, numbered)?;
     // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
     let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    let writer = |value| Writer {
+        context,
+        module,
+        builder: context.create_builder(),
+        function: value,
+        runtime,
+        functions: &functions,
+        counting: &counting,
+        classes: &classes,
+        declared: &program.classes,
+        objects: Vec::new(),
+        locals: Vec::new(),
+        kinds: Vec::new(),
+        scopes: Vec::new(),
+        kept: Vec::new(),
+        site: None,
+        exception: &exception,
+        literal,
+        facts,
+        coroutine: None,
+        served: settings.is_some(),
+        closes,
+        closing: false,
+    };
     for (function, value) in program.functions.iter().zip(&functions) {
-        let writer = Writer {
-            context,
-            module,
-            builder: context.create_builder(),
-            function: *value,
-            runtime,
-            functions: &functions,
-            counting: &counting,
-            classes: &classes,
-            declared: &program.classes,
-            objects: Vec::new(),
-            locals: Vec::new(),
-            kinds: Vec::new(),
-            scopes: Vec::new(),
-            kept: Vec::new(),
-            site: None,
-            exception: &exception,
-            literal,
-            facts,
-            coroutine: None,
-            served: settings.is_some(),
-            closes,
-            closing: false,
+        writer(*value).write(function)?;
+    }
+    // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
+    // is called by name. `main` declares the names before anything else, since not every platform runs a list of
+    // constructors.
+    let mut names_declared = None;
+    let by_name = [
+        "sharp_eval",
+        "sharp_include",
+        "sharp_require",
+        "sharp_call_method",
+        "sharp_call_value",
+        "sharp_property_set",
+        "sharp_unpack",
+    ];
+    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
+        let held = module.get_function(name);
+        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
+    });
+    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+        let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
+        let builder = context.create_builder();
+        builder.position_at_end(context.append_basic_block(constructor, "entry"));
+        let names = writer(constructor);
+        let shape = [pointer.into(); 6];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
+        let byte = context.i8_type();
+        let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
+        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
+        let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
+        let restricted: std::collections::BTreeMap<usize, u8> =
+            restricted.map(|(function, held)| (function.0, held)).collect();
+        // The visibility, with the high bit for a method that takes its object first.
+        let shape = |place: usize| {
+            let instance = wrappers.iter().any(|wrapper| wrapper.place == place && wrapper.instance);
+            let visibility = *restricted.get(&place).unwrap_or(&0);
+            byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
         };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
@@ -513,7 +559,7 @@ fn emit<'context>(
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
-        return web::main(context, module, functions[program.main.0], settings, ends);
+        return web::main(context, module, names_declared, functions[program.main.0], settings, ends);
     }
 
     let status = context.i32_type();
@@ -555,6 +601,7 @@ fn emit<'context>(
         builder.build_unreachable()?;
         builder.position_at_end(fine);
     }
+    builder.build_call(runtime.shutdown, &[], "")?;
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
@@ -626,11 +673,9 @@ impl<'context> ExceptionLayout<'context> {
         counting.give_number(&builder, object, held)?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let entries = pointer.const_array(&[
-            drop.as_global_value().as_pointer_value(),
-            pointer.const_null(),
-            pointer.const_null(),
-        ]);
+        let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
+        let drop_entry = drop.as_global_value().as_pointer_value();
+        let entries = pointer.const_array(&[drop_entry, pointer.const_null(), word, pointer.const_null(), pointer.const_null()]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -1888,32 +1933,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok([word, tag])
     }
 
-    /// A value of the type as one of any type, which takes its holder.
-    fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
-        let integer = self.context.i64_type();
-        let value = self.value(value)?;
-        let (word, tag) = match kind {
-            Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
-            Type::Int => (value.into_int_value(), 2),
-            Type::Float => (self.builder.build_bit_cast(value, integer, "")?.into_int_value(), 3),
-            Type::Text => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG),
-            Type::Object => (self.builder.build_ptr_to_int(value.into_pointer_value(), integer, "")?, COUNTED_TAG + 2),
-            Type::Mixed => return Ok(value),
-            _ => return Err(Failure::new("a value of this type is no PHP value")),
-        };
-        let mut tag = integer.const_int(tag, false);
-        // A counted `T?` is the pointer a `T` is, null for none.
-        if value.is_pointer_value() {
-            let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
-            tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
-        }
-        let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
-        let held = self.builder.build_insert_value(empty, word, 0, "")?;
-        let held = self.builder.build_insert_value(held, tag, 1, "")?;
-
-        Ok(held.into_struct_value().into())
-    }
-
     /// Whether two `T?`s are both null or hold equal values. A null one holds zero.
     fn both(
         &self,
@@ -2436,6 +2455,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
             Expression::Text(text) => self.literal(text).into(),
+            Expression::ArrayOf(values) => self.array_of(values)?,
+            Expression::ArrayGet(array, key) => self.array_get(array, key)?,
+            Expression::ArrayIsset(array, key) => self.array_isset(array, key)?,
+            Expression::ArrayCount(array) => {
+                let array = self.value(array)?;
+                let length = self.called(self.runtime.arrays.count, &[array.into()])?;
+                self.release(array)?;
+                length
+            }
+            Expression::TextLength(text) => {
+                let text = self.value(text)?;
+                let [_, length] = self.held_text(text.into_pointer_value())?;
+                self.release(text)?;
+                length.into_int_value().into()
+            }
+            Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
+            Expression::Cast(kind, value) => self.cast(*kind, value)?,
+            Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
+            Expression::Checked(mask, value, told, named) => self.type_checked(*mask, value, told, named)?,
+            Expression::InstanceOf(value, class) => self.instance_of(value, class)?.into(),
+            Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
@@ -3124,9 +3164,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Mixed => return Ok(value),
             _ => return Err(Failure::new("a value of this type is no PHP value")),
         };
+        let mut tag = integer.const_int(tag, false);
+        // A counted `T?` is the pointer a `T` is, null for none.
+        if value.is_pointer_value() {
+            let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
+            tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
+        }
         let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
         let held = self.builder.build_insert_value(empty, word, 0, "")?;
-        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
+        let held = self.builder.build_insert_value(held, tag, 1, "")?;
 
         Ok(held.into_struct_value().into())
     }

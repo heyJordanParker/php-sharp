@@ -91,6 +91,34 @@ pub struct Class {
     /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
     /// `Json.encode` writes for it.
     pub writes: Option<FunctionId>,
+    /// Whether each object takes PHP's number, as every object of a PHP class does.
+    pub numbered: bool,
+    /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
+    /// numbers it, and the class that declares it.
+    pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,
+    /// Each method the class takes from the one it extends that a call by name on its objects runs: its name and its
+    /// function.
+    pub inherited: Vec<(Vec<u8>, FunctionId)>,
+    /// The class it extends, by its full name, or nothing.
+    pub parent: Vec<u8>,
+    pub above: Vec<Vec<u8>>,
+    pub interface: bool,
+    /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
+    /// visibility numbers who may.
+    pub restricted: Vec<(FunctionId, u8)>,
+    /// What each method function of the class and the ones above it takes of a call by name.
+    pub signatures: Vec<(FunctionId, Vec<Taken>)>,
+}
+
+/// A parameter a call by name fills.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    /// Its name with its `$`, and the type it declares as PHP writes it.
+    pub name: Vec<u8>,
+    pub written: Vec<u8>,
+    /// The types a value of it may have, as `sharp/runtime`'s check numbers them, or none where any passes.
+    pub mask: Option<u64>,
+    pub default: Option<Expression>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,7 +245,8 @@ impl Type {
             | Type::Table { .. }
             | Type::Function(_)
             | Type::Tuple(_)
-            | Type::Async => Element::Counted,
+            | Type::Async
+            | Type::Array => Element::Counted,
             Type::Mixed => Element::Mixed,
         }
     }
