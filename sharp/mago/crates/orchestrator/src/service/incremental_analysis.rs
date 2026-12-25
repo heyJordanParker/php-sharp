@@ -4557,6 +4557,8 @@ impl IncrementalAnalysisService {
             }
         }
         let files_to_skip = self.files_to_skip(&unchanged_file_ids, &invalid_files);
+        // A file the change does not reach keeps every answer it holds.
+        asked.retain(|file_id, _| !files_to_skip.contains(file_id));
         self.count(|work| {
             work.asked_methods = asked.values().flat_map(|methods| methods.asked.iter().copied()).collect();
         });
