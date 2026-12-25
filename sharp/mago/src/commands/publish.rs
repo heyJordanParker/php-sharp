@@ -84,7 +84,8 @@ impl PublishCommand {
     ///
     /// Returns the error of the compile, of reading or deleting a file of the `.sharp` folder, of compiling a tree to
     /// code, or of writing a file.
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+        configuration.publishing = true;
         let workspace = configuration.source.workspace.clone();
         let mut outcome = CompileCommand::default().execute(configuration, color_choice)?;
         if outcome.exit_code != std::process::ExitCode::SUCCESS {
