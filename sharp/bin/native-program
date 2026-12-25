@@ -5567,6 +5567,11 @@ import Sharp.Key;
 [Key("check")]
 internal struct Check : Tender { }
 SHARP
+cat > app/Registered.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Registered : Shipment { }
+SHARP
 cat > app/Rank.sharp <<'SHARP'
 namespace App;
 
@@ -5678,6 +5683,14 @@ public class Commands
         this.console.writeLine(Shipment.named());
         this.console.writeLine(Shipment.fromRow("letter", "x").own());
         this.make(typeof(Letter));
+        try
+        {
+            this.make(typeof(Registered));
+        }
+        catch (Throwable error)
+        {
+            this.console.writeLine(error.getMessage());
+        }
         try
         {
             this.make(typeof(Shipment));
@@ -5856,6 +5869,7 @@ to Bo
 App.Shipment
 App.Letter
 App.Letter
+Cannot instantiate abstract class App\Registered
 Cannot instantiate abstract class App\Shipment
 No shipment is of the kind crate.
 App.Check
