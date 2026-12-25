@@ -90,7 +90,13 @@ impl Server {
         });
         let line = receiver.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|error| {
             let stderr = server.stderr.lock().expect("the stderr buffer").clone();
-            panic!("php-http printed its address within 30 s: {error}\n{stderr}")
+            // A start that hangs has printed nothing, so its threads' stacks are all that says where. macOS has
+            // `sample` for them.
+            let stacks = Command::new("sample").args([&server.child.id().to_string(), "3"]).output().map_or_else(
+                |error| format!("no stacks: {error}"),
+                |sample| String::from_utf8_lossy(&sample.stdout).into_owned(),
+            );
+            panic!("php-http printed its address within 30 s: {error}\n{stderr}\n{stacks}")
         });
         let url = line.trim_end().strip_prefix("Now listening on: ");
         let address = url.and_then(|url| url.split_once("://")).map(|(_, address)| address);
