@@ -549,6 +549,41 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
+/// Whether PHP's function of the name writes a variable it is given.
+fn writes_argument(name: &[u8]) -> bool {
+    let written: &[&[u8]] = &[
+        b"array_multisort",
+        b"array_pop",
+        b"array_push",
+        b"array_shift",
+        b"array_splice",
+        b"array_unshift",
+        b"arsort",
+        b"asort",
+        b"compact",
+        b"each",
+        b"end",
+        b"extract",
+        b"krsort",
+        b"ksort",
+        b"natsort",
+        b"next",
+        b"preg_match",
+        b"preg_match_all",
+        b"prev",
+        b"reset",
+        b"rsort",
+        b"settype",
+        b"shuffle",
+        b"sort",
+        b"uasort",
+        b"uksort",
+        b"usort",
+    ];
+
+    written.contains(&name)
+}
+
 /// A variable of a text's script, which is null where it is not set.
 fn defined(local: mir::Local) -> mir::Expression {
     mir::Expression::Runtime("sharp_defined", mir::Type::Mixed, vec![mir::Expression::Local(local)])
@@ -2745,11 +2780,18 @@ impl<'program> Front<'program> {
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
         }
-        if let Some(over) = closures::Over::named(&name) {
-            return self.over(body, expression, &arguments, over);
-        }
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
+        }
+        // A script calls PHP's functions and the program's by their names, so none of them may write its argument.
+        if self.script {
+            if writes_argument(&name) {
+                return self.refuse(expression, "A call of a function that writes its argument");
+            }
+            return self.named_call(body, "sharp_call_function", &[&name], &arguments);
+        }
+        if let Some(over) = closures::Over::named(&name) {
+            return self.over(body, expression, &arguments, over);
         }
         match (name.as_slice(), arguments.as_slice()) {
             (b"sqrt", [argument]) => {
@@ -2804,10 +2846,6 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
         let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
-            // A script calls a function of the program it runs in by its name.
-            if self.script {
-                return self.named_call(body, "sharp_call_function", &[&name], &arguments);
-            }
             return self.refuse(expression, "A call of this function");
         };
         let mut passed = arguments
