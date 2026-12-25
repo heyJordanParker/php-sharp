@@ -1570,7 +1570,8 @@ check_language_tests() {
     fi
   done
   output="$(PHP_INI_SCAN_DIR="$scratch/ini" SHARP_UNDER_TEST="$install/bin/sharp" \
-    "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/language-tests" test 2>&1)" || status=$?
+    "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/language-tests" test \
+    --test-timeout 300 --maximum-failed-tests 1000000 2>&1)" || status=$?
   printf '%s\n' "$output"
   if ((status != 0)) || [[ $output == *"Freeing 0x"* ]]; then
     failed+=("sharp test in sharp/language-tests")
