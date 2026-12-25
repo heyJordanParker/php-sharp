@@ -12,6 +12,7 @@ use mago_names::DB_SET;
 use mago_names::DECIMAL_CLASS;
 use mago_names::ENTITY_COLUMN;
 use mago_names::ENTITY_FOREIGN_KEY;
+use mago_names::ENTITY_INDEX;
 use mago_names::ENTITY_KEY;
 use mago_names::ENTITY_PRIMARY_KEY;
 use mago_names::ENTITY_TABLE;
@@ -58,6 +59,9 @@ pub const LIST: char = '\u{5}';
 pub const LIST_END: char = '\u{6}';
 /// The table of the query, or the alias it reads it under, and `.`: a column of the query's row read inside a subquery.
 pub const ROOT: char = '\u{7}';
+/// The marker before a column of the query's own row, which a statement that holds a second row, as an upsert does, writes
+/// as that row's table.
+pub const ROW: char = '\u{18}';
 /// The query filters of an entity, as `AND (…)` for each: the class, `;`, the alias of its row and `;`.
 pub const FILTERS: char = '\u{8}';
 /// A column picked at run time: how it is read (`c` as it is, `a` as a string, `s` as a string or `""`, `o` as an
@@ -129,7 +133,7 @@ impl Mode {
         match (method, parameter) {
             ("include", _) => Self::Relation,
             ("property", _) => Self::Property,
-            ("set", "property") => Self::Target,
+            ("set", "property") | ("match", _) => Self::Target,
             ("set", "value") => Self::Value,
             (method, _) if method.starts_with("sortedBy") => Self::Column,
             _ => Self::Condition,
@@ -343,7 +347,7 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
             return Err(problem());
         }
 
-        Ok(Sql::same(&target))
+        Ok(Sql::same(&target.replace(ROW, "")))
     }
 
     fn value(&mut self, expression: &'arena Expression<'arena>) -> Result<Sql, Problem> {
@@ -1140,7 +1144,7 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         match alias {
             Some(alias) => format!("{alias}."),
             None if self.depth > 0 => ROOT.to_string(),
-            None => String::new(),
+            None => ROW.to_string(),
         }
     }
 
@@ -1762,6 +1766,10 @@ pub fn translate_lambda<'arena>(
         depth: 0,
         aliases: 0,
     };
+    // The second parameter of an upsert's value is the added row, which the statement names `excluded`.
+    if let Some(added) = arrow.parameter_list.parameters.iter().nth(1) {
+        translator.scope.push((added.variable.name, Bound::Row { class: entity, alias: Some("excluded".to_owned()) }));
+    }
     let body = arrow.expression;
     let sql = match Mode::of(method, parameter.trim_start_matches('$')) {
         Mode::Condition => translator.condition(body),
@@ -1779,6 +1787,159 @@ pub fn translate_lambda<'arena>(
         captures: translator.captures,
         decimals: translator.decimals,
     }))
+}
+
+/// Reports an `executeUpsert` whose `match` calls name columns no primary key or unique index of the class holds, so the
+/// database couldn't tell which row is there.
+pub fn check_upsert_key<'arena>(
+    context: &mut Context<'_, 'arena>,
+    artifacts: &AnalysisArtifacts,
+    object: &Expression<'arena>,
+    selector: &ClassLikeMemberSelector<'arena>,
+    arguments: &ArgumentList<'arena>,
+) {
+    if !matches!(selector, ClassLikeMemberSelector::Identifier(name) if name.value == b"executeUpsert") {
+        return;
+    }
+    let Some(set) = artifacts
+        .get_expression_type(object)
+        .and_then(TUnion::get_single_named_object)
+        .filter(|named| named.name.as_bytes().eq_ignore_ascii_case(DB_SET.as_bytes()))
+    else {
+        return;
+    };
+    let build = arguments.arguments.iter().enumerate().find_map(|(position, argument)| match argument {
+        Argument::Positional(positional) if position == 1 => Some(positional.value),
+        Argument::Named(named) if named.name.value == b"buildMatch" => Some(named.value),
+        _ => None,
+    });
+    let Some(build) = build else {
+        return;
+    };
+    let codebase = context.codebase;
+    let Some(class) = set
+        .type_parameters
+        .as_deref()
+        .and_then(<[TUnion]>::first)
+        .and_then(TUnion::get_single_named_object)
+        .and_then(|row| codebase.get_class_like(row.name))
+    else {
+        return;
+    };
+    let problem = match matched(build) {
+        Ok(names) => unindexed(codebase, class, &names),
+        Err(message) => Some(message),
+    };
+    if let Some(message) = problem {
+        context.collector.report_with_code(
+            IssueCode::InvalidArgument,
+            Issue::error(message).with_annotation(Annotation::primary(build.span())),
+        );
+    }
+}
+
+/// The properties the `match` calls of the lambda `build` name.
+fn matched(build: &Expression<'_>) -> Result<Vec<String>, String> {
+    let shape = || {
+        "`executeUpsert` takes its `match` calls in the lambda itself: write \
+         `key => key.match(old => old.<column>, added => added.<column>)`."
+            .to_owned()
+    };
+    let Expression::ArrowFunction(arrow) = build.unparenthesized() else {
+        return Err(shape());
+    };
+    let mut names = Vec::new();
+    let mut receiver = arrow.expression.unparenthesized();
+    while let Expression::Call(Call::Method(call)) = receiver {
+        if !matches!(&call.method, ClassLikeMemberSelector::Identifier(name) if name.value == b"match") {
+            return Err(shape());
+        }
+        let mut columns = call.argument_list.arguments.iter().map(|argument| match argument {
+            Argument::Positional(positional) => property_read(positional.value),
+            Argument::Named(_) => None,
+        });
+        let (Some(target), Some(source)) = (columns.next().flatten(), columns.next().flatten()) else {
+            return Err(shape());
+        };
+        if target != source {
+            return Err(format!(
+                "Both lambdas of `match` name one column, since the database compares a column with itself: \
+                 `{target}` and `{source}` differ."
+            ));
+        }
+        names.push(target);
+        receiver = call.object.unparenthesized();
+    }
+    let parameter = arrow.parameter_list.parameters.first().map(|parameter| parameter.variable.name);
+    if names.is_empty() || variable_of(receiver).map(bare) != parameter.map(bare) {
+        return Err(shape());
+    }
+    names.reverse();
+
+    Ok(names)
+}
+
+fn bare(name: &[u8]) -> &[u8] {
+    name.strip_prefix(b"$").unwrap_or(name)
+}
+
+/// The property a lambda `row => row.property` reads.
+fn property_read(expression: &Expression<'_>) -> Option<String> {
+    let Expression::ArrowFunction(arrow) = expression.unparenthesized() else {
+        return None;
+    };
+    let Expression::Access(Access::Property(access)) = arrow.expression.unparenthesized() else {
+        return None;
+    };
+    let ClassLikeMemberSelector::Identifier(property) = &access.property else {
+        return None;
+    };
+
+    Some(String::from_utf8_lossy(property.value).into_owned())
+}
+
+/// The error for `names` where neither the primary key nor a unique index of `class` holds exactly them.
+fn unindexed(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, names: &[String]) -> Option<String> {
+    let text = |attribute, position, name: &[u8]| {
+        codebase.attribute_text(attribute, position, name).map(|text| String::from_utf8_lossy(text).into_owned())
+    };
+    let same = |key: &[String]| key.len() == names.len() && names.iter().all(|name| key.contains(name));
+    let mut primary: Vec<String> = class
+        .properties
+        .iter()
+        .filter(|(_, property)| property.has_attribute(codebase, word(ENTITY_KEY)))
+        .map(|(name, _)| property_name(name))
+        .collect();
+    for attribute in &class.attributes {
+        if same_class(codebase, attribute.name, ENTITY_PRIMARY_KEY) {
+            primary = text(attribute, 0, b"property").into_iter().collect();
+            primary.extend((1..attribute.arguments.len()).filter_map(|position| text(attribute, position, b"")));
+            if same(&primary) {
+                return None;
+            }
+        }
+        if same_class(codebase, attribute.name, ENTITY_INDEX) && codebase.attribute_flag(attribute, 1, b"isUnique") {
+            let mut index: Vec<String> = text(attribute, 0, b"property").into_iter().collect();
+            index.extend(codebase.attribute_texts(attribute, 2, b"additionalProperties"));
+            if same(&index) {
+                return None;
+            }
+        }
+    }
+    if same(&primary) {
+        return None;
+    }
+    let entity = short_name(class);
+    let listed = names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(" and ");
+    let first = names.first().map(String::as_str).unwrap_or_default();
+    let others = names.iter().skip(1).map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+    let additional =
+        if others.is_empty() { String::new() } else { format!(", additionalProperties: [{others}]") };
+
+    Some(format!(
+        "`{entity}` has no unique index on {listed}, so the database can't tell which row is there. Add \
+         `[Index(\"{first}\", isUnique: true{additional})]`."
+    ))
 }
 
 /// A relation one `include` of a chain names.

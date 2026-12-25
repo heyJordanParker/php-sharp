@@ -39,7 +39,9 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
-        b"query" | b"first" | b"scalar" | b"execute" => statement(operation, id, rest).await,
+        b"query" | b"first" | b"scalar" | b"execute" | b"upsert" => {
+            statement(operation, id, rest).await
+        }
         _ => {
             return Err(format!(
                 "the mysql driver has no operation {}",
@@ -132,13 +134,25 @@ fn parameters(mut rest: &[u8]) -> Result<Vec<Value>, String> {
     Ok(parameters)
 }
 
-/// `query`, `first`, `scalar` and `execute`: the statement as a field, then each parameter.
+/// The rows an `INSERT … ON DUPLICATE KEY UPDATE` added or changed. MySQL counts a changed row twice, and a statement of
+/// several rows says how many it changed, as `Records: 4  Duplicates: 2  Warnings: 0`. A statement of one row says
+/// nothing, and its count is 0, 1 for an added row or 2 for a changed one.
+fn upserted(affected: u64, info: &str) -> u64 {
+    let changed = info
+        .split_once("Duplicates:")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|count| count.parse::<u64>().ok());
+
+    changed.map_or_else(|| affected.min(1), |changed| affected.saturating_sub(changed))
+}
+
+/// `query`, `first`, `scalar`, `execute` and `upsert`: the statement as a field, then each parameter.
 async fn statement(operation: &[u8], id: u64, mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let sql = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let parameters = parameters(rest)?;
     let connection = CONNECTIONS.get(id)?;
     let mut connection = connection.lock().await;
-    if operation == b"execute" {
+    if operation == b"execute" || operation == b"upsert" {
         if parameters.is_empty() {
             connection.query_drop(sql).await?;
         } else {
@@ -146,7 +160,13 @@ async fn statement(operation: &[u8], id: u64, mut rest: &[u8]) -> Result<Vec<u8>
                 .exec_drop(sql, Params::Positional(parameters))
                 .await?;
         }
-        return Ok(connection.affected_rows().to_string().into_bytes());
+        let affected = connection.affected_rows();
+        let written = if operation == b"upsert" {
+            upserted(affected, &connection.info())
+        } else {
+            affected
+        };
+        return Ok(written.to_string().into_bytes());
     }
     let rows: Vec<Row> = connection.exec(sql, Params::Positional(parameters)).await?;
     let mut out = Vec::new();
