@@ -15,17 +15,21 @@ use super::Declared;
 use super::Front;
 use super::Instance;
 use super::Kind;
+use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
 use super::closure;
 use super::enum_of;
 use super::inheritance::is_a;
+use super::reflect::by_text;
 use super::type_of::Declarations;
 use super::type_of::type_text;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
+
+const ENUM_CASES: &str = "enumCases";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -216,19 +220,29 @@ impl<'program> Front<'_, 'program> {
     /// The `EnumCase`s of the enum the class value of `object` names, in the order they are declared, and none for any
     /// other class. Each call builds them from the enums the program declares.
     fn enum_cases(&self, body: &mut Body<'_>, object: &Expression<'program>) -> Result<mir::Expression, Unsupported> {
-        let tables = body.tables;
         let value = self.expression(body, object)?;
-        let held = body.temporary(Type::Text);
+        let function = match body.tables.reflection(ENUM_CASES) {
+            Some(function) => function,
+            None => self.enum_cases_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    /// The function that gives the `EnumCase`s of the enum a class value names.
+    fn enum_cases_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
         let case = Instance { class: b"sharp\\enumcase".to_vec(), arguments: Vec::new() };
         let class = self.info(tables, &case);
         let constructor = self.method_of(tables, &case, CONSTRUCTOR, Vec::new());
         let (Some(class), Some(constructor)) = (class, constructor) else {
             return self.refuse(object, "`enumCases` without the class `EnumCase`");
         };
-        let mut enums: Vec<_> = tables.templates.values().filter(|template| template.kind == Kind::Enum).collect();
-        enums.sort_by(|first, second| first.key.cmp(&second.key));
-        let mut found = mir::Expression::List(Element::Counted, Vec::new());
-        for template in enums {
+        let mut arms = Vec::new();
+        for template in tables.templates.values().filter(|template| template.kind == Kind::Enum) {
             let instance = Instance { class: template.key.clone(), arguments: Vec::new() };
             let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance.clone()));
             let (Some(text), Some(declaring)) = (text, self.info(tables, &instance)) else {
@@ -249,22 +263,12 @@ impl<'program> Front<'_, 'program> {
 
                 mir::Expression::New(class.id, constructor.id, values)
             });
-            let cases = mir::Expression::List(Element::Counted, cases.collect());
-            let named = Box::new(mir::Expression::Text(text));
-            let matches_it =
-                mir::Expression::Binary(mir::Binary::Equal, Type::Text, Box::new(mir::Expression::Local(held)), named);
-            found = mir::Expression::Conditional(Box::new(matches_it), Box::new(cases), Box::new(found));
+            arms.push((text, mir::Expression::List(Element::Counted, cases.collect())));
         }
-        // The class value is read once, before any enum's is compared with it.
-        let empty = mir::Expression::Text(Vec::new());
-        let read = mir::Expression::Binary(
-            mir::Binary::Equal,
-            Type::Text,
-            Box::new(mir::Expression::Assign(held, Box::new(value))),
-            Box::new(empty),
-        );
-        let nothing = mir::Expression::List(Element::Counted, Vec::new());
-        Ok(mir::Expression::Conditional(Box::new(read), Box::new(nothing), Box::new(found)))
+        let none = mir::Expression::List(Element::Counted, Vec::new());
+        let found = by_text(arms, mir::Local(0), &none);
+
+        Ok(tables.reflecting(ENUM_CASES, 1, vec![Type::Text], Type::List(Element::Counted), found))
     }
 }
 
