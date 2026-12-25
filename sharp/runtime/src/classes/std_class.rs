@@ -163,13 +163,18 @@ pub(crate) fn properties(object: &Reference) -> Option<Array> {
 
 /// # Safety
 ///
-/// `object` points at one value.
+/// `object` and `line` each point at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_property(object: *const Slot, name: ManuallyDrop<Text>) -> names::Words {
+pub unsafe extern "C" fn sharp_property(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    file: ManuallyDrop<Text>,
+    line: *const Slot,
+) -> names::Words {
     // SAFETY: the caller's contract above.
-    let object = borrowed(unsafe { &*object });
+    let (object, line) = unsafe { (borrowed(&*object), borrowed(&*line)) };
 
-    names::Words::new(property(&object, &name))
+    names::Words::new(names::calling_at(&file, crate::compiled::int(&line), || property(&object, &name)))
 }
 
 /// # Safety
