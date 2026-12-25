@@ -135,6 +135,11 @@ const TAG: usize = 0;
 /// The names an indexer's `get` and `set` run under, which no method's name can be.
 const GET: &[u8] = b"[get]";
 const SET: &[u8] = b"[set]";
+/// The field of a class with a `willSet` or a `didSet`, which is true once an object is built, so its observers run.
+const BUILT: &[u8] = b"#built";
+/// What follows a property's name in the name of the method its `set` or its `willSet` runs as.
+const SETS: &[u8] = b"#set";
+const WILL_SETS: &[u8] = b"#will";
 
 /// The method a class that names `Iterable` gives its elements with.
 const ELEMENTS: &[u8] = b"elements";
@@ -3065,9 +3070,15 @@ impl<'program> Front<'program, '_> {
                         methods.push(self.run_property(&property.modifiers, variable, hint, &type_parameters)?);
                     }
                     if let Some((_, body)) = accessors.set
-                        && (body.is_some() || accessors.get.is_some())
+                        && (body.is_some() || accessors.get.is_some() || accessors.observed)
                     {
-                        methods.push(declared_setter(&name, written.clone()));
+                        methods.push(declared_accessor(setter(&name), written.clone()));
+                    }
+                    if property.hook_list.hooks.iter().any(|hook| hook.name.value == b"willSet") {
+                        methods.push(declared_accessor(will_setter(&name), written.clone()));
+                    }
+                    if accessors.observed && !fields.iter().any(|(field, _)| field == BUILT) {
+                        fields.push((BUILT.to_vec(), Written::Value(Type::Bool)));
                     }
                     if self.checked.names().has_storage(&property.hook_list) {
                         fields.push((storage(&name, accessors.get.is_some()), written));
@@ -3403,9 +3414,6 @@ impl<'program> Front<'program, '_> {
             Property::Hooked(hooked) if hooked.behaviors.is_some() => {
                 return self.refuse(property, "A property with a behavior");
             }
-            Property::Hooked(hooked) if hooked.hook_list.hooks.iter().any(PropertyHook::is_observer) => {
-                return self.refuse(property, "A property with `willSet` or `didSet`");
-            }
             _ => return self.refuse(property, "A property that runs code"),
         };
         let Some(hint) = hint else {
@@ -3437,15 +3445,16 @@ impl<'program> Front<'program, '_> {
     /// The accessors of a property that uses `field` or has a `set` body.
     fn accessors(&self, property: &'program HookedProperty<'program>) -> Option<Accessors<'program>> {
         let hooks = &property.hook_list.hooks;
-        let named = |hook: &PropertyHook<'_>| matches!(hook.name.value, b"get" | b"set" | b"init");
+        let named = |hook: &PropertyHook<'_>| hook.is_observer() || writes(hook) || hook.name.value == b"get";
         if property.behaviors.is_some() || !hooks.iter().all(named) {
             return None;
         }
         let get = hooks.iter().find(|hook| hook.name.value == b"get").and_then(hook_body);
-        let set = hooks.iter().find(|hook| hook.name.value != b"get").map(|hook| (hook, hook_body(hook)));
-        let writes = set.is_some_and(|(_, body)| body.is_some());
+        let set = hooks.iter().find(|hook| writes(hook)).map(|hook| (hook, hook_body(hook)));
+        let observed = hooks.iter().any(PropertyHook::is_observer);
+        let runs = observed || set.is_some_and(|(_, body)| body.is_some());
 
-        (writes || self.checked.names().uses_field(&property.hook_list)).then_some(Accessors { get, set })
+        (runs || self.checked.names().uses_field(&property.hook_list)).then_some(Accessors { get, set, observed })
     }
 
     fn parameter(&self, parameter: &FunctionLikeParameter<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
@@ -3983,8 +3992,27 @@ impl<'program> Front<'program, '_> {
                 ))]
             }
         };
-        let name = [owner, b"::", method.name].concat();
+        let name = [owner, b"::", method.name, method.suffix].concat();
+        if method.watched {
+            let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
+            let watcher = self.accessor(tables, instance, &will_setter(method.name));
+            let (Some((watcher, ..)), Some((value, _))) = (watcher, body.read(b"value")) else {
+                return self.refuse(&method.name_span, "This `willSet`");
+            };
+            let condition = mir::Expression::Field(Box::new(object.clone()), class, index);
+            let then = vec![mir::Statement::Evaluate(watcher.call(vec![object, value]))];
+            shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+        }
         shared.extend(statements);
+        if let Some(observer) = method.observer {
+            let (object, class, index, _) = self.field_of_this(&body, BUILT, &method.name_span)?;
+            let then = match observer {
+                PropertyHookConcreteBody::Expression(observer) => vec![self.effect(&mut body, observer.expression)?],
+                PropertyHookConcreteBody::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
+            };
+            let condition = mir::Expression::Field(Box::new(object), class, index);
+            shared.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+        }
 
         let locals = body.locals;
 
@@ -5478,10 +5506,11 @@ impl<'program> Front<'program, '_> {
                     None => return self.refuse(expression, "A call that leaves arguments out"),
                 };
                 let new = mir::Expression::New(class, constructor.id, values);
-                match &instantiation.initializer {
+                let made = match &instantiation.initializer {
                     Some(initializer) => self.initialize(body, expression, new, initializer.values.iter())?,
                     None => new,
-                }
+                };
+                self.set_built(body, expression, made, true)
             }
             Expression::With(with) => {
                 let class = self.class_of(body, with.object).and_then(|instance| self.info(body.tables, &instance));
@@ -5489,7 +5518,10 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A `with` of other than a class or a struct of the program");
                 };
                 let copy = mir::Expression::Copy(class.id, Box::new(self.expression(body, with.object)?));
-                self.initialize(body, expression, copy, with.initializer.values.iter())?
+                // A copy is a new object being built.
+                let copy = self.set_built(body, expression, copy, false);
+                let made = self.initialize(body, expression, copy, with.initializer.values.iter())?;
+                self.set_built(body, expression, made, true)
             }
             Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::NullCoalesce(_)) => {
                 self.coalesce(body, expression, binary.lhs, binary.rhs)?
@@ -6233,6 +6265,30 @@ impl<'program> Front<'program, '_> {
             .fold(mir::Expression::Local(held), |then, write| mir::Expression::Then(Box::new(write), Box::new(then)));
 
         Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(object))), Box::new(written)))
+    }
+
+    /// `object`, marked as built or not, when its class has a `willSet` or a `didSet`.
+    fn set_built(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: mir::Expression,
+        built: bool,
+    ) -> mir::Expression {
+        let class = self.class_of(body, expression).and_then(|instance| self.info(body.tables, &instance));
+        let Some((class, index)) = class.and_then(|class| Some((class.id, class.fields.get(BUILT)?.0))) else {
+            return object;
+        };
+        let held = body.temporary(Type::Object);
+        let marked = mir::Expression::SetField(
+            Box::new(mir::Expression::Local(held)),
+            class,
+            index,
+            Box::new(mir::Expression::Bool(built)),
+        );
+        let marked = mir::Expression::Then(Box::new(marked), Box::new(mir::Expression::Local(held)));
+
+        mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(object))), Box::new(marked))
     }
 
     /// The `set` method of the property `name` of the objects of `instance`, and the type it takes.
@@ -7946,16 +8002,20 @@ struct Runs<'program> {
     assigned: Option<u32>,
     /// In a property's accessor, whether the property's `get` has a body, which names its field.
     field: Option<bool>,
-    /// Whether it is a property's `set`, which [`setter`] names.
-    sets: bool,
+    /// What follows `name` in the name of the method it runs as: [`SETS`], [`WILL_SETS`] or nothing.
+    suffix: &'static [u8],
     /// Where its name is written.
     name_span: Span,
+    /// Whether a `set` has a `willSet` to call before it, once the object is built.
+    watched: bool,
+    /// The `didSet` that runs after a `set`, once the object is built.
+    observer: Option<&'program PropertyHookConcreteBody<'program>>,
 }
 
 impl Runs<'_> {
     /// Whether `name` is the method it runs as.
     fn is_named(&self, name: &[u8]) -> bool {
-        if self.sets { setter(self.name) == name } else { self.name == name }
+        name.strip_suffix(self.suffix) == Some(self.name)
     }
 }
 
@@ -7977,6 +8037,13 @@ struct Accessors<'program> {
     get: Option<&'program PropertyHookConcreteBody<'program>>,
     /// The `set` or `init`, and its body, or none for one that only writes the field.
     set: Option<(&'program PropertyHook<'program>, Option<&'program PropertyHookConcreteBody<'program>>)>,
+    /// Whether it has a `willSet` or a `didSet`.
+    observed: bool,
+}
+
+/// Whether the hook writes its property: a `set` or an `init`.
+fn writes(hook: &PropertyHook<'_>) -> bool {
+    matches!(hook.name.value, b"set" | b"init")
 }
 
 fn hook_body<'program>(hook: &'program PropertyHook<'program>) -> Option<&'program PropertyHookConcreteBody<'program>> {
@@ -7994,7 +8061,12 @@ fn storage(name: &[u8], gets: bool) -> Vec<u8> {
 
 /// The method a write of the property `name` calls.
 fn setter(name: &[u8]) -> Vec<u8> {
-    [name, b"#set"].concat()
+    [name, SETS].concat()
+}
+
+/// The method the `willSet` of the property `name` runs as, so its `return` ends it and the write still runs.
+fn will_setter(name: &[u8]) -> Vec<u8> {
+    [name, WILL_SETS].concat()
 }
 
 fn redispatches(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
@@ -8003,9 +8075,10 @@ fn redispatches(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
         .any(|modifier| matches!(modifier, Modifier::Virtual(_) | Modifier::Abstract(_) | Modifier::Override(_)))
 }
 
-fn declared_setter(name: &[u8], kind: Written) -> DeclaredMethod {
+/// A method a write runs, which takes the value it writes.
+fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
     DeclaredMethod {
-        name: setter(name),
+        name,
         type_parameters: Vec::new(),
         parameters: vec![kind],
         returns: None,
@@ -8148,8 +8221,10 @@ fn runs_of<'program>(
                         body: Code::Body(&method.body),
                         assigned: None,
                         field: None,
-                        sets: false,
+                        suffix: b"",
+                        watched: false,
                         name_span: method.name.span,
+                        observer: None,
                     })
                 })
                 .collect(),
@@ -8161,8 +8236,10 @@ fn runs_of<'program>(
                     body: Code::Body(&accessor.body),
                     assigned,
                     field: None,
-                    sets: false,
+                    suffix: b"",
+                    watched: false,
                     name_span: accessor.name.span,
+                    observer: None,
                 };
                 let get = indexer.get().map(|get| runs(GET, get, None));
                 let set = indexer.set().map(|set| runs(SET, set, Some(set.name.span.start.offset)));
@@ -8185,8 +8262,10 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             body: Code::Body(&method.body),
             assigned: None,
             field: None,
-            sets: false,
+            suffix: b"",
+            watched: false,
             name_span: method.name.span,
+            observer: None,
         }),
         ClassLikeMember::Operator(operator) => Some(Runs {
             name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
@@ -8195,8 +8274,10 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             body: Code::Body(&operator.body),
             assigned: None,
             field: None,
-            sets: false,
+            suffix: b"",
+            watched: false,
             name_span: operator.span(),
+            observer: None,
         }),
         ClassLikeMember::Property(Property::Computed(property)) => Some(Runs {
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
@@ -8205,8 +8286,10 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             body: Code::Value(property.body.expression),
             assigned: None,
             field: None,
-            sets: false,
+            suffix: b"",
+            watched: false,
             name_span: property.variable.span,
+            observer: None,
         }),
         _ => None,
     }
@@ -8216,16 +8299,24 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
 fn accessor_runs<'program>(property: &'program HookedProperty<'program>) -> Vec<Runs<'program>> {
     let variable = property.item.variable();
     let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
-    let gets = property.hook_list.hooks.iter().any(|hook| hook.name.value == b"get" && hook_body(hook).is_some());
+    let hooks = &property.hook_list.hooks;
+    let gets = hooks.iter().any(|hook| hook.name.value == b"get" && hook_body(hook).is_some());
+    let will = hooks.iter().any(|hook| hook.name.value == b"willSet");
+    let did = hooks.iter().find(|hook| hook.name.value == b"didSet").and_then(hook_body);
 
-    property
-        .hook_list
-        .hooks
+    hooks
         .iter()
+        .filter(|hook| hook.name.value != b"didSet")
         .filter_map(|hook| {
-            let sets = hook.name.value != b"get";
+            let sets = writes(hook);
+            let suffix = match hook.name.value {
+                b"get" => b"".as_slice(),
+                b"willSet" => WILL_SETS,
+                _ => SETS,
+            };
+            let takes = !suffix.is_empty();
             let body = match hook_body(hook) {
-                Some(PropertyHookConcreteBody::Expression(body)) if sets => Code::Effect(body.expression),
+                Some(PropertyHookConcreteBody::Expression(body)) if takes => Code::Effect(body.expression),
                 Some(PropertyHookConcreteBody::Expression(body)) => Code::Value(body.expression),
                 Some(PropertyHookConcreteBody::Block(block)) => Code::Block(block),
                 None if sets => Code::Store,
@@ -8237,10 +8328,12 @@ fn accessor_runs<'program>(property: &'program HookedProperty<'program>) -> Vec<
                 receiver: None,
                 parameters: None,
                 body,
-                assigned: sets.then_some(hook.name.span.start.offset),
+                assigned: takes.then_some(hook.name.span.start.offset),
                 field: Some(gets),
-                sets,
+                suffix,
                 name_span: hook.name.span,
+                watched: sets && will,
+                observer: did.filter(|_| sets),
             })
         })
         .collect()
