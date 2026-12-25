@@ -2065,6 +2065,61 @@ try { random_bytes(0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\";
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_asks_about_its_classes_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Base {
+    public $a = 1;
+    protected $b = 2;
+    private $c = 3;
+    public function vars() { return array_keys(get_object_vars($this)); }
+    public static function who() { return get_called_class(); }
+    private function hidden() {}
+    public function open() {}
+    public function check() { return [is_callable([$this, 'hidden']), get_parent_class($this)]; }
+}
+class Child extends Base {}
+$c = new Child();
+var_export($c->vars()); echo \"\\n\";
+var_export(array_keys(get_object_vars($c))); echo \"\\n\";
+echo Base::who(), ';', get_parent_class($c), ';', get_parent_class('child'), ';';
+var_export([get_parent_class(new Base()), method_exists($c, 'HIDDEN'), method_exists('Base', 'open'), method_exists('Nope', 'x'), method_exists($c, 'nope')]); echo \"\\n\";
+var_export([is_callable('strlen'), is_callable('nope'), is_callable([$c, 'open']), is_callable([$c, 'hidden']), is_callable('Base::who'), is_callable('Base::open'), is_callable([$c, 'nope']), is_callable(1)]); echo \"\\n\";
+var_export($c->check()); echo \"\\n\";
+echo get_called_class(), \"\\n\";
+try { get_parent_class('Nope'); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+ob_start(); echo 'gone'; ob_clean(); echo 'kept'; ob_flush(); echo 'last'; $held = ob_get_flush(); echo ';', $held, \"\\n\";
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "array (\n  0 => 'a',\n  1 => 'b',\n  2 => 'c',\n)\narray (\n  0 => 'a',\n)\nBase;Base;Base;array (\n  0 => false,\n  1 => true,\n  2 => true,\n  3 => false,\n  4 => false,\n)\narray (\n  0 => true,\n  1 => false,\n  2 => true,\n  3 => false,\n  4 => true,\n  5 => false,\n  6 => false,\n  7 => false,\n)\narray (\n  0 => true,\n  1 => 'Base',\n)\nMade\nget_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, string given\nkeptlast;last\n0\n"
+    );
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]

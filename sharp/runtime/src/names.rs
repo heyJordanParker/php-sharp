@@ -831,6 +831,54 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
     written.unwrap_or(key).clone()
 }
 
+/// Whether the class has the method, whoever may call it.
+#[must_use]
+pub fn has_method(class: &[u8], method: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(class)).is_some_and(|held| held.methods.contains_key(&folded(method)))
+}
+
+/// Whether `call_value` of it would call something where the running call is made, as PHP's `is_callable` asks.
+#[must_use]
+pub fn is_callable(value: &Mixed) -> bool {
+    caller(|from, called| {
+        let reached = |class: &[u8], method: &[u8], on_object: bool| {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let key = names.named(class);
+            let magic: &[u8] = if on_object { b"__call" } else { b"__callstatic" };
+            // With no object, a method that takes one is not called.
+            let takes_object =
+                |held: &Class| held.methods.get(&folded(method)).is_some_and(|held| held.instance) && !on_object;
+            if names.classes.get(&key).is_some_and(takes_object) {
+                return false;
+            }
+
+            !matches!(names.method(&key, method, from, magic), Found::Refused(_))
+        };
+        let of_class = |class: &[u8], method: &[u8]| reached(&scope(class, from, called), method, false);
+        match value {
+            Mixed::Object(_) => reached(&class_of(value, b""), b"__invoke", true),
+            Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+                Some(at) => of_class(&name[..at], &name[at + 2..]),
+                None => has_function(name),
+            },
+            Mixed::Array(pair) if pair.len() == 2 => {
+                let (Some(holder), Some(Mixed::String(method))) = (pair.get(&Key::Word(0)), pair.get(&Key::Word(1)))
+                else {
+                    return false;
+                };
+                match &holder {
+                    Mixed::Object(_) => reached(&class_of(&holder, b""), &method, true),
+                    Mixed::String(class) => of_class(class, &method),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    })
+}
+
 /// The class the class of the name extends, or nothing.
 #[must_use]
 pub fn parent_of(class: &[u8]) -> Vec<u8> {
