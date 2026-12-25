@@ -365,21 +365,20 @@ pub fn analyze(root: &Path) -> Output {
     .unwrap()
 }
 
-/// A cache folder whose `mago` is a file, so Mago cannot install Lean into it.
-pub fn unwritable_cache() -> PathBuf {
+/// A cache folder whose `mago` is a file, so Mago cannot unpack the law checker into it.
+fn unwritable_cache() -> PathBuf {
     let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unwritable-cache");
     write(&cache, "mago", "");
     cache
 }
 
-/// `sharp build` with no elan folder, no other program on the `PATH`, and a cache folder Mago cannot install Lean into.
+/// `sharp build` with no program on the `PATH` and a cache folder Mago cannot unpack the law checker into.
 pub fn compile_without_lean(root: &Path) -> Output {
     let empty = tempfile::tempdir().unwrap();
     process::output(
         command(root, "never")
             .env("MAGO_REPORTING_FORMAT", "emacs")
             .env("PATH", empty.path())
-            .env("ELAN_HOME", empty.path())
             .env("XDG_CACHE_HOME", unwritable_cache()),
     )
     .unwrap()

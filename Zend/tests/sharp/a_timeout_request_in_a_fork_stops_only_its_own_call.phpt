@@ -10,6 +10,7 @@ function slow(): Generator
     } finally {
         yield "sleep\n10";
         echo "slow cleaned up\n";
+        $GLOBALS['cleaned'] = true;
     }
 }
 
@@ -20,7 +21,9 @@ function limited(): Generator
 
 function quick(): Generator
 {
-    yield "sleep\n80";
+    for ($slept = 0; $slept < 5000 && empty($GLOBALS['cleaned']); $slept++) {
+        yield "sleep\n1";
+    }
     echo "quick ended\n";
 
     return 'quick';
@@ -28,7 +31,7 @@ function quick(): Generator
 
 function main(): Generator
 {
-    return yield [1, 0, [limited(), quick()]];
+    return yield [1, 0, [quick(), limited()]];
 }
 
 echo json_encode(Sharp\Internal\drive(main())), "\n";
@@ -36,4 +39,4 @@ echo json_encode(Sharp\Internal\drive(main())), "\n";
 --EXPECT--
 slow cleaned up
 quick ended
-[[false,null],"quick"]
+["quick",[false,null]]

@@ -434,3 +434,29 @@ fn a_class_and_its_constructor_are_one_answer() {
     assert!(shown.starts_with("app/Shop/Basket.sharp:3\npublic class Basket\n"), "{}", printed(&output));
     assert!(shown.contains("    public Basket(int size)\n"), "{}", printed(&output));
 }
+
+/// A view's declarations and uses stand at their lines in the view's own text, though the parser reads the class it
+/// compiles to.
+#[test]
+fn a_view_prints_its_file_its_members_and_its_uses_at_their_lines_in_the_view() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Card.sharphtml",
+        "<h1>@this.title</h1>\n\n@code {\n    [Parameter] public string title { get; init; }\n}\n",
+    );
+    write(project.path(), "app/Shop/Board.sharphtml", "<div>\n    <Card title=@(\"Sale\") />\n</div>\n");
+
+    let class = show(project.path(), "Card");
+    let property = show(project.path(), "Card.title");
+
+    let class_shown = String::from_utf8_lossy(&class.stdout).into_owned();
+    let property_shown = String::from_utf8_lossy(&property.stdout).into_owned();
+    assert!(class.status.success(), "{}", String::from_utf8_lossy(&class.stderr));
+    assert!(property.status.success(), "{}", String::from_utf8_lossy(&property.stderr));
+    assert!(class_shown.starts_with("app/Shop/Card.sharphtml:1\n"), "{class_shown}");
+    assert!(class_shown.contains("string title"), "{class_shown}");
+    assert!(class_shown.contains("app/Shop/Board.sharphtml:2"), "{class_shown}");
+    assert!(property_shown.starts_with("app/Shop/Card.sharphtml:4\n"), "{property_shown}");
+    assert!(property_shown.contains("app/Shop/Card.sharphtml:1"), "{property_shown}");
+}

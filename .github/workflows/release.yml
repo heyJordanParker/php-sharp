@@ -279,7 +279,7 @@ jobs:
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
 
-      # sharp's cache folder, where the law checker builds its Lean library, in the checkout's build folder, as
+      # sharp's cache folder, where sharp unpacks the law checker, in the checkout's build folder, as
       # sharp/docker/run puts it on Linux, so no job reads a build an earlier job left in the runner's home.
       - name: Keep mago's cache folder in the checkout
         if: runner.os == 'macOS'

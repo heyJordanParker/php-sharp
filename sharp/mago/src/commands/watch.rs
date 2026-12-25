@@ -1,16 +1,13 @@
 //! `sharp watch` follows `dotnet watch`: it builds and starts the app as `sharp run` does, and on each change to what
 //! the build read, or under `public/`, it builds again, stops the app and starts it again.
 
-use std::process::Child;
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
 
 use clap::Parser;
 
-use mago_database::process;
+use mago_extension_api::ForegroundProcess;
 
 use crate::commands::changes::Changes;
-use crate::commands::changes::RUNNING;
 use crate::commands::run::App;
 use crate::config::Configuration;
 use crate::error::Error;
@@ -41,16 +38,13 @@ impl WatchCommand {
             }
         };
         let mut changes = Changes::of(&configuration, &["public"])?;
-        let mut running: Option<Child> = None;
+        let mut running: Option<ForegroundProcess> = None;
         loop {
             if changes.build()? {
-                stop(&mut running);
-                running = match process::spawn(&mut app.command()) {
-                    Ok(child) => {
-                        RUNNING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
-
-                        Some(child)
-                    }
+                // Dropping the last app stops it, so the next one can listen where it did.
+                drop(running.take());
+                running = match ForegroundProcess::spawn(&mut app.command()) {
+                    Ok(app) => Some(app),
                     Err(error) => {
                         eprintln!("error: sharp can't start the app: {error}.");
 
@@ -64,14 +58,5 @@ impl WatchCommand {
             let changed = changes.wait()?;
             tracing::info!("{} changed.", changed.display());
         }
-    }
-}
-
-/// Stops the app `running` holds, if any.
-fn stop(running: &mut Option<Child>) {
-    if let Some(mut child) = running.take() {
-        RUNNING.store(0, Ordering::SeqCst);
-        let _ = child.kill();
-        let _ = child.wait();
     }
 }

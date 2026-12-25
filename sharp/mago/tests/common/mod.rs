@@ -30,7 +30,8 @@ use mago_extension_api::WorkerRequestHandler;
 pub const NO_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A `sharp build --watch` that a test reads the log of as the watch writes it, so the test waits for the watch's own
-/// events, each wait ending at the watch's deadline. Dropping it kills the watch.
+/// events, each wait ending at the watch's deadline. Dropping it stops the watch with SIGTERM, which the watch ends the
+/// processes it started on, as a kill would not let it.
 pub struct Watch {
     child: Child,
     log: Arc<(Mutex<Log>, Condvar)>,
@@ -90,20 +91,34 @@ impl Watch {
         self.child.try_wait().unwrap().is_none()
     }
 
-    /// Kills the watch and returns what it logged.
+    /// Stops the watch and returns what it logged.
     pub fn stop(mut self) -> String {
-        self.child.kill().unwrap();
-        self.child.wait().unwrap();
+        self.terminate().unwrap();
 
         self.log()
+    }
+
+    /// Sends the watch SIGTERM, or kills it where there is none, and waits for it.
+    fn terminate(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            let id = libc::pid_t::try_from(self.child.id()).map_err(std::io::Error::other)?;
+            // SAFETY: `kill` only sends a signal, to a child that is not waited for yet, so its id still names it.
+            if unsafe { libc::kill(id, libc::SIGTERM) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        #[cfg(not(unix))]
+        self.child.kill()?;
+
+        self.child.wait().map(drop)
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
         if self.child.try_wait().is_ok_and(|status| status.is_none()) {
-            self.child.kill().ok();
-            self.child.wait().ok();
+            self.terminate().ok();
         }
     }
 }

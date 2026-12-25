@@ -538,3 +538,149 @@ fn a_use_from_plain_php_outside_the_class_map_counts() {
 
     assert!(output.status.success(), "build: {written}");
 }
+
+#[cfg(unix)]
+mod stops {
+    use std::process::Child;
+    use std::process::ExitStatus;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use mago_database::clock::WATCH_DEADLINE;
+    use mago_database::clock::poll_until;
+
+    use super::*;
+    use crate::common;
+    use crate::common::compiling::CopiedInstall;
+    use crate::common::compiling::linked_install;
+    use crate::common::compiling::write;
+
+    /// How long after `sharp` is stopped every process it started has ended.
+    const ENDED_WITHIN: Duration = Duration::from_secs(2);
+
+    /// A `sharp` installed as a release's archive lays it out, whose engine host is a script that runs `steps`, which
+    /// write the id of each process to stop to `$processes`, and a project for it to run.
+    struct Stopped {
+        install: CopiedInstall,
+        project: tempfile::TempDir,
+    }
+
+    impl Stopped {
+        fn new(steps: &str) -> Self {
+            let install = linked_install();
+            let libexec = install.sharp.parent().unwrap().with_file_name("libexec").join("sharp");
+            let project = tempfile::tempdir().unwrap();
+            let processes = project.path().join("processes");
+            common::script(&libexec.join("php-http"), &format!("processes='{}'\n{steps}\n", processes.display()));
+            std::fs::write(libexec.join("composer.phar"), "").unwrap();
+            let root = project.path();
+            write(root, "sharp.toml", "[workspace]\nname = \"app/tested\"\nnamespace = \"App\"\n");
+            write(
+                root,
+                "app/Web.sharp",
+                "namespace App;\n\nimport Sharp.Net.HttpContext;\n\npublic class Web\n{\n    public void main(HttpContext context)\n    {\n        context.response.write(\"ok\");\n    }\n}\n",
+            );
+            write(
+                root,
+                "tests/LoopTests.sharp",
+                "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class LoopTests\n{\n    [Test]\n    public void loops()\n    {\n        int n = 1;\n        while (n > 0) {\n            n = n % 7 + 1;\n        }\n        Expect.that(n == 0);\n    }\n}\n",
+            );
+
+            Self { install, project }
+        }
+
+        /// Starts `sharp <command>` in the project, and waits until its engine host recorded `count` processes.
+        fn start(&self, command: &str, count: usize) -> Running {
+            let processes = self.project.path().join("processes");
+            std::fs::write(&processes, "").unwrap();
+            let printed = self.project.path().join("printed");
+            let log = std::fs::File::create(&printed).unwrap();
+            let sharp = process::spawn(
+                Command::new(&self.install.sharp)
+                    .args(["--no-version-check", "--colors", "never", command])
+                    .current_dir(self.project.path())
+                    .stdin(Stdio::null())
+                    .stdout(log.try_clone().unwrap())
+                    .stderr(log),
+            )
+            .unwrap();
+            let mut running = Running { sharp, processes: Vec::new() };
+            let recorded = poll_until(WATCH_DEADLINE, || {
+                let written = std::fs::read_to_string(&processes).unwrap();
+                running.processes = written.split_whitespace().map(|id| id.parse().unwrap()).collect();
+
+                written.ends_with('\n') && running.processes.len() == count
+            });
+            assert!(recorded, "sharp {command}: {}", std::fs::read_to_string(&printed).unwrap());
+
+            running
+        }
+    }
+
+    /// A running `sharp` and the processes it started, all of which dropping it kills, so a failed test leaves none.
+    struct Running {
+        sharp: Child,
+        processes: Vec<libc::pid_t>,
+    }
+
+    impl Running {
+        /// Sends `signal` to `sharp` alone, and returns how it ended.
+        fn stop(&mut self, signal: libc::c_int) -> ExitStatus {
+            let id = libc::pid_t::try_from(self.sharp.id()).unwrap();
+            // SAFETY: `kill` only sends a signal, to a child this test has not waited for.
+            assert_eq!(unsafe { libc::kill(id, signal) }, 0);
+            assert!(poll_until(ENDED_WITHIN, || self.sharp.try_wait().unwrap().is_some()), "sharp ran on");
+
+            self.sharp.wait().unwrap()
+        }
+
+        fn ended(&self) -> bool {
+            // SAFETY: signal 0 only asks whether the process is there.
+            poll_until(ENDED_WITHIN, || self.processes.iter().all(|&id| unsafe { libc::kill(id, 0) } != 0))
+        }
+    }
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            for &id in &self.processes {
+                // SAFETY: `kill` only sends a signal, to a process this test started.
+                unsafe { libc::kill(id, libc::SIGKILL) };
+            }
+            self.sharp.kill().ok();
+            self.sharp.wait().ok();
+        }
+    }
+
+    #[test]
+    fn a_stopped_watch_leaves_no_server() {
+        let stopped = Stopped::new("echo $$ >> \"$processes\"\nexec sleep 1000");
+
+        for (signal, code) in [(libc::SIGHUP, None), (libc::SIGINT, Some(0)), (libc::SIGTERM, Some(0))] {
+            let mut running = stopped.start("watch", 1);
+            // The server stays in `sharp`'s process group, so it reads what the developer types.
+            // SAFETY: `getpgid` only reads the group of a process.
+            let groups = [running.processes[0], libc::pid_t::try_from(running.sharp.id()).unwrap()]
+                .map(|id| unsafe { libc::getpgid(id) });
+            assert_eq!(groups[0], groups[1]);
+
+            let status = running.stop(signal);
+
+            assert!(running.ended(), "the server ran on after signal {signal}");
+            assert_eq!(status.code(), code, "signal {signal}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_test_run_leaves_no_process() {
+        // A test that never ends, which started a program of its own.
+        let stopped = Stopped::new("sleep 1000 &\necho $$ $! >> \"$processes\"\nwait");
+
+        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
+            let mut running = stopped.start("test", 2);
+
+            running.stop(signal);
+
+            assert!(running.ended(), "a test process ran on after signal {signal}");
+        }
+    }
+}

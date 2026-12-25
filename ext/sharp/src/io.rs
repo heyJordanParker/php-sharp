@@ -683,7 +683,7 @@ async fn export_batch(
             Err(error) => break ExportFailure::Error(error.clone()),
         };
         let mut payload = format!(
-            "POST\n{}\n{}\nContent-Type: application/x-protobuf\n{}\n",
+            "POST\n{}\n{}\n\n\n\nContent-Type: application/x-protobuf\n{}\n",
             export.endpoint,
             left.as_millis().max(1),
             export.headers

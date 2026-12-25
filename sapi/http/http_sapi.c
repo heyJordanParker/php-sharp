@@ -9,6 +9,7 @@
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_ini.h>
 #include <Zend/zend_smart_str.h>
+#include <Zend/zend_system_id.h>
 #include <ext/json/php_json.h>
 #include <ext/standard/basic_functions.h>
 #include <ext/standard/head.h>
@@ -287,9 +288,41 @@ static const zend_function_entry http_functions[] = {
             ZEND_NS_FE("Sharp\\Internal", rateLimit, arginfo_rateLimit)
                 ZEND_NS_FE("Sharp\\Internal", rateLimitReset, arginfo_rateLimitReset) ZEND_FE_END};
 
+/* A user opcode handler on each ZEND_FETCH_* opcode: a fetch of an auto global by its name builds it first while it is
+ * armed, as zend_is_auto_global does when it compiles code that names it, since code compiled once runs every
+ * request. */
+static int fetch_auto_global(zend_execute_data *execute_data) {
+  const zend_op *opline = EX(opline);
+  if ((opline->extended_value & ZEND_FETCH_TYPE_MASK) == ZEND_FETCH_GLOBAL && opline->op1_type == IS_CONST) {
+    zend_auto_global *auto_global = zend_hash_find_ptr(CG(auto_globals), Z_STR_P(RT_CONSTANT(opline, opline->op1)));
+    if (auto_global != NULL && auto_global->armed) {
+      auto_global->armed = auto_global->auto_global_callback(auto_global->name);
+    }
+  }
+  return ZEND_USER_OPCODE_DISPATCH;
+}
+
+/* opcache saves a script with the handler its opcodes have, so `run` and the server, which share a file cache folder, both
+ * put the fetch handler on. It goes on after the engine started, since opcache turns its JIT off when it starts with a user
+ * opcode handler in place. The entropy names the folder, so one whose scripts were saved without the handler is not read. */
+static PHP_MINIT_FUNCTION(http) {
+  (void)type;
+  (void)module_number;
+  return zend_add_system_entropy("php-http", "fetch_auto_global", ZEND_STRL("fetch_auto_global"));
+}
+
+/* After php_embed_init and before the first script runs, in `run` as in the server: the fetch handler on every opcode that
+ * reads or writes a variable by name. */
+void http_fetch_init(void) {
+  const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
+  for (size_t i = 0; i < sizeof(fetches); i++) {
+    zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
+  }
+}
+
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
 static zend_module_entry http_module = {
-    STANDARD_MODULE_HEADER, "php-http", http_functions, NULL, NULL, NULL, NULL, NULL, PHP_VERSION,
+    STANDARD_MODULE_HEADER, "php-http", http_functions, PHP_MINIT(http), NULL, NULL, NULL, NULL, PHP_VERSION,
     STANDARD_MODULE_PROPERTIES};
 
 /* The extensions the build's extensions.json lists, which http_extensions sets before the engine starts. */
@@ -608,20 +641,6 @@ static void reset_super_globals(void) {
     }
   }
   ZEND_HASH_FOREACH_END();
-}
-
-/* A user opcode handler on each ZEND_FETCH_* opcode: a fetch of an auto global by its name builds it first while it is
- * armed, as zend_is_auto_global does when it compiles code that names it, since code compiled once runs every
- * request. */
-static int fetch_auto_global(zend_execute_data *execute_data) {
-  const zend_op *opline = EX(opline);
-  if ((opline->extended_value & ZEND_FETCH_TYPE_MASK) == ZEND_FETCH_GLOBAL && opline->op1_type == IS_CONST) {
-    zend_auto_global *auto_global = zend_hash_find_ptr(CG(auto_globals), Z_STR_P(RT_CONSTANT(opline, opline->op1)));
-    if (auto_global != NULL && auto_global->armed) {
-      auto_global->armed = auto_global->auto_global_callback(auto_global->name);
-    }
-  }
-  return ZEND_USER_OPCODE_DISPATCH;
 }
 
 /* frankenphp_reset_url_scanner */
@@ -1307,14 +1326,9 @@ static size_t memory_budget(void) {
 
 /* After php_embed_init and before the first worker starts: the process's memory budget, `heap_hard_limit` bytes, [server]'s
  * heap-hard-limit, or memory_budget's share when it is 0, which takes the place of memory_limit, so a request past it ends
- * alone and no heap's hard limit ends the process; the fetch handler on every opcode that reads or writes a variable by
- * name; and the name a trace gives the front controller's frame. */
+ * alone and no heap's hard limit ends the process; and the name a trace gives the front controller's frame. */
 void http_engine_init(size_t heap_hard_limit) {
   zend_mm_set_process_budget(heap_hard_limit ? heap_hard_limit : memory_budget());
-  const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
-  for (size_t i = 0; i < sizeof(fetches); i++) {
-    zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
-  }
   front_controller.function_name = persistent_string("main", 4);
   exception_reporter.function_name = persistent_string("report_exception", 16);
 }

@@ -40,7 +40,7 @@ pub(crate) struct Theorem<'theorem> {
 }
 
 /// What the runner gave for one judged theorem: its judgment, how long it took to elaborate and judge it, and the
-/// thousands of heartbeats Lean counted elaborating it, which are the same on every run of the same request.
+/// thousands of heartbeats Lean counted elaborating it, which move by a few thousand between runs of the same request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Judged {
     pub(crate) judgment: Judgment,
@@ -188,20 +188,23 @@ fn progress(stderr: &[u8], check: usize) -> Option<String> {
     module.map(str::to_owned)
 }
 
-/// The error of a runner that failed, or that Mago stopped in a check's theorems or before its progress began. The
-/// debug log holds its standard error.
+/// The error of a runner that failed, or that Mago stopped in a check's theorems or before its progress began. A runner
+/// that failed gives its own error, the lines of its standard error that aren't progress. The debug log holds all of
+/// its standard error.
 fn failure(output: &Output, waited: bool) -> io::Error {
-    tracing::debug!(
-        "The law checker's runner exited with {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    tracing::debug!("The law checker's runner exited with {}: {}", output.status, stderr.trim());
+    let said: Vec<&str> =
+        stderr.lines().filter(|line| !line.starts_with("module ") && !line.starts_with("theorems ")).collect();
+    let said = said.join("\n");
     let failure = if waited {
         format!("did not finish within {} seconds", library::deadline().as_secs())
     } else if library::stopped(output.status) {
         format!("ran past {} processor seconds, the limit Mago runs under", library::processor_seconds())
-    } else {
+    } else if said.trim().is_empty() {
         format!("failed with {}", output.status)
+    } else {
+        return io::Error::other(format!("the law checker failed with {}:\n{}", output.status, said.trim()));
     };
 
     io::Error::other(format!("the law checker {failure}. Run sharp build with MAGO_LOG=debug to see why"))
@@ -211,7 +214,7 @@ fn failure(output: &Output, waited: bool) -> io::Error {
 /// it exited, what it wrote, and whether Mago ended it at `library::deadline()`, which counts from the last thing it
 /// wrote.
 fn run(library: &Path, request: &[u8], threads: usize) -> io::Result<(Output, bool)> {
-    library::output_before_deadline(&mut library::runner_command(library, threads)?, request)
+    library::output_before_deadline(&mut library::runner_command(library, threads), request)
 }
 
 /// A `Check` request: the threads to answer on, the heartbeats of each attempt at a theorem and of its fixed steps in
@@ -409,23 +412,15 @@ fn judgments(reader: &mut PayloadReader<'_>, count: usize) -> Result<Vec<Judged>
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use super::*;
-    use crate::library::Toolchain;
-    use crate::read_ahead;
-
-    /// The variable that names the library a test built to `stopping`, which that test runs.
-    const LIBRARY: &str = "SHARP_LEAN_TEST_LIBRARY";
 
     /// The runtime library, built for these tests in a folder of the system's temporary folder, once per library source
     /// and Lean version as Mago builds it, with the Lean a law runs on.
     fn library() -> io::Result<PathBuf> {
-        let Toolchain::Ready(lake) = library::toolchain(&std::env::vars_os().collect()) else {
-            return Err(io::Error::other("no Lean is installed for the law checker, and Mago could not install one"));
-        };
-
-        library::build_in(&std::env::temp_dir().join("mago-sharp-lean-tests"), &lake, &library::CHECKER)
+        library::build_in(&std::env::temp_dir().join("mago-sharp-lean-tests"), &library::CHECKER)
     }
 
     /// The threads, the heartbeats of each theorem and the heartbeats of its fixed steps, in thousands, the tests'
@@ -456,14 +451,26 @@ mod tests {
         Check { modules: modules.iter().map(|module| (*module).to_owned()).collect(), theorems: Vec::new() }
     }
 
+    /// The library's memory records nothing of the folder it was saved in, so a copy of the checker proves a law from
+    /// any folder.
     #[test]
-    fn every_file_read_ahead_is_in_the_library_or_in_its_lean() -> io::Result<()> {
+    fn a_checker_copied_to_another_folder_proves_a_law_from_it() -> io::Result<()> {
         let library = library()?;
+        let moved = tempfile::tempdir()?;
+        for file in [library::runner(&library), library::runner(&library).with_file_name("library.image")] {
+            let copy = moved.path().join(file.strip_prefix(&library).map_err(io::Error::other)?);
+            if let Some(folder) = copy.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::copy(&file, copy)?;
+        }
+        let text = "theorem honest.proof : \u{2200} n : Nat, n + 0 = n := by simp";
+        let theorem = Theorem { statement: "honest", text, steps: None, judged: true, search: None };
+        let checking = Check { modules: vec!["Sharp.Lean.Law".to_owned()], theorems: vec![theorem] };
 
-        let files = read_ahead::files(&library, &library::sysroot(&library)?);
+        let answers = check(moved.path(), &[], &[checking], THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut Vec::new())?;
 
-        assert!(files.len() > 1_000, "{} files", files.len());
-        assert_eq!(files.iter().filter(|file| !file.is_file()).collect::<Vec<_>>(), Vec::<&PathBuf>::new());
+        assert_eq!(untimed(&answers), [Some(vec![Judgment::Proved])]);
 
         Ok(())
     }
@@ -601,48 +608,39 @@ mod tests {
         Ok(())
     }
 
-    /// The real runner, under a processor-time limit of a few seconds, answers its checks on several threads: it proves
-    /// the laws of two checks while a third runs forever in its module, so Mago stops it. The checks it answered keep
-    /// their answers, and the next runner answers the rest on one thread, stops in that module again, and refuses its
-    /// check through it, which joins the stopped modules. The test runs `stopping` in a process of its own, since the
-    /// limit is the one Mago runs under.
+    /// A runner that failed says why in the error itself, with no line of its progress.
+    #[cfg(unix)]
+    #[test]
+    fn the_error_of_a_failed_runner_holds_what_it_said_and_none_of_its_progress() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let output = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"module 0 Code.App\ntheorems 0\nuncaught exception: no such file\n".to_vec(),
+        };
+
+        assert_eq!(
+            failure(&output, false).to_string(),
+            "the law checker failed with exit status: 1:\nuncaught exception: no such file"
+        );
+    }
+
+    /// The real runner answers its checks on several threads: it proves the laws of two checks while a third ends it in
+    /// its module, with the exit status of a process its processor-time limit stopped, 128 and `SIGXCPU`. The checks it
+    /// answered keep their answers, and the next runner answers the rest on one thread, stops in that module again, and
+    /// refuses its check through it, which joins the stopped modules. The module ends the runner itself, so no time, on
+    /// the wall or the processor, orders the checks.
     #[cfg(unix)]
     #[test]
     fn a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it() -> io::Result<()>
     {
-        use std::os::unix::process::CommandExt;
-
         let library = library()?;
-        let mut stopping = std::process::Command::new(std::env::current_exe()?);
-        stopping.args(["--exact", "runner::tests::stopping", "--ignored", "--test-threads=1"]).env(LIBRARY, &library);
-        // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
-        unsafe { stopping.pre_exec(|| library::limit_processor_time(4)) };
-
-        let output = mago_database::process::output(&mut stopping)?;
-
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it runs it under a processor-time limit"]
-    fn stopping() -> io::Result<()> {
-        let library = PathBuf::from(std::env::var_os(LIBRARY).ok_or_else(|| io::Error::other("no library to use"))?);
         let modules = [
             module("Code.App.Fine", "import Sharp.Lean.Law\n\ndef App.Fine.one : Nat := 1\n"),
             module("Code.App.Also", "import Sharp.Lean.Law\n\ndef App.Also.two : Nat := 2\n"),
-            module(
-                "Code.App.Spin",
-                "import Sharp.Lean.Law\n\npartial def App.Spin.spin (n : Nat) : Nat := App.Spin.spin (n + 1)\n\n#eval App.Spin.spin 0\n",
-            ),
+            module("Code.App.Stop", "import Sharp.Lean.Law\n\n#eval (IO.Process.exit 152 : IO Unit)\n"),
         ];
         let proving = |module: &str, statement: &'static str, text: &'static str| Check {
             modules: vec![module.to_owned()],
@@ -650,7 +648,7 @@ mod tests {
         };
         let checks = [
             proving("Code.App.Fine", "App.Fine.isOne", "theorem App.Fine.isOne.proof : App.Fine.one = 1 := rfl"),
-            elaborating(&["Code.App.Spin"]),
+            elaborating(&["Code.App.Stop"]),
             proving("Code.App.Also", "App.Also.isTwo", "theorem App.Also.isTwo.proof : App.Also.two = 2 := rfl"),
         ];
         let mut stopped = Vec::new();
@@ -661,8 +659,8 @@ mod tests {
         let Some(Answer::Refused(module, Refusal::Stopped(stop))) = answers.get(1) else {
             return Err(io::Error::other(format!("the second check was answered {answers:?}")));
         };
-        assert_eq!(module, "Code.App.Spin");
-        assert_eq!(stopped, [("Code.App.Spin".to_owned(), *stop)]);
+        assert_eq!(module, "Code.App.Stop");
+        assert_eq!(stopped, [("Code.App.Stop".to_owned(), *stop)]);
         assert_eq!(untimed(&answers), [Some(vec![Judgment::Proved]), None, Some(vec![Judgment::Proved])]);
 
         Ok(())
