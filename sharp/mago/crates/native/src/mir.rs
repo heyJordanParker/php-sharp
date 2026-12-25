@@ -202,6 +202,8 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
+    /// Where the statement after it is written, which what that statement throws says.
+    Line(Site),
     Set(Local, Expression),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),

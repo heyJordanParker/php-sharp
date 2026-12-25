@@ -86,6 +86,7 @@ struct Writer<'program> {
     scopes: &'program mut Vec<Scope>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
+    lines: Vec<(u32, u32, u32)>,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -109,6 +110,7 @@ fn code(
         scopes,
         locals,
         instructions: Vec::new(),
+        lines: Vec::new(),
         next,
         most: next,
         loops: Vec::new(),
@@ -133,7 +135,16 @@ fn code(
     let generator =
         instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
 
-    Ok(Code { class, instructions, parameters, returns: function.returns, values, words, generator })
+    Ok(Code {
+        class,
+        instructions,
+        lines: writer.lines,
+        parameters,
+        returns: function.returns,
+        values,
+        words,
+        generator,
+    })
 }
 
 /// Whether working the expression out writes a local.
@@ -535,6 +546,10 @@ impl Writer<'_> {
 
     fn statement(&mut self, statement: &Statement) -> Result<(), String> {
         match statement {
+            Statement::Line(site) => {
+                let file = self.text(site.file.as_bytes());
+                self.lines.push((self.instructions.len() as u32, file, site.line));
+            }
             Statement::Set(local, value) => {
                 let to = self.local(*local)?;
                 self.write_to(value, to)?;

@@ -1936,6 +1936,9 @@ impl<'program> Front<'program> {
         statement: &Statement<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
+        if self.script {
+            written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
+        }
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}

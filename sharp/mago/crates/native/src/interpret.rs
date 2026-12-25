@@ -688,6 +688,8 @@ struct Code {
     /// The class whose method this is, or nothing, which decides what its calls by name reach.
     class: Vec<u8>,
     instructions: Vec<Instruction>,
+    /// Where each statement's instructions start, and the file and line it is written at.
+    lines: Vec<(u32, u32, u32)>,
     /// Where each parameter goes, and its type.
     parameters: Vec<(Slot, Type)>,
     returns: Option<Type>,
@@ -832,6 +834,26 @@ impl Drop for Nesting {
     fn drop(&mut self) {
         NESTED.set(NESTED.get() - 1);
     }
+}
+
+/// The exception with the file and line of the statement being run, unless it says where it was made. `after` is the
+/// place of the instruction that follows the one that threw.
+#[cold]
+#[inline(never)]
+fn placed(exception: Mixed, written: &Written, code: &Code, after: usize) -> Mixed {
+    let throwable = names::is_a(&exception, b"Exception") || names::is_a(&exception, b"Error");
+    if !throwable || compiled::int(&names::invoke_method(b"getLine", vec![exception.clone()], b"")) != 0 {
+        return exception;
+    }
+    let starts = code.lines.partition_point(|&(start, ..)| (start as usize) < after);
+    let Some(&(_, file, line)) = starts.checked_sub(1).and_then(|at| code.lines.get(at)) else {
+        return exception;
+    };
+    let Some(file) = written.texts.get(file as usize) else {
+        return exception;
+    };
+
+    names::sited(exception, Mixed::String(file.clone()), Mixed::Int(i64::from(line)))
 }
 
 /// The variables a text holds: the ones its code never names, then each named one that is set.
@@ -980,7 +1002,7 @@ fn turns(
             }
             macro_rules! throw {
                 ($exception:expr) => {{
-                    let exception: Mixed = $exception;
+                    let exception: Mixed = placed($exception, written, code, at);
                     let Some(handler) = tries.pop() else {
                         let thrown = names::throw(exception);
                         return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
@@ -1000,11 +1022,11 @@ fn turns(
                 ($result:expr) => {{
                     let returned = $result;
                     if throw::throwing() {
-                        // With no `try` open the exception stays on its way out.
-                        if tries.is_empty() {
+                        // It is taken here, so a call a `finally` makes sees none on its way out.
+                        // A program with no compiled `Exception` has no line to give it, so it stays on its way out.
+                        if tries.is_empty() && !names::makes(b"Exception") {
                             return Err(Fault::Thrown);
                         }
-                        // It is taken here, so a call a `finally` makes sees none on its way out.
                         if let Some(exception) = names::thrown() {
                             throw!(exception);
                         }
