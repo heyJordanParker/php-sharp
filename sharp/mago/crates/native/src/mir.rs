@@ -34,6 +34,8 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// Whether each object takes PHP's number, as every object of a PHP class does.
+    pub numbered: bool,
     /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
     /// numbers it, and the class that declares it.
     pub properties: Vec<(Vec<u8>, u8, Vec<u8>)>,

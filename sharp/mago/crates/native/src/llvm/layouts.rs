@@ -23,9 +23,10 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     let (_, machine) = super::machine()?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
-    let objects: [(&'static str, BasicTypeEnum<'_>); 8] = [
+    let objects: [(&'static str, BasicTypeEnum<'_>); 9] = [
         ("header", header(&context).into()),
         ("table", table(&context).into()),
+        ("handles", handles(&context).into()),
         ("string", string(&context).into()),
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
@@ -52,11 +53,21 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
 }
 
-/// The first entries of an object's table: what frees it and what visits what it holds.
+/// The first entries of an object's table: what frees it, what visits what it holds, and whether it is numbered.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[pointer.into(), pointer.into()], false)
+    context.struct_type(&[pointer.into(), pointer.into(), context.i64_type().into()], false)
+}
+
+/// The thread's numbers of its objects: the last one, how many were given back and have room, and those.
+pub(super) fn handles(context: &Context) -> StructType<'_> {
+    let number = context.i32_type();
+
+    context.struct_type(
+        &[number.into(), number.into(), number.into(), context.ptr_type(AddressSpace::default()).into()],
+        false,
+    )
 }
 
 /// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
@@ -95,11 +106,13 @@ pub(super) fn text(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
 }
 
-/// The exception object: the header, its type's tag, the type's name, its message, its file and its line.
+/// The exception object: the header, its number's word, its type's tag, the type's name, its message, its file and its line.
 pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let text = text(context);
 
-    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
+    let word = integer.into();
+
+    vec![integer.into(), pointer.into(), word, integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
 }

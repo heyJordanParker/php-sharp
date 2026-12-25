@@ -511,6 +511,75 @@ class Zoo
 }
 
 #[test]
+fn a_package_s_objects_take_php_s_numbers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+final class Node
+{
+    public function __construct(public ?Node $next = null) {}
+}
+
+enum Side
+{
+    case Left;
+    case Right;
+}
+
+class Numbers
+{
+    private static function pair(): string
+    {
+        $outer = new Node(new Node(null));
+
+        return spl_object_id($outer) . ' ' . spl_object_id($outer->next);
+    }
+
+    private static function ring(): string
+    {
+        $ring = new Node(null);
+        $ring->next = $ring;
+
+        return ' ' . spl_object_id($ring);
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = self::pair();
+        }
+        $first = new Node(null);
+        $second = new Node(null);
+        $seen = $seen . ' ' . spl_object_id($first) . ' ' . spl_object_id($second);
+        $bag = new \stdClass();
+        $right = Side::Right;
+        $other = new \stdClass();
+        $left = Side::Left;
+        $seen = $seen . ' ' . spl_object_id($bag) . ' ' . spl_object_id($right);
+        $seen = $seen . ' ' . spl_object_id($other) . ' ' . spl_object_id($left);
+        $seen = $seen . self::ring();
+        gc_collect_cycles();
+        $after = new Node(null);
+
+        return $seen . ' ' . spl_object_id($after);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Numbers.php", &source[..])], b"Numbers", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "1 2 1 2 3 4 5 6 7 7\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
@@ -988,6 +1057,7 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
     let runtime = [
         layout::HEADER,
         layout::TABLE,
+        layout::HANDLES,
         layout::STRING,
         layout::LIST,
         layout::KEYED,
