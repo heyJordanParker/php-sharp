@@ -1036,6 +1036,9 @@ impl<'program> Front<'program> {
             },
             _ => return self.refuse(binary.rhs, "A computed class"),
         };
+        if name.eq_ignore_ascii_case(b"Closure") {
+            return self.refuse(binary, "An `instanceof` of a closure");
+        }
         let (value, kind) = self.value(body, binary.lhs)?;
         let mut ids = Vec::new();
         let classes = if self.script { 0 } else { self.classes.len() };
